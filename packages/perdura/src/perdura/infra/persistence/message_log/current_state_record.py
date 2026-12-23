@@ -26,6 +26,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_RUN_CONFIGURATION_PART,
 )
 from perdura.kernel.context.held_messages import (
+    counted_messages,
     message_pins,
     select_held_messages,
 )
@@ -433,6 +434,7 @@ def _held_message_records(
         read_cursors=sources.read_cursors,
         pins=message_pins(sources),
         catalog=catalog,
+        counted=counted_messages(sources.namespace_view),
     )
     return tuple(catalog.records[order] for order in sorted(catalog.records))
 

@@ -20,7 +20,6 @@ from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.kernel.communication.interaction_commands import approval_still_applies
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
-    InteractionResponseContent,
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import message_by_id
@@ -158,18 +157,12 @@ def unanswered_cards(
 ) -> tuple[PostedCommunicationMessage, ...]:
     """The cards and questions this Context posted that a person can still answer."""
 
-    messages = state.communication.all_messages()
-    answered = {
-        message.reply_to
-        for message in messages
-        if isinstance(message.content, InteractionResponseContent)
-    }
+    # The open requests are indexed, and a current view holds every one.
     return tuple(
         message
-        for message in messages
+        for message in state.communication.open_requests()
         if isinstance(message.content, InteractionRequestContent)
         and message.content.context_id == state.record.context_id
-        and message.message_id not in answered
         and approval_still_applies(state, message.content, message.message_id)
     )
 

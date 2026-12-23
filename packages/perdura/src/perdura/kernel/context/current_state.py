@@ -88,7 +88,11 @@ from perdura.kernel.context.current_state_records import (
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
-from perdura.kernel.context.held_messages import MessagePinSources, held_view
+from perdura.kernel.context.held_messages import (
+    MessagePinSources,
+    counted_messages,
+    held_view,
+)
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextDefinitionPin,
@@ -1095,6 +1099,9 @@ def _communication(
             MessageId(parse_actor_state_record_key(key)[0])
             for key in materialization.record_keys(partition)
         ),
+        counted=counted_messages(
+            next(iter(CONTEXT_NAMESPACE_VIEW.payloads(materialization)), None)
+        ),
     )
 
 
@@ -1126,6 +1133,7 @@ def message_pin_sources(
         pending_code_runs=decoded(CONTEXT_CODE_RUN_PENDING),
         settled_code_runs=decoded(CONTEXT_CODE_RUN_SETTLED),
         read_cursors=decoded(CONTEXT_COMMUNICATION_READ_CURSOR),
+        namespace_view=next(iter(decoded(CONTEXT_NAMESPACE_VIEW)), None),
     )
 
 

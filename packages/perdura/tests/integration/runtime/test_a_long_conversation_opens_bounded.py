@@ -1,6 +1,6 @@
-"""A Context with hundreds of Messages opens holding only a bounded few.
+"""A Context with a thousand Messages opens holding only a bounded few.
 
-Personal posts hundreds of Messages to its person and delivers them. After a
+Personal posts a thousand Messages to its person and delivers them. After a
 restart its current view holds each Channel's recent and unread Messages
 only, and no history is loaded. An old Message still reads back unchanged by id and from
 the Channel's history pages, and a person's reply to it still threads under it.
@@ -35,7 +35,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
-_POSTED = 600
+_POSTED = 1000
 _POST_THE_LOG = execute_python_turn(
     "Posting the whole log.",
     "import asyncio\n"

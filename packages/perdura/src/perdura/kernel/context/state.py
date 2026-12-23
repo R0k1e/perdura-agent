@@ -27,7 +27,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.communication.reducer import CommunicationState, message_index
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
@@ -56,6 +56,7 @@ from perdura.kernel.context.events.pending_firings import (
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.held_messages import (
     MessagePinSources,
+    counted_messages,
     held_communication,
     message_pins,
 )
@@ -520,6 +521,7 @@ class ContextState(BaseModel):
             pending_code_runs=self.code_runs.pending,
             settled_code_runs=self.code_runs.settled,
             read_cursors=self.communication.channel_read_cursors,
+            namespace_view=self.code_runs.namespace_view,
         )
 
     def with_read_message(
@@ -544,7 +546,9 @@ class ContextState(BaseModel):
         values = {name: getattr(self, name) for name in type(self).model_fields}
         values.update(
             communication=held_communication(
-                self.communication, message_pins(self.message_pin_sources())
+                self.communication,
+                message_pins(self.message_pin_sources()),
+                counted_messages(self.code_runs.namespace_view),
             ),
             steps=self.current_steps,
             operations=self.current_operations,
@@ -729,7 +733,17 @@ class ContextState(BaseModel):
             "conversation_inputs",
             "schedules",
             "events",
+            # Messages are only appended and delivery records only advance,
+            # so what earlier inputs and notices name stays as they were
+            # checked; the sections are checked by nothing outside them.
+            "communication",
+            "delivery",
+            "context_sections",
         }
+        if "communication" in changed and not _communication_appended(
+            previous, admitted
+        ):
+            return None
         if "record" in changed and any(
             getattr(admitted.record, name) is not getattr(previous.record, name)
             for name in ContextRecord.model_fields.keys()
@@ -1051,14 +1065,7 @@ class ContextState(BaseModel):
         self._require_definition_pins()
         if self.resources.scope is not ResourceScope.CONTEXT:
             raise ValueError("Context resource partition requires Context scope")
-        responsible_id = self.record.responsible_endpoint_id
-        if responsible_id is not None:
-            endpoint = self.communication.endpoint(responsible_id).endpoint
-            if (
-                not isinstance(endpoint.descriptor, ContextEndpointDescriptor)
-                or endpoint.descriptor.context_id != context_id
-            ):
-                raise ValueError("Responsible endpoint must belong to its Context")
+        self._require_responsible_endpoint()
         if any(ref.owner_context_id != context_id for ref in self.references):
             raise ValueError("Context reference belongs to another Context")
         reference_ids = tuple(ref.reference_id for ref in self.references)
@@ -1287,6 +1294,16 @@ class ContextState(BaseModel):
             )
         if item.assigned_run_id is not None and item.assigned_run_id not in known_runs:
             raise ValueError("Conversation input names an absent Run")
+
+    def _require_responsible_endpoint(self) -> None:
+        responsible_id = self.record.responsible_endpoint_id
+        if responsible_id is not None:
+            endpoint = self.communication.endpoint(responsible_id).endpoint
+            if (
+                not isinstance(endpoint.descriptor, ContextEndpointDescriptor)
+                or endpoint.descriptor.context_id != self.record.context_id
+            ):
+                raise ValueError("Responsible endpoint must belong to its Context")
 
     def _require_definition_pins(self) -> None:
         pins = set(self.definition_pins)
@@ -1904,15 +1921,16 @@ def _current_history(state: ContextState) -> _CurrentHistory:
     for first, latest in index.work_scope_bounds.values():
         chosen.update((all_steps[first].step_id, all_steps[latest].step_id))
     # A message a Step posted is owned by that Step's Work.
+    # The index names each posting Step once, however many Messages it posted.
     context_id = state.record.context_id
-    for message in state.communication.all_messages():
-        origin = message.origin
-        if (
-            origin is not None
-            and origin.context_id == context_id
-            and origin.step_id in index.steps
-        ):
-            chosen.add(origin.step_id)
+    communication = state.communication
+    if not communication.is_complete:
+        raise ContextHistoryNotLoaded(context_id, "communication.messages")
+    chosen.update(
+        step_id
+        for owner, step_id in message_index(communication).posting_steps()
+        if owner == context_id and step_id in index.steps
+    )
     positions = sorted(index.steps[step_id] for step_id in chosen)
     runs = {run.invocation.run_id: run for run in state.runs}
     operations = state.operations
@@ -2101,6 +2119,25 @@ _HISTORY_FIELDS = frozenset(
 )
 for _subject in sorted(_HISTORY_FIELDS):
     setattr(CurrentContextState, _subject, _history_guard(_subject))
+
+
+def _communication_appended(previous: ContextState, admitted: ContextState) -> bool:
+    """Whether a change only appended to the complete communication slice.
+
+    Any other change, or one that moves the responsible Endpoint out of its
+    Context, is left to the full check.
+    """
+
+    before, after = previous.communication, admitted.communication
+    if after.held is not None or len(after.messages) < len(before.messages):
+        return False
+    if after.endpoints is before.endpoints:
+        return True
+    try:
+        admitted._require_responsible_endpoint()
+    except (ValueError, KeyError):
+        return False
+    return True
 
 
 def _work_scope_bounds(

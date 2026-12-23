@@ -15,7 +15,7 @@ from perdura.primitive.identities import MessageId, OperationId, WorkItemId
 def work_wait_for(state: ContextState, target_id: str) -> WorkWait | None:
     """The wait one id of this Context names, or None when it names nothing here."""
 
-    if message_by_id(state.communication, MessageId(target_id)) is not None:
+    if state.communication.stores_message(MessageId(target_id)):
         return WorkWait(kind=WorkWaitKind.MESSAGE, target_id=target_id)
     if state.operations.get(OperationId(target_id)) is not None:
         return WorkWait(kind=WorkWaitKind.OPERATION, target_id=target_id)
@@ -28,9 +28,10 @@ def work_wait_ended(state: ContextState, wait: WorkWait) -> bool:
     """Whether what the wait names has already ended in this state."""
 
     if wait.kind is WorkWaitKind.MESSAGE:
+        # Only the replies to the target are read, by their index.
         return any(
             _answers(state, posted) == wait.target_id
-            for posted in state.communication.all_messages()
+            for posted in state.communication.replies_to(MessageId(wait.target_id))
         )
     return _ended_by_state(state, wait)
 

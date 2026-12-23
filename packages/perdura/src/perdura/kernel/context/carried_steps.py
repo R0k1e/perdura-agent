@@ -226,12 +226,22 @@ def _step_entries(
     return ((step.started_at, submitted), (step.terminal_at, ended))
 
 
-def _entry_times(state: ContextState) -> dict[str, OccurredAt]:
-    """When each fact the tail shows was recorded, by its entry id."""
+def _entry_times(
+    state: ContextState, tail: tuple[ContextEntry, ...]
+) -> dict[str, OccurredAt]:
+    """When each fact the tail shows was recorded, by its entry id.
+
+    An entry with one source may name a Message; only those are
+    looked up, by identity, so carrying reads none of the other Messages.
+    """
 
     times: dict[str, OccurredAt] = {}
-    for posted in state.communication.all_messages():
-        times[str(posted.message_id)] = posted.occurred_at
+    for entry in tail:
+        if len(entry.sources) != 1:
+            continue
+        posted = state.communication.find_message(MessageId(entry.sources[0]))
+        if posted is not None:
+            times[str(posted.message_id)] = posted.occurred_at
     for note in state.code_runs.notes:
         times[str(note.inference_id)] = note.at
     for record in state.code_runs.records:
@@ -318,7 +328,7 @@ def carried_sections(state: ContextState, through: int) -> ContextSections:
             for at, entry in sorted(carried, key=lambda item: item[0])
             if entry.id not in known
         ],
-        _entry_times(state),
+        _entry_times(state, sections.tail),
     )
     history = _with_summary(state, sections.history)
     head = updated.head.model_copy(update={"carried_steps": through})

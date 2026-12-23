@@ -13,7 +13,6 @@ from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
-from perdura.kernel.communication.attention_queries import pending_owned_interaction
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.execution_input import pending_context_event_origins
 from perdura.kernel.context.wake_decision import context_input_wakes
@@ -68,14 +67,16 @@ def holds_a_declared_waker(
             and content.request.goal_epoch == state.record.permission_goal_epoch
         )
 
-    if (
-        pending_owned_interaction(
-            state.communication,
-            state.record.context_id,
-            None,
-            eligible=eligible_interaction,
+    # The open requests are indexed, and a current view holds every one.
+    if any(
+        isinstance(content := message.content, InteractionRequestContent)
+        and content.context_id == state.record.context_id
+        and not (
+            isinstance(content.request, ApprovalRequest)
+            and not content.request.waits_for_decision
         )
-        is not None
+        and eligible_interaction(content)
+        for message in state.communication.open_requests()
     ):
         return True
     if pending_context_event_origins(state, definitions):

@@ -63,12 +63,14 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import (
+    CommunicationEndpoint,
     ContextEndpointDescriptor,
     MessageAddressing,
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
+from perdura.kernel.communication.reducer import ChannelProjection, CommunicationState
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferencePhase
@@ -99,6 +101,7 @@ from perdura.kernel.context.execution_input import (
     pending_context_wake_deliveries,
     prove_read_readiness,
 )
+from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
 from perdura.kernel.context.inference_reading import controlled_inference
 from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.received_message import (
@@ -146,8 +149,10 @@ from perdura.kernel.run.runtime_projection import (
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
+    ChannelId,
     CommandId,
     ContextId,
+    EndpointId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -242,6 +247,31 @@ class ContextWakeActorPort(ContextDelegationActorPort, Protocol):
     ) -> NativeOperationState: ...
 
 
+def _handed_through(
+    communication: CommunicationState,
+    channel_id: ChannelId,
+    last_received: MessageId | None,
+) -> int | None:
+    """The order through which a receiver was handed a Channel's Messages.
+
+    `last_received` is the newest Message of the Channel the receiver holds,
+    -1 when it holds none. None when this value cannot tell that every
+    Message after it is held: a current view that does not hold it, or holds
+    a full window of the Channel's newest Messages after it.
+    """
+
+    through = -1
+    if last_received is not None:
+        if communication.holds_message(last_received):
+            through = communication.message_order(last_received)
+        elif not communication.is_complete:
+            return None
+    if communication.is_complete:
+        return through
+    held_after = communication.held_channel_messages_after(channel_id, through)
+    return None if len(held_after) >= RECENT_MESSAGES_PER_CHANNEL else through
+
+
 class ContextConversationDispatcher:
     def __init__(
         self,
@@ -272,6 +302,16 @@ class ContextConversationDispatcher:
             deadline=deadline,
             resources=resources,
         )
+
+    async def forward_held(self, context_id: ContextId) -> None:
+        """Hand the other Contexts every Message of this one they are owed.
+
+        A Context closed while it still owes Messages would never hand them
+        over, so whatever closes a settled Context forwards first.
+        """
+
+        self._coordinator.require_held()
+        await self._forward_context_messages(await self._contexts.current(context_id))
 
     async def dispatch_pending_context_conversation(
         self, context_id: ContextId
@@ -1115,100 +1155,145 @@ class ContextConversationDispatcher:
                 )
         if not targets_by_channel:
             return
-        # A current view holds every Message posted since it was selected and
-        # each Channel's recent ones; an older Message was forwarded when it
-        # was posted.
-        # phase B: keep which directed Messages each target still lacks in
-        # current state, so a forward lost before a restart is not bounded by
-        # what the view holds.
-        for posted in state.communication.messages:
+        # A receiver holds the Messages of a Channel it was handed, in the
+        # source's order, and its current view holds the newest of them: each
+        # Message of the source after that one is still owed. The source's
+        # current view holds a Channel's 20 newest Messages, so fewer held
+        # after that one are all there are; only a longer gap, as after a
+        # restart that lost forwards, reads the complete state.
+        for channel_id, (
+            channel,
+            member_ids,
+            endpoints,
+            targets,
+        ) in targets_by_channel.items():
+            for receiver_id in targets:
+                receiver = await self._contexts.current(receiver_id)
+                received = receiver.communication.held_channel_messages_after(
+                    channel_id, -1
+                )
+                last = None if not received else received[-1][1].message_id
+                through = _handed_through(state.communication, channel_id, last)
+                if through is None:
+                    state = await self._contexts.snapshot(source_context_id)
+                    through = _handed_through(state.communication, channel_id, last)
+                    if through is None:
+                        raise RuntimeError(
+                            "A complete communication state knows every order"
+                        )
+                owed = tuple(
+                    posted
+                    for _, posted in state.communication.held_channel_messages_after(
+                        channel_id, through
+                    )
+                )
+                await self._forward_owed(
+                    state,
+                    receiver_id,
+                    owed,
+                    channel=channel,
+                    member_ids=member_ids,
+                    endpoints=endpoints,
+                )
+
+    async def _forward_owed(
+        self,
+        state: ContextState,
+        receiver_id: ContextId,
+        owed: tuple[PostedCommunicationMessage, ...],
+        *,
+        channel: ChannelProjection,
+        member_ids: tuple[EndpointId, ...],
+        endpoints: tuple[CommunicationEndpoint, ...],
+    ) -> None:
+        """Hand one receiver the Messages it is owed, while it is open."""
+
+        source_context_id = state.record.context_id
+        for posted in owed:
             if posted.addressing is not MessageAddressing.DIRECTED:
                 continue
-            channel_targets = targets_by_channel.get(posted.channel_id)
-            if channel_targets is None:
-                continue
-            channel, member_ids, endpoints, targets = channel_targets
             positioned = await self._contexts.get_message(
                 source_context_id, posted.message_id
             )
             if positioned is None or positioned[2].meta.name != MESSAGE_POSTED:
                 continue
             _, version, source_message = positioned
-            for receiver_id in targets:
-                receiver = await self._contexts.current(receiver_id)
-                if any(
-                    delegation.request_message_id == posted.message_id
-                    for delegation in receiver.delegations
-                ):
-                    # Its delegator already holds this task on its own record.
-                    continue
-                if receiver.record.lifecycle is not ContextLifecycle.OPEN or any(
-                    item.source_context_id == source_context_id
-                    and item.source_message_id == posted.message_id
-                    for item in receiver.conversation_inputs
-                ):
-                    continue
-                await self._configurations.require_context_access_held(receiver_id)
-                if await self._project_delegated_reply(state, receiver, posted):
-                    continue
-                identity = derive_intent_digest(
-                    "context.message_received",
-                    str(source_context_id),
-                    str(posted.message_id),
-                    str(receiver_id),
-                )
-                command_id = CommandId(identity)
-                attachments = await self._copy_message_attachments(
-                    posted,
-                    source_context_id,
-                    receiver_id,
-                    command_id,
-                    source_message.meta.at,
-                )
-                await self._commands.submit_held(
-                    receiver_id,
-                    Command(
-                        command_id=command_id,
-                        name=RECEIVE_CONTEXT_MESSAGE,
-                        data=ReceiveContextMessage(
-                            payload=ContextMessageReceived(
-                                context_id=receiver_id,
+            receiver = await self._contexts.current(receiver_id)
+            if any(
+                delegation.request_message_id == posted.message_id
+                for delegation in receiver.delegations
+            ):
+                # Its delegator already holds this task on its own record.
+                continue
+            if receiver.record.lifecycle is not ContextLifecycle.OPEN:
+                return
+            if any(
+                item.source_context_id == source_context_id
+                and item.source_message_id == posted.message_id
+                for item in receiver.conversation_inputs
+            ):
+                continue
+            await self._configurations.require_context_access_held(receiver_id)
+            if await self._project_delegated_reply(state, receiver, posted):
+                continue
+            identity = derive_intent_digest(
+                "context.message_received",
+                str(source_context_id),
+                str(posted.message_id),
+                str(receiver_id),
+            )
+            command_id = CommandId(identity)
+            attachments = await self._copy_message_attachments(
+                posted,
+                source_context_id,
+                receiver_id,
+                command_id,
+                source_message.meta.at,
+            )
+            await self._commands.submit_held(
+                receiver_id,
+                Command(
+                    command_id=command_id,
+                    name=RECEIVE_CONTEXT_MESSAGE,
+                    data=ReceiveContextMessage(
+                        payload=ContextMessageReceived(
+                            context_id=receiver_id,
+                            source_context_id=source_context_id,
+                            source_message_id=posted.message_id,
+                            source_frame=RunInboxFrame(
+                                message_id=posted.message_id,
+                                schema_version=version,
+                                meta=source_message.meta,
+                                payload=source_message.data.model_dump(mode="json"),
+                            ),
+                            channel=channel.definition,
+                            endpoints=endpoints,
+                            members=member_ids,
+                            attachments=attachments,
+                            request_flags=posted_flags(
+                                await self._configurations.with_flags_of(
+                                    state, posting_request(state, posted)
+                                ),
+                                posted,
+                            ),
+                            routing=DeliveryRouting(
                                 source_context_id=source_context_id,
                                 source_message_id=posted.message_id,
-                                source_frame=RunInboxFrame(
-                                    message_id=posted.message_id,
-                                    schema_version=version,
-                                    meta=source_message.meta,
-                                    payload=source_message.data.model_dump(mode="json"),
-                                ),
-                                channel=channel.definition,
-                                endpoints=endpoints,
-                                members=member_ids,
-                                attachments=attachments,
-                                request_flags=posted_flags(
-                                    await self._configurations.with_flags_of(
-                                        state, posting_request(state, posted)
-                                    ),
-                                    posted,
-                                ),
-                                routing=DeliveryRouting(
-                                    source_context_id=source_context_id,
-                                    source_message_id=posted.message_id,
-                                    target_context_id=receiver_id,
-                                    basis=DeliveryBasis.CHANNEL,
-                                ),
-                            ),
-                            message_id=derive_message_id(command_id, 0),
-                            occurred_at=source_message.meta.at,
-                            source=RuntimeMessageSource(
-                                kind=MessageSourceKind.RUNTIME,
-                                content_authority=MessageAuthority.RUNTIME,
-                                component_id=RuntimeComponentId("context-conversation"),
+                                target_context_id=receiver_id,
+                                basis=DeliveryBasis.CHANNEL,
                             ),
                         ),
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=source_message.meta.at,
+                        source=RuntimeMessageSource(
+                            kind=MessageSourceKind.RUNTIME,
+                            content_authority=MessageAuthority.RUNTIME,
+                            component_id=RuntimeComponentId("context-conversation"),
+                        ),
                     ),
-                    deadline=self._deadline(),
-                )
+                ),
+                deadline=self._deadline(),
+            )
 
     async def reconcile_idle_maintenance(
         self,
