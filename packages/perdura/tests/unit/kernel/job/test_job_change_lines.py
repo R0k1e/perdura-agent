@@ -42,6 +42,7 @@ from perdura.kernel.context.change_transform import (
     ContextChangeEntry,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.inference_admission import INFERENCE_TERMINATED
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     CONTEXT_METADATA_CHANGED,
@@ -255,7 +256,11 @@ def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None
     assert isinstance(canonical.data, ContextMetadataChanged)
     assert canonical.data.title == "Renamed"
     assert canonical.meta.name == CONTEXT_METADATA_CHANGED
-    assert definition.emitted_message_names == (CONTEXT_METADATA_CHANGED,)
+    # A goal revision also ends the active Inference; a rename does not.
+    assert definition.emitted_message_names == (
+        CONTEXT_METADATA_CHANGED,
+        INFERENCE_TERMINATED,
+    )
     changed = (
         context_message_registry()
         .resolve_current(canonical.meta.name)

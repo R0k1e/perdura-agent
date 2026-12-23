@@ -87,6 +87,7 @@ from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -410,9 +411,14 @@ async def test_a_recorded_step_is_served_as_a_code_run() -> None:
     service = CodeRunQueries(Reads(), clock=lambda: OccurredAt(10))
     detail = (await service.detail(call, CTX, "step-1")).unwrap()
     served = detail.code_run
-    assert (served.context_id, served.run_id, served.code_run_id, served.number) == (
+    assert (
+        served.context_id,
+        served.inference_id,
+        served.code_run_id,
+        served.number,
+    ) == (
         CTX,
-        RUN,
+        str(RUN),
         "step-1",
         1,
     )
@@ -421,12 +427,20 @@ async def test_a_recorded_step_is_served_as_a_code_run() -> None:
     absent = await service.detail(call, CTX, "step-9")
     assert isinstance(absent.failure(), NotFoundBoundaryError)
     assert (await service.prompt(call, CTX, "step-1")).unwrap().messages is None
-    first = (await service.list_code_runs(call, CTX, run_id=RUN, limit=1)).unwrap()
+    first = (
+        await service.list_code_runs(
+            call, CTX, inference_id=InferenceAddress(str(RUN)), limit=1
+        )
+    ).unwrap()
     assert [item.code_run_id for item in first.items] == ["step-0"]
     assert (first.total, first.next_after) == (2, 0)
     second = (
         await service.list_code_runs(
-            call, CTX, run_id=RUN, after=first.next_after, limit=1
+            call,
+            CTX,
+            inference_id=InferenceAddress(str(RUN)),
+            after=first.next_after,
+            limit=1,
         )
     ).unwrap()
     assert [item.code_run_id for item in second.items] == ["step-1"]

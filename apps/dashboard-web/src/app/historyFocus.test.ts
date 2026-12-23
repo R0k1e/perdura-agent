@@ -30,8 +30,9 @@ it("a recorded CodeRun opens in the detail layer, with or without an Inference t
 
 it("canonicalizes legacy Run history keys in Activity and CodeRun return destinations", () => {
   const target = { connectionId: "local", contextId: "owner", inferenceId: "old-run" };
-  const history = { kind: "history", filter: "all", range: "week", workItemId: null, eventId: null, recordKey: "run:old-run" };
+  const selection = { filter: "all", range: "week", workItemId: null, eventId: null, recordKey: "run:old-run" };
+  const history = { kind: "history", ...selection };
   expect(readContextFocus(JSON.stringify(history), target)).toEqual({ ...history, recordKey: "inference:old-run" });
-  const codeRun = { kind: "code_run", codeRunId: "recorded-code-run", returnTo: history };
-  expect(readContextFocus(JSON.stringify(codeRun), target)).toEqual({ ...codeRun, returnTo: { ...history, recordKey: "inference:old-run" } });
+  const codeRun = { kind: "code_run", codeRunId: "recorded-code-run", returnTo: selection };
+  expect(readContextFocus(JSON.stringify(codeRun), target)).toEqual({ ...codeRun, returnTo: { ...selection, recordKey: "inference:old-run" } });
 });

@@ -255,15 +255,15 @@ async def test_work_detail_orders_actual_activity_across_runs_and_items() -> Non
     second = await queries.work_item(call_context(), LONG_CONTEXT_ID, OTHER_WORK_ID)
     assert [
         (
-            code_run.run_id,
+            code_run.inference_id,
             code_run.code_run_id,
             code_run.number,
             _changes(code_run, WORK_ID),
         )
         for code_run in work.code_runs
     ] == [
-        (RunId("run-0"), "z-creator", 0, ["created", "started"]),
-        (RunId("run-1"), "a-reviser", 2, ["revised"]),
+        ("run-0", "z-creator", 0, ["created", "started"]),
+        ("run-1", "a-reviser", 2, ["revised"]),
     ]
     assert [
         (code_run.code_run_id, _changes(code_run, OTHER_WORK_ID))

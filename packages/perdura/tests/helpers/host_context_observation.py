@@ -208,6 +208,13 @@ def parked(snapshot: ContextState) -> bool:
     )
 
 
+def latest_inference_phase(snapshot: ContextState) -> RunPhase | None:
+    """The phase of the Context's latest inference, or None before the first."""
+
+    facts = inference_read_facts(snapshot)
+    return facts[-1].phase if facts else None
+
+
 async def wait_for_parked(state: HostServerState, *, context_id: str) -> ContextState:
     """Wait until the Context's latest inference ended, keeping it open."""
 

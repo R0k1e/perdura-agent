@@ -137,10 +137,10 @@ def _fixture(tmp_path):
     async def submit(context_id, command, *, deadline):
         assert context_id == current[0].record.context_id
         definitions = skill_command_definitions(
-            skill_is_effective=lambda run, plugin, name: any(
+            skill_is_effective=lambda configuration, plugin, name: any(
                 item.plugin_name == plugin and item.declaration.name == name
                 for item in use_cases.effective_skills(
-                    runtime, configuration=run.configuration
+                    runtime, configuration=configuration
                 )
             )
         )
