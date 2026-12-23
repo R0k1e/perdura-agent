@@ -371,7 +371,7 @@
 "packages/perdura/tests/integration/runtime/test_subscription_search_attempt_authority.py::test_subscription_attempts_recheck_the_selected_native_source[asyncio-rotate-False]" = 11
 "packages/perdura/tests/integration/runtime/test_tool_catalog_lifecycle_programs.py::test_bare_skill_directory_reaches_subsequent_step_activation[asyncio]" = 11
 "packages/perdura/tests/integration/runtime/test_web_search_is_an_asynchronous_handle.py::test_empty_providers_use_the_active_model_search[asyncio]" = 11
-"packages/perdura/tests/integration/runtime/test_weixin_confirmation_wakes_without_a_second_poll.py::test_later_run_cancel_joins_the_source_startup[asyncio]" = 11
+"packages/perdura/tests/integration/runtime/test_weixin_confirmation_wakes_without_a_second_poll.py::test_a_later_inference_cancel_joins_the_source_startup[asyncio]" = 11
 "packages/perdura/tests/integration/test_microsoft_mailbox_setup.py::test_a_signed_in_microsoft_mailbox_connects[asyncio-same-run-primary-alias]" = 11
 "an-expected-failure-is-stated-once" = 10
 "apps/perdura-cli/tests/integration/test_a_cli_host_reuses_the_built_task_environment.py::test_a_cli_host_started_through_the_helper_seeds_no_task_environment[asyncio]" = 10
