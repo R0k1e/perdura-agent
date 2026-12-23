@@ -29,7 +29,7 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     StepOperationOrigin,
 )
-from perdura.abi.execution.verification import VERIFY_TOOL_NAME, VerifyPassReceipt
+from perdura.abi.execution.verification import VerifyPassReceipt
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -379,7 +379,7 @@ def test_next_step_receipts_follow_the_committed_run_phase(cancelled):
                     ),
                     "tool_calls": (
                         ToolCallRecord(
-                            tool_name=VERIFY_TOOL_NAME,
+                            tool_name="verify",
                             invocation_key="verified",
                             args={},
                             result=VerifyPassReceipt(label="checked").model_dump(
