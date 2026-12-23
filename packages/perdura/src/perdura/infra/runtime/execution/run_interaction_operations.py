@@ -120,6 +120,7 @@ from perdura.kernel.context.operation_source import (
     DetachedCallCannotAsk,
     validate_live_operation_permission_origin,
 )
+from perdura.kernel.context.permission_match import level_covers
 from perdura.kernel.context.permissions import escalation_item, object_covers
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
@@ -665,15 +666,20 @@ class RunInteractionOperations:
             for requirement in requested_requirements(card.request.permissions)
             if is_domain_authorization(requirement)
         }
-        if approved.isdisjoint(decision.missing):
-            return decision
-        return decision.model_copy(
-            update={
-                "missing": tuple(
-                    item for item in decision.missing if item not in approved
-                )
-            }
+        # What was allowed for writing is allowed for reading: the call that
+        # connects an account also reads it to use its credentials.
+        left = tuple(
+            item
+            for item in decision.missing
+            if not any(
+                granted.object == item.object
+                and level_covers(granted.level, item.level)
+                for granted in approved
+            )
         )
+        if left == decision.missing:
+            return decision
+        return decision.model_copy(update={"missing": left})
 
     async def _spend_requested_approvals(
         self, decision: ObjectPermissionDecision

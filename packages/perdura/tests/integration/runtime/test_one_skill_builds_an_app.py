@@ -20,7 +20,6 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.notice.agent_context import AgentDataPlaneSectionKind
 from perdura.infra.runtime.builtin_plugin_packages import builtin_plugins_root
 from perdura.sdk import (
     ContextCreateRequest,
@@ -106,11 +105,11 @@ async def test_plugin_authoring_is_the_one_app_skill_and_its_ui_reference_is_rea
         _SKILL_ROOT / "references" / "ui-design.md"
     ).read_text(encoding="utf-8")
     assert report["dev_manual_kind"] == "module"
-    assert step.data_plane_sections is not None
-    assert any(
-        section.kind is AgentDataPlaneSectionKind.INSTRUCTIONS
-        for section in step.data_plane_sections
+    # The active Skill reaches the request that follows its activation.
+    prompt = "\n".join(
+        row.content for row in step.full_context if isinstance(row.content, str)
     )
+    assert "Read the [App UI reference](references/ui-design.md)" in prompt
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

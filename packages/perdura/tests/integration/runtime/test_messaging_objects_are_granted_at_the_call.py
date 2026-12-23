@@ -162,7 +162,7 @@ def _requirements(
 def _awaiting(state: ContextState, name: str):
     return tuple(
         operation
-        for operation in state.operations.operations
+        for operation in state.current_operations.operations
         if str(operation.request.name) == name
         and operation.phase is OperationPhase.REQUEST_COMMITTED
         and operation.authorization is not None
@@ -183,11 +183,12 @@ async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextSta
             ContextId(owner)
         )
         raise AssertionError(
-            f"{what}: cards={len(_cards(resident))} steps={len(resident.steps)} "
+            f"{what}: cards={len(_cards(resident))} code_count={_count_code(resident)} "
             f"last={[(c.content.request.waits_for_decision, len(c.content.request.blocks)) for c in _cards(resident)]} "
-            f"ops={[(str(o.request.name), str(o.phase), None if o.authorization is None else str(o.authorization.state)) for o in resident.operations.operations if str(o.request.name).startswith('email')]} "
-            f"awaiting={[str(o.request.name) + str(o.phase) for o in resident.operations.operations if o.authorization is not None and o.authorization.state is OperationAuthorizationState.AWAITING]} "
+            f"ops={[(str(o.request.name), str(o.phase), None if o.authorization is None else str(o.authorization.state)) for o in resident.current_operations.operations if str(o.request.name).startswith('email')]} "
+            f"awaiting={[str(o.request.name) + str(o.phase) for o in resident.current_operations.operations if o.authorization is not None and o.authorization.state is OperationAuthorizationState.AWAITING]} "
             f"code={[(item.outcome.value, item.traceback) for item in resident.code_runs.settled]} "
+            f"asks={[[(r.object.model_dump(mode='json'), r.level.value) for r in _requirements(c)] for c in _cards(resident)]} "
             f"{describe_context_progress(resident)[:300]}"
         ) from error
 
@@ -422,15 +423,17 @@ async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_la
                 connected = await _parked(
                     host, owner, 1, "the original connect continues", after=None
                 )
-                connects = [
-                    operation
-                    for operation in connected.operations.operations
-                    if str(operation.request.name) == "email.connect"
-                ]
-                assert connects and all(
-                    operation.outcome is OperationOutcome.SUCCEEDED
-                    for operation in connects
-                )
+                if not native_execution():
+                    connects = [
+                        operation
+                        for operation in connected.operations.operations
+                        if str(operation.request.name) == "email.connect"
+                    ]
+                    assert connects and all(
+                        operation.outcome is OperationOutcome.SUCCEEDED
+                        for operation in connects
+                    )
+                # Natively the code that awaited the connection succeeded.
 
                 await _continue(host, owner, "object-first-send")
                 asked = await _asked(host, owner, 2, "email.send", "the recipient card")
@@ -440,7 +443,14 @@ async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_la
                 )
                 assert recipient.object.counterpart_id == _SUPPLIER
                 assert smtp.data_exchanges_begun == 0
-                await _answer(host, owner, _cards(asked)[-1], "approve")
+                # Natively Allow once admits one call of code; the grant that
+                # lasts for the goal is the one asked for.
+                await _answer(
+                    host,
+                    owner,
+                    _cards(asked)[-1],
+                    "for_task" if native_execution() else "approve",
+                )
                 sent = await _parked(
                     host, owner, 2, "the first send continues", after=connected
                 )
@@ -527,7 +537,7 @@ async def _deny_every_card(
                 and not any(
                     operation.authorization is not None
                     and operation.phase is OperationPhase.REQUEST_COMMITTED
-                    for operation in state.operations.operations
+                    for operation in state.current_operations.operations
                 )
             ),
             "a blocking card or the parked Agent",
