@@ -209,9 +209,6 @@ subscription = await events.subscribe(
 released = Path(me.agentdir) / "step_released.marker"
 while not released.exists():
     await asyncio.sleep(0.01)""",
-    # The source fact ends the call's wait while this code runs on; its end
-    # then tells the Agent nothing new.
-    notify="never",
 )
 
 _ACKNOWLEDGE_SOURCE = "Noted the state of file events."

@@ -229,7 +229,7 @@ The `code` tool submits one CodeRun with `title` (one sentence naming what
 the code does), `notify`, `wait`, `background` and `progress_reminder`. It
 waits for settlement and returns it as the tool result, so the model
 continues in the same inference; past the wait window (30 seconds by
-default), or earlier once new input that would wake the Agent arrives, it
+default), or earlier once a message from someone else arrives, it
 returns "still running" and the code continues in the background, never
 interrupted or rerun. `background=True` returns at once.
 
@@ -370,10 +370,12 @@ fails with the provider's error.
 The code tool behaves like a shell command. It waits for the CodeRun up to a
 window (30 seconds by default, `wait=` up to 600, `background=True` for none).
 A result inside the window is the tool result; its settlement records
-`claimed_inline` and wakes nobody. New input that would wake the Agent (a
-message from someone else, or a waking event or delivery) arriving after the
-call ends the window early, and the tool result lists it in `inputs_waiting`;
-the next inference claims and answers it. A Maintenance inference's window
+`claimed_inline` and wakes nobody. A message from someone else posted after
+the call ends the window early, and the tool result lists it in
+`messages_waiting`; the next inference claims and answers it. Events and
+deliveries do not end it: the running inference reads them in its next
+request. Answers to the Agent's own questions do not either: the code or call
+that asked reads them. A Maintenance inference's window
 never ends early: what arrives during it waits for the full inference after
 it. When the window ends the inference commits
 `code_run.released` and the CodeRun runs on; nothing is interrupted. If the
