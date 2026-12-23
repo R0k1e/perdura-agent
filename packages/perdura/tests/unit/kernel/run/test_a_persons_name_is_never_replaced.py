@@ -7,7 +7,9 @@ from helpers.long_context_history import long_context
 from perdura.abi.context import ContextTitleSource
 from perdura.abi.execution.run_name import RunNameSource
 from perdura.abi.notice.message import (
+    Message,
     MessageAuthority,
+    MessageMeta,
     MessageSourceKind,
     RuntimeMessageSource,
 )
@@ -22,8 +24,8 @@ from perdura.kernel.context.metadata_commands import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import RunNameRecord
 from perdura.kernel.run.naming_commands import (
-    RecordRunName,
-    run_naming_command_definitions,
+    RUN_NAMED,
+    RunNamed,
     run_naming_message_definitions,
 )
 from perdura.primitive.identities import MessageId, OccurredAt, RuntimeComponentId
@@ -46,26 +48,27 @@ def _state() -> ContextState:
 
 
 def _named(state: ContextState, record: RunNameRecord, key: str) -> ContextState:
-    (decision,) = run_naming_command_definitions()
     (definition,) = run_naming_message_definitions()
     run_id = state.runs[0].invocation.run_id
-    (message,) = decision.decision(
-        RecordRunName(
+    message = Message(
+        meta=MessageMeta(
+            id=MessageId(key),
+            name=RUN_NAMED,
+            source=_SOURCE,
+            at=OccurredAt(1.0),
+        ),
+        data=RunNamed(
             context_id=state.record.context_id,
             run_id=run_id,
             record=record,
-            message_id=MessageId(key),
-            occurred_at=OccurredAt(1.0),
-            source=_SOURCE,
         ),
-        state,
     )
     reduced = definition.reducer(state, message)
     assert isinstance(reduced, ContextState)
     return reduced
 
 
-def test_an_automatic_name_never_replaces_a_recorded_one() -> None:
+def test_historical_run_name_decoding_never_replaces_a_recorded_name() -> None:
     state = _named(_state(), _AUTO, "first")
     run_id = state.runs[0].invocation.run_id
 

@@ -80,7 +80,6 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
-from perdura.kernel.instance.context_provisioning import ContextDirectoryEntry
 from perdura.kernel.run.runtime_projection import (
     requesting_run,
     subscription_flags,
@@ -96,19 +95,6 @@ type _ProfileInputs = tuple[
     ResolvedContext,
     CurrentFilePolicy,
     ContextFilesystemProjection,
-]
-
-type _SelectionInputs = tuple[
-    tuple[
-        ContextId,
-        RunId,
-        ResolvedContext,
-        ResolvedContext,
-        CurrentFilePolicy,
-        ContextFilesystemProjection,
-    ],
-    tuple[DataPlaneContentRoot, ...],
-    tuple[ContextDirectoryEntry, ...],
 ]
 
 type _ObservationInputs = tuple[
@@ -130,9 +116,6 @@ class _CompilationPass:
 
     task_id: int
     profiles: list[tuple[_ProfileInputs, SandboxProfile]] = field(default_factory=list)
-    selections: list[
-        tuple[_SelectionInputs, dict[DataPlaneContentRoot, FilesystemWatchSource]]
-    ] = field(default_factory=list)
 
 
 _PASS: ContextVar[_CompilationPass | None] = ContextVar(
@@ -194,9 +177,6 @@ class AuthorizedFileWatchSource(Protocol):
     ) -> tuple[FileWatchEntry, ...]: ...
     def borrow_directory(self, relative: str = "") -> AbstractContextManager[int]: ...
     def borrow_entry(self, relative: str) -> AbstractContextManager[int]: ...
-    def notification_directory(
-        self, relative: str = ""
-    ) -> AbstractContextManager[int]: ...
     def notification_page(
         self,
         relative: str,
@@ -438,11 +418,6 @@ class _AuthorizedWatch:
                     yield target, readable
                 finally:
                     os.close(readable)
-
-    @contextmanager
-    def notification_directory(self, relative: str = "") -> Iterator[int]:
-        with self._notification_directory(relative) as (_, readable):
-            yield readable
 
     def notification_page(
         self,
@@ -1069,103 +1044,6 @@ class FileWatchAuthority:
             lease.close()
             return None
         return self._resource(lease, proof, storage_profile)
-
-    async def runtime_sources(
-        self,
-        context_id: ContextId,
-        run_id: RunId,
-        roots: tuple[DataPlaneContentRoot, ...],
-    ) -> dict[DataPlaneContentRoot, FilesystemWatchSource]:
-        if not roots:
-            return {}
-        async with self._observation_inputs(context_id) as observation:
-            if observation is None:
-                return {}
-            state, configuration, policy, _ = observation
-            try:
-                run = state.run(run_id)
-                projection = await self.filesystems.projection_held(run)
-                sources = FilesystemSourceRegistry(
-                    instance_id=LOCAL_INSTANCE_ID,
-                    bindings=projection.source_bindings(
-                        LOCAL_INSTANCE_ID, resolve=Path.resolve
-                    ),
-                )
-                compiled = _current_pass()
-                inputs: _SelectionInputs = (
-                    (
-                        context_id,
-                        run_id,
-                        run.configuration,
-                        configuration,
-                        policy,
-                        projection,
-                    ),
-                    roots,
-                    self.instance().contexts.entries,
-                )
-                if compiled is not None:
-                    for previous, chosen in compiled.selections:
-                        if previous == inputs:
-                            return dict(chosen)
-                storage_profile = await self._storage_profile(
-                    state,
-                    configuration,
-                    projection,
-                    with_run_security(
-                        policy,
-                        work_flags(
-                            await self._with_flags_of(state, run_id), run_id, None
-                        ),
-                    ),
-                )
-                ownership = projection.ownership(
-                    LOCAL_INSTANCE_ID, resolve=Path.resolve
-                )
-            except (OSError, ValueError):
-                return {}
-            selected: dict[DataPlaneContentRoot, FilesystemWatchSource] = {}
-            # No submission or await separates these acquisitions: every root
-            # uses the same held current state, while retaining and checking
-            # its own physical source and canonical permission requirement.
-            for root in roots:
-                try:
-                    physical = (
-                        projection.shared_root
-                        if root is DataPlaneContentRoot.CONTEXT_SHARED
-                        else projection.workdir
-                    )
-                    identity = sources.object_at(physical).identity
-                    lease = retain_host_directory(
-                        physical,
-                        identity,
-                        (),
-                        requested_identity=identity,
-                        storage_profile=storage_profile,
-                    )
-                    try:
-                        if (
-                            self._sources().object_at(lease.host_path).identity
-                            != identity
-                        ):
-                            continue
-                        requirement = PermissionRequirement(
-                            object=_object(identity), level=PermissionLevel.READ
-                        )
-                        decision = policy.resolve((requirement,), ownership=ownership)
-                        if decision.permits_effect:
-                            selected[root] = FilesystemWatchSource(
-                                identity=identity,
-                                requested_identity=identity,
-                                aliases=(),
-                            )
-                    finally:
-                        lease.close()
-                except (OSError, ValueError):
-                    continue
-            if compiled is not None:
-                compiled.selections.append((inputs, dict(selected)))
-            return selected
 
     def _authorized_resource_held(
         self,

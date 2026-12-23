@@ -254,7 +254,6 @@ from perdura.kernel.run.definitions import (
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.naming_commands import (
-    run_naming_command_definitions,
     run_naming_message_definitions,
 )
 from perdura.kernel.run.runtime_projection import explicit_run_security
@@ -1197,7 +1196,6 @@ def context_command_definitions(
         *metadata_command_definitions(),
         *context_control_commands(),
         *context_creation_commands(),
-        *run_naming_command_definitions(),
         *special_run_command_definitions(),
         *security_command_definitions(),
         *export_command_definitions(),

@@ -205,8 +205,11 @@ The ready index is rebuilt at Host start from snapshots: unclaimed Inbox
 inputs, submitted CodeRuns and due timers. A claim records the Host session
 and attempt number.
 
-Every reason to wake a model is a typed Inbox input. A fact has exactly one
-consumer, chosen by one atomic claim in fixed order: a live coroutine awaiting
+Every reason to wake a model is a typed Inbox input. The native admission
+records the exact Inference identity, its input claims, model, pinned
+configuration reference and admitted authority. The same transaction records
+its active lifecycle. A fact has exactly one consumer, chosen by one atomic
+claim in fixed order: a live coroutine awaiting
 it (a reply, a card, an Operation, a WorkItem); then a subscription whose
 source matches it; then the wake table. The claimant is recorded. A consumer
 lost to a restart passes the fact to the next consumer, so no input is lost.
@@ -435,14 +438,16 @@ driver that still owes it. The Context stays closing until a later close
 confirms the removal and the live release. One release failure does not skip
 the others. A dispatch in progress gets the existing bounded settlement
 opportunity.
-A Step whose model request, sandbox start or sandbox preparation the Host stop
-ends has no outcome: its Step and Run stay open, no recovery attempt is spent,
-and the next start recovers the Step as it recovers one lost with its process.
-A native Run whose model request the Host stop ends stays queued, and the next
-start asks again. So does one that waits for its code: the wait ends with the
-stop request however long it was to last, the code settles as interrupted, and
-the next start goes on with the inference from that result. An environment build
-ends with the stop request too, without publishing anything.
+An Inference whose model request the Host stop ends keeps its admitted
+lifecycle open, and the next start asks again from its committed evidence.
+So does one that waits for its code: the wait ends with the stop request
+however long it was to last, the code settles as interrupted, and the next
+start goes on with the inference from that result. An environment build ends
+with the stop request too, without publishing anything. On upgrade, an interrupted Step is settled from its recorded interruption
+evidence and the old Run ends. A working Run ends as stopped so a native
+Inference can answer the same input; an already requested pause or cancellation
+retains that outcome. Old Step and Run records stay readable and their
+interrupted work is never dispatched as another Step.
 A process lost before settlement leaves interrupted CodeRuns for recovery,
 never a fabricated terminal result.
 

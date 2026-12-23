@@ -3781,9 +3781,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise ContextAccessDenied(
                     "Handle completion does not match its recorded Context and request"
                 )
+            # A CodeRun's operation records no Run; its terminal wakes the
+            # Agent through the call end, so it needs no readiness message.
             owner_run_id = record.run_id
-            if owner_run_id is None:
-                raise ContextAccessDenied("Handle completion names no recording Run")
             if record.outcome is not None:
                 return
             await self.commands.submit_held(

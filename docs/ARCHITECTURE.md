@@ -82,8 +82,9 @@ scheduler (two lanes per Context and the wake table), the code host (one
 resident process, event loop and namespace per active Agent) and Operation
 dispatch (admission, authorization and settlement). Each Context has an
 inference lane, with at most one Inference at a time and a global rotation by
-provider concurrency, and a code lane, where several CodeRuns run concurrently
-under a global cap on resident processes. The ready index is rebuilt at Host
+provider concurrency. Its current Inference admission records the exact input,
+configuration reference and lifecycle. The code lane runs several CodeRuns
+concurrently under a global cap on resident processes. The ready index is rebuilt at Host
 start from pending Inbox inputs, pending CodeRuns and due timers. A claim is
 bound to the Host session and an attempt number; the claim and every
 controlled effect recheck current authorization and the instructions
@@ -366,8 +367,9 @@ own WorkItems, running code, unanswered cards and questions, pending
 Maintenance do not apply; a later edit of an id another CodeRun changed from
 the same version does not apply. Edits change the snapshot, never raw
 records, which `me.history(refs=...)` reads back. The Runtime writes no
-summary into these sections; the Step executor keeps its own Compression
-Step and code-history summary until it retires.
+summary into these sections. Retained Step transcripts and their earlier
+compression records remain queryable as historical evidence; they do not
+invoke a writer or an execution path.
 
 Maintenance is a maintenance-mode inference on the inference lane. It receives
 a frozen revision, the first page and the list of entries whose sources

@@ -98,7 +98,7 @@ def _bind_conversation(chat_id: str) -> str:
         "profiles = await comms.list_configured()\n"
         'profile = next(p for p in profiles if p.platform == "feishu" and p.name == "main")\n'
         f'activation = profile.activate_for_context(chat_id={chat_id!r}, greeting="Connection ready.")\n'
-        'binding_work = await work.create("Bind IM", refs=[me.context], done_when="The confirmation has a terminal provider outcome.")\n'
+        'binding_work = await work.create("Bind IM", refs=[], done_when="The confirmation has a terminal provider outcome.")\n'
         "await binding_work.start()\n"
         "await suspend()"
     )
@@ -128,8 +128,10 @@ def _native_turn(summary: str, *codes: str) -> ExecutePythonTurn:
     return execute_python_turn(summary, "".join(codes))
 
 
+# Allow once covers one Operation; the code writes twice, so the person
+# allows the write for the task, always, or declines it.
 @pytest.mark.parametrize(
-    "decision", ("approve", "always", "deny"), ids=("task", "continuing", "decline")
+    "decision", ("for_task", "always", "deny"), ids=("task", "continuing", "decline")
 )
 async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_rules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
@@ -239,7 +241,25 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     state = host_server_state(host.app)
                     if isinstance(inference, NativeCommunicationInference):
                         await post_directed_message(host, owner, binding_request)
-                        initialized = await wait_for_communication_code(state, owner, 1)
+                        await wait_for_communication_code(state, owner, 1)
+                        # The bound conversation's discovered message reaches
+                        # the Context once; its inference ends before the
+                        # requester asks, so the request starts its own.
+                        initialized = await wait_for_context_state(
+                            state,
+                            context_id=owner,
+                            predicate=lambda current: any(
+                                isinstance(item.content, TextMessageContent)
+                                and item.content.text == "Discover this conversation"
+                                for item in current.communication.messages
+                            )
+                            and current.code_runs.active_inference() is None
+                            and all(
+                                item.claimed_by is not None
+                                for item in current.conversation_inputs
+                            ),
+                            what="the discovered message's inference to end",
+                        )
                     else:
                         inference.release_first_response()
                         initialized = await wait_for_context_state(

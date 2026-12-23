@@ -13,7 +13,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
     ContextObserverSupervisor,
-    ConversationRunNaming,
     ObserverQuarantine,
     ObserverRestartPolicy,
 )
@@ -103,15 +102,6 @@ class _SourceBindings:
         return None
 
 
-class _Naming:
-    async def name_new_runs(self, context_id: ContextId, task_group: object) -> None:
-        del context_id, task_group
-
-    def in_flight(self, context_id: ContextId) -> bool:
-        del context_id
-        return False
-
-
 class _Conversations:
     def __init__(self) -> None:
         self.calls: list[ContextId] = []
@@ -132,7 +122,6 @@ def _manager(
     schedules: _ScheduleReconciler,
     deliveries: _DeliveryCatchUp,
     source_bindings: _SourceBindings | None = None,
-    naming: ConversationRunNaming | None = None,
 ) -> ContextObserverSupervisor:
     return ContextObserverSupervisor(
         diagnostics=Mock(),
@@ -148,7 +137,6 @@ def _manager(
         if source_bindings is None
         else source_bindings,
         conversations=_Conversations(),
-        naming=_Naming() if naming is None else naming,
     )
 
 
@@ -178,41 +166,6 @@ async def test_start_catches_up_then_one_subscription_fans_out_each_advance() ->
 
     assert schedules.calls[-1] == context_id
     assert factory.subscriptions[context_id].close_count == 1
-
-
-class _HangingNaming:
-    """A naming inference that never answers."""
-
-    def __init__(self) -> None:
-        self.cancelled = anyio.Event()
-
-    async def name_new_runs(self, context_id: ContextId, task_group: TaskGroup) -> None:
-        del context_id
-        task_group.start_soon(self._never_answers)
-
-    def in_flight(self, context_id: ContextId) -> bool:
-        del context_id
-        return False
-
-    async def _never_answers(self) -> None:
-        try:
-            await anyio.sleep_forever()
-        finally:
-            self.cancelled.set()
-
-
-@pytest.mark.anyio
-async def test_closing_cancels_a_naming_that_never_answers() -> None:
-    naming = _HangingNaming()
-    manager = _manager(
-        _SubscriptionFactory(), _ScheduleReconciler(), _DeliveryCatchUp(), naming=naming
-    )
-
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        async with manager:
-            await manager.start(ContextId("context-1"))
-
-    assert naming.cancelled.is_set()
 
 
 @pytest.mark.anyio
@@ -312,7 +265,6 @@ async def test_startup_failure_closes_subscription_without_running_context() -> 
         operation_recovery=_OperationRecovery(),
         source_bindings=_SourceBindings(),
         conversations=_Conversations(),
-        naming=_Naming(),
     )
     context_id = ContextId("context-1")
 
@@ -371,7 +323,6 @@ async def test_real_log_hub_drives_pending_conversations_after_startup_and_resta
             operation_recovery=recovery,
             source_bindings=sources,
             conversations=conversations,
-            naming=_Naming(),
         )
 
     async with manager() as first:
@@ -411,7 +362,6 @@ async def test_pending_conversation_startup_failure_releases_subscription_for_re
         operation_recovery=_OperationRecovery(),
         source_bindings=_SourceBindings(),
         conversations=conversations,
-        naming=_Naming(),
     )
     context_id = ContextId("context-retry")
     async with manager:
@@ -452,7 +402,6 @@ async def test_concurrent_start_during_recovery_does_not_duplicate_subscription(
         operation_recovery=recovery,
         source_bindings=_SourceBindings(),
         conversations=_Conversations(),
-        naming=_Naming(),
     )
     context_id = ContextId("context-starting")
     async with manager:
@@ -494,7 +443,6 @@ async def test_cancellation_during_startup_shields_release_and_allows_retry() ->
         operation_recovery=recovery,
         source_bindings=sources,
         conversations=_Conversations(),
-        naming=_Naming(),
     )
     context_id = ContextId("context-cancelled-start")
     async with manager:
@@ -649,7 +597,6 @@ class _Restarting:
             operation_recovery=self.recovery,
             source_bindings=sources,
             conversations=_Conversations(),
-            naming=_Naming(),
             diagnostics=diagnostics,
             cleanup_timeout_seconds=1,
             restart_policy=policy,
@@ -844,28 +791,3 @@ async def test_a_cancelled_close_still_settles_on_the_next_close() -> None:
 
     assert factory.subscriptions[first].close_count == 1
     assert factory.subscriptions[second].close_count == 1
-
-
-@pytest.mark.anyio
-async def test_a_context_stop_leaves_host_naming_running_until_close() -> None:
-    """Naming runs in the supervisor group. Stopping one Context does not join it."""
-
-    naming = _HangingNaming()
-    factory = _SubscriptionFactory()
-    manager = _manager(
-        factory,
-        _ScheduleReconciler(),
-        _DeliveryCatchUp(),
-        naming=naming,
-    )
-    context_id = ContextId("context-1")
-
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        async with manager:
-            await manager.start(context_id)
-            await manager.stop(context_id)
-            assert not naming.cancelled.is_set()
-            assert not manager.is_running(context_id)
-
-    assert naming.cancelled.is_set()
-    assert factory.subscriptions[context_id].close_count == 1

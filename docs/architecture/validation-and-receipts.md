@@ -151,14 +151,14 @@ shards stay in sequence.
 The prompt reference check judges the current tree without a baseline allowance.
 Its in-process matrix runs the production prompt renderer, sandbox namespace
 builders and structured manual renderer for root, child and Personal at the
-first, ordinary and woken Steps under full, `-N`, `-L`, `-W` and `-PI`.
+first, ordinary and woken inferences under full, `-N`, `-L`, `-W` and `-PI`.
 Identical manual inputs share one traversal. The check scans each distinct
 rendered text once and resolves its references in each case's own inventory
 and observed section headings.
 
 Three isolated Host samples run concurrently from copies of a prepared instance:
-full workspace at its first Step, `-W` child at an ordinary Step and `-PI`
-Personal after a wake. The samples check the lifecycle and manual index and
+full workspace at its first inference, `-W` child at an ordinary inference and
+`-PI` Personal after a wake. The samples check the lifecycle and manual index and
 include the actual provider frames in the same reference judgment. A Host
 withdraws the browser module when the Chromium its Playwright release pins is
 absent, so the check refuses before rendering until that Chromium is installed.

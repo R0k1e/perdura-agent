@@ -3,7 +3,7 @@
 The workspace completes its delegated work with a file and goes idle. The
 delegation result admits Personal's second Inference, which tells the person
 and thanks the workspace. The workspace acknowledges without a third Personal
-Inference, and the automatic names contain no Host path.
+Inference, and no Inference is named automatically.
 """
 
 from pathlib import Path
@@ -17,15 +17,9 @@ from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import (
-    NamingAnswer,
-    code_tool_turn,
-    configure_local_provider,
-)
+from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -51,12 +45,6 @@ _ANNOUNCE_AND_THANK = code_tool_turn(
 await me.dashboard.send("The comparison is ready.")
 await listed[0].send("Thanks, the person" + " has it.")""",
 )
-
-
-def _named_automatically(state: ContextState, run: RunRecord) -> bool:
-    """The person's request and any message-started Run get names."""
-
-    return state.runs[0] is run or run.invocation.communication_origin is not None
 
 
 async def _progress(host: LaneHost, context_id: str) -> dict:
@@ -96,14 +84,6 @@ while not Path({str(release)!r}).exists():
         )
         inference.answer_when("Thanks, the person has it.", "Thanks received.")
         await configure_local_provider(root, inference.port, monkeypatch)
-        for label in (
-            "Compare frameworks",
-            "Write the comparison",
-            "Comparison delivered",
-            "Thanks received",
-            "Spare",
-        ):
-            inference.naming_answers.append(NamingAnswer(run_name=label))
         async with open_lane_host(root) as host:
             personal_id = await personal_context_id(host)
             await post_directed_message(
@@ -134,13 +114,8 @@ while not Path({str(release)!r}).exists():
                     note.text == "Ready for another request."
                     for note in state.code_runs.notes
                 )
-                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs)
-                and all(
-                    state.recorded_name(run.invocation.run_id) is not None
-                    for run in state.runs
-                    if _named_automatically(state, run)
-                ),
-                what="Personal to finish and name its Inferences once the delivery is announced",
+                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
+                what="Personal to finish once the delivery is announced",
             )
             server = host_server_state(host.app)
             (workspace_id,) = (
@@ -168,14 +143,9 @@ while not Path({str(release)!r}).exists():
             assert progress["pending_requests"] == []
             assert progress["continuation_conditions"] == []
             assert progress["attention_run_id"] is None
-            named = {
-                str(run.invocation.run_id): _named_automatically(parked, run)
-                for run in parked.runs
-            }
             assert len(progress["inferences"]) == 2, detail
-            assert sum(named.values()) == 1, detail
-            assert [run["name_source"] for run in progress["inferences"]] == [
-                "auto" if named[run["inference_id"]] else None
-                for run in progress["inferences"]
-            ], detail
+            assert all(run["name_source"] is None for run in progress["inferences"]), (
+                detail
+            )
+            assert not parked.run_names
             assert not any("/" in run["name"] for run in progress["inferences"]), detail
