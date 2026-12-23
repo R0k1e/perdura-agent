@@ -39,6 +39,7 @@ from helpers.queued_inference import (
     configure_local_provider,
     execute_python_turn,
     reserve_local_port,
+    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
@@ -59,10 +60,10 @@ pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 _CONTRACT_RECEIPT_KEYS = frozenset({"context_id", "channel_id", "message_cursor"})
 
 
-# The scripted model reply: a one-line text beside its code call.
+# The scripted model reply: one code call that writes its report and returns.
 _SCRIPTED_AGENT_CODE = execute_python_turn(
     "Returning the scripted answer.",
-    """return {'answer': 'hello'}""",
+    "report = {'answer': 'hello'}\n" + written_report_return(),
 )
 
 

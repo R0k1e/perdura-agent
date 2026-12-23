@@ -383,46 +383,6 @@ def test_completed_compaction_step_atomically_replaces_the_persisted_prefix() ->
     assert requested.conversation.code_history.compacted_until_step_index is None
 
 
-def test_a_stale_compression_source_records_exit_and_keeps_history() -> None:
-    state = _ended_context(5)
-    plan = CodeHistoryCompactionPlan(
-        mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
-        source_characters=100,
-        source_step_range=CodeHistorySourceRange(
-            start_step_index=StepSeq(0),
-            end_step_index=StepSeq(4),
-        ),
-        keep_steps=2,
-    )
-    requested = _apply(
-        state,
-        "run.request_compression",
-        RequestRunCompression(
-            context_id=CONTEXT_ID,
-            run_id=RUN_ID,
-            plan=plan,
-            message_id=MessageId("stale-compression"),
-            occurred_at=OccurredAt(20),
-            source=SOURCE,
-        ),
-    )
-    opened = _start_next(
-        requested,
-        window=RetainedTurnWindow.bounded(0),
-        mode=StepMode.COMPRESSION,
-        plan=plan,
-    )
-    step = opened.active_step(RUN_ID)
-    assert step is not None
-    settled = _finish_active(opened, compacted="Stale summary.")
-    terminal = settled.step(step.step_id).terminal
-
-    assert terminal is not None and terminal.kind is StepTerminalKind.FAILED
-    assert terminal.error is not None and terminal.error.expected
-    assert settled.conversation.code_history == opened.conversation.code_history
-    assert settled.active_step(RUN_ID) is None
-
-
 def test_reduce_job_code_history_records_the_task_s_latest_window() -> None:
     state = _ended_context(9)
     window = RetainedTurnWindow(

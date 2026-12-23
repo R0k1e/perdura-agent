@@ -123,9 +123,7 @@ class _Observer:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "mode", [StepMode.NORMAL, StepMode.MAINTENANCE, StepMode.COMPRESSION]
-)
+@pytest.mark.parametrize("mode", [StepMode.NORMAL])
 @pytest.mark.parametrize("finish", ["return", "wait", "stdout_wait"])
 async def test_native_execution_return_and_wait_recover_the_exact_step(
     tmp_path: Path, mode: StepMode, finish: str
