@@ -434,7 +434,7 @@
 "packages/perdura/tests/integration/runtime/test_subscription_search_attempt_authority.py::test_subscription_attempts_recheck_the_selected_native_source[asyncio-redefine-False]" = 10
 "packages/perdura/tests/integration/runtime/test_subscription_search_attempt_authority.py::test_subscription_attempts_recheck_the_selected_native_source[asyncio-rotate-True]" = 10
 "packages/perdura/tests/integration/runtime/test_task_network_gateway.py::TestTransparentTaskGateway::test_every_bypass_attempt_fails_closed[asyncio]" = 10
-"packages/perdura/tests/integration/runtime/test_the_sandbox_runs_on_one_sealed_runtime.py::test_a_runtime_that_cannot_import_its_bootstrap_fails_before_any_step[asyncio]" = 10
+"packages/perdura/tests/integration/runtime/test_the_sandbox_runs_on_one_sealed_runtime.py::test_a_runtime_that_cannot_import_its_bootstrap_interrupts_its_code[asyncio]" = 10
 "packages/perdura/tests/integration/test_im_no_profile_onboarding.py::test_empty_profile_email_setup_accepts_direct_descriptor_fields[asyncio-custom]" = 10
 "packages/perdura/tests/integration/test_im_no_profile_onboarding.py::test_empty_profile_email_setup_accepts_direct_descriptor_fields[asyncio-defaults]" = 10
 "packages/perdura/tests/integration/test_im_no_profile_onboarding.py::test_weixin_qr_setup_uses_the_real_canonical_http_request[asyncio-412-failed]" = 10

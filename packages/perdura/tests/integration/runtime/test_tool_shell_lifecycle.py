@@ -2225,7 +2225,12 @@ async def _next_controlled_approval(
                     _runtime_context_id(started.context_id)
                 )
                 assert run_outcome(current).status is RunOutcomeStatus.PENDING, (
-                    describe_context_progress(current)
+                    describe_context_progress(current),
+                    [
+                        item.traceback or item.detail
+                        for item in current.code_runs.settled
+                        if item.outcome.value != "succeeded"
+                    ],
                 )
                 await subscription.receive()
     finally:

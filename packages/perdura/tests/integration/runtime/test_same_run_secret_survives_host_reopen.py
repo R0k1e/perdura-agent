@@ -4,11 +4,10 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.sdk import (
     ChannelId,
     ContextCreateRequest,
@@ -51,7 +50,7 @@ async def test_new_secret_is_usable_by_the_context_after_host_reopen(
         (
             _STORE_AND_WAIT,
             _READ_AFTER_REOPEN,
-            execute_python_turn("Return the recovered observation.", "return report"),
+            execute_python_turn("Return the recovered observation.", "report"),
         ),
     ) as inference:
         async with open_lane_host(store_root) as host:
@@ -70,9 +69,7 @@ async def test_new_secret_is_usable_by_the_context_after_host_reopen(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=started.context_id,
-                predicate=lambda snapshot: any(
-                    run.phase is RunPhase.WAITING for run in snapshot.runs
-                ),
+                predicate=parked,
                 what="the Context execution to suspend",
             )
         async with open_lane_host(store_root) as reopened:

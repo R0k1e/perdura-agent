@@ -71,7 +71,7 @@ Write the report.
 
 _RETURN_PROGRAM = execute_python_turn(
     "Returning at once.",
-    """return {"done": True}""",
+    """{"done": True}""",
 )
 
 _OWNED_PROGRAM = execute_python_turn(
@@ -92,7 +92,7 @@ report = {
     "unavailable_refused": unavailable_refused,
     "catalog_available": bool(catalog["packages"]),
 }
-return report""",
+report""",
 )
 
 

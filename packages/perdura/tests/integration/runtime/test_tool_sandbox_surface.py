@@ -6,6 +6,7 @@ TOOL-SANDBOX-003-CODE-AND-CAPABILITY-GATE.
 
 from __future__ import annotations
 
+import json
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
@@ -15,16 +16,11 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import wait_for_context_completion
-from helpers.http_app import (
-    read_test_context_step_context,
-    read_test_context_step_detail,
-    read_test_context_steps,
-)
 from helpers.queued_inference import (
+    NATIVE_REPORT_RETURN_MARKER,
     ExecutePythonTurn,
     execute_python_turn,
     written_report_return,
-    written_report_turn,
 )
 from helpers.tool_sandbox_lane_support import (
     create_agent_context,
@@ -39,7 +35,9 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import SANDBOX_TEMPORARY_DIRECTORY
 from perdura.abi.json import JsonObject
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.context.state import ContextState
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
     ApprovalDecision,
@@ -177,7 +175,8 @@ _SYNTAX_ERROR_PROGRAM = execute_python_turn(
 
 _SYNTAX_WARNING_PROGRAM = execute_python_turn(
     "Executing the requested step.",
-    r"""return {"pattern": "LIBC_THRUPUT\|TRACEFILE"}""",
+    r"""{"pattern": "LIBC_THRUPUT\|TRACEFILE"}"""
+    + f"  # {NATIVE_REPORT_RETURN_MARKER}",
 )
 
 _GATE_PROGRAM = execute_python_turn(
@@ -239,7 +238,6 @@ except BaseException as exc:
     allowed_job = session.spawn(["bash", "-c", "printf allowed"])
     allowed_result = await allowed_job
     await session.close()
-    _search_result = await me.context.search(query="allowed", plane="code")
 
 report = {
     "smart_quoted": smart_quoted,
@@ -443,22 +441,32 @@ class _EscapeTargetServer:
         self._server.server_close()
 
 
+def _failed_code(state: ContextState) -> list[dict[str, str | None]]:
+    """Each CodeRun that did not succeed, with what it reported."""
+
+    return [
+        {
+            "code_run_id": str(item.claim.code_run_id),
+            "outcome": item.outcome.value,
+            "traceback": item.traceback or item.detail,
+        }
+        for item in state.code_runs.settled
+        if item.outcome is not CodeRunOutcome.SUCCEEDED
+    ]
+
+
 async def _contract_observation(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> JsonObject:
-    """The callable contract Step, then the catalog Step, in one Run."""
+    """The callable contract CodeRun, then the catalog CodeRun, in one inference."""
 
     store_root = module_temp_root / "callable-contract" / "instance"
     store_root.mkdir(parents=True, exist_ok=True)
     async with scripted_agent_host(
         store_root=store_root,
         monkeypatch=monkeypatch,
-        responses=(
-            _CONTRACT_PROGRAM,
-            _CATALOG_COVERAGE_PROGRAM,
-            written_report_turn("observed"),
-        ),
+        responses=(_CONTRACT_PROGRAM, _CATALOG_COVERAGE_PROGRAM),
     ) as (client, _inference):
         created = await create_agent_context(
             client,
@@ -470,32 +478,10 @@ async def _contract_observation(
         )
         assert isinstance(completed, Success), completed
         run = completed.unwrap()
-        if run.error is not None:
-            diagnostics = []
-            for step in await read_test_context_steps(store_root, run.context_id):
-                detail = await read_test_context_step_detail(
-                    store_root, run.context_id, step.step_id
-                )
-                context = await read_test_context_step_context(
-                    store_root, run.context_id, step.step_id
-                )
-                diagnostics.append(
-                    {
-                        "step_id": str(step.step_id),
-                        "terminal_error": detail.error,
-                        "variables": tuple(
-                            value.public_path for value in context.live_variables or ()
-                        ),
-                        "namespace_recovery": tuple(
-                            section.body
-                            for section in context.data_plane_sections or ()
-                            if section.kind == "namespace_recovery"
-                        ),
-                    }
-                )
+        failed = _failed_code(run.state)
+        if run.error is not None or failed:
             raise AssertionError(
-                f"Callable execution failed: {run.error!r}; "
-                f"namespace evidence={diagnostics!r}"
+                f"Callable execution failed: {run.error!r}; failed code={failed!r}"
             )
         assert context_execution_status(run.state).value in {"idle", "waiting"}, run
         return await read_written_json_object(
@@ -590,12 +576,12 @@ async def _code_gate_observation(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> JsonObject:
-    """A syntax error, then the documented constructs, in one Run.
+    """A syntax error, then the documented constructs, in one inference.
 
-    The rejected Step is followed by the Step that runs the constructs and
-    returns, so the Run that observed the rejection also continued past it.
-    The `/etc` write is an outside write: when it asks, the answer is Deny
-    while that Step is still the caller.
+    The rejected code is followed by the CodeRun that runs the constructs
+    and returns, so the inference that observed the rejection also continued
+    past it. The `/etc` write is an outside write: when it asks, the answer is
+    Deny while that CodeRun is still the caller.
     """
 
     store_root = module_temp_root / "code-gate" / "instance"
@@ -604,7 +590,7 @@ async def _code_gate_observation(
         store_root=store_root,
         monkeypatch=monkeypatch,
         responses=(_SYNTAX_ERROR_PROGRAM, _GATE_PROGRAM),
-    ) as (client, _inference):
+    ) as (client, inference):
         created = await create_agent_context(
             client,
             "reject invalid syntax, then run documented python constructs",
@@ -640,23 +626,27 @@ async def _code_gate_observation(
             raise AssertionError(
                 "code gate did not finish after the outside write was denied; "
                 f"context_id={gate.context_id} status={context_execution_status(gate.state).value} "
-                f"error={gate.error!r}"
+                f"error={gate.error!r} failed code={_failed_code(gate.state)!r}"
             )
 
-        steps = await read_test_context_steps(store_root, gate.context_id)
-        detail = await read_test_context_step_detail(
-            store_root, gate.context_id, steps[0].step_id
-        )
-        terminal = detail.error
+        settlements = [
+            gate.state.code_runs.settlement(record.code_run_id)
+            for record in gate.state.code_runs.records
+        ]
+        assert not _failed_code(gate.state), _failed_code(gate.state)
+        # What the model read back after its first call: the syntax error.
+        rejection = json.dumps(inference.received_payloads[1])
         report = await read_written_json_object(
             store_root, gate.context_id, context="code gate run output"
         )
         report["escape_artifact_on_host"] = str(_ESCAPE_ARTIFACT.exists())
         return {
             "syntax_error": {
-                "statuses": [step.status for step in steps],
-                "category": "" if terminal is None else terminal.category,
-                "summary": "" if terminal is None else terminal.summary,
+                "outcomes": [
+                    "pending" if item is None else item.outcome.value
+                    for item in settlements
+                ],
+                "rejection": rejection,
             },
             "constructs": report,
         }
@@ -831,9 +821,10 @@ async def test_code_gate_rejects_a_syntax_error(
 ) -> None:
     report = await _observed_code_gate(module_temp_root, monkeypatch, "syntax_error")
 
-    # A syntax error is rejected before execution.
-    assert report["statuses"] == ["failed", "succeeded"]
-    assert report["category"] == "input_validation"
+    # A syntax error is rejected before execution: no CodeRun exists for it,
+    # the model reads why, and the inference goes on.
+    assert report["outcomes"] == ["succeeded"]
+    assert "Nothing ran: SyntaxError" in str(report["rejection"])
 
 
 @pytest.mark.anyio
@@ -850,19 +841,14 @@ async def test_code_gate_runs_a_syntax_warning_and_reports_it(
     ) as (client, _inference):
         result = await execute_agent_program(client, "run a syntax warning")
 
-        steps = await read_test_context_steps(store_root, result.context_id)
-        detail = await read_test_context_step_detail(
-            store_root, result.context_id, steps[0].step_id
-        )
-
-        # A syntax warning does not refuse the Step: the block runs and delivers.
-        assert [step.status for step in steps] == ["succeeded"]
-        assert detail.error is None
+        (settled,) = result.state.code_runs.settled
+        # A syntax warning does not refuse the code: it runs and delivers.
+        assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
         assert json_object(result.output, context="syntax warning run output") == {
             "pattern": "LIBC_THRUPUT\\|TRACEFILE"
         }
-        # The warning stays visible in the Step's text output.
-        assert detail.stdout is not None
+        # The warning stays visible in the CodeRun's text output.
+        assert "SyntaxWarning" in settled.stderr_tail
 
 
 @pytest.mark.anyio
@@ -1116,7 +1102,7 @@ async def test_native_python_process_entrances_follow_the_selected_boundary(
         monkeypatch=monkeypatch,
         responses=(_NATIVE_PROCESS_PROGRAM,),
         sandbox=sandbox,
-    ) as (client, _inference):
+    ) as (client, inference):
         run = await execute_agent_program(
             client,
             "refuse native Python process entrances",
@@ -1125,13 +1111,8 @@ async def test_native_python_process_entrances_follow_the_selected_boundary(
         report = await read_written_json_object(
             store_root, run.context_id, context="managed native processes"
         )
-        steps = await read_test_context_steps(store_root, run.context_id)
-        context = await read_test_context_step_context(
-            store_root, run.context_id, steps[0].step_id
-        )
-        sections = context.data_plane_sections or ()
-        (identity,) = [section for section in sections if section.kind == "context"]
-        assert identity.title == "Me"
+        # The model saw this Agent's `me` before its code ran.
+        assert "[Me]\\n" in json.dumps(inference.received_payloads[0])
     confined = sandbox is SandboxMode.WORKSPACE_WRITE
     expected = (
         {"denied": True, "type": "PermissionError"} if confined else {"denied": False}
@@ -1288,8 +1269,8 @@ report = {"carried": g["carried"], "g_is_globals": g is globals()}""",
 )
 
 _ENDING_RETURN_PROGRAM = execute_python_turn(
-    "Returning what both earlier Steps bound.",
-    """return {"handled": ended, "globals": report}""",
+    "Returning what both earlier CodeRuns bound.",
+    """{"handled": ended, "globals": report}""" + f"  # {NATIVE_REPORT_RETURN_MARKER}",
 )
 
 
