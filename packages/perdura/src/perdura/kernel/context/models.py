@@ -17,6 +17,7 @@ from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.initial_skill import InitialRunSkill
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.identities import (
@@ -250,8 +251,14 @@ class ContextDefinitionPin(BaseModel):
 def retain_definition_pins(
     existing: tuple[ContextDefinitionPin, ...], bindings: Iterable[PluginBinding]
 ) -> tuple[ContextDefinitionPin, ...]:
+    """Add the pins of `bindings`; a core plugin is Host code and has none."""
+
     pins = set(existing)
-    pins.update(ContextDefinitionPin.from_binding(binding) for binding in bindings)
+    pins.update(
+        ContextDefinitionPin.from_binding(binding)
+        for binding in bindings
+        if binding.name not in CORE_PLUGINS
+    )
     return tuple(
         sorted(
             pins,

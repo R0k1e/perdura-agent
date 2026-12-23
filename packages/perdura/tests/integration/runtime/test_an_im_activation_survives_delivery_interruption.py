@@ -13,6 +13,7 @@ import pytest
 from helpers.builtin_plugins import (
     builtin_plugin_module,
     builtins_with_edited_source,
+    ship_builtins,
 )
 from helpers.context_completion import (
     wait_for_store_completion,
@@ -56,7 +57,6 @@ from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.im_discovery_source import IMDiscoverySource
 from perdura.app.plugin_host.implementation import PluginImplementations
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.bootstrap import application_host
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
@@ -625,9 +625,7 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
                 shipped,
                 frozenset(str(item.manifest.name) for item in shipped),
             )
-            monkeypatch.setattr(
-                application_host, "shipped_builtin_plugin_packages", lambda: edited
-            )
+            ship_builtins(monkeypatch, tmp_path / "upgraded", edited)
         async with open_lane_host(root) as host:
             resumed = await host.http.get(f"/ui-api/v1/contexts/{evidence.context_id}")
             assert resumed.status_code == 200, resumed.text

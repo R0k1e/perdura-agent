@@ -16,6 +16,7 @@ import perdura.app.plugin_host
 import portalocker
 from perdura.abi.plugin.declaration_document import (
     PLUGIN_DECLARATION_FORMAT_REVISION,
+    PluginDeclarationDocument,
     decode_plugin_declaration_document,
 )
 from perdura.app.plugin_host.validation.model import (
@@ -247,6 +248,34 @@ class PluginDeclarationStore:
             shipped_documents_present=_has_shipped_documents(self._shared_root),
             sources=sources,
         )
+
+    def shipped_declarations(
+        self, digest: PluginContentDigest
+    ) -> PluginDeclarationDocument:
+        """The document shipped for `digest`; no other source and no admission.
+
+        A core plugin's declarations are part of the installed code, so a
+        missing document means the code was not built.
+        """
+
+        with self._lock:
+            completed = self._results.get(digest)
+        if completed is not None and completed.declarations is not None:
+            return completed.declarations
+        encoded = _read_shipped_document(
+            self._shared_root, digest, declaration_key(digest, self._source_digest)
+        )
+        if encoded is None:
+            raise ValueError(
+                "A core plugin's shipped declaration document is missing; "
+                f"digest={digest} root={self._shared_root}; regenerate it with "
+                "the checkout's prepare step or reinstall"
+            )
+        document = decode_plugin_declaration_document(encoded)
+        with self._lock:
+            self._results[digest] = PluginValidationResult(declarations=document)
+            self._sources[digest] = DeclarationSource.SHIPPED
+        return document
 
     def validate_declarations(
         self,
