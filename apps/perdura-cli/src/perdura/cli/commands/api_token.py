@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import typer
 from perdura.cli.compositions import API_TOKEN_PATH, API_TOKEN_ROTATE
 from perdura.cli.context import (
@@ -31,7 +29,7 @@ def _operate(
         raise typer.BadParameter(
             "The Instance API credential operation failed. Rotation requires a running Host."
         ) from exc
-    typer.echo(json.dumps({"path": str(path)}))
+    typer.echo(str(path))
 
 
 @api_token_app.command("path")
