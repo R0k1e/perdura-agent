@@ -433,6 +433,44 @@ def start_code_run(
         name=f"code-run:{token}",
         context=context,
     )
+    run.main.add_done_callback(lambda task: _report_unstarted(host, run, task))
+
+
+def _report_unstarted(host: CodeRunHost, run: CodeRunTask, task: asyncio.Task) -> None:
+    """Settle a CodeRun whose task ended before its flow could report it.
+
+    The flow unregisters its CodeRun before it reports; one still registered
+    never reached the flow, and nothing else would settle it.
+    """
+
+    if host.runs.get(run.token) is not run:
+        return
+    host.runs.pop(run.token, None)
+    _SCOPES.pop(run.token, None)
+    cancelled = task.cancelled()
+    error = None if cancelled else task.exception()
+    run.stdout.release()
+    write_msg(
+        host.ctx,
+        {
+            "type": CODE_RUN_RESULT,
+            "submission_token": run.token,
+            "exit": "cancelled" if cancelled and run.cancel_requested else "failed",
+            "exception_type": None if error is None else type(error).__name__,
+            "detail": "The CodeRun was cancelled"
+            if cancelled and run.cancel_requested
+            else f"The CodeRun could not start: {error or 'it was stopped'}",
+            "traceback": None,
+            "failed_line": None,
+            "decision": None,
+            "value_excerpt": None,
+            "value_shm_uid": None,
+            "value_projection": None,
+            "file_writes": [],
+            "stdout_tail": "",
+            "stderr_tail": "",
+        },
+    )
 
 
 def cancel_code_run(
