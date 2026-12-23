@@ -57,7 +57,6 @@ async def _directory_entry(host: LaneHost, context_id: str) -> JsonObject:
 async def test_answer_reads_the_messages_before_its_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path, monkeypatch, (_ASK_BETWEEN_TWO_MESSAGES, "The question was answered.")
     ):

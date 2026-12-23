@@ -109,11 +109,6 @@ _PROPOSED_ENDPOINT_ID = "orders-proposal"
 _INSTANCE_OVERLAY = f"public_base_url: {_PUBLIC_BASE}\n"
 
 
-@pytest.fixture(autouse=True)
-def _native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 def _hmac_header(body: bytes, secret: str) -> str:
     return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 

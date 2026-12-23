@@ -162,7 +162,6 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turn = "Retain this idle Context for restart."
     async with scripted_inference(root, monkeypatch, (turn,)) as inference:
         async with open_lane_host(root) as host:

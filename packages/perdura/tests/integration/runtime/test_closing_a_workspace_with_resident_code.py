@@ -48,7 +48,6 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 async def test_archiving_while_idle_sessions_are_reconciled_completes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     reconciling = anyio.Event()
     closing = anyio.Event()

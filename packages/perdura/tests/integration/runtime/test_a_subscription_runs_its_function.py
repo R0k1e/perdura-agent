@@ -135,7 +135,6 @@ async def _requests_settle(inference: QueuedInferenceServer) -> int:
 async def test_a_function_action_runs_quietly_and_its_failure_wakes_the_model_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -189,7 +188,6 @@ async def test_a_function_action_runs_quietly_and_its_failure_wakes_the_model_on
 async def test_a_subscription_without_an_action_wakes_the_model_with_the_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

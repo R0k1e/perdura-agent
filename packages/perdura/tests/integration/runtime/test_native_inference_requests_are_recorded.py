@@ -52,11 +52,6 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 _RULE = "Quote every price in kroner."
 
 
-@pytest.fixture(autouse=True)
-def _native(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 def _dict(value: object) -> dict[str, object]:
     assert is_string_object_dict(value)
     return value

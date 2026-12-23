@@ -50,7 +50,6 @@ _DONE = "The common names and the renamed surfaces were checked."
 async def test_common_variable_names_are_free_and_the_renamed_surfaces_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (_BIND_COMMON_VARIABLES, _REACH_THE_RENAMED_SURFACES, _DONE)
     async with scripted_inference(tmp_path, monkeypatch, turns):
         async with open_lane_host(tmp_path) as host:

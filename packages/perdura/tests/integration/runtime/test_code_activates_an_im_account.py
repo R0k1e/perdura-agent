@@ -108,7 +108,6 @@ async def _authorize_account(host: LaneHost, context: str) -> None:
 async def test_native_activation_finishes_from_its_canonical_greeting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bot_first: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     scanned = threading.Event()
     doubles = install_feishu_doubles(monkeypatch, scanned)
     if not bot_first:

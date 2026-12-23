@@ -171,7 +171,6 @@ assert [ref.message_id for ref in cited.refs] == [opening_id, input_id]""",
 async def test_native_work_cites_its_opening_and_operator_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with GoalRoutedInferenceServer(("Ready for the title task.",)) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         async with open_lane_host(tmp_path) as host:

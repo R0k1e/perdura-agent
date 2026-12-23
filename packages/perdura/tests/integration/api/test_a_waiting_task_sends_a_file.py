@@ -43,7 +43,6 @@ _WAIT_THEN_SEND = code_tool_turn(
 async def test_a_task_waiting_on_a_message_sends_the_person_a_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

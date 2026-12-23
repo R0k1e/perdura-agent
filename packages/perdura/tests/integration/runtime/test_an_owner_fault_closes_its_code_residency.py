@@ -78,7 +78,6 @@ async def _row(host: LaneHost, context_id: str) -> dict[str, object]:
 async def test_an_owner_fault_outside_the_loop_closes_its_code_residency(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     opened: list[ContextId] = []
     entered = anyio.Event()

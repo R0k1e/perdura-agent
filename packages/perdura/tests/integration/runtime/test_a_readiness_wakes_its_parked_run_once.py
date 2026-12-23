@@ -115,7 +115,6 @@ def _assert_one_wake(state: ContextState, inference: QueuedInferenceServer) -> N
 async def test_background_settlement_arriving_while_inference_is_idle_wakes_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     with _HeldOrigin() as origin:
         async with scripted_inference(
@@ -180,7 +179,6 @@ class _HeldReturnInference(QueuedInferenceServer):
 async def test_background_settlement_during_an_inference_wakes_once_after_it_ends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     with _HeldOrigin() as download:
         start = _start_download(download.url)

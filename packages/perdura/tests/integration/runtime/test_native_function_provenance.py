@@ -33,7 +33,6 @@ def _inspect(report_name: str) -> str:
 async def test_man_attributes_the_actual_native_function_definition_and_redefinition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     script = (
         code_tool_turn("Define the function.", _DEFINE, title="Define total"),
         "Defined.",
@@ -102,7 +101,6 @@ async def test_man_attributes_the_actual_native_function_definition_and_redefini
 async def test_a_sibling_settlement_keeps_the_actual_function_writer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     held_definition = (
         f"{_DEFINE}\n"
         "import asyncio\n"

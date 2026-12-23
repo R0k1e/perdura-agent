@@ -42,7 +42,6 @@ def _record_state(name: str) -> str:
 async def test_a_native_handle_observes_its_operation_without_reading_the_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         url = origin.url("/gated?count=2&size=65536")
         script = (

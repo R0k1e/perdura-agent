@@ -56,7 +56,6 @@ def _handle_lines(payload: object) -> list[str]:
 async def test_a_wake_reads_the_firing_of_a_timer_handle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     clock = _HeldClock(monkeypatch)
     store_root = tmp_path / "instance"
     turns = (

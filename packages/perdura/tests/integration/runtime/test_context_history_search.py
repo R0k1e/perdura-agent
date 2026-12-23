@@ -255,7 +255,6 @@ async def _seed_legacy_step(
 async def test_native_search_reads_retained_steps_code_runs_and_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

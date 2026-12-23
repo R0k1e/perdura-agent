@@ -49,7 +49,6 @@ _DONE = "The Provider sandbox environment was read."
 async def test_native_code_sees_the_litellm_sandbox_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     for name in _NAMES:
         monkeypatch.delenv(name, raising=False)
     turns = (_READ_THE_ENVIRONMENT, _DONE)

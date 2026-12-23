@@ -138,7 +138,6 @@ async def _create_unnamed_context(host: LaneHost, goal: str) -> str:
 async def test_a_model_change_continues_the_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "model-change"
     turns = (
         _reply("Remember this", "first"),
@@ -197,7 +196,6 @@ async def test_a_model_change_continues_the_conversation(
 async def test_runs_of_one_model_share_one_prompt_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "one-session"
     async with scripted_inference(
         store_root,
@@ -223,7 +221,6 @@ async def test_runs_of_one_model_share_one_prompt_session(
 async def test_a_message_keeps_the_context_goal_and_its_own_trigger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "message-goal"
     async with scripted_inference(
         root, monkeypatch, (_reply("Hello there", "hello"), "Greeting sent.")
@@ -245,7 +242,6 @@ _WAKES = 3
 async def test_a_context_title_on_either_plane_is_never_overwritten(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "rename"
     async with scripted_inference(
         root, monkeypatch, ("Ready.", "The beans are planned.")
@@ -281,7 +277,6 @@ _LONG_TEXT = "HEAD" + ("y" * OBSERVATION_TEXT_CHAR_LIMIT) + "TAIL"
 async def test_a_later_run_reads_what_an_earlier_run_printed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "printed"
     print_long = code_tool_turn("Printing a long line.", f"print({_LONG_TEXT!r})")
     finish = _reply("Print the long line", "printed")
@@ -324,7 +319,6 @@ await me.get(request["message_id"]).reply(str(length))""",
 async def test_the_boundary_step_carries_its_message_beside_the_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "boundary"
     async with scripted_inference(
         store_root,
@@ -382,7 +376,6 @@ async def test_the_boundary_step_carries_its_message_beside_the_context(
 async def test_an_event_input_continues_its_context_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "event-conversation"
     subscribe = code_tool_turn(
         "Scheduling a follow-up input.",

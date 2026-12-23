@@ -18,7 +18,6 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 async def test_a_reply_does_not_wake_its_sending_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (
         code_tool_turn(
             "Reply once.",

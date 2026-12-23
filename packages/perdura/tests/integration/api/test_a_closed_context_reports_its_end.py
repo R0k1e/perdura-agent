@@ -59,7 +59,6 @@ async def _create(host: LaneHost, key: str) -> ContextId:
 async def test_a_finished_workspace_keeps_its_value_when_the_operator_archives_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "returned"
     async with scripted_inference(
         root,
@@ -104,7 +103,6 @@ async def test_a_parent_that_closes_an_unfinished_child_reads_it_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The Workspace creates a child Agent and closes it while its work is active.
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "closed-child"
     with DelegatedWorkInference(
         *("Waiting for another request.",) * 6,

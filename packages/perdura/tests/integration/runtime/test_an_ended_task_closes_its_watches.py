@@ -480,7 +480,6 @@ pytestmark = [
 async def test_archiving_a_native_workspace_releases_its_file_watcher(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     subscribe = execute_python_turn(
         "Watch for arrivals.",
         'await events.subscribe(source=events.source.file.watch(["arrivals/*.txt"], changes=["created"]))',

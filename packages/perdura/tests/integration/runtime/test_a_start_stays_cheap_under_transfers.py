@@ -195,7 +195,6 @@ async def test_a_start_costs_the_same_while_transfers_run(
     monkeypatch: pytest.MonkeyPatch,
     measure: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with _Origin(measure=measure) as origin:
         verification = () if measure else (_VERIFY_ORDERING,)
         async with scripted_agent_host(

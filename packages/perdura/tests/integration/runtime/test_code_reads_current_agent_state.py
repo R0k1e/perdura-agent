@@ -75,7 +75,6 @@ def _assert_successful_code(state: ContextState, count: int) -> None:
 async def test_code_reads_current_agent_state_without_widening_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     child_route = "instructions]\\nKeep the state report."
     with GoalRoutedInferenceServer(
         (

@@ -62,7 +62,6 @@ def ungranted_host_files() -> Iterator[Path]:
 async def test_the_personal_root_uses_the_workspace_creation_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "root-owned"
     turns = (
         code_tool_turn(
@@ -129,7 +128,6 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
     Always for a real leaving stay in test_approvals_carry_and_cover_the_task.
     """
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "approval-owner"
     report = ungranted_host_files / "approved-data" / "report.txt"
     report.parent.mkdir()
@@ -316,7 +314,6 @@ def _filesystem_none(path: Path) -> dict[str, object]:
 async def test_a_stored_context_none_does_not_refuse_owned_creation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "explicit-rule"
     turns = (
         code_tool_turn(
@@ -408,7 +405,6 @@ async def test_a_stored_context_none_does_not_refuse_owned_creation(
 async def test_owned_parent_child_hops_preserve_external_boundaries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ungranted_host_files: Path
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "owned-hops"
     outside = ungranted_host_files / "outside.txt"
     outside.write_text("private", encoding="utf-8")

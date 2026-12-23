@@ -54,11 +54,6 @@ _CHECK = code_tool_turn(
 )
 
 
-@pytest.fixture(autouse=True)
-def native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 def _offers_code(payload: object) -> bool:
     assert isinstance(payload, dict)
     return bool(payload.get("tools"))

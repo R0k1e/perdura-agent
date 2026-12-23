@@ -169,7 +169,6 @@ async def _subscription_ran(
 async def test_a_watch_code_registered_fires_after_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (code_tool_turn("Watch the inbox.", _WATCH_THE_INBOX), "Watching.")
     async with scripted_inference(tmp_path, monkeypatch, turns):
         async with open_lane_host(tmp_path) as host:
@@ -192,7 +191,6 @@ async def test_a_watch_code_registered_fires_after_a_restart(
 async def test_a_webhook_code_registered_runs_its_function(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     (tmp_path / "config.yml").write_text(f"public_base_url: {_PUBLIC_BASE}\n")
     turns = (code_tool_turn("Listen for orders.", _LISTEN_FOR_ORDERS), "Listening.")
     async with scripted_inference(tmp_path, monkeypatch, (*turns, *("Noted.",) * 4)):
@@ -276,7 +274,6 @@ async def test_a_webhook_registered_after_the_network_is_turned_off_is_refused(
 ) -> None:
     """The registration checks the network when it runs, not only once."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     (tmp_path / "config.yml").write_text(f"public_base_url: {_PUBLIC_BASE}\n")
     turns = (
         code_tool_turn("Listen for orders.", _LISTEN_FOR_ORDERS),
@@ -384,7 +381,6 @@ async def test_allow_once_covers_the_firings_of_the_watch_it_was_given_for(
 ) -> None:
     """Its firings, also after a restart; not another read, not a new watch."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (code_tool_turn("Watch the drops.", _watch_the_drops(protected_folder)),)
     async with scripted_inference(tmp_path, monkeypatch, (*turns, "Watching.")):
         async with open_lane_host(tmp_path) as host:
@@ -447,7 +443,6 @@ def _hold_after_the_watch_is_recorded(
     folder = Path(cut)
 
     async def run(monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         turns = (code_tool_turn("Watch the drops.", _watch_the_drops(folder)),)
         async with scripted_inference(root, monkeypatch, (*turns, "Watching.")):
             async with open_lane_host(root) as host:
@@ -478,7 +473,6 @@ async def test_a_host_killed_after_recording_an_allowed_once_watch_recovers_it(
     ).decode()
     (protected_folder / "one.txt").write_text("dropped after the kill")
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8):
         async with open_lane_host(store) as host:
             state = await _subscription_ran(host, context, 1, "the drop to fire")
