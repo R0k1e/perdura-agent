@@ -4,9 +4,9 @@ A workspace whose Inference went through a provider outage and then ended
 opens after a restart with only its current state; its history loads when
 something needs it. Home reads the workspace list, attention and applications
 before that, so those reads answer and include every workspace: the one that
-met the outage and one that ended with an open Work item waiting on a timer
-after a shell command. Opening the first workspace afterwards shows its
-Inferences as they were.
+met the outage and now waits only for a person's answer, and one that ended
+with an open Work item waiting on a timer after a shell command. Opening the
+first workspace afterwards shows its Inferences as they were.
 """
 
 from __future__ import annotations
@@ -34,7 +34,11 @@ from perdura.primitive.identities import ContextId
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
 _WAIT_FOR_THE_PERSON = execute_python_turn(
-    "Waiting for the person.", return_expression()
+    "Asking the person whether the provider is back, then waiting.",
+    'item = await work.create("Draft the note", done_when="The note is drafted.")\n'
+    "await item.start()\n"
+    'card = me.dashboard.request_confirmation("Draft", "Is the provider back?")\n'
+    "await item.update(waiting_for=card)\n" + return_expression(),
 )
 
 _KEEP_THE_LIST = execute_python_turn(
@@ -163,6 +167,10 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
             assert all(
                 item["availability"] == "available" for item in listed.values()
             ), listed
+            # Waiting on a person's answer is all the first one does; a timer
+            # wait is more.
+            assert listed[outage]["waits_only_for_reply"]
+            assert not listed[other]["waits_only_for_reply"]
             cards = {str(card["context_id"]): card for card in home["home"]}
             assert cards[other]["work"] is not None
             assert cards[other]["work"]["goal"] == "Keep the reading list"
