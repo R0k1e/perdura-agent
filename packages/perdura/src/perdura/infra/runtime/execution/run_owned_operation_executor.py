@@ -551,6 +551,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         ):
             raise ValueError("An operation origin names its Run and Step, or neither")
 
+    def for_operation(self, operation_id: str) -> "RunOwnedOperationExecutor":
+        """These operations, acting for the ongoing Operation this call started."""
+
+        return replace(self, operation_id=OperationId(operation_id))
+
     @property
     def run_id(self) -> RunId:
         if self.origin_run_id is None:
