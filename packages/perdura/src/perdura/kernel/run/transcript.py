@@ -24,16 +24,9 @@ from perdura.abi.plugin.provider import ModelCompletion
 from perdura.kernel.execution.agent_prompt import (
     AgentGenerationTurn,
 )
-from perdura.kernel.execution.agent_provider_message import replayed_call_text
 from perdura.kernel.execution.code_history import CodeHistoryState
 from perdura.kernel.execution.code_history_compaction import CompactablePrefixMode
-from perdura.kernel.execution.code_history_state import render_compacted_transcript
-from perdura.kernel.execution.compactable_prefix import (
-    CompactableSource,
-    CompactableSourceEntry,
-)
 from perdura.kernel.execution.models import StepTerminalKind
-from perdura.kernel.execution.step_decision import executed_call
 from perdura.kernel.execution.step_prompt_record import (
     StepPromptRecord,
     recorded_state_for_prompt,
@@ -50,8 +43,6 @@ from perdura.primitive.identity_span import (
     cross_check_incremental_state,
 )
 from pydantic import ValidationError
-
-_TURN_PART_SEPARATOR = "\n"
 
 
 def run_generation_turns(
@@ -262,96 +253,6 @@ def _floor(window: RetainedTurnWindow) -> int | None:
     return None
 
 
-def retained_turns_compactable_source(
-    turns: tuple[AgentGenerationTurn, ...],
-    *,
-    history: CodeHistoryState,
-    replays_calls: bool,
-) -> CompactableSource:
-    """Project one Task's retained transcript as the shared authority reads it.
-
-    An ordinary turn renders as the text the Provider was charged for. A failed
-    Compression Step renders as its failure fact and recorded call. Its
-    compaction-source request stays on the canonical prompt record and is not
-    part of a later compactable source.
-    """
-
-    return CompactableSource(
-        mode=CompactablePrefixMode.RETAINED_TURNS_SUMMARY,
-        already_compacted_text=render_compacted_transcript(history) or "",
-        entries=tuple(
-            CompactableSourceEntry(
-                step_index=turn.step_index,
-                rendered_text=render_generation_turn(turn, replays_calls=replays_calls),
-            )
-            for turn in turns
-        ),
-    )
-
-
-def summary_seen_by_latest_prompt(
-    state: ContextState,
-    *,
-    prior_steps: tuple[StepProjection, ...],
-) -> CodeHistoryState:
-    """The transcript summary the latest recorded prompt carried.
-
-    A summary is applied when its Compression Step completes, after that
-    Step's own prompt was sent, so a prompt carried the summary of the latest
-    completed summarizing Compression Step before it. Each summary subsumes
-    the one before, so that one result is the whole of it.
-    """
-
-    latest_prompt_seq = next(
-        (
-            int(step.seq)
-            for step in reversed(prior_steps)
-            if step.step_id in state.step_prompts
-        ),
-        None,
-    )
-    if latest_prompt_seq is None:
-        return state.conversation.code_history
-    for step in reversed(prior_steps):
-        if int(step.seq) >= latest_prompt_seq:
-            continue
-        plan = step.code_history_compaction
-        execution = step.execution
-        if (
-            step.mode is StepMode.COMPRESSION
-            and step.terminal is not None
-            and step.terminal.kind is StepTerminalKind.COMPLETED
-            and plan is not None
-            and plan.mode is CompactablePrefixMode.RETAINED_TURNS_SUMMARY
-            and execution is not None
-            and execution.code_history_compaction_result is not None
-        ):
-            return CodeHistoryState(
-                compacted_text=execution.code_history_compaction_result,
-                compacted_until_step_index=plan.source_step_range.end_step_index,
-                compacted_prefix_mode=CompactablePrefixMode.RETAINED_TURNS_SUMMARY,
-            )
-    return CodeHistoryState()
-
-
-def render_generation_turn(turn: AgentGenerationTurn, *, replays_calls: bool) -> str:
-    """The exact text one retained turn contributed to the conversation.
-
-    With ``replays_calls`` the turn's call is counted too. Whether it is
-    actually replayed also depends on its successor being the next item,
-    which is a fact of the window rather than of the turn, so the one Step
-    whose successor left no turn is counted as though it were.
-    """
-
-    parts = [turn.mailbox_content, turn.observations_content]
-    if turn.completion is not None:
-        parts.append(turn.completion.content)
-        call = executed_call(turn.completion)
-        if replays_calls and call is not None:
-            parts.append(replayed_call_text(call))
-    return _TURN_PART_SEPARATOR.join(part for part in parts if part)
-
-
 def _summarized_away(step: StepProjection, history: CodeHistoryState) -> bool:
     if (
         history.compacted_prefix_mode
@@ -395,9 +296,6 @@ def _recorded_completion(operation: OperationRecord) -> ModelCompletion | None:
 
 __all__ = [
     "prompt_generation_turns",
-    "render_generation_turn",
     "retained_generation_turns",
-    "retained_turns_compactable_source",
     "run_generation_turns",
-    "summary_seen_by_latest_prompt",
 ]

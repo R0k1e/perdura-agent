@@ -48,7 +48,6 @@ _ARM_TIMER = code_tool_turn(
 
 
 async def _both_firings(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root.mkdir(parents=True, exist_ok=True)
     store_root = root / "instance"
     async with scripted_inference(

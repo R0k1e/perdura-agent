@@ -97,7 +97,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
 )
 from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
-from perdura.kernel.execution.step_decision import PARSER_VERSION
 from perdura.kernel.execution.step_prompt_record import (
     definition_segment_digest,
     derive_step_prompt_record,
@@ -333,7 +332,7 @@ def _decision(
                     "model_id": MODEL_ID,
                     "description": "Work",
                 },
-                "parser_version": PARSER_VERSION,
+                "parser_version": "execute-python-tool-v1",
             },
         ),
         request_message_id=MessageId(f"{step_id}:decision:requested"),

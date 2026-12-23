@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from perdura.kernel.execution.code_history_compaction import CompactablePrefixMode
-from perdura.kernel.execution.code_history_compression import (
+from perdura.kernel.execution.code_history_compaction import (
     COMPRESSION_OUTPUT_NAME,
+    CompactablePrefixMode,
 )
 from perdura.kernel.run.special_requests import (
     RunCompressionRequested,

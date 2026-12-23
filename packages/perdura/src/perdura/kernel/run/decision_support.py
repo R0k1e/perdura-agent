@@ -18,7 +18,6 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.run.commands import RunCommand
 from perdura.kernel.run.inbox_lane import PendingLaneClassifier
 from perdura.kernel.run.reducer import reduce_run_message
-from perdura.primitive.identities import StepSeq
 from pydantic import BaseModel
 
 
@@ -35,7 +34,6 @@ class PreparedRunDecision:
     message: Message
     reduced: ContextState
     trailing_messages: tuple[Message, ...] = ()
-    no_progress_since: StepSeq | None = None
 
 
 def prepare_run_message(
@@ -45,7 +43,6 @@ def prepare_run_message(
     payload: BaseModel,
     *,
     trailing_messages: tuple[Message, ...] = (),
-    no_progress_since: StepSeq | None = None,
 ) -> PreparedRunDecision:
     message = Message(
         meta=MessageMeta(
@@ -58,6 +55,4 @@ def prepare_run_message(
         model_type=ContextState,
         location="run.command.projected_state",
     )
-    return PreparedRunDecision(
-        data, message, reduced, trailing_messages, no_progress_since
-    )
+    return PreparedRunDecision(data, message, reduced, trailing_messages)

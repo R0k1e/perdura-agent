@@ -90,7 +90,6 @@ class _Conversation:
 async def _model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[QueuedInferenceServer]:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with QueuedInferenceServer(["Noted."] * 8) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         yield inference

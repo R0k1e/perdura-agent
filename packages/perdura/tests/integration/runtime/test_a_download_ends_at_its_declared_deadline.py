@@ -139,7 +139,6 @@ report = {{
 async def test_a_trickling_download_times_out_at_its_declared_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with _TricklingOrigin() as origin:
         async with scripted_inference(
             tmp_path,

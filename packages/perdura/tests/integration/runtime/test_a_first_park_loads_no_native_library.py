@@ -119,7 +119,6 @@ def _host_reports(store_root: str, connection: Connection) -> None:
 async def test_a_park_without_a_frame_loads_no_native_library(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(store_root, monkeypatch, _TURNS) as inference:
         context = multiprocessing.get_context("spawn")

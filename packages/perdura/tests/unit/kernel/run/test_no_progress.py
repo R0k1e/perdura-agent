@@ -1,8 +1,6 @@
 """The no-progress verdict of one Step from its facts and earlier verdicts.
 
-Pure properties of `step_progress`, and what `admit_progress` counts as new
-input; the public behaviour is covered through the Run API in
-tests/integration/runtime/test_a_run_without_progress_ends.py.
+Pure properties of `execution_progress` and the Step observation digest.
 """
 
 from __future__ import annotations
@@ -11,8 +9,6 @@ from helpers.declared_waker_fixtures import (
     RUN_ID,
     STEP_ID,
     continue_exit,
-    delivery,
-    inbox,
     state_with_active_step,
 )
 from hypothesis import given
@@ -24,15 +20,10 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.progress import execution_progress
 from perdura.kernel.execution.step_observation import step_observation_digest
-from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.no_progress import admit_progress
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 _DIGESTS = st.sampled_from(("a" * 64, "b" * 64, "c" * 64))
@@ -127,39 +118,6 @@ def test_a_step_with_no_recorded_verdict_bounds_the_window() -> None:
         earlier=(None,),
     )
     assert repeated.streak == 0
-
-
-def _state_delivering(name: MessageName) -> ContextState:
-    """The active Step of a Run, having consumed one delivery named `name`."""
-
-    state = state_with_active_step()
-    frame, row = delivery("delivered", wake_eligible=True, position=3, name=name)
-    steps = tuple(
-        step.model_copy(update={"inbox_message_ids": (frame.message_id,)})
-        if step.step_id == STEP_ID
-        else step
-        for step in state.steps
-    )
-    return state.model_copy(update={"steps": steps, "inbox": inbox((frame, row))})
-
-
-def _verdict(state: ContextState) -> StepProgress:
-    admitted, _ = admit_progress(continue_exit(), state, max_steps_without_progress=3)
-    progress = admitted.terminal.progress
-    assert progress is not None
-    return progress
-
-
-def test_a_delivery_that_is_not_a_call_output_is_new_input() -> None:
-    """A wake brings something new even when the Step observes the same."""
-
-    assert _verdict(_state_delivering(MESSAGE_POSTED)).new_input is True
-
-
-def test_an_earlier_steps_report_is_not_new_input() -> None:
-    """A Step's own report is the call's output, read but never new input."""
-
-    assert _verdict(_state_delivering(STEP_REPORT)).new_input is False
 
 
 def _query(date: str) -> NativeOperationRecord:

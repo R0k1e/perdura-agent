@@ -264,23 +264,8 @@ class StepTextOutput(BaseModel):
     total_characters: Annotated[int, Field(ge=0)] = 0
     body_ref: PythonValueRef | None = None
     # The content digest of the whole printed text, set by the one constructor
-    # of a folded output. A display that omitted nothing is the whole text, so
-    # `whole_text_sha256` derives it from the display; absent on a folded
-    # record written before this field.
+    # of a folded output; absent on a folded record written before this field.
     content_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
-
-    def whole_text_sha256(self) -> str:
-        """The content identity of everything the Step printed.
-
-        A folded record written before `content_sha256` has none; its body
-        reference stands in, which no other Step's output shares.
-        """
-
-        if self.content_sha256 is not None:
-            return self.content_sha256
-        if self.body_ref is None:
-            return text_sha256(self.display)
-        return text_sha256(f"body:{self.body_ref.python_value_id}")
 
     @model_validator(mode="before")
     @classmethod

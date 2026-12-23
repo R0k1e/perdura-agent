@@ -32,30 +32,6 @@ def strip_implementation_traceback(exc: BaseException) -> None:
     exc.__traceback__ = rebuilt
 
 
-_REPORTED_ATTRIBUTE = "__perdura_failure_reported__"
-
-
-def mark_failure_reported(error: BaseException) -> None:
-    """Record on this exact exception object that a tool result row stated it.
-
-    Set by the visible-tool invocation after it has reported the outcome, so the
-    Step's report can leave the failure to that row. The mark lives on the
-    object, so identity is the proof: an exception the Agent's code wraps with
-    `raise ... from` is a different object and is not marked.
-    """
-
-    try:
-        setattr(error, _REPORTED_ATTRIBUTE, True)
-    except AttributeError:
-        return
-
-
-def failure_was_reported(error: BaseException) -> bool:
-    """Whether a reported tool result row already stated this exact exception."""
-
-    return getattr(error, _REPORTED_ATTRIBUTE, False) is True
-
-
 def _is_implementation_path(filename: str) -> bool:
     if filename in {"<agent>", "<string>"} or filename.endswith("/<agent>"):
         return False
@@ -194,7 +170,5 @@ __all__ = [
     "ShellResult",
     "ShellStream",
     "ToolCallRecord",
-    "failure_was_reported",
-    "mark_failure_reported",
     "strip_implementation_traceback",
 ]

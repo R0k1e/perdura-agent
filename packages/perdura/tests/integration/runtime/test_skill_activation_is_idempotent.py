@@ -251,7 +251,6 @@ async def test_activating_a_skill_then_suspending_wakes_the_task_at_once(
 async def test_native_skill_mutation_preserves_admission_and_survives_reopen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     source = _skill_package(tmp_path)
     store_root = tmp_path / "instance"
     turns = (

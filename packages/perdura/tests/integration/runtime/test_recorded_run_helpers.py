@@ -1,4 +1,4 @@
-"""The live Host records native results and prompts regardless of the retired switch."""
+"""The live Host records native results and prompts."""
 
 from __future__ import annotations
 
@@ -19,20 +19,13 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "former_switch", (None, "0", "1"), ids=("absent", "old-off", "old-on")
-)
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="The fixed Agent script binds a literal inventory and writes it as a JSON report with a constant CodeRun value; it launches no process or dependency installation.",
 )
 async def test_recorded_run_retains_its_report_and_prompt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, former_switch: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if former_switch is None:
-        monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
-    else:
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", former_switch)
     task = "Record the inventory of five bolts."
     run = await run_and_record(
         tmp_path / "instance",

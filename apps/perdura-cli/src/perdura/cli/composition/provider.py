@@ -128,7 +128,6 @@ def build_cli_provider_dependencies(
                 settings=settings,
             ),
             read_secret_values=config_service.read_secret_values,
-            native_code_runtime=True,
         )
 
         async def test_default_model() -> ProviderTestResponse:

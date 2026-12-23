@@ -84,7 +84,6 @@ async def _patch_instructions(
 async def test_instructions_are_revised_between_inferences(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "revise-instructions"
     turns = (
         code_tool_turn("Read my initial instructions.", "me.instructions"),

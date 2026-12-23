@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
-
 import pytest
 from helpers.compound_context_facts import observations
 from helpers.context_definitions import historical_context_commands as context_commands
@@ -60,11 +58,6 @@ from perdura.kernel.context.skill.commands import (
     skill_message_definitions,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.code_history_compaction import (
-    CodeHistoryCompactionPlan,
-    CodeHistorySourceRange,
-    CompactablePrefixMode,
-)
 from perdura.kernel.execution.execution_identity import derive_step_terminal_message_id
 from perdura.kernel.execution.models import (
     CancellationMode,
@@ -78,7 +71,6 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.namespace_generation import NamespaceManifestChecksum
 from perdura.kernel.execution.sandbox_errors import (
     SandboxComputeCeilingExceeded,
     SandboxCrashError,
@@ -105,7 +97,6 @@ from perdura.kernel.run.commands import (
     RunContinue,
     RunFail,
     RunReturn,
-    RunWait,
 )
 from perdura.kernel.run.context_budget_unrelievable import (
     RUN_CONTEXT_BUDGET_UNRELIEVABLE,
@@ -341,32 +332,6 @@ def test_settled_step_continues_without_closing_context_or_creating_results() ->
         item.results for item in opened.work.items
     )
     assert settled.record == opened.record
-
-
-@pytest.mark.parametrize("mode", [StepMode.MAINTENANCE, StepMode.COMPRESSION])
-def test_special_wait_records_policy_denial_without_settling_run(
-    mode: StepMode,
-) -> None:
-    opened = _step(_running(), mode)
-    command = RecordStepExit(
-        context_id=ContextId("research"),
-        run_id=RunId("first"),
-        step_id=StepId("step"),
-        attempt=1,
-        terminal=StepTerminal(
-            kind=StepTerminalKind.COMPLETED, output=StepOutput(value=None), error=None
-        ),
-        transition=RunWait(message_ids=(MessageId("input"),)),
-        message_id=MessageId("ended"),
-        occurred_at=OccurredAt(3),
-        source=SOURCE,
-    )
-    settled = _apply(opened, "run.record_step_exit", command)
-    terminal = settled.step(StepId("step")).terminal
-    assert terminal is not None
-    assert terminal.kind is StepTerminalKind.FAILED
-    assert terminal.error.category is ErrorCategory.POLICY_DENIED
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
 
 
 def test_system_failure_names_and_closes_the_exact_open_step() -> None:
@@ -1528,131 +1493,3 @@ def test_special_step_preserves_a_system_failure_instead_of_hiding_it(
     assert run.phase is RunPhase.FAILED
     assert run.error == failure
     assert run.failure_claim_origin is origin
-
-
-@pytest.mark.parametrize("mode", [StepMode.MAINTENANCE, StepMode.COMPRESSION])
-@pytest.mark.parametrize("agent_claim", [False, True])
-def test_special_return_or_agent_claim_continues_with_its_namespace_generation(
-    mode: StepMode, agent_claim: bool
-) -> None:
-    if mode is StepMode.MAINTENANCE:
-        opened = _step(_running(), mode)
-    else:
-        prior_code = "values = " + repr(tuple(range(100)))
-        prior = _ordinary_exit().model_copy(
-            update={
-                "execution": StepExecutionRecord(
-                    execution_ms=0.0,
-                    canonical_code=prior_code,
-                    runtime_context=runtime_context(
-                        context_id=ContextId("research"),
-                        run_id=RunId("first"),
-                        step_id=StepId("step"),
-                    ),
-                    execution_result=StepOutput(value=None),
-                    text_output=StepTextOutput(),
-                )
-            }
-        )
-        previous = _apply(_step(_running()), "run.record_step_exit", prior)
-        opened = _apply(
-            previous,
-            "run.start_step",
-            StartStep(
-                context_id=ContextId("research"),
-                run_id=RunId("first"),
-                step_id=StepId("compression-step"),
-                seq=StepSeq(1),
-                attempt=1,
-                inbox_message_ids=(),
-                mode=mode,
-                code_history_compaction=CodeHistoryCompactionPlan(
-                    source_step_range=CodeHistorySourceRange(
-                        start_step_index=StepSeq(0), end_step_index=StepSeq(0)
-                    ),
-                    keep_steps=0,
-                    mode=CompactablePrefixMode.RETAINED_TURNS_SUMMARY,
-                    source_characters=len(prior_code),
-                ),
-                message_id=MessageId("compression-started"),
-                occurred_at=OccurredAt(5),
-                source=SOURCE,
-            ),
-        )
-    active = opened.active_step(RunId("first"))
-    assert active is not None
-    result = python_value_ref("special-return")
-    output = StepOutput(value=result)
-    generation = NamespaceManifestChecksum(
-        sha256(b"special-step-namespace").hexdigest()
-    )
-    terminal = StepTerminal(
-        kind=StepTerminalKind.ERROR if agent_claim else StepTerminalKind.COMPLETED,
-        output=None if agent_claim else output,
-        error=StepError(
-            category=ErrorCategory.EXECUTION_FAILED,
-            developer=DeveloperDiagnostic(summary="Agent claim"),
-            agent_sentence="Agent claim",
-            location="sandbox",
-        )
-        if agent_claim
-        else None,
-        namespace_manifest_sha256=generation,
-    )
-    execution = StepExecutionRecord(
-        execution_ms=0.0,
-        canonical_code="del old_name",
-        runtime_context=runtime_context(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=active.step_id,
-            step_index=int(active.seq),
-        ),
-        execution_result=None if agent_claim else output,
-        code_history_compaction_result="Step 0: prepared values."
-        if mode is StepMode.COMPRESSION
-        else None,
-        text_output=StepTextOutput(),
-    )
-    transition = (
-        RunFail(
-            error=RunFailure(
-                category=ErrorCategory.EXECUTION_FAILED,
-                developer=DeveloperDiagnostic(summary="Agent claim"),
-                agent_sentence="Agent claim",
-                exit_code=1,
-            ),
-            origin=RunFailureClaimOrigin.AGENT_CLAIMED,
-        )
-        if agent_claim
-        else RunReturn(value=result)
-    )
-    command = _ordinary_exit().model_copy(
-        update={
-            "step_id": active.step_id,
-            "message_id": MessageId("special-step-ended"),
-            "occurred_at": OccurredAt(6),
-            "terminal": terminal,
-            "execution": execution,
-            "transition": transition,
-        }
-    )
-    batch = _execution_decision("run.record_step_exit", command, opened)
-    exited = next(fact for fact in batch if isinstance(fact.data, StepExitRecorded))
-    assert isinstance(exited.data.transition, RunContinue)
-    assert exited.data.terminal.kind is StepTerminalKind.COMPLETED
-    assert exited.data.terminal.namespace_manifest_sha256 == generation
-    settled = _apply(opened, "run.record_step_exit", command)
-    run = settled.run(RunId("first"))
-    assert run.phase is RunPhase.RUNNING
-    assert run.error is None
-    head = settled.namespace_head
-    assert head is not None
-    assert (head.run_id, head.step_id) == (RunId("first"), active.step_id)
-    assert head.generation.manifest_sha256 == generation
-    assert head.generation.step_terminal_message_id == command.message_id
-    recorded = settled.step(active.step_id).execution
-    assert recorded is not None
-    assert recorded.execution_result == (
-        StepOutput(value=None) if agent_claim else output
-    )

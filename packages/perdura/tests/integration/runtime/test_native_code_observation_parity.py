@@ -42,11 +42,6 @@ _SYNTHETIC_TOKEN = "fixture-only-secret-token"  # pragma: allowlist secret
 _PLACEHOLDER = secret_placeholder(_SECRET_NAME)
 
 
-@pytest.fixture(autouse=True)
-def native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 async def _state(host: LaneHost, context: str) -> ContextState:
     return await wait_for_context_state(
         host_server_state(host.app),

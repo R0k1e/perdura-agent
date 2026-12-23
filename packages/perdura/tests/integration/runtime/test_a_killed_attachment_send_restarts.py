@@ -66,7 +66,6 @@ def _host_at_committed_send(root: Path, connection: Connection, cut: str) -> Non
 async def test_committed_attachment_is_delivered_once_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with scripted_inference(
         root,

@@ -214,14 +214,6 @@ async def resolve_submitted(value: object) -> object:
     return value
 
 
-async def settle_submissions(submissions: list[SubmittedHandle]) -> None:
-    """Wait until every submission of one scope has committed or failed."""
-
-    pending = [item._submission for item in submissions if not item._submission.done()]
-    if pending:
-        await asyncio.wait(pending)
-
-
 __all__ = [
     "CURRENT_SUBMISSIONS",
     "SUBMITTING_RETURN_KIND",
@@ -229,7 +221,6 @@ __all__ = [
     "bind_declared_handle_loader",
     "declared_handle_class",
     "resolve_submitted",
-    "settle_submissions",
     "submit_call",
     "submits_on_call",
     "submitting_or_awaitable",

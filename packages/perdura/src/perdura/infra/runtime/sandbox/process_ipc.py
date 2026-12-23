@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Protocol
+from typing import TYPE_CHECKING, Annotated, Any
 
 import anyio
 import anyio.to_thread
@@ -27,12 +27,9 @@ from perdura.abi.execution.agent_failure import FailureClause, stated_text_sente
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.file_read_capture import (
-    CapturedFileRead,
     CapturedSourceReads,
 )
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
-from perdura.abi.execution.python_value import HandleResultRef
-from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
 from perdura.abi.execution.sandbox import (
     AuthorizationWaitSuspended,
     SyscallHandlerStepAbort,
@@ -59,55 +56,29 @@ from perdura.abi.execution.syscall_wait import (
     bind_code_end,
     bind_wait_abandonment,
 )
-from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
-from perdura.abi.tool.documentation_snapshot import (
-    canonical_code_attribute_call_targets,
-)
 from perdura.abi.tool.effect import ToolEffect
-from perdura.abi.tool.results import ToolCallRecord
 from perdura.infra.process.process_broker import ProcessBrokerLost
-from perdura.infra.runtime.sandbox.blob_store import BlobPurpose, SharedBlobStore
+from perdura.infra.runtime.sandbox.blob_store import BlobPurpose
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_RESULT,
     parse_code_run_result,
 )
-from perdura.infra.runtime.sandbox.process_contract import (
-    SandboxContinueOutcome,
-    SandboxFailedOutcome,
-    SandboxFinishOutcome,
-    SandboxResourceUsage,
-    SandboxStepOutcome,
-    SandboxWaitOutcome,
-)
 from perdura.infra.telemetry import otel as observability_otel
-from perdura.kernel.context.code_run_state import CodeDecisionRequest
-from perdura.kernel.execution.models import (
-    ErrorCategory,
-    StepError,
-    StepOutput,
-)
-from perdura.kernel.execution.public_value_projection import PythonValuePublicProjection
 from perdura.kernel.execution.sandbox_errors import (
-    EXEC_DEADLINE_STEP_ERROR_SUMMARY,
-    EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION,
     SandboxCrashError,
 )
-from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
-    ContextId,
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     StepId,
 )
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    ValidationError,
     field_validator,
     model_validator,
 )
@@ -149,10 +120,6 @@ class UnexpectedExitDiagnostic:
         )
 
 
-# How an exception in the Agent's own code is located: `agent_code:<line>`.
-_AGENT_CODE_LOCATION_PREFIX = "agent_code:"
-
-
 def _read_proc_meminfo_available_kb() -> int | None:
     try:
         with open("/proc/meminfo", encoding="ascii") as handle:
@@ -185,15 +152,6 @@ def capture_unexpected_exit_diagnostic(
         host_load1=host_load1,
         host_mem_available_kb=_read_proc_meminfo_available_kb(),
     )
-
-
-class _ExecResultProcess(Protocol):
-    _namespace_ipc_store: SharedBlobStore
-    _runtime_identity: str
-    _run_id: RunId | None
-    _context_id: ContextId
-    _exec_trace_context: str | None
-    _exec_canonical_code: str | None
 
 
 class _ToolContractWire(BaseModel):
@@ -317,177 +275,6 @@ class _ToolCallWire(BaseModel):
         return self
 
 
-def _resource_usage_from_exec_result(
-    msg: dict[str, Any],
-) -> SandboxResourceUsage | None:
-    """Validate the sandbox-reported Step cost, tolerating an absent or bad one.
-
-    Telemetry never decides a Step: a peer that omits the field or reports it
-    malformed yields no usage rather than failing the Step.
-    """
-    raw = msg.get("resource_usage")
-    if raw is None:
-        return None
-    try:
-        return SandboxResourceUsage.model_validate(raw)
-    except ValidationError:
-        logger.debug("[sandbox] ignoring malformed exec_result resource_usage")
-        return None
-
-
-def _validated_tool_calls(msg: dict[str, Any]) -> tuple[_ToolCallWire, ...]:
-    raw_tool_calls = msg.get("tool_calls")
-    if not isinstance(raw_tool_calls, list):
-        raise ValueError("exec_result.tool_calls must be a list")
-    validated_calls = tuple(
-        _ToolCallWire.model_validate(raw_call) for raw_call in raw_tool_calls
-    )
-    invocation_keys = tuple(tool_call.invocation_key for tool_call in validated_calls)
-    if len(invocation_keys) != len(set(invocation_keys)):
-        raise ValueError("exec_result.tool_calls invocation_key values must be unique")
-    return validated_calls
-
-
-def _tool_call_records(
-    validated_calls: tuple[_ToolCallWire, ...],
-) -> tuple[ToolCallRecord, ...]:
-    return tuple(
-        ToolCallRecord(
-            tool_name=tool_call.tool_name,
-            invocation_key=tool_call.invocation_key,
-            parent_invocation_key=tool_call.parent_invocation_key,
-            source_line=tool_call.source_line,
-            args=tool_call.args.model_dump(mode="json", by_alias=True),
-            result=_to_syscall_json_value(tool_call.result),
-            duration_ms=tool_call.duration_ms,
-            error=tool_call.error,
-        )
-        for tool_call in validated_calls
-    )
-
-
-def _validated_captured_file_writes(
-    msg: dict[str, Any],
-) -> tuple[CapturedFileWrite, ...]:
-    """Validate the W3c write-capture ledger flushed once with this exec_result.
-
-    Missing entirely defaults to empty rather than raising: this field is
-    additive to the exec_result wire shape, so a peer or fixture that predates
-    it (or a Step where write capture never installed -- FILESYSTEM_ISOLATION,
-    a mode that releases isolation) reads as "nothing captured" rather than a
-    malformed message. When present, every entry must already be resolved: the sandbox
-    flushes the ledger exactly once, after resolving every pending write, so
-    an unresolved entry reaching the Host is a defect in that flush, not a
-    tolerable wire condition.
-    """
-    raw = msg.get("file_writes", [])
-    if not isinstance(raw, list):
-        raise ValueError("exec_result.file_writes must be a list")
-    validated = tuple(CapturedFileWrite.model_validate(entry) for entry in raw)
-    for entry in validated:
-        if entry.after_status is None:
-            raise ValueError(
-                "exec_result.file_writes: entry flushed unresolved; "
-                f"operation_id={entry.operation_id!r} path={entry.path!r}"
-            )
-    return validated
-
-
-def _validated_captured_file_reads(
-    msg: dict[str, Any],
-) -> tuple[CapturedFileRead, ...]:
-    """Validate the read-capture ledger flushed once with this exec_result.
-
-    Missing entirely defaults to empty rather than raising: this field is
-    additive to the exec_result wire shape, so a peer or fixture that
-    predates it (or a Step where read capture never installed --
-    FILESYSTEM_ISOLATION, a mode that releases isolation) reads as "nothing
-    captured" rather than a malformed message. Unlike `_validated_captured_file_writes`, there
-    is no pending/resolved split to check: every read is complete the moment
-    it is ledgered.
-    """
-    raw = msg.get("file_reads", [])
-    if not isinstance(raw, list):
-        raise ValueError("exec_result.file_reads must be a list")
-    return tuple(CapturedFileRead.model_validate(entry) for entry in raw)
-
-
-# The delta a Step reports when its traversal had nothing to compare against,
-# and the one a boundary failure carries when no exec_result was validated at
-# all. Frozen, so one instance is the whole meaning of "no snapshot side".
-_UNAVAILABLE_WORKDIR_DELTA = WorkdirSnapshotDelta()
-
-
-def _validated_workdir_delta(msg: dict[str, Any]) -> WorkdirSnapshotDelta:
-    """Validate the per-Step workdir traversal delta flushed with this exec_result.
-
-    Missing entirely defaults to an unavailable delta rather than raising, for
-    the same reason its two capture siblings default to empty: the field is
-    additive to the exec_result wire shape, and a peer or fixture that
-    predates it has nothing to say about the workdir rather than a malformed
-    message. An unavailable delta is exactly what the receipt then states.
-    """
-
-    raw = msg.get("workdir_delta")
-    if raw is None:
-        return _UNAVAILABLE_WORKDIR_DELTA
-    if not isinstance(raw, dict):
-        raise ValueError("exec_result.workdir_delta must be an object")
-    return WorkdirSnapshotDelta.model_validate(raw)
-
-
-def _emit_tool_call_spans(
-    proc: _ExecResultProcess,
-    tool_calls: tuple[_ToolCallWire, ...],
-) -> None:
-    """Record one span per visible tool call, successes and failures alike.
-
-    AOP seam: the sandbox already measured each call, and without this the
-    duration, the tool identity, and every failed call are discarded once the
-    committed effects have been extracted. The spans are re-parented onto the
-    Step trace through the traceparent sent with the exec, because this runs on
-    the hub reader task rather than inside the Step's span context.
-
-    Sandbox and host clocks are not comparable, so only the measured duration
-    crosses the boundary: each span is anchored to host receipt and extended
-    backwards by that duration.
-    """
-    if not tool_calls:
-        return
-    parent_context = observability_otel.extract_trace_context(
-        proc._exec_trace_context,
-    )
-    tracer = observability_otel.get_tracer()
-    ended_at_ns = time.time_ns()
-    for tool_call in tool_calls:
-        started_at_ns = ended_at_ns - int(tool_call.duration_ms * 1_000_000)
-        attributes: dict[str, str] = {
-            "perdura.runtime_identity": proc._runtime_identity,
-            "tool.name": tool_call.tool_name,
-            "tool.invocation_key": tool_call.invocation_key,
-        }
-        if proc._run_id is not None:
-            attributes["perdura.run_id"] = str(proc._run_id)
-            attributes["perdura.context_id"] = str(proc._context_id)
-        span = tracer.start_span(
-            "sandbox.tool_call",
-            context=parent_context,
-            start_time=started_at_ns,
-            attributes=attributes,
-        )
-        if tool_call.parent_invocation_key is not None:
-            span.set_attribute(
-                "tool.parent_invocation_key",
-                tool_call.parent_invocation_key,
-            )
-        if tool_call.error is not None:
-            span.set_status(
-                observability_otel.trace.StatusCode.ERROR,
-                description=tool_call.error,
-            )
-        span.end(end_time=ended_at_ns)
-
-
 def _normalize_syscall_result_message(msg: dict[str, Any]) -> dict[str, Any]:
     """Project the reply's success payload onto the JSON wire vocabulary."""
     normalized = dict(msg)
@@ -584,161 +371,13 @@ def _track_syscall_task(
 def _reply_delivery_deadline_at(
     proc: SandboxProcess, request: SandboxSyscallRequest
 ) -> float:
-    """Until when the Host may send the reply to a waiting sandbox.
+    """Until when the Host may send the reply to a waiting sandbox: the call's
+    own deadline, or no bound for a call without one."""
 
-    A call's own deadline bounds its effect, and it is the Step's compute
-    deadline. The block that made the call is awaited past that instant, to
-    its kill bound, because its code is stopped at the deadline and then
-    reports. A call that ended as the deadline was reached is therefore still
-    answered: failing to deliver its reply would end the task that handled it
-    with an error, and the block's result does not settle after one.
-    """
-
+    del proc
     if request.deadline_at is None:
         return math.inf
-    own_deadline_at = float(request.deadline_at)
-    block_awaited_until = getattr(proc, "_exec_deadline_at", None)
-    if not isinstance(block_awaited_until, int | float):
-        return own_deadline_at
-    return max(own_deadline_at, float(block_awaited_until))
-
-
-def _exec_result_deadline(proc: SandboxProcess, msg: dict[str, Any]) -> float | None:
-    raw_deadline = msg.get("deadline_at")
-    if isinstance(raw_deadline, (int, float)) and not isinstance(raw_deadline, bool):
-        return float(raw_deadline)
-    raw_process_deadline = getattr(proc, "_exec_deadline_at", None)
-    if isinstance(raw_process_deadline, (int, float)):
-        return float(raw_process_deadline)
-    return None
-
-
-def _execution_failure_diagnostic(
-    proc: SandboxProcess,
-    *,
-    sequence: int,
-    error: BaseException,
-) -> str:
-    task = proc._execution_sequence_tasks.get(sequence)
-    operation = task.get_name() if task is not None else "unknown"
-    return (
-        f"sequence={sequence} operation={operation!r} error_type={type(error).__name__}"
-    )
-
-
-def _fail_pending_exec_result(
-    proc: SandboxProcess,
-    *,
-    result_sequence: int,
-    preceding_sequences: tuple[int, ...],
-    error: BaseException,
-    stage: str,
-) -> None:
-    failure_details = _execution_failure_diagnostic(
-        proc,
-        sequence=preceding_sequences[0] if preceding_sequences else result_sequence,
-        error=error,
-    )
-    crash = SandboxCrashError(
-        "SandboxProcess.exec_result could not settle after an earlier execution "
-        f"message failed; task_id={proc._runtime_identity!r} "
-        f"result_sequence={result_sequence} "
-        f"preceding_sequences={preceding_sequences!r} stage={stage!r} "
-        f"{failure_details} cause={str(error)!r}"
-    )
-    pending = proc._pending_exec
-    if pending is not None and not pending.done():
-        pending.set_exception(crash)
-    kill_process = getattr(proc, "kill_process", None)
-    if callable(kill_process):
-        kill_process(reason=f"exec_result_{stage}")
-
-
-async def _await_preceding_execution_tasks(
-    proc: SandboxProcess,
-    *,
-    result_sequence: int,
-    preceding: tuple[tuple[int, asyncio.Task[None]], ...],
-    deadline_at: float | None,
-) -> None:
-    if not preceding:
-        return
-    if deadline_at is None:
-        await asyncio.gather(*(task for _sequence, task in preceding))
-        return
-    remaining = max(0.0, deadline_at - time.time())
-    if remaining <= 0.0:
-        raise TimeoutError(
-            "step deadline expired while waiting for earlier execution tasks; "
-            f"result_sequence={result_sequence}"
-        )
-    await asyncio.wait_for(
-        asyncio.gather(*(task for _sequence, task in preceding)),
-        timeout=remaining,
-    )
-
-
-def _handle_exec_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
-    """Deserialize an exec_result off the dispatch callback and resolve the wait.
-
-    Runs as a tracked task (same pattern as `_handle_syscall_request`) because
-    `deserialize_result` is async: its finish-exit branch reads the payload
-    from shared memory via a worker thread, which must not run inline on the
-    ZMQHub reader's event-loop callback because the shared-memory attach
-    retries with blocking sleep, and an inline sleep would stall all sandbox
-    IPC.
-    """
-
-    async def _deserialize_and_resolve() -> None:
-        sequence = _message_sequence(msg)
-        preceding = tuple(
-            (item_sequence, task)
-            for item_sequence, task in proc._execution_sequence_tasks.items()
-            if item_sequence < sequence
-        )
-        try:
-            await _await_preceding_execution_tasks(
-                proc,
-                result_sequence=sequence,
-                preceding=preceding,
-                deadline_at=_exec_result_deadline(proc, msg),
-            )
-            result = await deserialize_result(proc, msg)
-        except BaseException as error:
-            current_task = asyncio.current_task()
-            if (
-                isinstance(error, asyncio.CancelledError)
-                and current_task is not None
-                and current_task.cancelling()
-            ):
-                raise
-            _fail_pending_exec_result(
-                proc,
-                result_sequence=sequence,
-                preceding_sequences=tuple(
-                    item_sequence for item_sequence, _ in preceding
-                ),
-                error=error,
-                stage=(
-                    "preceding_execution_deadline"
-                    if isinstance(error, TimeoutError)
-                    else "preceding_execution"
-                    if preceding
-                    else "deserialize_result"
-                ),
-            )
-            return
-        if proc._pending_exec is not None and not proc._pending_exec.done():
-            proc._pending_exec.set_result(result)
-
-    task = asyncio.create_task(_deserialize_and_resolve())
-    sequence = _message_sequence(msg)
-    _track_syscall_task(
-        proc,
-        task,
-        sequence=sequence,
-        diagnostic=f"exec_result sequence={sequence}",
-    )
+    return float(request.deadline_at)
 
 
 def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
@@ -898,9 +537,6 @@ def crash_all_pending(proc: SandboxProcess, crash: BaseException) -> None:
         if not future.done():
             future.set_exception(crash)
             count += 1
-    if proc._pending_exec is not None and not proc._pending_exec.done():
-        proc._pending_exec.set_exception(crash)
-        count += 1
     for pending_fut in proc._pending_responses.values():
         if not pending_fut.done():
             pending_fut.set_exception(crash)
@@ -946,7 +582,6 @@ _DISPATCH_BY_MESSAGE_TYPE: dict[
     str,
     Callable[[SandboxProcess, dict[str, Any]], None],
 ] = {
-    "exec_result": _handle_exec_result,
     CODE_RUN_RESULT: _handle_code_run_result,
     "syscall_request": _handle_syscall_request,
     SYSCALL_WAIT_ABANDONED: _handle_syscall_wait_abandoned,
@@ -1103,8 +738,7 @@ def _validated_resolved_file_writes(
     syscall_request wire shape, so a peer that predates it (or a Step with
     nothing yet eligible to carry) reads as "nothing carried" rather than a
     malformed message. Every entry must already be resolved -- a still-pending
-    write is never carried early -- mirroring `_validated_captured_file_writes`'s
-    identical check for the once-per-Step `exec_result` flush.
+    write is never carried early.
     """
     raw = msg.get("resolved_file_writes", [])
     if not isinstance(raw, list):
@@ -1374,372 +1008,6 @@ def _syscall_boundary_error(
             subject="This call",
         ),
         details=details,
-    )
-
-
-async def deserialize_result(
-    proc: _ExecResultProcess,
-    msg: dict[str, Any],
-) -> SandboxStepOutcome:
-    """Validate one exec_result into a closed capability-free outcome.
-
-    Async because the finish-exit branch reads the return payload from shared
-    memory: the store's attach path retries with a blocking sleep on EAGAIN,
-    which must never run on the event-loop thread, so it is off-loaded via
-    `anyio.to_thread.run_sync`.
-    """
-    resource_usage = _resource_usage_from_exec_result(msg)
-    raw_text_output = msg.get("text_output")
-    text_output = raw_text_output if isinstance(raw_text_output, str) else ""
-    public_projection: PythonValuePublicProjection | None = None
-    try:
-        assert_executed = msg.get("assert_executed", False)
-        if not isinstance(assert_executed, bool):
-            raise ValueError("exec_result.assert_executed must be a boolean")
-        tool_calls = _validated_tool_calls(msg)
-        tool_call_records = _tool_call_records(tool_calls)
-        _emit_tool_call_spans(proc, tool_calls)
-        captured_file_writes = _validated_captured_file_writes(msg)
-        captured_file_reads = _validated_captured_file_reads(msg)
-        workdir_delta = _validated_workdir_delta(msg)
-        raw_projection = msg.get("return_value_projection")
-        if raw_projection is not None:
-            public_projection = PythonValuePublicProjection.model_validate(
-                raw_projection
-            )
-    except (ValidationError, ValueError) as exc:
-        return _failed_sandbox_outcome(
-            reason=(
-                "Invalid sandbox exec_result tool_calls or captured effects at "
-                "process_ipc.deserialize_result: "
-                f"{type(exc).__name__}: {exc}"
-            ),
-        )
-    empty_output = StepOutput(value=None)
-    match msg.get("exit"):
-        case "normal":
-            return SandboxContinueOutcome(
-                output=empty_output,
-                text_output=text_output,
-                resource_usage=resource_usage,
-                assert_executed=assert_executed,
-                tool_calls=tool_call_records,
-                captured_file_writes=captured_file_writes,
-                captured_file_reads=captured_file_reads,
-                workdir_delta=workdir_delta,
-            )
-        case "finish":
-            payload_shm_uid = msg.get("payload_shm_uid")
-            raw_handle = msg.get("return_handle")
-            if (raw_handle is None) == (payload_shm_uid is None):
-                raise ValueError(
-                    "Sandbox finish requires exactly one value graph or Handle identity"
-                )
-            payload = (
-                await anyio.to_thread.run_sync(
-                    partial(
-                        proc._namespace_ipc_store.consume_python_value,
-                        str(payload_shm_uid),
-                        expected_purpose=BlobPurpose.FINISH_PAYLOAD,
-                        runtime_identity=proc._runtime_identity,
-                    )
-                )
-                if payload_shm_uid is not None
-                else HandleResultRef.model_validate(raw_handle)
-            )
-            returned_string = msg.get("returned_string")
-            if returned_string is not None and not isinstance(returned_string, str):
-                raise ValueError("Sandbox finish returned_string must be a string")
-            raw_value_excerpt = msg.get("return_value_excerpt")
-            return SandboxFinishOutcome(
-                return_value=payload,
-                returned_string=returned_string,
-                value_excerpt=(
-                    raw_value_excerpt if isinstance(raw_value_excerpt, str) else None
-                ),
-                public_projection=public_projection,
-                text_output=text_output,
-                resource_usage=resource_usage,
-                assert_executed=assert_executed,
-                tool_calls=tool_call_records,
-                captured_file_writes=captured_file_writes,
-                captured_file_reads=captured_file_reads,
-                workdir_delta=workdir_delta,
-            )
-        case "suspend":
-            return SandboxWaitOutcome(
-                output=empty_output,
-                reason=RunWaitReason(kind=_suspend_reason_kind(msg)),
-                resource_usage=resource_usage,
-                text_output=text_output,
-                assert_executed=assert_executed,
-                tool_calls=tool_call_records,
-                captured_file_writes=captured_file_writes,
-                captured_file_reads=captured_file_reads,
-                workdir_delta=workdir_delta,
-            )
-        case "failure" | _:
-            raw_reason = msg.get("reason")
-            reason = (
-                raw_reason.strip()
-                if isinstance(raw_reason, str) and raw_reason.strip()
-                else "Unknown sandbox execution failure"
-            )
-            raw_failed_line = msg.get("failed_line")
-            failed_line = (
-                raw_failed_line
-                if isinstance(raw_failed_line, int) and raw_failed_line > 0
-                else None
-            )
-            location = (
-                f"{_AGENT_CODE_LOCATION_PREFIX}{failed_line}"
-                if failed_line is not None
-                else "agent_code"
-            )
-            raw_run_failure = msg.get("run_failure", False)
-            if not isinstance(raw_run_failure, bool):
-                return _failed_sandbox_outcome(
-                    reason="Sandbox exec_result run_failure must be a boolean",
-                    location="sandbox_exec_result",
-                    resource_usage=resource_usage,
-                    text_output=text_output,
-                    assert_executed=assert_executed,
-                    tool_calls=tool_call_records,
-                    captured_file_writes=captured_file_writes,
-                    captured_file_reads=captured_file_reads,
-                    workdir_delta=workdir_delta,
-                )
-            # Set only for an uncaught ToolArgumentBindingError
-            # (bootstrap_builtins.py): the callable and its real signature,
-            # carried as their own fields rather than parsed out of `reason`.
-            raw_validation_tool = msg.get("validation_tool")
-            validation_tool = (
-                raw_validation_tool
-                if isinstance(raw_validation_tool, str) and raw_validation_tool
-                else None
-            )
-            raw_validation_signature = msg.get("validation_signature")
-            validation_signature = (
-                raw_validation_signature
-                if isinstance(raw_validation_signature, str)
-                and raw_validation_signature
-                else None
-            )
-            raw_failure_sentence = msg.get("failure_sentence")
-            expected_sentence = (
-                raw_failure_sentence.strip()
-                if isinstance(raw_failure_sentence, str)
-                and raw_failure_sentence.strip()
-                else None
-            )
-            stated_by_tool_result = (
-                expected_sentence is not None and msg.get("failure_stated") is True
-            )
-            raw_failure_code = msg.get("failure_code")
-            failure_code = (
-                SyscallErrorCode(raw_failure_code)
-                if isinstance(raw_failure_code, str) and raw_failure_code
-                else None
-            )
-            raw_exception_type = msg.get("exception_type")
-            exception_type = (
-                raw_exception_type
-                if isinstance(raw_exception_type, str) and raw_exception_type
-                else None
-            )
-            decision = msg.get("code_decision")
-            failure = _failed_sandbox_outcome(
-                reason=reason,
-                location=location,
-                failed_line=failed_line,
-                canonical_code=proc._exec_canonical_code,
-                resource_usage=resource_usage,
-                text_output=text_output,
-                assert_executed=assert_executed,
-                tool_calls=tool_call_records,
-                captured_file_writes=captured_file_writes,
-                captured_file_reads=captured_file_reads,
-                workdir_delta=workdir_delta,
-                deadline_stop=msg.get("deadline_stop") is True,
-                return_not_taken=msg.get("return_not_taken") is True,
-                run_failure=raw_run_failure,
-                validation_tool=validation_tool,
-                validation_signature=validation_signature,
-                expected_sentence=expected_sentence,
-                stated_by_tool_result=stated_by_tool_result,
-                failure_code=failure_code,
-                exception_type=exception_type,
-            )
-            if decision is None:
-                return failure
-            return failure.model_copy(
-                update={"code_decision": CodeDecisionRequest.model_validate(decision)}
-            )
-
-
-def _suspend_reason_kind(
-    msg: dict[
-        str, Any
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by the sandbox subprocess protocol
-) -> RunWaitReasonKind:
-    """Say why the Task parked, and whether its own code hid the request."""
-    if msg.get("awaiting_approval") is True:
-        return RunWaitReasonKind.APPROVAL_PENDING
-    if msg.get("suspend_signal_swallowed") is not True:
-        return RunWaitReasonKind.REQUESTED
-    return RunWaitReasonKind.REQUESTED_SIGNAL_SWALLOWED
-
-
-def _invoked_name_at_line(
-    tool_calls: tuple[ToolCallRecord, ...],
-    failed_line: int | None,
-) -> str | None:
-    """The qualified Tool/Handle-method name a failing Agent code line called.
-
-    REJECTION-CONTRACT-001/002's identity source: matches `failed_line`
-    against each already-tracked call's own `source_line` -- the same
-    attribution `me.mailbox`/Code History already reads, not a new inference.
-    Prefers a call this Step's own record marks failed; when none is marked
-    failed but exactly one call is attributed to that line, uses it (a
-    failure whose report predates the call's own outcome commit). Two or more
-    candidates, or zero, yields `None` rather than guessing -- an ordinary
-    Python bug that names no tracked call is the common `None` case.
-    """
-
-    if failed_line is None:
-        return None
-    at_line = tuple(call for call in tool_calls if call.source_line == failed_line)
-    failed_at_line = tuple(call for call in at_line if call.error is not None)
-    candidates = failed_at_line or at_line
-    if len(candidates) != 1:
-        return None
-    return candidates[0].tool_name
-
-
-def _referenced_call_targets(canonical_code: str | None) -> tuple[str, ...]:
-    """REJECTION-CONTRACT-004's reference set for the Step that just failed.
-
-    Derived here, beside `_invoked_name_at_line`, because this is where the
-    Step's own canonical code is still in hand: the host retained it on the
-    process when it dispatched the exec, exactly as it retained the
-    traceparent. The bounded names travel on the terminal fact so the pure
-    guide layer renders each undisclosed contract without reaching across to
-    the Message that carries the code.
-    """
-    if not canonical_code:
-        return ()
-    return canonical_code_attribute_call_targets(canonical_code)
-
-
-def _failed_sandbox_outcome(
-    *,
-    reason: str,
-    location: str = "sandbox_exec_result",
-    failed_line: int | None = None,
-    canonical_code: str | None = None,
-    resource_usage: SandboxResourceUsage | None = None,
-    text_output: str = "",
-    assert_executed: bool = False,
-    tool_calls: tuple[ToolCallRecord, ...] = (),
-    captured_file_writes: tuple[CapturedFileWrite, ...] = (),
-    captured_file_reads: tuple[CapturedFileRead, ...] = (),
-    workdir_delta: WorkdirSnapshotDelta = _UNAVAILABLE_WORKDIR_DELTA,
-    deadline_stop: bool = False,
-    return_not_taken: bool = False,
-    run_failure: bool = False,
-    validation_tool: str | None = None,
-    validation_signature: str | None = None,
-    expected_sentence: str | None = None,
-    stated_by_tool_result: bool = False,
-    failure_code: SyscallErrorCode | None = None,
-    exception_type: str | None = None,
-) -> SandboxFailedOutcome:
-    if deadline_stop:
-        # The block's code was ended by its compute deadline. The matched
-        # signature is fixed; `reason` is the sandbox's report of the raise,
-        # which the Agent reads.
-        return SandboxFailedOutcome(
-            step_error=StepError(
-                category=ErrorCategory.RESOURCE_EXHAUSTED,
-                developer=DeveloperDiagnostic(summary=EXEC_DEADLINE_STEP_ERROR_SUMMARY),
-                location=EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION,
-                agent_sentence=reason,
-                expected=True,
-            ),
-            run_error=RunFailure(
-                category=ErrorCategory.RESOURCE_EXHAUSTED,
-                developer=DeveloperDiagnostic(summary=EXEC_DEADLINE_STEP_ERROR_SUMMARY),
-                agent_sentence=reason,
-                exit_code=1,
-            ),
-            run_failure=False,
-            text_output=text_output,
-            resource_usage=resource_usage,
-            assert_executed=assert_executed,
-            tool_calls=tool_calls,
-            captured_file_writes=captured_file_writes,
-            captured_file_reads=captured_file_reads,
-            workdir_delta=workdir_delta,
-        )
-    if validation_tool is not None and validation_signature is not None:
-        # An uncaught ToolArgumentBindingError: the call's arguments did
-        # not bind to its real Python signature. This is input the Agent
-        # supplied, not a failure of running code, so it is classified
-        # apart from an ordinary execution failure (MBX-014).
-        category = ErrorCategory.INPUT_VALIDATION
-        # The refusal the sandbox rendered in the tool's own terms.
-        agent_sentence = expected_sentence if expected_sentence is not None else reason
-    else:
-        category = ErrorCategory.EXECUTION_FAILED
-        if expected_sentence is not None:
-            # An expected failure: the Agent sentence its producer stated.
-            agent_sentence = expected_sentence
-        elif location.startswith(_AGENT_CODE_LOCATION_PREFIX):
-            # An exception in the Agent's own code: the sandbox reported its
-            # line, code, type and message, which locate that bug.
-            agent_sentence = reason
-        else:
-            agent_sentence = stated_text_sentence(
-                None, reason, FailureClause.DID_NOT_COMPLETE, subject="This code"
-            )
-    summary = reason
-    error_location = location
-    return SandboxFailedOutcome(
-        step_error=StepError(
-            category=category,
-            developer=DeveloperDiagnostic(summary=summary),
-            location=error_location,
-            # A held return is the block's own failure: the call on its line
-            # succeeded, so no tool contract is attributed to it.
-            invoked_name=None
-            if return_not_taken
-            else _invoked_name_at_line(tool_calls, failed_line),
-            referenced_call_targets=()
-            if return_not_taken
-            else _referenced_call_targets(canonical_code),
-            return_not_taken=return_not_taken,
-            agent_sentence=agent_sentence,
-            expected=expected_sentence is not None,
-            stated_by_tool_result=(
-                stated_by_tool_result and expected_sentence is not None
-            ),
-            failure_code=failure_code,
-            exception_type=exception_type,
-        ),
-        run_error=RunFailure(
-            category=category,
-            developer=DeveloperDiagnostic(summary=summary),
-            agent_sentence=agent_sentence,
-            exit_code=1,
-        ),
-        run_failure=run_failure,
-        text_output=text_output,
-        resource_usage=resource_usage,
-        assert_executed=assert_executed,
-        tool_calls=tool_calls,
-        captured_file_writes=captured_file_writes,
-        captured_file_reads=captured_file_reads,
-        workdir_delta=workdir_delta,
     )
 
 

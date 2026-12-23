@@ -55,7 +55,6 @@ async def _run(store_root: Path, base_url: str, token_file: Path) -> bytes:
         ],
         env=host_subprocess_environment(
             PERDURA_INSTANCE_DIR=str(store_root),
-            PERDURA_EXPERIMENTAL_ASYNC_RUNTIME="1",
         ),
         check=False,
     )
@@ -66,7 +65,6 @@ async def _run(store_root: Path, base_url: str, token_file: Path) -> bytes:
 async def test_a_finished_run_keeps_its_workspace_until_operator_archives_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root,

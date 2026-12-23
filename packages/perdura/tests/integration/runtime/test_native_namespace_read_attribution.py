@@ -15,7 +15,6 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.namespace"
 async def test_each_sequential_code_run_records_its_own_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -53,7 +52,6 @@ async def test_each_sequential_code_run_records_its_own_reads(
 async def test_overlapping_code_runs_keep_their_reads_separate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

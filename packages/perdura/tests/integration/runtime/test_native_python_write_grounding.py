@@ -99,7 +99,6 @@ def _assert_succeeded(settled: CodeRunSettlement) -> None:
 async def test_native_python_refuses_an_unread_existing_file_without_mutating_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (
         code_tool_turn("Create a new file.", _CREATE),
         "Created.",
@@ -161,7 +160,6 @@ def _as_revision_four(database: Path) -> None:
 async def test_native_python_keeps_known_byte_versions_across_host_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upgrade_from_v4: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (
         code_tool_turn("Read the file and edit the version read.", _READ_WRITE_BINARY),
         "Edited.",

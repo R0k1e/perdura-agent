@@ -115,7 +115,6 @@ def _next_firing_time(state: ContextState) -> float:
 async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     clock = _HeldClock(monkeypatch)
     async with scripted_inference(

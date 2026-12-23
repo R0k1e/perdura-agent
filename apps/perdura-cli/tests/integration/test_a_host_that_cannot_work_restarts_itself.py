@@ -84,7 +84,6 @@ def _environment(instance_dir: Path, home: Path, temporary: Path) -> dict[str, s
         HOME=str(home),
         PERDURA_INSTANCE_DIR=str(instance_dir),
         TMPDIR=str(temporary),
-        PERDURA_EXPERIMENTAL_ASYNC_RUNTIME="1",
         OPENAI_API_KEY=SCRIPTED_PROVIDER_API_KEY,
     )
 
@@ -207,7 +206,6 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     home = tmp_path / "home"
     home.mkdir()
     instance_dir = tmp_path / "instance"

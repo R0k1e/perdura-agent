@@ -52,7 +52,6 @@ def _stop_while_code_works(root: Path, connection: Connection, cut: str) -> None
 
     async def run() -> None:
         with pytest.MonkeyPatch.context() as monkeypatch:
-            monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
             async with scripted_inference(
                 root,
                 monkeypatch,
@@ -119,7 +118,6 @@ async def test_a_live_code_receipt_is_readable_after_its_host_is_killed(
     finally:
         await store.close()
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     reopened = create_test_http_app(root)
     async with reopened.router.lifespan_context(reopened):
         async with httpx.AsyncClient(

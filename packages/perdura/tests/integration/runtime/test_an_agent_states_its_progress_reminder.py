@@ -60,7 +60,6 @@ async def _settled(host: LaneHost, context: str) -> None:
 async def test_code_after_the_setting_carries_the_agents_reminder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (
         code_tool_turn("Set it.", _CONFIGURE),
         "Set.",
@@ -79,7 +78,6 @@ async def test_code_after_the_setting_carries_the_agents_reminder(
 async def test_a_code_call_that_states_none_takes_the_runtimes_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (code_tool_turn("Wait.", _WAIT, background=True), "Waiting.")
     async with scripted_inference(tmp_path, monkeypatch, turns):
         async with open_lane_host(tmp_path) as host:

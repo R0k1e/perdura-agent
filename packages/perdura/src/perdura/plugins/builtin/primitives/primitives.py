@@ -11,7 +11,7 @@ import sys
 from collections.abc import Mapping
 
 from perdura.abi.execution.run_owned_operations import RunOperation
-from perdura.abi.execution.sandbox import ISandboxCtx, SuspendSignal
+from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.settings_fields import SettingReading
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.definition import (
@@ -21,7 +21,6 @@ from perdura.abi.tool.definition import (
     ToolReturnKind,
     tool_contract,
 )
-from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.registration import builtin_tool
 from perdura.abi.tool.specification import (
     CallableExecutionKind,
@@ -36,50 +35,6 @@ from perdura.plugins.tool.docs import (
 from pydantic import TypeAdapter
 
 _SETTINGS_READING = TypeAdapter(dict[str, SettingReading])
-
-
-@builtin_tool(module="")
-class SuspendTool(Tool):
-    """Park this agent until a message arrives in the mailbox."""
-
-    contract = tool_contract(
-        name="suspend",
-        execution=CallableExecutionSpec(
-            kind=CallableExecutionKind.KERNEL_CALL,
-            kernel_ops=frozenset({"run.suspend"}),
-        ),
-        description="Park until a wake. With nothing pending, a new message wakes "
-        "it, and where no one is answering, the work stops there. Code after it "
-        "does not run.",
-        signature="await suspend() -> None",
-        tier=ToolTier.SIGNED,
-        call_kind=ToolCallKind.LOCAL,
-        return_kind=ToolReturnKind.NONE,
-        # suspend is a terminal control-plane op; its sole observable outcome is
-        # the task.waiting lifecycle fact. It emits no visible tool_result, so a
-        # parked task is never woken by its own suspend acknowledgement.
-        result_emission=ToolResultEmission.SUPPRESS,
-        result_authority=MessageAuthority.RUNTIME,
-        # It changes nothing outside the Run, so its Operation is not a state
-        # change to the no-progress limit (kernel/run/no_progress.py).
-        effect=ToolEffect.OBSERVE,
-    )
-
-    def setup(self, ctx: ISandboxCtx) -> None:
-        self._ctx = ctx
-
-    async def __call__(self) -> None:
-        # The reply is discarded: parking is decided by the Step's own exit, not
-        # by this op. The crossing is what matters — it puts the request through
-        # the capability chokepoint every syscall passes, so parking stays a
-        # permission an Agent can be denied, and it leaves the request in the
-        # operation ledger where the Step's history is read.
-        await self._ctx.sys_call("run.suspend", {})
-        # The verdict is recorded before the raise so that catching the signal
-        # cannot un-park the task: it unwinds through the Agent's own frames,
-        # where `except BaseException` is legal code.
-        self._ctx.record_suspend_request()
-        raise SuspendSignal()
 
 
 @builtin_tool(module="")

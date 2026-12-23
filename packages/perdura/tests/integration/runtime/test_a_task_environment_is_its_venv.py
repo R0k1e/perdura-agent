@@ -140,7 +140,6 @@ async def test_a_package_install_lands_in_this_interpreter_and_uninstall_leaves_
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root, monkeypatch, (_install_reload_uninstall(),)

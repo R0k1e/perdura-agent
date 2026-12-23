@@ -272,52 +272,6 @@ def test_underscore_bind_of_an_open_work_item_is_the_public_name(
     assert "_work:" in rendered.handles
 
 
-def test_last_public_delete_of_an_open_work_item_queues_cancel(
-    tmp_path: Path,
-) -> None:
-    namespace = _namespace(tmp_path)
-    handle = _open_work_item_handle()
-    namespace["_work"] = handle
-
-    del namespace["_work"]
-
-    payloads = namespace.take_pending_work_item_cancels()
-    assert len(payloads) == 1
-    assert payloads[0]["work_item_id"] == "work:alpha"
-    assert payloads[0]["result"] == "abandoned"
-
-
-def test_completed_last_public_delete_does_not_queue_cancel(
-    tmp_path: Path,
-) -> None:
-    namespace = _namespace(tmp_path)
-    handle = WorkItemHandle(
-        work_item_id="work:done",
-        context_id="context-1",
-        goal="Done task.",
-        phase="completed",
-    )
-    namespace["done_task"] = handle
-
-    del namespace["done_task"]
-
-    assert namespace.take_pending_work_item_cancels() == []
-
-
-def test_deleting_one_of_two_public_work_item_names_does_not_cancel(
-    tmp_path: Path,
-) -> None:
-    namespace = _namespace(tmp_path)
-    handle = _open_work_item_handle()
-    namespace["_work"] = handle
-    namespace["kept"] = handle
-
-    del namespace["_work"]
-
-    assert namespace.take_pending_work_item_cancels() == []
-    assert namespace["kept"] is handle
-
-
 def test_prepare_step_runtime_skips_an_already_bound_underscore_work_item(
     tmp_path: Path,
 ) -> None:

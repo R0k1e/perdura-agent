@@ -30,13 +30,9 @@ from perdura.contracts.dashboard.setup import (
     ProviderTestRequest,
     ProviderTestResponse,
 )
-from perdura.infra.runtime.execution.step_decision_provider import (
-    step_tool_request_kwargs,
-)
 from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.infra.setup.constants import (
     MODEL_API_KEY,
-    SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
     SETUP_PROVIDER_TEST_BACKSTOP_SECONDS,
     SETUP_PROVIDER_TEST_INSTRUCTIONS,
     SETUP_PROVIDER_TEST_MAX_OUTPUT_TOKENS,
@@ -53,12 +49,10 @@ class ProviderSmokeTester:
         plugin_registry: PluginRegistry,
         inference_config_reader: Callable[[], ExperimentConfig],
         read_secret_values: Callable[[], dict[str, str]],
-        native_code_runtime: bool = False,
     ) -> None:
         self._plugin_registry = plugin_registry
         self._inference_config_reader = inference_config_reader
         self._read_secret_values = read_secret_values
-        self._native_code_runtime = native_code_runtime
 
     async def test_provider(self, request: ProviderTestRequest) -> ProviderTestResponse:
         model_entry = request.model_entry
@@ -231,7 +225,6 @@ class ProviderSmokeTester:
             llm_service,
             model_id,
             stream_idle_timeout_seconds=configured.retry.stream_idle_timeout_seconds,
-            native_code_runtime=self._native_code_runtime,
         )
         if isinstance(result, Success):
             return ProviderTestResponse(
@@ -302,7 +295,6 @@ class ProviderSmokeTester:
             llm_service,
             str(model_entry.model_id),
             stream_idle_timeout_seconds=configured.retry.stream_idle_timeout_seconds,
-            native_code_runtime=self._native_code_runtime,
         )
         # `returns.Result` widens the captured value to the base class's
         # `_ValueType_co | _ErrorType_co` annotation when destructured via
@@ -371,9 +363,8 @@ async def _connection_test_call(
     model_id: str,
     *,
     stream_idle_timeout_seconds: float,
-    native_code_runtime: bool,
 ) -> Result[ModelCompletion, ProviderError]:
-    """The selected runtime's request, bounded by the stream idle limit.
+    """A native Inference's request, bounded by the stream idle limit.
 
     The idle guardrail bounds the wait for the first streamed chunk and every
     gap after it; the backstop only ends a request that never settles.
@@ -383,21 +374,13 @@ async def _connection_test_call(
         [
             {
                 "role": MessageRole.SYSTEM,
-                "content": (
-                    SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS
-                    if native_code_runtime
-                    else SETUP_PROVIDER_TEST_INSTRUCTIONS
-                ),
+                "content": SETUP_PROVIDER_TEST_INSTRUCTIONS,
             },
             {"role": MessageRole.USER, "content": "hi"},
         ],
         deadline=create_local_deadline(SETUP_PROVIDER_TEST_BACKSTOP_SECONDS),
         stream_idle_timeout_seconds=stream_idle_timeout_seconds,
-        request_kwargs=(
-            {**code_tool_request_kwargs()}
-            if native_code_runtime
-            else step_tool_request_kwargs()
-        ),
+        request_kwargs={**code_tool_request_kwargs()},
         model_name=model_id,
     )
 

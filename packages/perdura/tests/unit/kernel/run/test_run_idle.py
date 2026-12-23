@@ -420,21 +420,7 @@ def test_next_step_receipts_follow_the_committed_run_phase(cancelled):
     assert settled.step(S).execution == command.execution
 
 
-@pytest.mark.parametrize("mode", [StepMode.MAINTENANCE, StepMode.COMPRESSION])
-def test_special_wait_correction_does_not_publish_idle(mode):
-    state, apply = _boundary(mode)
-    settled, batch = apply(
-        "run.record_step_exit", _exit(RunWait(message_ids=())), state
-    )
-    assert settled.run(R).phase is RunPhase.RUNNING
-    assert settled.step(S).terminal.kind is StepTerminalKind.FAILED
-    assert (
-        tuple(view for message in batch if (view := run_idle_view(message)) is not None)
-        == ()
-    )
-
-
-@pytest.mark.parametrize("kind", [StepTerminalKind.FAILED, StepTerminalKind.ERROR])
+@pytest.mark.parametrize("kind", [StepTerminalKind.FAILED])
 def test_failure_is_not_completed_or_waiting_idle(kind):
     state, apply = _boundary()
     command = _exit(RunContinue()).model_copy(

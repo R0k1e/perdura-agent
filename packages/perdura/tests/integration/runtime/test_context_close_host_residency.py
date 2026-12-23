@@ -42,7 +42,6 @@ async def test_host_closes_residency_and_finalizes_a_context_with_waiting_code(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path, monkeypatch, (_WAIT_FOR_CLOSE, "Waiting for close.")
     ):

@@ -39,7 +39,7 @@ from helpers.queued_inference import (
     configure_local_provider,
     execute_python_turn,
     reserve_local_port,
-    return_expression,
+    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
@@ -60,14 +60,10 @@ pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 _CONTRACT_RECEIPT_KEYS = frozenset({"context_id", "channel_id", "message_cursor"})
 
 
-# A NORMAL-mode completion with no one-line intent summary beside the
-# native execute_python call is unusable and gets retried forever
-# (INTENT-LINE-002, `_is_step_completion_acceptable` in
-# perdura.infra.runtime.execution.step_decision_provider): the leading
-# "Returning the scripted answer." line is that summary, not decorative text.
+# The scripted model reply: one code call that writes its report and returns.
 _SCRIPTED_AGENT_CODE = execute_python_turn(
     "Returning the scripted answer.",
-    "answer = {'answer': 'hello'}\n" + return_expression("answer"),
+    "report = {'answer': 'hello'}\n" + written_report_return(),
 )
 
 
