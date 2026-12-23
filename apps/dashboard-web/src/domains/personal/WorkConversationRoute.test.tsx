@@ -624,3 +624,40 @@ it("keeps a failed Run's note after its message while a newer message's Run work
     expectNoteAfterFailedMessage();
   } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
 });
+
+it("keeps a delegation to an unavailable workspace with the cause it cannot open", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  class EventSourceStub { addEventListener() {} removeEventListener() {} close() {} }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub); vi.stubGlobal("EventSource", EventSourceStub);
+  const root = { channel: "channel", message_id: "root", observation_position: 1, created_at: 1, data: { kind: "text", text: "Check it" }, attachments: [], inference_inbox_deliveries: [], meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "O", display_name: "Operator", endpoint_id: "operator", endpoint_kind: "im", is_user: true, is_operator: true } } };
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/personal-context")) return Response.json({ context_id: "owner", responsible: null });
+    if (url.pathname.endsWith("/personal/delegations")) return Response.json([
+      { request_message_id: "root", workspace_id: "notes", work_item_id: "open-item", goal: "Summarize the notes", phase: null, unavailable: { context_id: "notes", cause: "owner_failed", failure: "records_invalid", plugins: [] } },
+      { request_message_id: "root", workspace_id: "notes", work_item_id: "ended-item", goal: "File the notes", phase: "completed", unavailable: { context_id: "notes", cause: null, failure: null, plugins: [] } },
+    ]);
+    if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
+    if (url.pathname.endsWith("/messages")) return Response.json({ messages: [root], has_more: false, next_cursor: null, stream_cursor: "1" });
+    if (url.pathname.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
+    if (/\/contexts\/[^/]+$/.test(url.pathname)) return Response.json({ context_id: url.pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Notes", instructions: "Keep notes", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    return Response.json({});
+  })));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div"); document.body.append(container); const view = createRoot(container);
+  const target = { connectionId: "native", contextId: "owner", inferenceId: null };
+  try {
+    await act(async () => view.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><WorkConversationRoute target={target} focus={null} onNavigate={vi.fn()} /></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector(".context-unavailable-cause")).not.toBeNull(), untilObserved); });
+    const text = container.textContent ?? "";
+    expect(text).toContain("Summarize the notes");
+    expect(text).toContain("its stored records did not pass validation");
+    expect(text).toContain("File the notes");
+    expect(text).toContain(t("personal.delegation.phase.completed"));
+    expect(text).toContain(t("personal.delegation.unavailable"));
+    const labels = [...container.querySelectorAll("button")].map(button => button.textContent);
+    expect(labels).not.toContain(t("personal.delegation.cancel"));
+    expect(labels).not.toContain(t("personal.delegation.receipt"));
+  } finally { await act(async () => view.unmount()); container.remove(); client.clear(); }
+});

@@ -66,7 +66,6 @@ from perdura.abi.tool.communication_message import (
     AWAIT_MESSAGE_REPLY,
     COMMUNICATION_MESSAGE_HANDLE_TYPE,
 )
-from perdura.abi.tool.handle_status import ReferenceState
 from perdura.abi.tool.object_reference import (
     OBJECT_GET,
     ObjectGetRequest,
@@ -179,7 +178,10 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
-from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunFileLimit
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CodeRunFileLimit,
+    CodeRunLoopBlock,
+)
 from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
@@ -244,6 +246,7 @@ from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.execution.code_run_context import code_run_context_binding
 from perdura.kernel.execution.context_state_elements import (
     WorkspaceReading,
+    WorkspaceStatus,
     workspace_reading,
 )
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
@@ -516,7 +519,10 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
 async def workspace_readings(
     runtime: ContextPythonRuntimeFactory, personal_id: ContextId
 ) -> tuple[WorkspaceReading, ...]:
-    """Personal's open Workspaces, each read from its own current state."""
+    """Personal's open Workspaces, each read from its own current state.
+
+    A Workspace whose owner cannot serve is listed as unavailable, with why.
+    """
 
     readings: list[WorkspaceReading] = []
     for entry in runtime.catalog.state.contexts.entries:
@@ -533,7 +539,18 @@ async def workspace_readings(
             if metadata.lifecycle is not ContextLifecycle.OPEN:
                 continue
             state = await runtime.contexts.current(intent.context_id)
-        except ContextRuntimeUnavailableError:
+        except ContextRuntimeUnavailableError as unavailable:
+            # Its owner cannot serve: Personal reads that, and why, instead
+            # of losing the Workspace from its directory.
+            readings.append(
+                WorkspaceReading(
+                    context_id=intent.context_id,
+                    name=intent.title,
+                    instructions=intent.instructions,
+                    status=WorkspaceStatus.UNAVAILABLE,
+                    unavailable_reason=unavailable.agent_sentence,
+                )
+            )
             continue
         readings.append(workspace_reading(state))
     return tuple(readings)
@@ -1203,7 +1220,7 @@ class ContextCodeEffects:
                     )
                 except LookupError:
                     target = None
-                except ContextRuntimeUnavailableError:
+                except ContextRuntimeUnavailableError as unavailable:
                     if not _directory_places_below(
                         runtime.catalog.state.contexts,
                         ContextId(object_id),
@@ -1211,14 +1228,11 @@ class ContextCodeEffects:
                     ):
                         raise
                     # A Context this Agent controls whose owner cannot serve
-                    # reads as unknown: it may serve again, and a call through
-                    # the Handle states which Context is down and why.
+                    # reads as unavailable, with the cause a call through the
+                    # Handle is refused with.
                     return ResolvedObject(
                         handle_type="AgentHandle",
-                        fields={
-                            "context_id": object_id,
-                            "reference": ReferenceState.UNKNOWN.value,
-                        },
+                        fields=unavailable.agent_handle_fields(ContextId(object_id)),
                     )
                 if target is not None:
                     require_context_control_access(
@@ -1624,6 +1638,9 @@ class _ResidentCodeRuns:
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]:
         return self._process.code_run_positions()
+
+    def loop_block(self) -> CodeRunLoopBlock | None:
+        return self._process.code_run_loop_block()
 
     async def is_current(self, state: ContextState) -> bool:
         return await self._is_current(state)
@@ -2120,9 +2137,13 @@ class ContextCodeRuntimeFactory:
                     configuration = await runtime.configurations.configuration_for_held(
                         state
                     )
-                    lineage = (
-                        await runtime.configurations.runtime_file_policy(state)
-                    ).lineage
+                    try:
+                        lineage = (
+                            await runtime.configurations.runtime_file_policy(state)
+                        ).lineage
+                    except ContextLifecycleRefused:
+                        # An ancestor is closing, and its close ends this one.
+                        return
                 index = runtime.configurations.runtime_for(
                     configuration
                 ).resource_authority_index
@@ -2158,9 +2179,13 @@ class ContextCodeRuntimeFactory:
                     ):
                         return
                     current = await runtime.configurations.configuration_for_held(state)
-                    lineage = (
-                        await runtime.configurations.runtime_file_policy(state)
-                    ).lineage
+                    try:
+                        lineage = (
+                            await runtime.configurations.runtime_file_policy(state)
+                        ).lineage
+                    except ContextLifecycleRefused:
+                        # An ancestor is closing, and its close ends this one.
+                        return
                 index = runtime.configurations.runtime_for(
                     current
                 ).resource_authority_index

@@ -1,11 +1,11 @@
-import { Grid, Text } from "@/primitives/StyleUtilities";
+import { Grid, Stack, Text } from "@/primitives/StyleUtilities";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useConnectionApi } from "@/app/useConnectionApi";
 import { useWorkspaceStore } from "@/app/workspaceStore";
 import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
 import { searchUiApiV1SearchGet } from "@/generated/ui/client";
-import type { DashboardSearchViewOutput } from "@/generated/ui/schemas";
+import type { DashboardSearchUnavailableContextOutput, DashboardSearchViewOutput } from "@/generated/ui/schemas";
 import { queryKeys } from "@/infra/query/keys";
 import { requireApiClient } from "@/infra/platform/apiClient";
 import { t } from "@/infra/i18n/t";
@@ -14,11 +14,23 @@ import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import { ContextQueryView, SourceUnavailable } from "./ContextQueryView";
+import { ContextUnavailableCause } from "./ContextUnavailableCause";
+import { useContextTitle } from "./contextQueries";
 import { PersonalSearch } from "./PersonalSearch";
 
 const VISIBLE_HITS = 3;
 type SearchView = DashboardSearchViewOutput;
 type Hit = { at: number | null; context_id: string };
+
+/** Why search could not read one Context, with everything the Host knows about it. */
+function SearchUnavailable({ connectionId, item }: { connectionId: string; item: DashboardSearchUnavailableContextOutput }) {
+  const title = useContextTitle();
+  const workspace = item.title ?? title(connectionId, item.context_id);
+  if (item.cause !== null && item.unavailable_context_id !== null) {
+    return <ContextUnavailableCause connectionId={connectionId} contextId={item.context_id} observedTitle={item.title} owner={{ contextId: item.unavailable_context_id, cause: item.cause, failure: item.failure, plugins: item.plugins }} />;
+  }
+  return <p className="context-unavailable-cause">{t(item.opening ? "personal.searchOpening" : "personal.searchUnavailableNow", { workspace })}</p>;
+}
 
 const planStates = { ready: "personal.planState.ready", active: "personal.planState.active", completed: "personal.planState.done", cancelled: "personal.planState.cancelled" } as const;
 
@@ -94,10 +106,10 @@ export function PersonalSearchRoute() {
   </div>;
   return <PersonalSearch open={searchOpen} onClose={closeSearch} query={query} onSearch={submitSearch}>
     {api === null || connectionId === null ? <SourceUnavailable /> : <ContextQueryView connectionId={connectionId} query={results}>{(data) => {
-      const hasNotice = data.incomplete || data.truncated || data.unavailable_context_ids.length > 0;
-      const notices = hasNotice ? <>{data.incomplete ? <p role="status">{t("personal.searchIncomplete")}</p> : null}{data.truncated ? <p role="status">{t("personal.searchTruncated")}</p> : null}{data.unavailable_context_ids.length === 0 ? null : <p role="status">{t("personal.searchUnavailable", { count: data.unavailable_context_ids.length })}</p>}</> : null;
+      const hasNotice = data.incomplete || data.truncated || data.unavailable.length > 0;
+      const notices = hasNotice ? <>{data.incomplete ? <p role="status">{t("personal.searchIncomplete")}</p> : null}{data.truncated ? <p role="status">{t("personal.searchTruncated")}</p> : null}{data.unavailable.length === 0 ? null : <Stack gap="tight" role="status" className="personal-search-unavailable"><p>{t("personal.searchUnavailable", { count: data.unavailable.length })}</p>{data.unavailable.map(item => <SearchUnavailable key={item.context_id} connectionId={connectionId} item={item} />)}</Stack>}</> : null;
       const total = data.workspaces.length + data.work_items.length + data.messages.length + data.files.length;
-      if (total === 0) return <SurfaceEmptyState icon={<MagnifyingGlass aria-hidden="true" size={24} />} title={t(data.incomplete || data.unavailable_context_ids.length > 0 ? "personal.searchEmptyPartial" : "personal.searchEmpty")} body={t("personal.searchEmptyBody")} action={notices ?? undefined} />;
+      if (total === 0) return <SurfaceEmptyState icon={<MagnifyingGlass aria-hidden="true" size={24} />} title={t(data.incomplete || data.unavailable.length > 0 ? "personal.searchEmptyPartial" : "personal.searchEmpty")} body={t("personal.searchEmptyBody")} action={notices ?? undefined} />;
       return <>{notices}{groups(data, data.query)}</>;
     }}</ContextQueryView>}
   </PersonalSearch>;

@@ -1700,7 +1700,7 @@ def _failed_sandbox_outcome(
             agent_sentence = reason
         else:
             agent_sentence = stated_text_sentence(
-                None, reason, FailureClause.DID_NOT_COMPLETE, subject="This Step"
+                None, reason, FailureClause.DID_NOT_COMPLETE, subject="This code"
             )
     summary = reason
     error_location = location

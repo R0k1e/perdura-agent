@@ -468,7 +468,7 @@ def communication_message_guide(
     """
 
     channel_route = (
-        "Reply to this message with await me.mailbox[step][i].reply(text).",
+        "Reply to this message with await me.get(message_id).reply(text).",
     )
     payload = _payload(message)
     if context.viewer_endpoint_id is None or is_sent_by_viewer(payload, context):

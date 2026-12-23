@@ -1326,7 +1326,7 @@ try {
  const activityOpener=await activityCodeRun.elementHandle();
  await activityCodeRun.click();await page.getByRole("dialog").locator(".code-run-detail .code-block").first().waitFor();
  const activityPreview=JSON.parse(new URL(page.url()).searchParams.get("preview"));
- check(width+" exact CodeRun evidence opens above its global Activity origin",new URL(page.url()).searchParams.get("center")==="history" && activityPreview.target.contextId==="supplier" && activityPreview.target.runId==="supplier-run-1" && activityPreview.focus.kind==="code_run" && activityPreview.focus.codeRunId==="code-run-3");await capture("activity-code-run-preview");
+ check(width+" exact CodeRun evidence opens above its global Activity origin",new URL(page.url()).searchParams.get("center")==="history" && activityPreview.target.contextId==="supplier" && activityPreview.target.inferenceId==="supplier-run-1" && activityPreview.focus.kind==="code_run" && activityPreview.focus.codeRunId==="code-run-3");await capture("activity-code-run-preview");
  await page.keyboard.press("Escape");await page.getByRole("dialog").waitFor({state:"hidden"});
  check(width+" closing CodeRun preserves Activity scope, filters, reading position and focus",page.url()===activityOrigin && Math.abs(await page.locator(".personal-global-activity").evaluate(node=>node.closest(".product-page").scrollTop)-activityScroll)<=1 && await activityOpener.evaluate(node=>node===document.activeElement));
  await activityCodeRun.click();await page.getByRole("dialog").waitFor();await page.goBack();await page.getByRole("dialog").waitFor({state:"hidden"});
@@ -1502,7 +1502,7 @@ try {
  await go(reportsOverview+"&fixture=failed-code-run-ready");await center();await failedRow.waitFor();
  await failedRow.getByRole("button",{name:"查看详情",exact:true}).click();await page.locator(".code-run-detail").first().waitFor();
  const failurePreview=JSON.parse(new URL(page.url()).searchParams.get("preview"));
- check(width+" See details previews the failed CodeRun of that workspace's Inference",failurePreview.target.contextId==="reports" && failurePreview.target.runId==="reports-run" && failurePreview.focus.codeRunId==="reports-code-run-1");
+ check(width+" See details previews the failed CodeRun of that workspace's Inference",failurePreview.target.contextId==="reports" && failurePreview.target.inferenceId==="reports-run" && failurePreview.focus.codeRunId==="reports-code-run-1");
  await page.keyboard.press("Escape");await page.getByRole("dialog").waitFor({state:"hidden"});
  // A fresh install has no drafts kept from the populated scenarios above.
  // A workspace the person archived refuses messages; one Perdura reclaimed after its Run returned reopens on a message.

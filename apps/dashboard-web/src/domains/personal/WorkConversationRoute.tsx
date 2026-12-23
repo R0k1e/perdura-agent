@@ -42,6 +42,7 @@ import { processingStateOf } from "@/domains/chat/channelProcessingState";
 import { type ReplyQuoteView } from "@/domains/chat/ReplyQuote";
 import { AgentPanelAction, useInlineAgentPresentation } from "./agentPresentation";
 import { SourceUnavailable, RetryableFailure } from "./ContextQueryView";
+import { ContextUnavailableCause } from "./ContextUnavailableCause";
 
 import { FirstUseExamples, FirstUseIntroduction } from "./PersonalHome";
 
@@ -209,12 +210,15 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       afterMessageId: item.request_message_id,
       content: <Stack gap="tight">
         <Cluster gap="tight">
-          <Text role="metadata">{t(`personal.delegation.phase.${item.phase}`)}</Text>
+          {item.phase === null ? null : <Text role="metadata">{t(`personal.delegation.phase.${item.phase}`)}</Text>}
           <Button variant="secondary" size="sm" onClick={() => onNavigate(workspace, "progress", { kind: "work_item", workItemId: item.work_item_id })}>{item.goal}</Button>
-          {item.phase === "completed" || item.phase === "cancelled" ?
+          {item.unavailable !== null && item.unavailable !== undefined ? null : item.phase === "completed" || item.phase === "cancelled" ?
             <Button variant="secondary" size="sm" onClick={() => onNavigate(workspace, "progress", { kind: "receipt", workItemId: item.work_item_id })}>{t("personal.delegation.receipt")}</Button> :
             <Button variant="secondary" size="sm" disabled={cancelDelegation.isPending} onClick={() => cancelDelegation.mutate(createMutationIntent(item))}>{t("personal.delegation.cancel")}</Button>}
         </Cluster>
+        {item.unavailable === null || item.unavailable === undefined ? null : item.unavailable.cause === null ?
+          <p className="context-unavailable-cause">{t("personal.delegation.unavailable")}</p> :
+          <ContextUnavailableCause connectionId={target.connectionId} contextId={item.workspace_id} owner={{ contextId: item.unavailable.context_id, cause: item.unavailable.cause, failure: item.unavailable.failure, plugins: item.unavailable.plugins }} />}
         {cancelDelegation.isError && cancelDelegation.variables?.workspace_id === item.workspace_id && cancelDelegation.variables.work_item_id === item.work_item_id ?
           <RetryableFailure connectionId={target.connectionId} failure={cancelDelegation.error} onRetry={() => { if (cancelDelegation.variables !== undefined) cancelDelegation.mutate(cancelDelegation.variables); }} /> : null}
       </Stack>,

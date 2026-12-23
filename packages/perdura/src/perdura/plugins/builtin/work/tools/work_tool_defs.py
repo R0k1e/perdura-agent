@@ -101,9 +101,8 @@ class WorkCreateTool(Tool):
             f"list of exactly {work_claim.MAX_CLAIM_CLAUSES} sentence is accepted. The sentence "
             f"is limited to {work_claim.MAX_CLAIM_UTF8_BYTES} UTF-8 bytes; empty "
             "or a mapping is refused. "
-            "refs cites the mailbox Message items this work answers, such as "
-            "me.mailbox[step][index]. Cite me.context for work commissioned by "
-            "the opening goal. The receipt shows the cited request. "
+            "refs cites the messages this work answers, by message id or by the "
+            "Handle of each. The receipt shows the cited request. "
             "Bind the returned Handle to a public name."
         ),
         signature=(

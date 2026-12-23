@@ -460,7 +460,11 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             fact.context_id != state.record.context_id
             or submission is None
             or submission.code_run_id != fact.code_run_id
-            or submission.progress_reminder_seconds is None
+            # A blocked event loop is told whatever the reminder interval.
+            or (
+                submission.progress_reminder_seconds is None
+                and fact.blocked_loop_seconds is None
+            )
         ):
             raise ContextCommandRefused(
                 "A progress reminder requires its running CodeRun"

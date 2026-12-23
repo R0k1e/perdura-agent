@@ -84,7 +84,7 @@ class KernelOperationTimeoutError(TimeoutError):
                 "taken effect"
             )
         if self.budget.refused:
-            return f"{self.tool} was not started: this Step has too little time left"
+            return f"{self.tool} was not started: this code has too little time left"
         return (
             f"{self.tool} was not started within its limit of "
             f"{self.budget.stated_ceiling_seconds} s"
@@ -109,7 +109,7 @@ class KernelOperationTimeoutError(TimeoutError):
             return call_outcome_sentence(
                 call,
                 CallOutcome.NOT_STARTED,
-                "this Step has too little time left to run it and report back",
+                "this code has too little time left to run it and report back",
             )
         return call_outcome_sentence(
             call,

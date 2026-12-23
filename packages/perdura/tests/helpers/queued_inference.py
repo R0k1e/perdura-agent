@@ -153,8 +153,12 @@ def code_tool_turn(
     wait: float | None = None,
     notify: str | None = None,
     title: str | None = None,
+    cancel: tuple[str, ...] = (),
 ) -> ExecutePythonTurn:
-    """One native code call that also states the code tool's window options."""
+    """One native code call that also states the code tool's window options.
+
+    ``cancel`` names the CodeRuns the call cancels before its code runs.
+    """
 
     turn = execute_python_turn(summary, code)
     arguments: dict[str, object] = {"code": code}
@@ -166,6 +170,8 @@ def code_tool_turn(
         arguments["notify"] = notify
     if title is not None:
         arguments["title"] = title
+    if cancel:
+        arguments["cancel"] = list(cancel)
     return ExecutePythonTurn(
         summary=turn.summary, code=turn.code, raw_arguments=json.dumps(arguments)
     )

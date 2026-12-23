@@ -51,6 +51,7 @@ from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
+from perdura.app.context_conversation_dispatch import PersonalRequestDelegation
 from perdura.app.context_delivery_page import DeliverySource, delivery_page
 from perdura.app.context_receipt_period import (
     ReceiptMeasures,
@@ -148,6 +149,7 @@ from perdura.contracts.dashboard.receipts import (
 from perdura.contracts.dashboard.result_page import DashboardResultPage
 from perdura.contracts.dashboard.work_items import (
     DashboardContextWorkItemDetailView,
+    DashboardDelegationUnavailable,
     DashboardPersonalDelegationView,
     DashboardWorkItemRefView,
 )
@@ -633,6 +635,41 @@ class _ReceiptDirectory:
     result_positions: dict[MessageId, int]
 
 
+def _personal_delegation_row(
+    workspace_id: ContextId, sent: PersonalRequestDelegation
+) -> DashboardPersonalDelegationView:
+    """One delegation row; a Workspace that cannot be read states why."""
+
+    if sent.item is not None:
+        return DashboardPersonalDelegationView(
+            request_message_id=sent.request_id,
+            workspace_id=workspace_id,
+            work_item_id=sent.item.work_item_id,
+            goal=sent.item.goal,
+            phase=DashboardContextWorkPhase(sent.item.phase.value),
+        )
+    unavailable = sent.unavailable
+    if unavailable is None:
+        raise ValueError("A delegation without its WorkItem must say why")
+    cause, failure, plugins = unavailable.seen_from(workspace_id)
+    outcome = sent.record.outcome
+    return DashboardPersonalDelegationView(
+        request_message_id=sent.request_id,
+        workspace_id=workspace_id,
+        work_item_id=sent.record.work_item_id,
+        goal=sent.record.task,
+        phase=None
+        if outcome is None
+        else DashboardContextWorkPhase(outcome.phase.value),
+        unavailable=DashboardDelegationUnavailable(
+            context_id=unavailable.context_id,
+            cause=cause,
+            failure=failure,
+            plugins=plugins,
+        ),
+    )
+
+
 class ContextDashboardQueries:
     def __init__(
         self,
@@ -642,7 +679,7 @@ class ContextDashboardQueries:
         result_queries: ContextResultQueries,
         work_handoffs: Callable[
             [ContextId, ContextId, frozenset[MessageId]],
-            Awaitable[tuple[tuple[MessageId, WorkItemRecord], ...]],
+            Awaitable[tuple[PersonalRequestDelegation, ...]],
         ]
         | None = None,
         activity_queries: ContextActivityQueries | None = None,
@@ -906,16 +943,10 @@ class ContextDashboardQueries:
                     entry.intent.context_id, personal_id, request_ids
                 )
             except ContextRuntimeUnavailableError:
+                # Personal itself cannot be read; its conversation says why.
                 continue
             rows.extend(
-                DashboardPersonalDelegationView(
-                    request_message_id=request_id,
-                    workspace_id=entry.intent.context_id,
-                    work_item_id=item.work_item_id,
-                    goal=item.goal,
-                    phase=DashboardContextWorkPhase(item.phase.value),
-                )
-                for request_id, item in work
+                _personal_delegation_row(entry.intent.context_id, sent) for sent in work
             )
         return tuple(rows)
 

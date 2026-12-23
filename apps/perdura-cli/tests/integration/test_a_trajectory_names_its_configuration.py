@@ -2,7 +2,7 @@
 
 A real Context runs to its return on a Host with a narrowed observation
 window. The Host is then reopened under wider bounds, which records a second
-run manifest after the Context's last Step. The exported manifest names only
+run manifest after the Context's last inference. The exported manifest names only
 the bounds the Context ran under.
 """
 
@@ -18,7 +18,11 @@ import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import open_test_http_client
 from helpers.instance_settings import set_instance_settings
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.cli.composition import trajectory
 from perdura.infra.config.paths import build_instance_paths
 from perdura.sdk import (
@@ -39,7 +43,12 @@ async def test_the_archive_names_the_configuration_its_context_ran_under(
 ) -> None:
     store_root = tmp_path / "instance"
     store_root.mkdir(parents=True, exist_ok=True)
-    turns = (execute_python_turn("Returning the answer.", 'return {"answer": 42}'),)
+    turns = (
+        execute_python_turn(
+            "Returning the answer.",
+            'answer = {"answer": 42}\n' + return_expression("answer"),
+        ),
+    )
     async with scripted_inference(store_root, monkeypatch, turns):
         await set_instance_settings(
             store_root,

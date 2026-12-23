@@ -95,7 +95,10 @@ from perdura.kernel.context.work.messages import (
     WORK_UPDATED,
 )
 from perdura.kernel.context.work.models import WorkCompleted
-from perdura.kernel.context.work.operations import operation_work_item_id
+from perdura.kernel.context.work.operations import (
+    operation_work_item_id,
+    work_change,
+)
 from perdura.kernel.context.work.publications import (
     RESULT_VERSION_PUBLISHED,
     PublishedResult,
@@ -105,11 +108,13 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.display_name import inference_displays, run_displays
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, STEP_STARTED
 from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -676,6 +681,10 @@ class _ReturnedFacts:
     names: dict[InferenceAddress, str]
     work: Mapping[InferenceAddress, Sequence[WorkItemRecord]]
     versions: Mapping[InferenceAddress, Sequence[PublishedResult]]
+    # A native completion names no Run; it is its Inference's through the
+    # CodeRun that ran the completing Work operation.
+    completions: Mapping[InferenceAddress, Sequence[MessageId]]
+    published: Mapping[MessageId, PublishedResult]
 
 
 def _index_work_changes(state: ContextState) -> _WorkChanges:
@@ -699,6 +708,7 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
                 related.setdefault(InferenceAddress(str(step.run_id)), {})[
                     item.work_item_id
                 ] = None
+    completions: dict[InferenceAddress, list[MessageId]] = {}
     for record in state.code_runs.records:
         if (
             run_id := code_run_public_execution_id(record)
@@ -706,6 +716,18 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
             for operation in state.operations.of_code_run(record.claim_id):
                 if (identity := operation_work_item_id(operation)) is not None:
                     related.setdefault(run_id, {})[identity] = None
+                if record.run_id is None and (
+                    work_change(operation) is WorkOperation.COMPLETE
+                ):
+                    # The operation commits its completion under this id.
+                    completions.setdefault(run_id, []).append(
+                        derive_message_id(
+                            derive_syscall_command_id(
+                                operation.operation_id, WorkOperation.COMPLETE.value
+                            ),
+                            0,
+                        )
+                    )
     for run_id, identities in related.items():
         work[run_id] = [items[identity] for identity in identities if identity in items]
     versions: dict[InferenceAddress, list[PublishedResult]] = {}
@@ -727,6 +749,8 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
         },
         work,
         versions,
+        completions,
+        {version.ref.version_id: version for version in state.results.versions},
     )
 
 
@@ -867,6 +891,20 @@ class _ScopedFacts:
             published = await self.message(self.context_id, result.ref.version_id)
             if published is not None and published[0] <= position:
                 result_ids.add(result.ref.version_id)
+        for completion_id in returned.completions.get(run_id, ()):
+            completed = await self.message(self.context_id, completion_id)
+            if completed is None or completed[0] > position:
+                continue
+            payload = completed[2].data
+            if not isinstance(payload, WorkCompleted) or payload.publication is None:
+                continue
+            # A file the completion left unchanged names an earlier version.
+            result_ids.update(
+                ref.version_id
+                for ref in payload.publication.refs
+                if (version := returned.published.get(ref.version_id)) is not None
+                and version.occurred_at == completed[2].meta.at
+            )
         changed_items = returned.work.get(run_id, ())
         for item in changed_items:
             completions = await self._work_results(item)

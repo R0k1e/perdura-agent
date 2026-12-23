@@ -182,10 +182,12 @@ def project_context_applications(
     configuration: ResolvedContext,
     inference_id: InferenceAddress | None = None,
     owned_only: bool = False,
+    unavailable_reason: str | None = None,
 ) -> tuple[DashboardContextApplicationView, ...]:
     """Read the same effective binding as execution; register its exact UI grant.
 
     ``owned_only`` keeps the apps the Context owns, as the Apps center lists them.
+    ``unavailable_reason`` is the refusal a port call of these apps meets now.
     """
     views: list[DashboardContextApplicationView] = []
     for application in effective_context_applications(
@@ -228,7 +230,7 @@ def project_context_applications(
                     token=grant.binding_id,
                     own_page=bool(command_app and command_app.page_files),
                 ),
-                unavailable_reason=None,
+                unavailable_reason=unavailable_reason,
             )
         )
     return tuple(views)

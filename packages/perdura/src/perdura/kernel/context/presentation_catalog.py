@@ -93,8 +93,30 @@ from perdura.kernel.delivery.transform import (
     project_delivery_failure,
     project_delivery_success,
 )
-from perdura.kernel.execution.step_presentation_catalog import (
-    install_step_scope_presentations,
+from perdura.kernel.execution.message_visibility import (
+    STEP_CHECK_RECEIPT_VISIBILITY,
+    STEP_WRITE_RECEIPT_VISIBILITY,
+)
+from perdura.kernel.execution.observation_show_transform import (
+    OBSERVATION_SHOWN,
+    OBSERVATION_SHOWN_VISIBILITY,
+    observation_shown_guide,
+    observation_shown_presentation,
+)
+from perdura.kernel.execution.opening_brief import (
+    RUN_OPENING_BRIEF,
+    RUN_OPENING_BRIEF_VISIBILITY,
+    RunOpeningBriefPresentation,
+)
+from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
+from perdura.kernel.execution.step_check_receipt_transform import (
+    StepCheckReceiptPresentation,
+)
+from perdura.kernel.execution.step_report import STEP_REPORT, STEP_REPORT_VISIBILITY
+from perdura.kernel.execution.step_report_transform import StepReportPresentation
+from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
+from perdura.kernel.execution.step_write_receipt_transform import (
+    StepWriteReceiptPresentation,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.presentation_registry import (
@@ -108,7 +130,7 @@ from perdura.kernel.operation.handle_ready import (
 from perdura.kernel.run.special_request_transform import (
     install_special_run_presentations,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 def _admits_code_outcome(message: Message, context: MessageVisibilityContext) -> bool:
@@ -134,6 +156,22 @@ class CodeReminderProjection(BaseModel):
     still_running_after_seconds: float
     reminder: int
     stopped_at: CodeRunStopPoint | None
+    # Said only when this CodeRun's synchronous code holds the event loop.
+    blocked_event_loop: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+def _blocked_loop_note(reminder: CodeRunStillRunning) -> str | None:
+    if reminder.blocked_loop_seconds is None:
+        return None
+    return (
+        f"Synchronous code in this CodeRun has held the event loop for "
+        f"{round(reminder.blocked_loop_seconds)}s at stopped_at; every other "
+        "CodeRun and Handle of this Agent waits until it yields. Run blocking "
+        "work with `await asyncio.to_thread(...)`, or cancel this CodeRun by "
+        "naming its id in a code call's `cancel`."
+    )
 
 
 def _project_code_reminder(
@@ -150,6 +188,7 @@ def _project_code_reminder(
                 still_running_after_seconds=round(message.data.elapsed_seconds),
                 reminder=message.data.ordinal,
                 stopped_at=message.data.stopped_at,
+                blocked_event_loop=_blocked_loop_note(message.data),
             ).model_dump(mode="json")
         )
     )
@@ -282,8 +321,65 @@ def install_context_message_presentations(
     _install_source_failure_presentation(registry)
     _install_handle_ready_presentation(registry, guide_registry)
     _install_result_delivered_presentation(registry, guide_registry)
-    install_step_scope_presentations(registry, guide_registry)
+    _install_recorded_step_presentations(registry)
+    _install_observation_shown_presentation(registry, guide_registry)
     install_special_run_presentations(registry, guide_registry)
+
+
+def _install_observation_shown_presentation(
+    registry: MessageDefinitionRegistry,
+    guide_registry: MessageGuideContributionRegistry,
+) -> None:
+    guide_registry.register(
+        MessageGuideContribution(
+            target=OBSERVATION_SHOWN,
+            contributor_id="truncated-value-show",
+            contributor=observation_shown_guide,
+            injection_rule="A truncated value show explains its page and continuation.",
+        ),
+        owner="core.run",
+    )
+    registry.register_presentation(
+        OBSERVATION_SHOWN,
+        observation_shown_presentation(),
+        owner="core.run",
+        visibility=OBSERVATION_SHOWN_VISIBILITY,
+    )
+
+
+def _install_recorded_step_presentations(registry: MessageDefinitionRegistry) -> None:
+    """Keep Step-era facts folding into the Run inbox they entered.
+
+    A Step report, write or check receipt and opening brief belong to a Step
+    exit or a Run admission. Their visibility decides which Run inbox each
+    enters when the Context state is folded, so each keeps its registration.
+    No prompt resolves a guide for them, so none is registered.
+    """
+
+    for name, presentation, visibility in (
+        (
+            STEP_WRITE_RECEIPT,
+            StepWriteReceiptPresentation(),
+            STEP_WRITE_RECEIPT_VISIBILITY,
+        ),
+        (
+            STEP_CHECK_RECEIPT,
+            StepCheckReceiptPresentation(),
+            STEP_CHECK_RECEIPT_VISIBILITY,
+        ),
+        (STEP_REPORT, StepReportPresentation(), STEP_REPORT_VISIBILITY),
+        (
+            RUN_OPENING_BRIEF,
+            RunOpeningBriefPresentation(),
+            RUN_OPENING_BRIEF_VISIBILITY,
+        ),
+    ):
+        registry.register_presentation(
+            name,
+            MessagePresentation(projector=presentation),
+            owner="core.run",
+            visibility=visibility,
+        )
 
 
 def _install_permission_denial_guides(
