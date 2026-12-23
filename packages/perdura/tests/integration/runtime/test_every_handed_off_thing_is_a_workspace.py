@@ -814,6 +814,15 @@ with socket.socket() as sock:
                     pass
                 if stop != "shutdown":
                     if stop == "cancel":
+                        # The listener is up before the code that started it
+                        # settles; the helper is asked to stop it once that
+                        # code has ended, not while its inference waits on it.
+                        await _state(
+                            host,
+                            helper_id,
+                            lambda state: bool(state.code_runs.settled),
+                            "the code that started the listener to settle",
+                        )
                         inference.enqueue_response(_SHELL_CANCEL_TURN)
                         await post_directed_message(
                             host, helper_id, "Stop the listener."

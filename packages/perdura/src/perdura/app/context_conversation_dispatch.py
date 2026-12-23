@@ -75,7 +75,11 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.reducer import ChannelProjection, CommunicationState
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import continued_inference
-from perdura.kernel.context.code_run_state import CodeRunClaim, InferencePhase
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunClaim,
+    InferencePhase,
+)
 from perdura.kernel.context.commands import (
     AdmitConversationInference,
     AdmitInference,
@@ -83,6 +87,7 @@ from perdura.kernel.context.commands import (
     ContextCommandRefused,
 )
 from perdura.kernel.context.conversation import (
+    ContextConversationInput,
     InferenceInvocation,
     RunCommunicationOrigin,
 )
@@ -188,6 +193,15 @@ def _needs_history(
     except ContextHistoryNotLoaded:
         return True
     return False
+
+
+def _is_settlement(state: ContextState, item: ContextConversationInput) -> bool:
+    """Whether a pending event is a CodeRun's settlement, read and not resumed."""
+
+    return (
+        state.inbox.has_frame(item.message_id)
+        and state.inbox.frame(item.message_id).meta.name == CODE_RUN_SETTLED
+    )
 
 
 def _waits_for_maintenance(state: ContextState) -> frozenset[MessageId]:
@@ -373,6 +387,7 @@ class ContextConversationDispatcher:
                 return
             if state.code_runs.active_inference() is not None:
                 return
+            deferred: tuple[ContextConversationInput, ...] = ()
             if not any(
                 run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                 and state.code_runs.admission_for_legacy_run(run.invocation.run_id)
@@ -520,13 +535,17 @@ class ContextConversationDispatcher:
                     if item.message_id not in waiting
                 ):
                     # One inference reads every waking input pending now, such
-                    # as the settlements of all the code a Host stop ended.
-                    await self._admit_wake(
-                        state,
-                        events[0].message_id,
-                        state.inbox.frame(events[0].message_id).meta.at,
-                        claimed=tuple(item.message_id for item in events[1:]),
-                    )
+                    # as the settlements of all the code a Host stop ended. A
+                    # message pending beside settlements alone leads it: its
+                    # inference claims them, and they wake one only if it does
+                    # not come. Work to go on, such as that of an inference
+                    # that ran full, keeps its own inference first.
+                    if pending_conversation and all(
+                        _is_settlement(state, item) for item in events
+                    ):
+                        deferred = events
+                    else:
+                        await self._admit_events(state, events)
                 elif opening is not None and not (
                     pending_conversation and state.record.layer is AgentRole.WORKSPACE
                 ):
@@ -686,6 +705,15 @@ class ContextConversationDispatcher:
                                 *previous_runs,
                             )
                         )
+                    # The message's inference also reads every settlement
+                    # pending now, so none of them wakes another inference.
+                    claimed = tuple(
+                        item.message_id
+                        for item in pending_context_event_origins(
+                            current, self._definitions(context_id)
+                        )
+                        if _is_settlement(current, item)
+                    )
                     command = Command(
                         command_id=command_id,
                         name=ADMIT_CONVERSATION_INFERENCE,
@@ -693,6 +721,7 @@ class ContextConversationDispatcher:
                             invocation=invocation,
                             configuration=configuration,
                             responsible=responsible,
+                            claimed_input_ids=claimed,
                             message_id=derive_message_id(command_id, 0),
                             occurred_at=posted.occurred_at,
                             source=source,
@@ -703,6 +732,18 @@ class ContextConversationDispatcher:
                 )
                 if command.name == ADMIT_CONVERSATION_INFERENCE:
                     return
+            if deferred:
+                state = await self._contexts.current(context_id)
+                if state.code_runs.active_inference() is None and (
+                    events := tuple(
+                        item
+                        for item in pending_context_event_origins(
+                            state, self._definitions(context_id)
+                        )
+                        if item.message_id not in _waits_for_maintenance(state)
+                    )
+                ):
+                    await self._admit_events(state, events)
 
     async def send_from_code_operation(
         self,
@@ -1442,6 +1483,18 @@ class ContextConversationDispatcher:
         if endpoint_id is None:
             raise ContextCommandRefused("Creation requires a responsible endpoint")
         return state.communication.endpoint(endpoint_id).registered_at
+
+    async def _admit_events(
+        self, state: ContextState, events: tuple[ContextConversationInput, ...]
+    ) -> None:
+        """Admit one inference that reads every one of these waking events."""
+
+        await self._admit_wake(
+            state,
+            events[0].message_id,
+            state.inbox.frame(events[0].message_id).meta.at,
+            claimed=tuple(item.message_id for item in events[1:]),
+        )
 
     async def _admit_wake(
         self,

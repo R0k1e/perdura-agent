@@ -758,6 +758,18 @@ def _decide_conversation(
         if context.code_runs.active_inference() is not None:
             raise ContextCommandRefused("A Context already owns an active Inference")
         selections = request.initial_skills or _continued_skills(context)
+        claimed = request.claimed_input_ids
+        if len(set(claimed)) != len(claimed) or any(
+            input_id == pending.message_id
+            or not context.inbox.has_frame(input_id)
+            or context.inbox.has_consumed(input_id)
+            or (entry := context.conversation_input(input_id)) is None
+            or not entry.unowned
+            for input_id in claimed
+        ):
+            raise ContextCommandRefused(
+                "An inference claims only distinct pending inputs beside its wake"
+            )
         append(
             (
                 native_admission_fact(
@@ -773,8 +785,9 @@ def _decide_conversation(
                         skill_is_effective,
                         request.message_id,
                     ),
-                    additional_input_ids=tuple(
-                        item.message_id for item in request.additional_inputs
+                    additional_input_ids=(
+                        *(item.message_id for item in request.additional_inputs),
+                        *claimed,
                     ),
                     message_id=request.message_id,
                     occurred_at=request.occurred_at,

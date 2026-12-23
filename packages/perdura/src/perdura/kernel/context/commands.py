@@ -88,6 +88,9 @@ class AdmitConversationInference(BaseModel):
     instruction: PostCommunicationMessage | None = None
     imported_history: ImportChannelHistory | None = None
     additional_inputs: tuple[PostCommunicationMessage, ...] = ()
+    # Pending waking inputs the inference reads beside the message, such as
+    # the settlements committed before it was admitted.
+    claimed_input_ids: tuple[MessageId, ...] = ()
     initial_skills: tuple[InitialRunSkill, ...] = ()
     responsible: ContextEndpointDescriptor
     message_id: MessageId
