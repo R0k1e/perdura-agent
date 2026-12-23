@@ -31,6 +31,7 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.tool.effect import ToolEffect
+from perdura.abi.tool.object_reference import OBJECT_GET
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.work.records import WorkPhase
@@ -224,13 +225,20 @@ async def _native_workitem_progress(
 def _work_effect_operations(
     recorded: RecordedRun, observed: tuple[CodeRunSettlement, ...]
 ) -> tuple[OperationRecord, ...]:
-    """Local state reads report their values, with no outside effect call."""
+    """Local state reads report their values, with no outside effect call.
+
+    Each read first refreshes the Handle from the Host's committed state
+    (`me.get`), which reads and changes nothing.
+    """
 
     observed_claims = {settlement.claim.claim_id for settlement in observed}
     reported_claims = set()
     effects = []
     for operation in recorded.operations():
         if not isinstance(operation.origin, CodeRunOperationOrigin):
+            continue
+        if operation.request.name == OBJECT_GET:
+            assert operation.outcome is OperationOutcome.SUCCEEDED
             continue
         if operation.origin.claim_message_id in observed_claims:
             assert operation.origin.claim_message_id not in reported_claims
