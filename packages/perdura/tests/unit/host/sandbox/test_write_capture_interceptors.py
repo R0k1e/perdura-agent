@@ -8,7 +8,7 @@ are behavior tests over the real, installed patches (not the private builder
 functions): each test drives the actual patched `open`/`os.*`/`shutil.rmtree`
 call an Agent's Python code would make, then reads
 `SandboxProcessContext.resolved_step_file_writes()` -- the same accessor
-`exec_flow.py` calls once per Step, at exec_result time.
+`code_run_flow.py` calls once per CodeRun, when it reports.
 """
 
 from __future__ import annotations

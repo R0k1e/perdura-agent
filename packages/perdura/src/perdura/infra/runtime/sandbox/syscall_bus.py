@@ -153,12 +153,10 @@ def write_msg(
     (e.g. in unit tests that mock pub_socket without setting up the writer thread).
     """
     message_type = msg.get("type")
-    if message_type == "exec_result":
-        msg = {**msg, "assert_executed": ctx.step_assert_executed}
     sequenced_message = msg
-    # exec_result settles the Host wait even when prepare never minted a Step
-    # identity, so it is sequenced without current_step_id.
-    if message_type in {"exec_result", "code_run_result"} or (
+    # code_run_result settles the Host wait even when no Step identity was
+    # minted, so it is sequenced without current_step_id.
+    if message_type == "code_run_result" or (
         ctx.current_step_id is not None
         and message_type in {"syscall_request", "terminal_log"}
     ):
@@ -179,8 +177,6 @@ def write_msg(
         ctx.write_queue.put([ctx.ipc_capability.encode(), payload])
     else:
         ctx.pub_socket.send_multipart([ctx.ipc_capability.encode(), payload])
-    if message_type == "exec_result":
-        ctx.exec_result_sent = True
 
 
 def build_syscall_request(

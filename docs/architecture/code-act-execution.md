@@ -1419,9 +1419,6 @@ its concrete imports.
 - [`perdura.infra.runtime.sandbox.process`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process.py)
   owns the Sandbox subprocess. Named startup stages share its one boot deadline
   and preserve acquisition, handshake and cleanup order.
-- [`perdura.infra.runtime.sandbox.process_contract`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process_contract.py)
-  owns the Host-side subprocess outcome values and process capability protocol
-  consumed by the transport, launcher and CodeRun residency.
 - [`perdura.infra.runtime.sandbox.patches`](../../packages/perdura/src/perdura/infra/runtime/sandbox/patches.py)
   builds the file-operation interceptors and installs them in one ordered scope.
 - [`perdura.infra.runtime.sandbox.zmq_hub`](../../packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py)

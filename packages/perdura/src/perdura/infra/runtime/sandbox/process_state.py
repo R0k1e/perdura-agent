@@ -159,16 +159,12 @@ class SubmissionScope:
     step_show_operations: int = 0
     """How many show operations this Step has issued to the Host so far."""
     current_deadline_at: float | None = None
-    current_kill_at: float | None = None
-    """When the Host stops waiting for this block's result and kills the process."""
     deadline_stop_armed: bool = False
     """Whether the block's own code is running under its compute deadline."""
     deadline_stop_pending: bool = False
     """A stop that reached the runtime's own frames and waits for a safe point."""
     _step_operation_ordinal: int = 0
     _step_invocation_ordinal: int = 0
-    exec_result_sent: bool = False
-    """Whether the exec command being run has already sent its one exec_result."""
     current_output_buf: Any = None
     _step_tool_calls: list[dict[str, Any]] = field(default_factory=list)
     _step_variable_set_count: int = 0
@@ -311,7 +307,6 @@ class SandboxSubprocessResources:
     # One sequence for every message this process sends, across concurrent
     # submissions, so the Host orders a result after the calls before it.
     _execution_message_sequence: int = 0
-    exec_task: asyncio.Task[None] | None = None
     step_timeout: float | None = None
     _tool_invocation: ContextVar[_ToolInvocation | None] = field(
         default_factory=lambda: ContextVar(
@@ -390,12 +385,10 @@ class SandboxProcessContext(SandboxSubprocessResources):
     step_assert_executed = _Scoped[bool]()
     step_show_operations = _Scoped[int]()
     current_deadline_at = _Scoped[float | None]()
-    current_kill_at = _Scoped[float | None]()
     deadline_stop_armed = _Scoped[bool]()
     deadline_stop_pending = _Scoped[bool]()
     _step_operation_ordinal = _Scoped[int]()
     _step_invocation_ordinal = _Scoped[int]()
-    exec_result_sent = _Scoped[bool]()
     current_output_buf = _Scoped[Any]()
     _step_tool_calls = _Scoped[list[dict[str, Any]]]()
     _step_variable_set_count = _Scoped[int]()
@@ -1118,21 +1111,3 @@ def resource_usage_snapshot() -> tuple[float, float, int]:
     """Return (user_cpu_s, system_cpu_s, max_rss_kb) for this sandbox process."""
     usage = resource.getrusage(resource.RUSAGE_SELF)
     return (usage.ru_utime, usage.ru_stime, usage.ru_maxrss)
-
-
-def step_resource_usage(ctx: SandboxProcessContext) -> dict[str, float]:
-    """Return this Step's CPU cost and the process memory peak.
-
-    CPU is a delta against the baseline taken when the Step began, because the
-    counters are process-wide and cumulative. Peak RSS is not resettable, so it
-    is reported as the process high-water mark rather than a per-Step figure.
-    """
-    baseline = ctx._step_rusage_baseline
-    user_cpu_s, system_cpu_s, max_rss_kb = resource_usage_snapshot()
-    if baseline is None:
-        return {"max_rss_kb": float(max_rss_kb)}
-    return {
-        "user_cpu_ms": (user_cpu_s - baseline[0]) * 1000,
-        "system_cpu_ms": (system_cpu_s - baseline[1]) * 1000,
-        "max_rss_kb": float(max_rss_kb),
-    }

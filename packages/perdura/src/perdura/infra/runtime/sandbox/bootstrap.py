@@ -3,15 +3,13 @@
 Protocol (DEALER/ROUTER + PUSH/PULL):
 
   Commands ← main process (DEALER socket, identity=task_id, connects to ROUTER):
-    {"type": "exec", "seq": 1, "submission_kind": "agent_step", "code": "..."}
+    {"type": "code_run_start", "token": "...", "code": "..."}
     {"type": "syscall_result", "operation_id": "operation-2", "kind": "succeeded", ...}
     {"type": "load_tools", "tools": [...], "_seq": "..."}
     {"type": "unload_tools", "names": [...], "_seq": "..."}
 
   Events → main process (PUSH socket, connects to PULL, two-frame multipart):
-    [task_id_bytes, {"type": "exec_result", "seq": 1, "exit": "normal", ...}]
-    [task_id_bytes, {"type": "exec_result", "seq": 1, "exit": "finish", "payload_shm_uid": "..."}]
-    [task_id_bytes, {"type": "exec_result", "seq": 1, "exit": "failure", "reason": "..."}]
+    [task_id_bytes, {"type": "code_run_result", "token": "...", ...}]
     [task_id_bytes, {"type": "syscall_request", "operation_id": "operation-2", ...}]
     [task_id_bytes, {"type": "load_ok", "_seq": "..."}]
     [task_id_bytes, {"type": "unload_ok", "_seq": "..."}]
@@ -834,7 +832,7 @@ class TaskExecutionNamespace(dict):
 
     Previous design used a single dict with a `reserved_keys: frozenset` passed
     through every exec path to filter framework objects. That approach required
-    20+ filter expressions scattered across exec_flow.py and caused bugs when
+    20+ filter expressions scattered across the exec paths and caused bugs when
     dict.get() (CPython-internal) bypassed Python-level __getitem__ overrides,
     making instance-attribute state (like _module_changes) invisible to callers.
     """
@@ -1857,8 +1855,7 @@ class TaskExecutionNamespace(dict):
 
         The accounting is driven by variable reads/writes/deletes and a low
         frequency full recompute fallback. It never deletes kernel-owned
-        variables; hard-limit enforcement is reported as a recoverable failed
-        step by exec_flow.
+        variables; the caller reports a hard-limit breach.
         """
         should_full_recompute = (
             full_recompute_interval_steps > 0
@@ -2748,14 +2745,7 @@ async def _async_main() -> None:
     _boot("sandbox_ready sent")
     _boot("entering zmq reader loop")
 
-    try:
-        await _zmq_reader_coro(ctx, ns, tool_maps)
-    finally:
-        exec_task = ctx.exec_task
-        if exec_task is not None:
-            exec_task.cancel()
-            await asyncio.gather(exec_task, return_exceptions=True)
-            ctx.exec_task = None
+    await _zmq_reader_coro(ctx, ns, tool_maps)
 
     # Signal the ZMQ writer thread to flush and exit cleanly.
     write_queue.put(None)
