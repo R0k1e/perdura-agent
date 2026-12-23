@@ -36,9 +36,6 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
     ActorStatePartitionValues,
 )
-from perdura.kernel.messaging.actor_state_contracts import (
-    ActorStatePartitionDeclaration,
-)
 from perdura.kernel.messaging.actor_state_partitions import (
     INSTANCE_STATE_PARTITIONS,
     ActorStatePartition,
@@ -53,9 +50,11 @@ from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.primitive.identities import LogPosition
 
 from .instance_state_contracts import (
+    INSTANCE_CONNECTION,
     INSTANCE_CONTEXT_PROVISIONING,
     INSTANCE_CONTEXT_ROOT,
     INSTANCE_DASHBOARD_SEEN,
+    INSTANCE_DIRECTORY,
     INSTANCE_EMAIL_BINDING,
     INSTANCE_EMAIL_CONNECTION,
     INSTANCE_GATEWAY_PROFILE,
@@ -63,6 +62,7 @@ from .instance_state_contracts import (
     INSTANCE_GATEWAY_RUNTIME_READY,
     INSTANCE_GATEWAY_SESSION,
     INSTANCE_IM_DISCOVERY,
+    INSTANCE_PLUGIN,
     INSTANCE_PLUGIN_ACTIVATION,
     INSTANCE_PLUGIN_BINDING,
     INSTANCE_PLUGIN_CONFIGURATION,
@@ -71,11 +71,13 @@ from .instance_state_contracts import (
     INSTANCE_RESOURCE,
     INSTANCE_SETTINGS,
     INSTANCE_SETTINGS_MODEL,
+    INSTANCE_SETTINGS_PARTITION,
     INSTANCE_SETTINGS_SECRET_BINDING,
     INSTANCE_SETUP,
     INSTANCE_WEBHOOK_DELIVERY,
     INSTANCE_WEBHOOK_ENDPOINT,
     InstanceContextRootRecord,
+    InstanceObjectPartition,
     InstanceSettingsScalarRecord,
 )
 from .state import LOCAL_INSTANCE_ID, InstanceState
@@ -286,30 +288,40 @@ def _settings_scalar_record(
 
 
 def _projection(
-    contract: ActorStatePartitionDeclaration,
+    partition: InstanceObjectPartition,
     read_segments: Callable[[InstanceState], tuple[PartitionSegment, ...]],
 ) -> ActorStatePartitionProjection[InstanceState]:
     return ActorStatePartitionProjection(
-        partition=contract.partition,
+        partition=partition.partition,
         read_segments=read_segments,
     )
 
 
+# One segment per kind, in the order the partition declares its kinds.
 _INSTANCE_PARTITION_PROJECTIONS: tuple[
     ActorStatePartitionProjection[InstanceState],
     ...,
 ] = (
     _projection(
-        INSTANCE_CONTEXT_PROVISIONING,
+        INSTANCE_CONNECTION,
+        lambda state: (
+            INSTANCE_IM_DISCOVERY.segment(state.gateways.im_discoveries),
+            INSTANCE_GATEWAY_PROFILE.segment(state.gateways.profiles),
+            INSTANCE_GATEWAY_SESSION.segment(state.gateways.sessions),
+            INSTANCE_GATEWAY_RUNTIME_FAILURE.segment(state.gateways.runtime_failures),
+            INSTANCE_GATEWAY_RUNTIME_READY.segment(state.gateways.runtime_ready),
+            INSTANCE_EMAIL_CONNECTION.segment(state.gateways.email_connections),
+            INSTANCE_EMAIL_BINDING.segment(state.gateways.email_bindings),
+            INSTANCE_WEBHOOK_ENDPOINT.segment(state.webhooks.endpoints),
+            INSTANCE_WEBHOOK_DELIVERY.segment(state.webhooks.deliveries),
+        ),
+    ),
+    _projection(
+        INSTANCE_DIRECTORY,
         lambda state: (
             INSTANCE_CONTEXT_PROVISIONING.segment(
                 (*state.contexts.entries, *state.contexts.deleted)
             ),
-        ),
-    ),
-    _projection(
-        INSTANCE_CONTEXT_ROOT,
-        lambda state: (
             INSTANCE_CONTEXT_ROOT.singleton_segment(
                 state.contexts.personal_context_id,
                 lambda identity: InstanceContextRootRecord(
@@ -319,109 +331,39 @@ _INSTANCE_PARTITION_PROJECTIONS: tuple[
         ),
     ),
     _projection(
-        INSTANCE_DASHBOARD_SEEN,
-        lambda state: (INSTANCE_DASHBOARD_SEEN.segment(state.dashboard_seen.records),),
-    ),
-    _projection(
-        INSTANCE_EMAIL_BINDING,
-        lambda state: (INSTANCE_EMAIL_BINDING.segment(state.gateways.email_bindings),),
-    ),
-    _projection(
-        INSTANCE_EMAIL_CONNECTION,
+        INSTANCE_PLUGIN,
         lambda state: (
-            INSTANCE_EMAIL_CONNECTION.segment(state.gateways.email_connections),
-        ),
-    ),
-    _projection(
-        INSTANCE_GATEWAY_PROFILE,
-        lambda state: (INSTANCE_GATEWAY_PROFILE.segment(state.gateways.profiles),),
-    ),
-    _projection(
-        INSTANCE_GATEWAY_RUNTIME_FAILURE,
-        lambda state: (
-            INSTANCE_GATEWAY_RUNTIME_FAILURE.segment(state.gateways.runtime_failures),
-        ),
-    ),
-    _projection(
-        INSTANCE_GATEWAY_RUNTIME_READY,
-        lambda state: (
-            INSTANCE_GATEWAY_RUNTIME_READY.segment(state.gateways.runtime_ready),
-        ),
-    ),
-    _projection(
-        INSTANCE_GATEWAY_SESSION,
-        lambda state: (INSTANCE_GATEWAY_SESSION.segment(state.gateways.sessions),),
-    ),
-    _projection(
-        INSTANCE_IM_DISCOVERY,
-        lambda state: (INSTANCE_IM_DISCOVERY.segment(state.gateways.im_discoveries),),
-    ),
-    _projection(
-        INSTANCE_PLUGIN_ACTIVATION,
-        lambda state: (INSTANCE_PLUGIN_ACTIVATION.segment(state.plugins.activations),),
-    ),
-    _projection(
-        INSTANCE_PLUGIN_BINDING,
-        lambda state: (INSTANCE_PLUGIN_BINDING.segment(state.plugins.bindings),),
-    ),
-    _projection(
-        INSTANCE_PLUGIN_CONFIGURATION,
-        lambda state: (
+            INSTANCE_PLUGIN_PACKAGE.segment(
+                (*state.plugins.packages, *state.plugins.refused_packages)
+            ),
+            INSTANCE_PLUGIN_BINDING.segment(state.plugins.bindings),
             INSTANCE_PLUGIN_CONFIGURATION.segment(
                 (
                     *state.plugins.configurations,
                     *state.plugins.refused_configurations,
                 )
             ),
+            INSTANCE_PLUGIN_SELECTION.segment(state.plugins.selections),
+            INSTANCE_PLUGIN_ACTIVATION.segment(state.plugins.activations),
+        ),
+    ),
+    ActorStatePartitionProjection(
+        partition=INSTANCE_RESOURCE.partition,
+        read_segments=lambda state: (
+            INSTANCE_RESOURCE.segment(state.resources.records),
         ),
     ),
     _projection(
-        INSTANCE_PLUGIN_PACKAGE,
+        INSTANCE_SETTINGS_PARTITION,
         lambda state: (
-            INSTANCE_PLUGIN_PACKAGE.segment(
-                (*state.plugins.packages, *state.plugins.refused_packages)
-            ),
-        ),
-    ),
-    _projection(
-        INSTANCE_PLUGIN_SELECTION,
-        lambda state: (INSTANCE_PLUGIN_SELECTION.segment(state.plugins.selections),),
-    ),
-    _projection(
-        INSTANCE_RESOURCE,
-        lambda state: (INSTANCE_RESOURCE.segment(state.resources.records),),
-    ),
-    _projection(
-        INSTANCE_SETTINGS,
-        lambda state: (
+            INSTANCE_SETUP.singleton_segment(state.setup, lambda setup: setup),
             INSTANCE_SETTINGS.singleton_segment(
                 state.settings, _settings_scalar_record
             ),
-        ),
-    ),
-    _projection(
-        INSTANCE_SETTINGS_MODEL,
-        lambda state: (INSTANCE_SETTINGS_MODEL.segment(state.settings.models),),
-    ),
-    _projection(
-        INSTANCE_SETTINGS_SECRET_BINDING,
-        lambda state: (
+            INSTANCE_SETTINGS_MODEL.segment(state.settings.models),
             INSTANCE_SETTINGS_SECRET_BINDING.segment(state.settings.secret_bindings),
+            INSTANCE_DASHBOARD_SEEN.segment(state.dashboard_seen.records),
         ),
-    ),
-    _projection(
-        INSTANCE_SETUP,
-        lambda state: (
-            INSTANCE_SETUP.singleton_segment(state.setup, lambda setup: setup),
-        ),
-    ),
-    _projection(
-        INSTANCE_WEBHOOK_DELIVERY,
-        lambda state: (INSTANCE_WEBHOOK_DELIVERY.segment(state.webhooks.deliveries),),
-    ),
-    _projection(
-        INSTANCE_WEBHOOK_ENDPOINT,
-        lambda state: (INSTANCE_WEBHOOK_ENDPOINT.segment(state.webhooks.endpoints),),
     ),
 )
 
