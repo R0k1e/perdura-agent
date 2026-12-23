@@ -35,11 +35,12 @@ def _loop_reminders(state: ContextState) -> list[CodeRunStillRunning]:
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
-_BLOCK_SECONDS = CODE_LOOP_BLOCKED_SECONDS + 6
+# Long enough past the threshold for the monitor and the Host to see it.
+_BLOCK_SECONDS = 11
 # A busy loop: synchronous code that never yields to the event loop.
 _BLOCK = (
     "import time\n"
-    f"end = time.monotonic() + {_BLOCK_SECONDS}\n"
+    "end = time.monotonic() + 11\n"
     "while time.monotonic() < end:\n"
     "    pass\n"
     "'done'"
@@ -49,6 +50,8 @@ _BLOCK = (
 async def test_the_model_hears_which_code_run_blocks_the_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    assert _BLOCK_SECONDS > CODE_LOOP_BLOCKED_SECONDS + 5
+    assert f"+ {_BLOCK_SECONDS}\n" in _BLOCK
     turns = (
         code_tool_turn("Block the loop.", _BLOCK, background=True),
         "It runs.",
