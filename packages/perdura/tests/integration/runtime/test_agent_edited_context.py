@@ -380,12 +380,14 @@ async def test_failed_maintenance_keeps_the_previous_revision(
 async def test_an_entry_over_a_limit_is_refused_and_the_other_edits_apply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # One source more than an entry holds.
+    assert ENTRY_SOURCE_LIMIT == 64
     curate = (
         "me.context.standing.append({'kind': 'fact', 'text': 'Kept fact.'})\n"
         "me.context.history.append({\n"
         "    'kind': 'history',\n"
         "    'text': 'Cites too much.',\n"
-        f"    'sources': [f'e_{{index}}' for index in range({ENTRY_SOURCE_LIMIT + 1})],\n"
+        "    'sources': [f'e_{index}' for index in range(65)],\n"
         "})\n"
         "None"
     )
