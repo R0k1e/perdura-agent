@@ -7,6 +7,7 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkWait, WorkWaitKind
 from perdura.primitive.identities import MessageId, OperationId, WorkItemId
@@ -19,7 +20,10 @@ def work_wait_for(state: ContextState, target_id: str) -> WorkWait | None:
         return WorkWait(kind=WorkWaitKind.MESSAGE, target_id=target_id)
     if state.operations.get(OperationId(target_id)) is not None:
         return WorkWait(kind=WorkWaitKind.OPERATION, target_id=target_id)
-    if state.work.get(WorkItemId(target_id)) is not None:
+    if (
+        state.work.get(WorkItemId(target_id)) is not None
+        or _delegated(state, target_id) is not None
+    ):
         return WorkWait(kind=WorkWaitKind.WORK_ITEM, target_id=target_id)
     return None
 
@@ -41,8 +45,22 @@ def _ended_by_state(state: ContextState, wait: WorkWait) -> bool:
         return operation is None or operation.outcome is not None
     if wait.kind is WorkWaitKind.WORK_ITEM:
         item = state.work.get(WorkItemId(wait.target_id))
-        return item is None or item.phase.is_terminal
+        if item is not None:
+            return item.phase.is_terminal
+        # A WorkItem this Agent delegated lives in its owner's store; the
+        # delegator's ledger records when it ended.
+        delegated = _delegated(state, wait.target_id)
+        return delegated is None or delegated.outcome is not None
     return False
+
+
+def _delegated(state: ContextState, work_item_id: str) -> DelegationRecord | None:
+    """The ledger row of a WorkItem this Agent delegated, if it delegated it."""
+
+    return next(
+        (record for record in state.delegations if record.work_item_id == work_item_id),
+        None,
+    )
 
 
 def _answers(state: ContextState, posted: PostedCommunicationMessage | None) -> str:

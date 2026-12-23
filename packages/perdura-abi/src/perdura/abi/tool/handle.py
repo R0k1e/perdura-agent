@@ -424,6 +424,14 @@ class BaseHandle(BaseModel):
                 **operation,
             }
 
+    def __hash__(self) -> int:
+        # asyncio.gather and asyncio.wait key their awaitables in a dict or a
+        # set. Identity fields are frozen, so the hash holds while the state
+        # fields change, and equal Handles name the same object.
+        spec = getattr(type(self), "contract", None)
+        fields = spec.identity_fields if isinstance(spec, HandleSpec) else ()
+        return hash((type(self), *(repr(getattr(self, field)) for field in fields)))
+
     def identity_data(self) -> dict[str, object]:
         fields = _handle_spec(type(self)).identity_fields
         dumped = self.model_dump()

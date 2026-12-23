@@ -172,9 +172,14 @@ def test_provider_test_cli_submits_the_complete_model_entry(
             )
 
     smoke_tester = CapturingSmokeTester()
+
+    async def no_default_test() -> ProviderTestResponse:
+        raise AssertionError("a named model is tested, not the default")
+
     dependencies = CliProviderDependencies(
         configuration=ProviderListResult(providers=(), default_model_id="", models=()),
         smoke_tester=smoke_tester,
+        test_default_model=no_default_test,
     )
 
     exit_code = run_provider_test(

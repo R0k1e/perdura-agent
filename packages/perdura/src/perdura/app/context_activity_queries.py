@@ -887,6 +887,8 @@ class _ScopedFacts:
     ) -> DashboardWorkActivityTrigger:
         """What first asked for an Inference, through the CodeRuns that woke it."""
 
+        if isinstance(origin, InferenceAdmission) and origin.maintenance:
+            return DashboardWorkActivityTrigger.MAINTENANCE
         seen: set[tuple[bool, str]] = set()
         while True:
             identity = (

@@ -20,6 +20,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 _WORK_ITEM_ID = re.compile(r"w_[0-9a-z]{12}")
+# The input of an Agent's first inference, as the JSON-quoted prompt shows it.
+_OPENING_INPUT = re.compile(
+    r'\[Input\]\\n\{\\"opening\\": \{\\"message_id\\": \\"(m_[0-9a-z]+)\\"'
+)
 
 
 class DelegatedWorkInference(QueuedInferenceServer):
@@ -28,11 +32,20 @@ class DelegatedWorkInference(QueuedInferenceServer):
     In the program ``item`` is the WorkItem that request newly shows. A marker
     must reach only the receiver's requests: the delegating code joins it from
     two literals.
+
+    ``openings`` answer the opening request of an Agent whose instructions show
+    the marker; in the program ``opening`` is the id that request's input names.
     """
 
-    def __init__(self, *responses: ScriptedTurn, tasks: Mapping[str, str]) -> None:
+    def __init__(
+        self,
+        *responses: ScriptedTurn,
+        tasks: Mapping[str, str],
+        openings: Mapping[str, str] | None = None,
+    ) -> None:
         super().__init__(responses)
         self._tasks = dict(tasks)
+        self._openings = dict(openings or {})
         self._settled: set[str] = set()
 
     @local_launch_effect(
@@ -43,6 +56,14 @@ class DelegatedWorkInference(QueuedInferenceServer):
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
         text = json.dumps(request.payload)
+        opening = _OPENING_INPUT.search(text)
+        for marker, program in tuple(self._openings.items()):
+            if opening is not None and marker in text:
+                del self._openings[marker]
+                return execute_python_turn(
+                    "Look at the opening.",
+                    f"opening = {opening.group(1)!r}\n{program}",
+                )
         for marker, program in tuple(self._tasks.items()):
             if marker in text:
                 del self._tasks[marker]
