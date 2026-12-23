@@ -16,6 +16,7 @@ from __future__ import annotations
 import pytest
 from helpers.context_definitions import context_message_registry
 from helpers.declared_waker_fixtures import RUN_ID, state_with_active_step
+from helpers.inbox_eligibility import message_is_inbox_eligible
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -50,7 +51,6 @@ from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryError,
     MessageDefinitionRegistry,
 )
-from perdura.kernel.run.inbox_projection import message_is_inbox_eligible
 from perdura.primitive.identities import (
     ContextId,
     MessageId,

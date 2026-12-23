@@ -20,9 +20,7 @@ from perdura.kernel.execution.code_history_compaction import (
     CodeHistorySourceRange,
     CompactablePrefixMode,
 )
-from perdura.kernel.execution.opening_brief import RUN_OPENING_BRIEF
 from perdura.kernel.execution.step_report import STEP_REPORT
-from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
@@ -141,7 +139,6 @@ def test_core_guide_registry_matches_the_exact_action_and_observation_ledger() -
         ("observation.show", "truncated-value-show"),
         (str(MESSAGE_POSTED), "channel-route"),
         (str(MESSAGE_POSTED), "requester-instruction-reconcile"),
-        (str(STEP_REPORT), "step-report-next-call"),
         (str(RUN_COMPRESSION_REQUESTED), "special-request"),
         (str(RUN_MAINTENANCE_REQUESTED), "special-request"),
         (str(RUN_COMPRESSION_REQUESTED), "special-lane"),
@@ -150,8 +147,6 @@ def test_core_guide_registry_matches_the_exact_action_and_observation_ledger() -
         ("plugin.tool-events.tool_result", "events-subscribe-next-call"),
         (str(HANDLE_READY), "terminal-read"),
         (str(CONTEXT_RESULT_DELIVERED), "delivered-file-fetch"),
-        (str(STEP_WRITE_RECEIPT), "step-write-receipt"),
-        (str(RUN_OPENING_BRIEF), "task-opening-brief"),
     }
 
 

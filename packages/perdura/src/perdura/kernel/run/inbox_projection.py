@@ -248,21 +248,6 @@ def _run_delivery(
     return run_id
 
 
-def message_is_inbox_eligible(
-    state: ContextState,
-    run: RunRecord,
-    schema_version: SchemaVersion,
-    message: Message,
-    definitions: EffectiveMessageDefinitionRegistry,
-) -> bool:
-    """Whether one canonical Message belongs in this Task's next inbox."""
-
-    return (
-        resolve_run_delivery(state, run, schema_version, message, definitions)
-        is not None
-    )
-
-
 def _declared_payload(
     message: Message,
     schema_version: SchemaVersion,
@@ -578,7 +563,6 @@ __all__ = [
     "deliverable_among",
     "deliverable_pending",
     "deliverable_wake_message_ids",
-    "message_is_inbox_eligible",
     "project_run_inbox",
     "resolve_run_delivery",
 ]

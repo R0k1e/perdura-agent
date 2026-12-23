@@ -19,7 +19,6 @@ from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
     RunOpeningBrief,
     RunOpeningBriefPresentation,
-    run_opening_brief_guide,
 )
 from perdura.kernel.execution.opening_statement import RunOpeningBriefStatement
 from perdura.primitive.identities import (
@@ -84,25 +83,6 @@ def test_recorded_brief_retains_runtime_authority_and_workdir_projection() -> No
     )
     projection = RunOpeningBriefPresentation()(message, AgentViewContext())
     assert projection.data["statements"][0]["contributor_id"] == "workdir"
-    assert run_opening_brief_guide(message, AgentViewContext()) == ()
-
-
-def test_recorded_skill_brief_retains_its_guide() -> None:
-    message = _message(
-        RunOpeningBrief(
-            run_id=_RUN,
-            statements=(
-                RunOpeningBriefStatement(
-                    contributor_id="skills",
-                    statement="Available skills.",
-                    subjects=("review",),
-                ),
-            ),
-        )
-    )
-    guide = run_opening_brief_guide(message, AgentViewContext())
-    assert len(guide) == 1
-    assert "skill.activate" in guide[0]
 
 
 def test_recorded_declared_inputs_project_to_confined_attachments() -> None:
