@@ -238,6 +238,7 @@ from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.context.work.records import (
     WorkCancellationOutcome,
     WorkItemRecord,
+    WorkPhase,
 )
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.execution.code_run_context import code_run_context_binding
@@ -1177,6 +1178,20 @@ class ContextCodeEffects:
             local = _local_object(state, object_id)
             if local is not None:
                 return local
+            delegated = next(
+                (
+                    record
+                    for record in state.delegations
+                    if record.work_item_id == object_id
+                ),
+                None,
+            )
+            if delegated is not None:
+                return await self._delegated_object(delegated)
+            if state.is_opening_input(MessageId(object_id)):
+                # The opening is the input that made this Agent: its
+                # instructions are what the first inference answers.
+                object_id = str(self.context_id)
             if not is_short_object_id(object_id) or is_short_object_id(
                 object_id, ObjectKind.AGENT
             ):
@@ -1222,6 +1237,31 @@ class ContextCodeEffects:
                         ),
                     )
         raise LookupError(f"No object this Agent can reach has the id {object_id!r}")
+
+    async def _delegated_object(self, delegated: DelegationRecord) -> ResolvedObject:
+        """A WorkItem this Agent delegated, read from its owner when it serves."""
+
+        fields: JsonObject = {
+            "context_id": str(delegated.receiver_context_id),
+            "work_item_id": str(delegated.work_item_id),
+            "goal": delegated.task,
+            "phase": (
+                WorkPhase.ACTIVE.value
+                if delegated.outcome is None
+                else delegated.outcome.phase.value
+            ),
+        }
+        try:
+            owner = await self.runtime.contexts.current(delegated.receiver_context_id)
+        except (LookupError, ContextRuntimeUnavailableError):
+            # The ledger row still names the item; a call through the Handle
+            # states why its owner cannot serve.
+            return ResolvedObject(handle_type="WorkItemHandle", fields=fields)
+        item = owner.work.get(delegated.work_item_id)
+        if item is not None:
+            fields["goal"] = item.goal
+            fields["phase"] = item.phase.value
+        return ResolvedObject(handle_type="WorkItemHandle", fields=fields)
 
     async def _read_context(
         self, origin: CodeRunOperationOrigin, operation_id: OperationId
