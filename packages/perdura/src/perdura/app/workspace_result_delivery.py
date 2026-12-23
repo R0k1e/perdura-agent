@@ -20,6 +20,7 @@ from perdura.kernel.context.result_delivered import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublishedResult, delivery_id
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -98,7 +99,7 @@ class WorkspaceResultDelivery:
         """One WorkItem completion publishes its file versions together."""
 
         completions: dict[tuple[object, ...], list[PublishedResult]] = {}
-        for version in target.results.versions:
+        for version in work_results(target).versions():
             if version.run_id == run.invocation.run_id and not _delegated_by(
                 target, version, opener_id
             ):

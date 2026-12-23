@@ -114,6 +114,7 @@ from perdura.kernel.context.work.records import (
     WorkParentRef,
     WorkPhase,
 )
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
@@ -846,7 +847,7 @@ class ContextDelegations:
             source = self._resources(receiver_id)
             target = self._resources(personal_id)
             for ref in publication.refs:
-                resource = receiver.results.resolve(ref).file.resource
+                resource = work_results(receiver).resolve(ref).file.resource
                 stored = source.resolve_record(resource.resource_id)
                 resource_id = await target.register(
                     idempotency_key=IdempotencyKey(

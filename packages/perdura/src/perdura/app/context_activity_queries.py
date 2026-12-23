@@ -104,6 +104,7 @@ from perdura.kernel.context.work.publications import (
     PublishedResult,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -732,7 +733,8 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
     for run_id, identities in related.items():
         work[run_id] = [items[identity] for identity in identities if identity in items]
     versions: dict[InferenceAddress, list[PublishedResult]] = {}
-    for version in state.results.versions:
+    published = work_results(state).versions()
+    for version in published:
         if version.run_id is not None:
             versions.setdefault(InferenceAddress(str(version.run_id)), []).append(
                 version
@@ -751,7 +753,7 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
         work,
         versions,
         completions,
-        {version.ref.version_id: version for version in state.results.versions},
+        {version.ref.version_id: version for version in published},
     )
 
 

@@ -37,6 +37,7 @@ from perdura.kernel.context.observation import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.projection import project_work_item_handle_data
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.context.work_ref_locations import work_ref_locations
 from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
@@ -216,7 +217,7 @@ class WorkItemAuthority:
                     (ref.message_id for ref in item.refs if ref.message_id),
                 ),
                 operations=snapshot.operations,
-                results=snapshot.results,
+                results=work_results(snapshot),
             ),
         )
 
