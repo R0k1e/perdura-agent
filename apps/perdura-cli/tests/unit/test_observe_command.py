@@ -73,6 +73,7 @@ from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -355,9 +356,9 @@ class Reads(LongContextObservabilityReads):
         )
 
     async def usage(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
-        if context_id != LONG_CONTEXT_ID or run_id is not None:
+        if context_id != LONG_CONTEXT_ID or inference_id is not None:
             raise LookupError("Unknown usage owner")
         return UsageView(
             summary=UsageSummaryView(

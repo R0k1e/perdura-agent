@@ -14,7 +14,11 @@ from helpers.conversation_runs import (
     post_directed_message,
 )
 from helpers.delegated_work import DelegatedWorkInference
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    latest_inference_phase,
+    wait_for_context_state,
+)
+from helpers.host_context_observation import parked as parked_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, configure_local_provider
@@ -92,12 +96,11 @@ while not Path({str(release)!r}).exists():
             opened = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase
-                in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
+                predicate=lambda state: bool(state.code_runs.settled)
+                and parked_context(state),
                 what="Personal's initial inference to finish before the delegated result arrives",
             )
-            assert opened.runs[-1].phase is RunPhase.SUCCEEDED
+            assert latest_inference_phase(opened) is RunPhase.SUCCEEDED
             (opening_code,) = opened.code_runs.settled
             assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
                 opening_code.traceback
@@ -114,7 +117,8 @@ while not Path({str(release)!r}).exists():
                     note.text == "Ready for another request."
                     for note in state.code_runs.notes
                 )
-                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
+                and parked_context(state)
+                and latest_inference_phase(state) is RunPhase.SUCCEEDED,
                 what="Personal to finish once the delivery is announced",
             )
             server = host_server_state(host.app)
@@ -138,12 +142,20 @@ while not Path({str(release)!r}).exists():
                 (run["phase"], run["name"], run["name_source"])
                 for run in progress["inferences"]
             ]
-            assert all(run["phase"] == "succeeded" for run in progress["runs"]), detail
+            assert all(run["phase"] == "succeeded" for run in progress["inferences"]), (
+                detail
+            )
             assert progress["code_execution"] is None
             assert progress["pending_requests"] == []
             assert progress["continuation_conditions"] == []
-            assert progress["attention_run_id"] is None
-            assert len(progress["inferences"]) == 2, detail
+            assert progress["attention_inference_id"] is None
+            history = await host.http.get(
+                f"/ui-api/v1/contexts/{personal_id}/inferences"
+            )
+            assert history.status_code == 200, history.text
+            # The opening and the delivery announcement; concluding the
+            # child's answer started no third.
+            assert len(history.json()["items"]) == 2, history.json()
             assert all(run["name_source"] is None for run in progress["inferences"]), (
                 detail
             )

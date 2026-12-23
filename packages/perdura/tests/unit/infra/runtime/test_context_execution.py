@@ -1443,11 +1443,7 @@ async def test_code_judgment_is_a_durable_context_input(
         for _ in range(2):
             await opened.conversation.dispatch_pending_context_conversation(_OWNER)
         admitted = await contexts.snapshot(_OWNER)
-        judgment_wakes = tuple(
-            run
-            for run in admitted.runs
-            if run.invocation.wake_message_id == frame.meta.id
-        )
+        judgment_wakes = admitted.code_runs.admissions_reading(frame.meta.id)
         assert len(judgment_wakes) == (0 if revise_goal else 1)
         assert admitted.code_runs.settled == state.code_runs.settled
         assert all(

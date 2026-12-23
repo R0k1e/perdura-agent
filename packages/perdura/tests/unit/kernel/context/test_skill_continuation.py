@@ -117,11 +117,11 @@ def test_a_continued_skill_is_rebound_only_when_current_package_declares_it(
     commands = context_command_definitions(
         ExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=definitions,
-        skill_is_effective=lambda run, plugin, name: available
+        skill_is_effective=lambda resolved, plugin, name: available
         and name == "review"
         and any(
             item.name == plugin and item.binding == new_binding
-            for item in run.configuration.plugins
+            for item in resolved.plugins
         ),
         delivery_policies=fixture_delivery_policy,
     )

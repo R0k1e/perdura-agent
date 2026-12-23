@@ -3201,12 +3201,14 @@ class ContextDashboardQueries:
                 or InferenceAddress(str(run.invocation.run_id)) in selected
             )
         ]
+        # Conversation order, never a clock: retained Runs precede every
+        # native Inference, each family in the order the Context admitted it.
         summaries.extend(
             self._native_summary(state, admission, display)
             for admission, display in native
             if selected is None or inference_public_id(admission.origin) in selected
         )
-        return sorted(summaries, key=lambda summary: summary.admitted_at)
+        return summaries
 
     def _native_summary(
         self, state: ContextState, admission: InferenceAdmission, display: RunDisplay
