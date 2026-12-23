@@ -46,6 +46,7 @@ from perdura.app.code_tool_loop import (
     render_code_tool_result,
     render_rejected_answer,
     settled_code_run_shown,
+    settled_outside_window,
 )
 from perdura.app.code_windows import CodeWindows
 from perdura.app.inference_prompt_record import record_inference_prompt
@@ -413,6 +414,13 @@ class RegistryCodeInference:
                 if settlement is None
                 else ()
             )
+            ended = (
+                await settled_outside_window(
+                    self.state_access, self.context_id, receipt
+                )
+                if settlement is None
+                else None
+            )
             skill_update = ""
             if settlement is not None and settlement.inference_skill_pins is not None:
                 pins = settlement.inference_skill_pins
@@ -429,6 +437,7 @@ class RegistryCodeInference:
                     shown,
                     skill_update,
                     waiting,
+                    ended,
                 ),
             )
             messages.extend(to_llm_message(message) for message in told)

@@ -4,7 +4,7 @@ from typing import Annotated, Self
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
-from perdura.abi.execution.run_inbox_delivery import InputClaimKind
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -34,6 +34,7 @@ from perdura.abi.plugin.provider import (
     UsageMetrics,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.object_reference import OBJECT_GET
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
     parent_context_channel_id,
@@ -640,14 +641,82 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             }
         )
         state = state.with_execution(settled)
+    read = (
+        _inputs_read_by_code(state, origin, data.requested_at)
+        if isinstance(data, InferenceEnded)
+        else ()
+    )
+    if read:
+        claim = InputClaim(
+            kind=InputClaimKind.INFERENCE, consumer_id=str(origin.operation_id)
+        )
+        state = state.model_copy(
+            update={
+                "conversation_inputs": tuple(
+                    item.model_copy(update={"claimed_by": claim})
+                    if item.message_id in read
+                    else item
+                    for item in state.conversation_inputs
+                )
+            }
+        )
     inbox = state.inbox.with_message_deliveries_consumed(
         state.inbox_id(origin.input_message_id)
     )
-    for answer in _answers_read_with(state, origin):
+    for answer in (
+        *_answers_read_with(state, origin),
+        *_inputs_claimed_with(state, origin),
+        *read,
+    ):
         inbox = inbox.with_message_deliveries_consumed(answer)
-    for carried in _inputs_claimed_with(state, origin):
-        inbox = inbox.with_message_deliveries_consumed(carried)
     return state.model_copy(update={"inbox": inbox})
+
+
+def _inputs_read_by_code(
+    state: ContextState,
+    origin: ContextInferenceOrigin,
+    last_requested_at: OccurredAt | None,
+) -> tuple[MessageId, ...]:
+    """The pending messages this inference's code read with `me.get`.
+
+    Only code whose result the inference received inline counts, and only a
+    message that arrived before the inference's last model request: that
+    request showed the model what the code read, so the message needs no
+    inference of its own. A message read by code that ran on in the
+    background, or one that arrived after that request, still wakes the next
+    inference.
+    """
+
+    if last_requested_at is None:
+        return ()
+    read: set[str] = set()
+    for record in state.code_runs.records_for_inference(origin.operation_id):
+        settlement = state.code_runs.settlement(record.code_run_id)
+        if settlement is None or not settlement.claimed_inline:
+            continue
+        for summary in settlement.operations:
+            if summary.name != OBJECT_GET or summary.outcome is not (
+                OperationOutcome.SUCCEEDED
+            ):
+                continue
+            operation = state.operations.get(summary.operation_id)
+            if operation is None:
+                continue
+            arguments = operation.request.arguments
+            object_id = (
+                arguments.get("object_id") if isinstance(arguments, dict) else None
+            )
+            if isinstance(object_id, str):
+                read.add(object_id)
+    return tuple(
+        item.message_id
+        for item in state.conversation_inputs
+        if item.unowned
+        and item.channel_id is not None
+        and (item.source_message_id in read or item.message_id in read)
+        and state.inbox.has_frame(item.message_id)
+        and state.inbox.frame(item.message_id).meta.at < last_requested_at
+    )
 
 
 def _inputs_claimed_with(
