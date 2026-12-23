@@ -280,6 +280,9 @@ async def test_inline_request_from_settings_responds_to_exact_context_message(
                             "comment": "Keep this release draft until I decide.",
                         },
                     }
+                    # The answer wakes a new Inference; until its turn is
+                    # served, the earlier one's None is the latest outcome.
+                    await inference.await_script_consumed()
                     async with Client.connect(
                         base_url, token=http_app_token(app)
                     ) as sdk:

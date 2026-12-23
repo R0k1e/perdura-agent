@@ -203,7 +203,7 @@ from perdura.kernel.run.inbox_lane import (
     pending_inbox_ids_for_mode,
     pending_lane_from,
 )
-from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunInvocation, RunRecord
+from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_REQUEST,
@@ -1777,15 +1777,22 @@ async def _delegate_two_requests(
                             _OWNER
                         )
                         await subscription.receive()
-                # Personal reads both outcomes and goes idle.
+                # Personal reads both outcomes and goes idle: each Workspace's
+                # outcome arrived as an input, and every Inference ended.
                 while True:
                     await opened.conversation.dispatch_pending_context_conversation(
                         _OWNER
                     )
                     current = await opened.contexts.current(_OWNER)
-                    if len(current.code_runs.settled) == len(routes) and not any(
-                        run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
-                        for run in current.runs
+                    inputs = current.conversation_inputs
+                    if (
+                        len(current.code_runs.settled) == len(routes)
+                        and len(inputs) == 2 * len(routes)
+                        and all(item.claimed for item in inputs)
+                        and all(
+                            admission.lifecycle.settled_at is not None
+                            for admission in current.code_runs.admissions
+                        )
                     ):
                         break
                     await subscription.receive()
