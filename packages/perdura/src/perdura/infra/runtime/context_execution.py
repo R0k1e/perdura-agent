@@ -1435,6 +1435,13 @@ class ContextRunLoop:
             ),
             required_message_id=message_id,
         )
+        if settlement.outcome is CodeRunOutcome.FAILED:
+            logger.warning(
+                "CodeRun failed; context_id={} code_run_id={} cause={}",
+                self.context_id,
+                settlement.claim.code_run_id,
+                " ".join(settlement.detail.split()) or "unstated",
+            )
 
     async def _claim_code_run(
         self, submission: CodeRunSubmission, limit: CodeRunLimit | None
@@ -2072,7 +2079,15 @@ class ContextRunLoop:
     async def run(
         self, *, task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED
     ) -> None:
-        subscription = self._contexts.subscribe(self.context_id)
+        try:
+            # A Context whose owner cannot open again refuses the subscription;
+            # the loop still ends, so a stop waiting on it returns.
+            subscription = self._contexts.subscribe(self.context_id)
+        except BaseException:
+            # Nothing was acquired, so nothing is left to release.
+            self.resource_release.outcome = Success(None)
+            self._done.set()
+            raise
         try:
             # Subscribe first, then recover exactly the current materialized state.
             state = await self._supervised_state()
