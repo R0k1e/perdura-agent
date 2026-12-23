@@ -20,6 +20,9 @@ class OperatorSearchContextReads(Protocol):
     async def read_receipt_work(
         self, call: BoundaryCallContext, state: ContextState
     ) -> ReceiptWorkHistory | None: ...
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None: ...
 
 
 class DashboardSearchSources:
@@ -41,6 +44,11 @@ class DashboardSearchSources:
         self, call: BoundaryCallContext, state: ContextState
     ) -> ReceiptWorkHistory | None:
         return await self._reads.read_receipt_work(call, state)
+
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        return await self._reads.stored_title(call, context_id)
 
     async def files(
         self,

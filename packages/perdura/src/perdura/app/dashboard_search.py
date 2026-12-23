@@ -22,6 +22,7 @@ from perdura.contracts.dashboard.search import (
     DashboardFileSearchHit,
     DashboardMessageSearchHit,
     DashboardSearchSender,
+    DashboardSearchUnavailableContext,
     DashboardSearchView,
     DashboardWorkItemSearchHit,
     DashboardWorkspaceSearchHit,
@@ -60,6 +61,9 @@ class DashboardSearchReadPort(Protocol):
     async def read_receipt_work(
         self, call: BoundaryCallContext, state: ContextState
     ) -> ReceiptWorkHistory | None: ...
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None: ...
     async def files(
         self,
         call: BoundaryCallContext,
@@ -161,7 +165,7 @@ class DashboardSearchUseCases:
             directory = await self._port.directory(call)
             entries = {entry.intent.context_id: entry for entry in directory.entries}
             owners: dict[ContextId, _Owner] = {}
-            unavailable: list[ContextId] = []
+            unavailable: list[DashboardSearchUnavailableContext] = []
             for entry in sorted(
                 directory.entries,
                 key=lambda entry: _LAYER_ORDER.get(entry.intent.layer, 2),
@@ -170,13 +174,24 @@ class DashboardSearchUseCases:
                 if entry.phase is ContextProvisioningPhase.DELETING:
                     continue
                 if entry.phase is not ContextProvisioningPhase.READY:
-                    unavailable.append(context_id)
+                    # Still being created: nothing failed, it is not there yet.
+                    unavailable.append(
+                        DashboardSearchUnavailableContext(
+                            context_id=context_id,
+                            title=entry.intent.title,
+                            opening=True,
+                            unavailable_context_id=None,
+                            cause=None,
+                            failure=None,
+                            plugins=(),
+                        )
+                    )
                     continue
                 try:
                     state = await self._port.current(call, context_id)
                     receipts = await self._port.read_receipt_work(call, state)
-                except ContextRuntimeUnavailableError:
-                    unavailable.append(context_id)
+                except ContextRuntimeUnavailableError as error:
+                    unavailable.append(await self._unavailable(call, context_id, error))
                     continue
                 if state.record.context_id != context_id:
                     raise ValueError("Search read returned another Context's state")
@@ -211,13 +226,32 @@ class DashboardSearchUseCases:
                     work_items=tuple(work_items[:limit]),
                     messages=tuple(found_messages[:limit]),
                     files=tuple(found_files[:limit]),
-                    unavailable_context_ids=tuple(unavailable),
+                    unavailable=tuple(unavailable),
                     truncated=any(len(group) > limit for group in groups),
                     incomplete=files_incomplete or bool(unavailable),
                 )
             )
 
         return await boundary_result_passthrough(read)
+
+    async def _unavailable(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        error: ContextRuntimeUnavailableError,
+    ) -> DashboardSearchUnavailableContext:
+        """Everything known about why search could not read this Context."""
+
+        cause, failure, plugins = error.seen_from(context_id)
+        return DashboardSearchUnavailableContext(
+            context_id=context_id,
+            title=await self._port.stored_title(call, context_id),
+            opening=False,
+            unavailable_context_id=error.context_id,
+            cause=cause,
+            failure=failure,
+            plugins=plugins,
+        )
 
     @staticmethod
     def _workspaces(

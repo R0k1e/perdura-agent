@@ -28,11 +28,12 @@ export function unavailableOwner(failure: unknown): UnavailableOwner | null {
  * a missing package is repaired in Plugins, a parent failure is read on the
  * parent, and an owner failure, which stays down for the Host's lifetime
  * whatever is retried, opens again when Perdura restarts.
+ * `observedTitle` is the title the caller already read for `contextId`.
  */
-export function ContextUnavailableCause({ connectionId, contextId, owner }: { connectionId: string; contextId: string; owner: UnavailableOwner }) {
+export function ContextUnavailableCause({ connectionId, contextId, owner, observedTitle }: { connectionId: string; contextId: string; owner: UnavailableOwner; observedTitle?: string | null }) {
   const title = useContextTitle();
   const { openPlugin, openContext } = useWorkspaceNavigation();
-  const workspace = title(connectionId, contextId);
+  const workspace = title(connectionId, contextId, observedTitle);
   const plugins = owner.plugins.join(", ");
   if (owner.cause === "parent_unavailable" || owner.contextId !== contextId) {
     const parent = title(connectionId, owner.contextId);
