@@ -140,6 +140,21 @@ async def _wait_in_window(
             await subscription.aclose()
 
 
+async def settled_outside_window(
+    access: CodeRunStateAccess, context_id: ContextId, receipt: CodeSubmissionReceipt
+) -> CodeRunSettlement | None:
+    """The settlement of a CodeRun that ended after its window closed.
+
+    A replayed turn finds the code it waited for already settled when the
+    Host stopped; the call then reports that end, not code still running.
+    """
+
+    settled = (await access.current(context_id)).code_runs.settlement(
+        receipt.code_run_id
+    )
+    return None if settled is None or settled.claimed_inline else settled
+
+
 async def settled_code_run_shown(
     access: CodeRunStateAccess, context_id: ContextId, settlement: CodeRunSettlement
 ) -> tuple[CodeRunShown, ...]:
@@ -257,13 +272,30 @@ def render_code_tool_result(
     shown: tuple[CodeRunShown, ...] = (),
     skill_update: str = "",
     waiting: tuple[MessageId, ...] = (),
+    ended: CodeRunSettlement | None = None,
 ) -> str | tuple[JsonObject, ...]:
     """The code tool's result: the outcome, or that it runs on.
 
     The images and PDF pages the code showed follow the outcome's text, so
-    the model sees them in the result of the call that showed them.
+    the model sees them in the result of the call that showed them. Code
+    that already ended outside the window is reported as ended: its
+    settlement is a new input that carries the rest.
     """
 
+    if settlement is None and ended is not None:
+        body_ended: dict[str, object] = {
+            "code_run_id": str(receipt.code_run_id),
+            "status": f"ended: {ended.outcome.value}",
+            "note": (
+                "The CodeRun ended outside this wait; its settlement is a new "
+                "input that tells its full result."
+            ),
+            **_collision_notice(collisions),
+            **_unrun_calls_notice(calls_not_run),
+        }
+        if ended.detail and ended.outcome is not CodeRunOutcome.SUCCEEDED:
+            body_ended["detail"] = ended.detail
+        return json.dumps(body_ended, ensure_ascii=False)
     if settlement is None:
         return json.dumps(
             {
@@ -344,4 +376,5 @@ __all__ = [
     "render_code_tool_result",
     "render_rejected_answer",
     "settled_code_run_shown",
+    "settled_outside_window",
 ]

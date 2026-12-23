@@ -375,7 +375,10 @@ window (30 seconds by default, `wait=` up to 600, `background=True` for none).
 A result inside the window is the tool result; its settlement records
 `claimed_inline` and wakes nobody. A message from someone else posted after
 the call ends the window early, and the tool result lists it in
-`messages_waiting`; the next inference claims and answers it. Events and
+`messages_waiting`; the next inference claims and answers it, unless the
+running inference's own code reads it with `me.get` and the inference then
+makes another request: such a message is consumed when that inference ends
+and wakes nobody. Events and
 deliveries do not end it: the running inference reads them in its next
 request. Answers to the Agent's own questions do not either: the code or call
 that asked reads them. A Maintenance inference's window
@@ -385,7 +388,9 @@ before the code commits and closes when the wait ends, and the settlement
 asks under one lock whether it is still open. Ending the window records
 nothing, so it cannot expire; the CodeRun runs on and nothing is interrupted.
 A settlement after the window closed, or after the waiting inference ended
-(a Host stop included), wakes as a background one would.
+(a Host stop included), wakes as a background one would. A call that finds
+its CodeRun already settled outside the window, as a replayed call does after
+a Host stop, reports that outcome instead of "running in the background".
 `notify=` decides which background settlements wake the model, `title=` names
 the CodeRun, and `progress_reminder=` sets the first `code_run.still_running`
 reminder, which doubles from 10 minutes. A CodeRun has no absolute deadline;
