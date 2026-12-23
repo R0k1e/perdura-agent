@@ -532,11 +532,13 @@ installed_skill_package = await workspace.plugins.install(skill_path)
 skill_binding = await workspace.plugins.enable(
     installed_skill_package["name"],
     installed_skill_package["version"])
-frozen_skills = await skill.list()
+# Each call reads the Context's current configuration, so the enabled Skill
+# is listed by the next call of the same CodeRun.
+listed_skills = await skill.list()
 report = {
     "installed": installed_skill_package,
     "binding": skill_binding,
-    "frozen_skill_names": [item["name"] for item in frozen_skills],
+    "listed_skill_names": [item["name"] for item in listed_skills],
 }
 import json
 (Path(me.agentdir) / "report.json").write_text(json.dumps(report), encoding="utf-8")
@@ -1223,9 +1225,9 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                     installed, "installed", context="bare Skill installation"
                 )
                 assert package["name"] == "review-code"
-                frozen_names = installed["frozen_skill_names"]
-                assert isinstance(frozen_names, list)
-                assert frozen_names.count(package["name"]) == 0
+                listed_names = installed["listed_skill_names"]
+                assert isinstance(listed_names, list)
+                assert listed_names.count(package["name"]) == 1
                 binding = json_field(installed, "binding", context="bare Skill binding")
                 rows = as_list(binding["bindings"], description="bare Skill bindings")
                 selected = next(
