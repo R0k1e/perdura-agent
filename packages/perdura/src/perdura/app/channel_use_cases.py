@@ -177,6 +177,11 @@ from perdura.kernel.context.state import (
 )
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id
+from perdura.kernel.inbox.retained import (
+    retained_deliveries_at,
+    retained_deliveries_of_message,
+    retained_deliveries_of_run,
+)
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
@@ -318,14 +323,12 @@ def _channel_delivery_updates(
     message: Message,
     ended_step: StepProjectionFacts | None,
 ) -> list[PostedCommunicationMessage]:
-    affected = {
-        delivery.message_id for delivery in state.inbox.deliveries_at_log_position(at)
-    }
+    affected = {delivery.message_id for delivery in retained_deliveries_at(state, at)}
     failed_run = _failed_run(message)
     if failed_run is not None:
         affected.update(
             delivery.message_id
-            for delivery in state.inbox.deliveries_of_run(failed_run)
+            for delivery in retained_deliveries_of_run(state, failed_run)
         )
     payload = message.data
     if isinstance(payload, InferenceAdmitted):
@@ -711,7 +714,7 @@ def channel_message_view(
         )
     else:
         raise ValueError("Unsupported communication content")
-    recorded = state.inbox.deliveries_of_message(message.message_id)
+    recorded = retained_deliveries_of_message(state, message.message_id)
     reading = _reading_inference(state, recorded)
     received = conversation_input(state, inbox_id(state, message.message_id))
     claimed_by = None if received is None else received.claimed_by

@@ -231,7 +231,9 @@ from perdura.kernel.execution.step_report import step_report_message_definition
 from perdura.kernel.execution.step_write_receipt import (
     step_write_receipt_message_definition,
 )
+from perdura.kernel.inbox.entries import inbox_entry
 from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.inbox.retained import retained_run_consumed
 from perdura.kernel.legacy.runs import run_by_id, run_for_operation, run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -420,8 +422,8 @@ def _decide_inference(
     claimed = request.additional_input_ids
     if len(set(claimed)) != len(claimed) or any(
         input_id == request.invocation.wake_message_id
-        or not context.inbox.has_frame(input_id)
-        or context.inbox.has_consumed(input_id)
+        or inbox_entry(context, input_id) is None
+        or retained_run_consumed(context, input_id)
         for input_id in claimed
     ):
         raise ContextCommandRefused(
@@ -763,8 +765,8 @@ def _decide_conversation(
         claimed = request.claimed_input_ids
         if len(set(claimed)) != len(claimed) or any(
             input_id == pending.message_id
-            or not context.inbox.has_frame(input_id)
-            or context.inbox.has_consumed(input_id)
+            or inbox_entry(context, input_id) is None
+            or retained_run_consumed(context, input_id)
             or (entry := conversation_input(context, input_id)) is None
             or not entry.unowned
             for input_id in claimed

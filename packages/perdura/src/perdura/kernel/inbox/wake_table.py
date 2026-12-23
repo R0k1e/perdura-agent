@@ -4,6 +4,10 @@ Every reason the model wakes is an Inbox input. A fact is consumed once, in a
 fixed order: a live coroutine awaiting it, then a matching subscription, then
 this table. A CodeRun settlement that already answered an inference inline
 was consumed by that inference and is never an Inbox input.
+
+Only the Inbox applies this table to a Context's state
+(`perdura.kernel.inbox.wakes`); a CodeRun's settlement records its row when
+it settles.
 """
 
 from __future__ import annotations

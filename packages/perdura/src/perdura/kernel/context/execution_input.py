@@ -6,11 +6,18 @@ from dataclasses import dataclass
 from perdura.abi.tool.handle_ready import ContextGoalIdentity
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.context.wake_decision import (
+from perdura.kernel.execution.step_report_body import STEP_REPORT
+from perdura.kernel.inbox.entries import require_inbox_entry
+from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.inbox.retained import (
+    pending_retained_deliveries,
+    retained_delivery_position,
+    retained_message_positions,
+    unread_retained_deliveries,
+)
+from perdura.kernel.inbox.wakes import (
     context_input_wakes,
 )
-from perdura.kernel.execution.step_report_body import STEP_REPORT
-from perdura.kernel.inbox.inputs import conversation_input
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -47,8 +54,8 @@ def holds_input_to_judge(state: ContextState) -> bool:
     """
 
     return any(
-        state.inbox.frame(item.message_id).meta.name != STEP_REPORT
-        for _, item in state.inbox.unread_first_deliveries()
+        require_inbox_entry(state, item.message_id).name != STEP_REPORT
+        for _, item in unread_retained_deliveries(state)
     ) or any(item.unowned for item in state.conversation_inputs)
 
 
@@ -74,16 +81,16 @@ async def prove_read_readiness(
         return None
     ordinary: dict[MessageId, OperationId] = {}
     child_operations: set[OperationId] = set()
-    for _, item in state.inbox.unread_first_deliveries():
-        frame = state.inbox.frame(item.message_id)
-        if frame.meta.name == STEP_REPORT:
+    for _, item in unread_retained_deliveries(state):
+        entry = require_inbox_entry(state, item.message_id)
+        if entry.name == STEP_REPORT:
             continue
         if (
-            frame.meta.name != HANDLE_READY
-            or frame.schema_version not in HANDLE_READY_DECODABLE_VERSIONS
+            entry.name != HANDLE_READY
+            or entry.schema_version not in HANDLE_READY_DECODABLE_VERSIONS
         ):
             return None
-        ready = decode_handle_ready(frame.payload, schema_version=frame.schema_version)
+        ready = decode_handle_ready(entry.body, schema_version=entry.schema_version)
         if isinstance(ready.identity, ContextGoalIdentity):
             child_operations.add(ready.operation_id)
         else:
@@ -162,7 +169,7 @@ def pending_context_deliveries(
     was given to.
     """
     by_run: dict[RunId, list[tuple[int, RunInboxDelivery]]] = {}
-    for position, item in state.inbox.unread_first_deliveries():
+    for position, item in unread_retained_deliveries(state):
         if readiness is None or item.message_id not in readiness.already_read:
             by_run.setdefault(item.run_id, []).append((position, item))
     deliverable: list[tuple[int, RunInboxDelivery]] = []
@@ -229,7 +236,7 @@ def carry_pending_input(state: ContextState, execution_id: RunId) -> ContextStat
             position=item.position,
         )
         for item in pending.values()
-        if state.inbox.delivery_position(execution_id, item.message_id) is None
+        if retained_delivery_position(state, execution_id, item.message_id) is None
     )
     return state.model_copy(
         update={
@@ -257,12 +264,11 @@ def release_ended_run_carries(state: ContextState, run_id: RunId) -> ContextStat
 
     if run_by_id(state, run_id).phase not in SETTLED_RUN_PHASES:
         return state
-    inbox = state.inbox
     released: set[int] = set()
     listed: set[MessageId] | None = None
-    for delivery in inbox.pending(run_id):
-        positions = inbox.message_positions(delivery.message_id)
-        at = inbox.delivery_position(run_id, delivery.message_id)
+    for delivery in pending_retained_deliveries(state, run_id):
+        positions = retained_message_positions(state, delivery.message_id)
+        at = retained_delivery_position(state, run_id, delivery.message_id)
         if at is None or positions[0][0] == at:
             continue
         origin = conversation_input(state, delivery.message_id)
@@ -279,5 +285,5 @@ def release_ended_run_carries(state: ContextState, run_id: RunId) -> ContextStat
     if not released:
         return state
     return state.model_copy(
-        update={"inbox": inbox.with_deliveries_removed(frozenset(released))}
+        update={"inbox": state.inbox.with_deliveries_removed(frozenset(released))}
     )

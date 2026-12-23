@@ -1,4 +1,10 @@
-"""Decide pending input wakes against the state at a scheduling boundary."""
+"""Decide whether a pending Inbox input wakes the model, against current state.
+
+The wake table says which inputs wake; this applies it to one input of a
+Context at a scheduling boundary. Every reader asks here.
+"""
+
+from __future__ import annotations
 
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationState
@@ -23,10 +29,11 @@ from perdura.kernel.context.skill.commands import (
     RunSkillDeactivated,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.wake_table import InboxInputKind, input_wakes
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
 from perdura.kernel.execution.step_report_body import STEP_REPORT
-from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.inbox.entries import require_inbox_entry
+from perdura.kernel.inbox.retained import first_retained_delivery
+from perdura.kernel.inbox.wake_table import InboxInputKind, input_wakes
 from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -63,12 +70,12 @@ def context_input_wakes(
     Context receives input. No answer is retained in a delivery.
     """
 
-    claimed = conversation_input(state, message_id)
+    entry = require_inbox_entry(state, message_id)
+    claimed = entry.input
     if claimed is not None and claimed.claimed:
         # A coroutine, a subscription or the router took it before the model.
         return False
-    frame = state.inbox.frame(message_id)
-    name = frame.meta.name
+    name = entry.name
     if claimed is not None and name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
         return input_wakes(InboxInputKind.DELIVERY_SETTLED)
     if claimed is not None and name in CALL_END_MESSAGE_NAMES:
@@ -87,7 +94,7 @@ def context_input_wakes(
         # What a Step reports is for the next Step of its Run. A Run that
         # failed or was cancelled has none, and what replaces it answers the
         # Run's own input.
-        delivery = state.inbox.first_delivery(message_id)
+        delivery = first_retained_delivery(state, message_id)
         if delivery is not None and run_by_id(state, delivery.run_id).phase in (
             RunPhase.FAILED,
             RunPhase.CANCELLED,
@@ -97,14 +104,14 @@ def context_input_wakes(
         # A Run's admission activates the Skills it carries on, and that Run
         # reads them in its prompt. Only a change inside a running Step chain
         # is news to it.
-        _, change = frame.framed_message(definitions)
+        _, change = entry.message(definitions)
         if (
             not isinstance(change.data, RunSkillActivated | RunSkillDeactivated)
             or not run_by_id(state, change.data.run_id).step_ids
         ):
             return False
     if name == CODE_RUN_SETTLED:
-        settlement = CodeRunSettlement.model_validate(frame.payload)
+        settlement = CodeRunSettlement.model_validate(entry.body)
         if (
             not settlement.wakes
             or settlement.claim.goal_revision != state.code_runs.goal_revision.value
@@ -112,38 +119,37 @@ def context_input_wakes(
             return False
     if name == CODE_RUN_STILL_RUNNING:
         # A reminder about a CodeRun that has since settled says nothing new.
-        reminder = CodeRunStillRunning.model_validate(frame.payload)
+        reminder = CodeRunStillRunning.model_validate(entry.body)
         claim = state.code_runs.running_claim(reminder.claim_id)
         if claim is None or claim.goal_revision != state.code_runs.goal_revision.value:
             return False
     if name == CONTEXT_MESSAGE_RECEIVED:
-        received = next(
-            item for item in state.conversation_inputs if item.message_id == message_id
-        )
+        if claimed is None:
+            raise ValueError("A received message requires its conversation input")
         return state.communication.posted_message(
-            received.source_message_id
+            claimed.source_message_id
         ).sender_endpoint_id != context_endpoint_id(state.record.context_id)
     if (
         name == HANDLE_READY
         and state.record.layer is not AgentRole.PERSONAL
-        and frame.schema_version in HANDLE_READY_DECODABLE_VERSIONS
+        and entry.schema_version in HANDLE_READY_DECODABLE_VERSIONS
     ):
         # Personal hears every outcome of a workspace it opened: a restated
         # readiness wakes it as the first one did.
-        ready = decode_handle_ready(frame.payload, schema_version=frame.schema_version)
+        ready = decode_handle_ready(entry.body, schema_version=entry.schema_version)
         operations = (
             state.operations if readiness_operations is None else readiness_operations
         )
-        if restates_a_settlement(ready, frame.meta.caused_by, operations) and (
+        if restates_a_settlement(ready, entry.meta.caused_by, operations) and (
             state.code_runs.active_inference() is None
             and (not state.runs or state.runs[-1].phase in _ENDED_EXECUTION_PHASES)
         ):
             return False
     if not definitions.has_visibility(name):
         return True
-    first = state.inbox.first_delivery(message_id)
+    first = first_retained_delivery(state, message_id)
     addressed_run_id = run_id if first is None else first.run_id
-    _, message = frame.framed_message(definitions)
+    _, message = entry.message(definitions)
     if (
         isinstance(message.data, MessagePosted)
         and message.data.sender_endpoint_id
@@ -173,3 +179,6 @@ def context_input_wakes(
             committed_state=state,
         ),
     )
+
+
+__all__ = ["context_input_wakes"]

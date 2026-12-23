@@ -64,10 +64,10 @@ from perdura.kernel.delivery.messages import (
     DeliverySucceeded,
 )
 from perdura.kernel.execution.step_report_body import STEP_REPORT, StepReport
+from perdura.kernel.inbox.entries import InboxEntry, inbox_entry
 from perdura.kernel.inbox.inputs import conversation_input, is_opening_input
 from perdura.kernel.legacy.runs import open_runs, run_by_id, run_position
 from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
-from perdura.kernel.run.inbox_models import RunInboxFrame
 from perdura.kernel.run.runtime_projection import (
     admitted_request_flags,
     narrowest_flags,
@@ -264,8 +264,8 @@ def _inference_source(
     return (admission,)
 
 
-def _inference_full_source(state: ContextState, frame: RunInboxFrame) -> _Sources:
-    origin = InferenceContextFull.model_validate(frame.payload).inference_origin
+def _inference_full_source(state: ContextState, entry: InboxEntry) -> _Sources:
+    origin = InferenceContextFull.model_validate(entry.body).inference_origin
     if (
         origin.run_id is not None
         and state.code_runs.inference_admission(origin.operation_id) is None
@@ -274,8 +274,8 @@ def _inference_full_source(state: ContextState, frame: RunInboxFrame) -> _Source
     return _inference_source(state, origin.operation_id)
 
 
-def _idle_source(state: ContextState, frame: RunInboxFrame) -> _Sources:
-    reminder = WorkIdleReminded.model_validate(frame.payload)
+def _idle_source(state: ContextState, entry: InboxEntry) -> _Sources:
+    reminder = WorkIdleReminded.model_validate(entry.body)
     return (
         _known(state, reminder.after_run_id)
         if reminder.after_inference_id is None
@@ -312,11 +312,11 @@ def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:
     )
     if ended is not None:
         return (ended.invocation.run_id,)
-    if not state.inbox.has_frame(input_id):
+    entry = inbox_entry(state, input_id)
+    if entry is None:
         return ()
-    frame = state.inbox.frame(input_id)
-    named = INPUT_FLAGS.get(frame.meta.name, _plugin_fact)
-    return () if named is None else named(state, frame)
+    named = INPUT_FLAGS.get(entry.name, _plugin_fact)
+    return () if named is None else named(state, entry)
 
 
 def _message(state: ContextState, posted: PostedCommunicationMessage) -> _Sources:
@@ -456,15 +456,15 @@ def _posted_here(state: ContextState, message_id: MessageId) -> _Sources:
     return sources
 
 
-def _handle(state: ContextState, frame: RunInboxFrame) -> _Sources:
-    ready = decode_handle_ready(frame.payload, schema_version=frame.schema_version)
+def _handle(state: ContextState, entry: InboxEntry) -> _Sources:
+    ready = decode_handle_ready(entry.body, schema_version=entry.schema_version)
     return _call(state, state.operations.get(ready.operation_id))
 
 
-def _plugin_fact(state: ContextState, frame: RunInboxFrame) -> _Sources:
+def _plugin_fact(state: ContextState, entry: InboxEntry) -> _Sources:
     """A call's end, or a Plugin's Message: the call it names, if it names one."""
 
-    payload = frame.payload
+    payload = entry.body
     if not isinstance(payload, dict) or payload.get("operation_id") is None:
         return ()
     return _call(state, state.operations.get(OperationId(str(payload["operation_id"]))))
@@ -478,49 +478,49 @@ def _delegated(state: ContextState, delegation_id: MessageId) -> _Sources:
 # Where each input that is no message takes its flags. None states that the
 # fact belongs to no work: it is read like an input that names no source.
 INPUT_FLAGS: Mapping[
-    MessageName, Callable[[ContextState, RunInboxFrame], _Sources] | None
+    MessageName, Callable[[ContextState, InboxEntry], _Sources] | None
 ] = {
-    CONTEXT_METADATA_CHANGED: lambda _state, _frame: (_OWN,),
-    CODE_RUN_SETTLED: lambda state, frame: _code(
-        state, CodeRunSettlement.model_validate(frame.payload).claim.code_run_id
+    CONTEXT_METADATA_CHANGED: lambda _state, _entry: (_OWN,),
+    CODE_RUN_SETTLED: lambda state, entry: _code(
+        state, CodeRunSettlement.model_validate(entry.body).claim.code_run_id
     ),
-    CODE_RUN_STILL_RUNNING: lambda state, frame: _code(
-        state, CodeRunStillRunning.model_validate(frame.payload).code_run_id
+    CODE_RUN_STILL_RUNNING: lambda state, entry: _code(
+        state, CodeRunStillRunning.model_validate(entry.body).code_run_id
     ),
     INFERENCE_CONTEXT_FULL: _inference_full_source,
     WORK_IDLE_REMINDED: _idle_source,
-    WORK_CANCEL_REQUESTED: lambda state, frame: _work(
-        state, WorkCancelRequested.model_validate(frame.payload).work_item_id
+    WORK_CANCEL_REQUESTED: lambda state, entry: _work(
+        state, WorkCancelRequested.model_validate(entry.body).work_item_id
     ),
-    DELEGATION_SETTLED: lambda state, frame: _delegated(
-        state, DelegationSettled.model_validate(frame.payload).delegation_id
+    DELEGATION_SETTLED: lambda state, entry: _delegated(
+        state, DelegationSettled.model_validate(entry.body).delegation_id
     ),
-    DELEGATION_OWNER_LOST: lambda state, frame: _delegated(
-        state, DelegationOwnerLost.model_validate(frame.payload).delegation_id
+    DELEGATION_OWNER_LOST: lambda state, entry: _delegated(
+        state, DelegationOwnerLost.model_validate(entry.body).delegation_id
     ),
-    EVENT_FIRED: lambda state, frame: _subscription(
-        state, EventFired.model_validate(frame.payload).subscription_id
+    EVENT_FIRED: lambda state, entry: _subscription(
+        state, EventFired.model_validate(entry.body).subscription_id
     ),
-    EVENT_TIMER_MISSED: lambda state, frame: _subscription(
-        state, EventTimerMissed.model_validate(frame.payload).subscription_id
+    EVENT_TIMER_MISSED: lambda state, entry: _subscription(
+        state, EventTimerMissed.model_validate(entry.body).subscription_id
     ),
     HANDLE_READY: _handle,
     **dict.fromkeys(CALL_END_MESSAGE_NAMES, _plugin_fact),
     CONTEXT_RESULT_DELIVERED: _plugin_fact,
-    DELIVERY_SUCCEEDED: lambda state, frame: _posted_here(
-        state, DeliverySucceeded.model_validate(frame.payload).message_id
+    DELIVERY_SUCCEEDED: lambda state, entry: _posted_here(
+        state, DeliverySucceeded.model_validate(entry.body).message_id
     ),
-    DELIVERY_ABANDONED: lambda state, frame: _posted_here(
-        state, DeliveryAbandoned.model_validate(frame.payload).message_id
+    DELIVERY_ABANDONED: lambda state, entry: _posted_here(
+        state, DeliveryAbandoned.model_validate(entry.body).message_id
     ),
-    RUN_SKILL_ACTIVATED: lambda state, frame: _known(
-        state, RunSkillActivated.model_validate(frame.payload).run_id
+    RUN_SKILL_ACTIVATED: lambda state, entry: _known(
+        state, RunSkillActivated.model_validate(entry.body).run_id
     ),
-    RUN_SKILL_DEACTIVATED: lambda state, frame: _known(
-        state, RunSkillDeactivated.model_validate(frame.payload).run_id
+    RUN_SKILL_DEACTIVATED: lambda state, entry: _known(
+        state, RunSkillDeactivated.model_validate(entry.body).run_id
     ),
-    STEP_REPORT: lambda state, frame: _known(
-        state, StepReport.model_validate(frame.payload).run_id
+    STEP_REPORT: lambda state, entry: _known(
+        state, StepReport.model_validate(entry.body).run_id
     ),
     # The health of a connection or of the file watch, which many requests use.
     **dict.fromkeys(SOURCE_FAILURE_MESSAGE_NAMES),

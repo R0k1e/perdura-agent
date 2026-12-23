@@ -26,6 +26,7 @@ from perdura.kernel.context.code_run_state import CodeRunId, InferenceAdmission
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
+from perdura.kernel.inbox.entries import inbox_entry
 from perdura.kernel.inbox.inputs import inbox_id
 from perdura.kernel.legacy.runs import recorded_name, run_position
 from perdura.kernel.run.models import RunNameRecord, RunRecord
@@ -63,9 +64,10 @@ def _input_text(
     origin: RunCommunicationOrigin | None,
 ) -> str | None:
     if origin is None:
-        if wake_id is None or not state.inbox.has_frame(wake_id):
+        entry = None if wake_id is None else inbox_entry(state, wake_id)
+        if entry is None:
             return None
-        payload = state.inbox.frame(wake_id).payload
+        payload = entry.body
         if isinstance(payload, dict):
             action = payload.get("action")
             if isinstance(action, dict) and isinstance(action.get("text"), str):
@@ -86,9 +88,10 @@ def _answered_code_run_title(
 ) -> str | None:
     """The title of the CodeRun whose end opened this Inference."""
 
-    if wake_id is None or not state.inbox.has_frame(wake_id):
+    entry = None if wake_id is None else inbox_entry(state, wake_id)
+    if entry is None:
         return None
-    payload = state.inbox.frame(wake_id).payload
+    payload = entry.body
     claim = payload.get("claim") if isinstance(payload, dict) else None
     code_run_id = claim.get("code_run_id") if isinstance(claim, dict) else None
     if not isinstance(code_run_id, str):
