@@ -120,6 +120,7 @@ from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.messages import ProviderTarget
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.definitions import ResourceCommandDependencies
@@ -279,6 +280,11 @@ async def compose_context_owners(
             approval=runtime.configured_approval,
             network=runtime.configured_network,
             plugin_configurations=runtime.state.plugins.configurations,
+            core_bindings=tuple(
+                binding
+                for binding in runtime.state.plugins.bindings
+                if binding.name in CORE_PLUGINS
+            ),
         ),
         materializer=context_packages,
         security=runtime.host_security,

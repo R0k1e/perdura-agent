@@ -293,6 +293,9 @@ ordinary packages.
 - Their declarations are the documents shipped with the installed code. A
   missing one is a build error that refuses the Host start; no cache or
   admission child supplies it.
+- A disable of one stored before it was core has no effect on what a Context
+  resolves; the record stays. Where that disable removed the only binding in the
+  lineage, the Instance's shipped binding stands in.
 - A Context retains no definition pin for them. Pins stored by an earlier
   release stay as identity evidence of its records.
 - The Host holds their packages for its lifetime. A Context view registers that
