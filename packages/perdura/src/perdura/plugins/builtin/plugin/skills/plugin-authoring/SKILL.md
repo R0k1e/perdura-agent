@@ -17,8 +17,8 @@ Context's workspace with current file and Network authority.
 ## Async and resident-task boundary
 
 When intake, approval or authoring lacks information, ask one bounded question
-or report the concrete blocker through `im_handle` (below) before suspending.
-Never suspend without a known next action.
+or report the concrete blocker through `im_handle` (below) before your code ends.
+Never stop without a known next action.
 
 ## Data
 
@@ -82,10 +82,10 @@ intake_request = await im_handle.request_input(
 intake = await intake_request
 if intake["status"] != "answered":
     await authoring_work.cancel()
-    await suspend()
 ```
 
-Read `intake["values"]["request"]` (check that `intake["values"]` is not None),
+A request that was not answered ends the work: submit no further code for it.
+Otherwise read `intake["values"]["request"]` (check that `intake["values"]` is not None),
 infer a few concrete capabilities from it and ask one multi-select. Each option
 is an observable behavior written for this request, not a generic category; the
 selected behaviors are the acceptance criteria you verify:
@@ -112,7 +112,6 @@ refinement = await refinement_request
 if refinement["status"] != "answered":
     await report_to_user("Plugin refinement was cancelled.")
     await authoring_work.cancel()
-    await suspend()
 ```
 
 Derive a short package identity from the requested outcome rather than asking
@@ -128,7 +127,7 @@ what it does. Installing and enabling go through the permission card when the
 approval policy asks for one.
 
 Keep the requested behavior and returned package identity in local variables
-for the authoring Step. Use canonical package validation and install the
+for the authoring code. Use canonical package validation and install the
 returned package, which enables it in this workspace. Install admits immutable
 package bytes held under this execution's filesystem capabilities. Always
 covers every later version of the package here. Instance administration
@@ -274,11 +273,11 @@ After verification succeeds, tell the person what works and give them
 `app_link`, unchanged, as the link that opens the app. Attach one verified
 screenshot using `files=[screenshots[1440]]` on the matching reply or Dashboard
 send operation.
-Then complete the authoring WorkItem and the Context goal.
+Then complete the authoring WorkItem. A delegated item that declares a result
+shape takes `result=` in that shape.
 
 ```python
 await authoring_work.complete()
-# Return the typed Context goal value when complete; without a shape, end with bare return.
 ```
 
 ## When an operation fails

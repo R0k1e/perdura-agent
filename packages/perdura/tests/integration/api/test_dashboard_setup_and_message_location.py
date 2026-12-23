@@ -341,7 +341,6 @@ async def test_entry_url_with_existing_contexts_remains_on_home(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A real existing execution must not auto-select a Context on entry."""
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     workspace_title = "Existing workspace"
     store_root = tmp_path / "home-reachability-instance"
     async with scripted_inference(
@@ -435,7 +434,6 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "message-location-instance"
     async with scripted_inference(
         store_root,

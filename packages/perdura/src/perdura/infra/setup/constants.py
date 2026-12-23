@@ -15,17 +15,11 @@ SETUP_PROVIDER_TEST_BACKSTOP_SECONDS = 300
 SETUP_PROVIDER_TEST_MAX_OUTPUT_TOKENS = 4096
 SETUP_PROVIDER_TEST_INSTRUCTIONS = (
     "You are validating a Perdura model configuration. "
-    'Call execute_python once with the code: return "ok"'
-)
-
-SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS = (
-    "You are validating a Perdura model configuration. "
     f'Call {CODE_TOOL_NAME} once with the code: "ok"'
 )
 
 __all__ = [
     "MODEL_API_KEY",
-    "SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS",
     "SETUP_PROVIDER_TEST_BACKSTOP_SECONDS",
     "SETUP_PROVIDER_TEST_INSTRUCTIONS",
     "SETUP_PROVIDER_TEST_MAX_OUTPUT_TOKENS",

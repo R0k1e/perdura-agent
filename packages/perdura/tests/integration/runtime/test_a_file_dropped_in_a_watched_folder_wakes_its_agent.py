@@ -71,7 +71,6 @@ def _native_watch_turn(pattern: str, change: str):
 async def test_a_native_file_watch_wakes_the_idle_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     if hasattr(select, "kqueue"):
         monkeypatch.setattr(
             "perdura.infra.runtime.event_source_binding.NativeNotifications",

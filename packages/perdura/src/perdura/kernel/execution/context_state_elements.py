@@ -93,6 +93,8 @@ class WorkspaceStatus(StrEnum):
     RUNNING_CODE = "running code"
     WAITING_FOR_USER = "waiting for the user"
     PAUSED = "paused"
+    # Its owner cannot serve now; the reading says why.
+    UNAVAILABLE = "unavailable"
 
 
 class DelegatedWork(BaseModel):
@@ -106,7 +108,7 @@ class DelegatedWork(BaseModel):
 
 
 class WorkspaceReading(BaseModel):
-    """One open Workspace, as its own snapshot states it."""
+    """One open Workspace, as its own snapshot states it, or why it cannot."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -115,6 +117,8 @@ class WorkspaceReading(BaseModel):
     instructions: str
     status: WorkspaceStatus
     delegated: tuple[DelegatedWork, ...] = ()
+    # The sentence a call to an unavailable Workspace is refused with.
+    unavailable_reason: str | None = None
 
 
 def workspace_reading(state: ContextState) -> WorkspaceReading:
@@ -476,6 +480,8 @@ def workspace_directory_entries(reading: StateReading) -> tuple[ContextEntry, ..
             text += f"  {_json(workspace.name)}"
         about = _one_line(workspace.instructions, _WORKSPACE_ABOUT_CHARS)
         text += f"  {workspace.status.value}  {_json(about)}"
+        if workspace.unavailable_reason is not None:
+            text += f"\n  {workspace.unavailable_reason}"
         received = {item.work_item_id: item for item in workspace.delegated}
         for work_item_id in open_delegations.get(workspace.context_id, ()):
             item = received.get(work_item_id)

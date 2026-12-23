@@ -573,7 +573,6 @@ await me.parent.send("The ledger changed")"""
 async def test_native_background_result_restores_its_narrow_request_after_new_input(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(
@@ -639,7 +638,6 @@ async def test_native_background_result_restores_its_narrow_request_after_new_in
 async def test_native_timer_registers_direct_request_flags_without_a_run(
     tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     async with (
         scripted_inference(

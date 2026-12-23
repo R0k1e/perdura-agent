@@ -108,7 +108,6 @@ async def _completion(host: LaneHost, context_id: str, message_id: str) -> dict:
 async def test_a_page_keeps_polling_while_the_agent_is_parked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with PollingOrigin() as origin:
         turns = (_open_and_park(origin.port), "Watching.", _READ_THE_PAGE, "Read.")
         async with scripted_inference(tmp_path, monkeypatch, turns):
@@ -131,7 +130,6 @@ async def test_a_page_keeps_polling_while_the_agent_is_parked(
 async def test_a_revoked_network_permission_stops_a_parked_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with PollingOrigin() as origin:
         turns = (_open_and_park(origin.port), "Watching.")
         async with scripted_inference(tmp_path, monkeypatch, turns):
@@ -174,7 +172,6 @@ failure""",
 async def test_a_paused_contexts_page_keeps_its_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with PollingOrigin() as origin:
         turns = (_open_and_park(origin.port), "Watching.")
         async with scripted_inference(tmp_path, monkeypatch, turns):
@@ -206,7 +203,6 @@ async def test_a_paused_contexts_page_keeps_its_network(
 async def test_a_refused_background_request_is_not_the_next_actions_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     # The page asks a host nothing granted, after the call that opened it has
     # returned, so the Agent is away when the request is refused.
     with PollingOrigin(

@@ -123,6 +123,17 @@ identity can then be admitted again. No field of a refused manifest is
 interpreted or rewritten. See
 [Current state and recovery](current-state-and-recovery.md).
 
+A stored Catalog package whose content the Instance Resource store cannot give
+back, because the bytes are missing or do not match their digest, makes only
+that package unavailable. The Host starts. The Catalog view lists the package
+with `refusal` set to the store's cause, and a binding to it reports a failed
+`package` load with the same cause. The package installs no Message
+definitions, so its history rows stay readable through the raw-history
+contract. Its bindings are kept, and the ordinary removal authority removes it
+once nothing holds it. A Builtin always runs from the content this Host ships,
+never from the Instance store, so a stored package of a Builtin's name that
+lost its content leaves the shipped Builtin bound.
+
 One store holds every package root that code is imported or served from:
 Builtins, Context-pinned packages and Instance activations. An entry,
 `<content_digest>/`, is written into a staging directory by

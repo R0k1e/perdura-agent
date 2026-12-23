@@ -42,12 +42,12 @@ from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
+)
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepError,
@@ -69,9 +69,6 @@ from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.run.commands import (
     CancelRun,
     PauseRun,
@@ -115,10 +112,9 @@ def _message_definitions():
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=(),
+        additional_registrations=(),
     )
     registry.close()
     definitions, _ = compose_effective_message_definition_registry(registry)
@@ -420,21 +416,7 @@ def test_next_step_receipts_follow_the_committed_run_phase(cancelled):
     assert settled.step(S).execution == command.execution
 
 
-@pytest.mark.parametrize("mode", [StepMode.MAINTENANCE, StepMode.COMPRESSION])
-def test_special_wait_correction_does_not_publish_idle(mode):
-    state, apply = _boundary(mode)
-    settled, batch = apply(
-        "run.record_step_exit", _exit(RunWait(message_ids=())), state
-    )
-    assert settled.run(R).phase is RunPhase.RUNNING
-    assert settled.step(S).terminal.kind is StepTerminalKind.FAILED
-    assert (
-        tuple(view for message in batch if (view := run_idle_view(message)) is not None)
-        == ()
-    )
-
-
-@pytest.mark.parametrize("kind", [StepTerminalKind.FAILED, StepTerminalKind.ERROR])
+@pytest.mark.parametrize("kind", [StepTerminalKind.FAILED])
 def test_failure_is_not_completed_or_waiting_idle(kind):
     state, apply = _boundary()
     command = _exit(RunContinue()).model_copy(

@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import (
     MessageGuideContribution,
 )
@@ -118,7 +117,6 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
-    RegisteredMessageGuideContribution,
 )
 from perdura.primitive.identities import PluginName
 from perdura.primitive.secret_input import SecretInput
@@ -258,30 +256,6 @@ class PluginRegistry:
     def register_tool_result_source_name(self, *, owner: str, source_name: str) -> None:
         return package_binder.register_tool_result_source_name(
             self, owner=owner, source_name=source_name
-        )
-
-    def resolve_message_guide_contributions(
-        self,
-        target: MessageName,
-        *,
-        excluded_owners: frozenset[str] = frozenset(),
-    ) -> tuple[RegisteredMessageGuideContribution, ...]:
-        return package_binder.resolve_message_guide_contributions(
-            self, target, excluded_owners=excluded_owners
-        )
-
-    def excluded_message_guide_owners(
-        self, *, configuration: ResolvedContext
-    ) -> frozenset[str]:
-        return package_binder.excluded_message_guide_owners(
-            self, configuration=configuration
-        )
-
-    def _is_message_guide_owner_effective(
-        self, *, owner: str, configuration: ResolvedContext
-    ) -> bool:
-        return package_binder._is_message_guide_owner_effective(
-            self, owner=owner, configuration=configuration
         )
 
     def _handle_visible_names(self, spec: HandleSpec) -> set[str]:

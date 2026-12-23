@@ -47,7 +47,6 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 async def test_a_worker_writes_workspace_memory_its_workspace_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     activation_text = "Record the deploy window now."
     read_text = "Read the deploy window note."

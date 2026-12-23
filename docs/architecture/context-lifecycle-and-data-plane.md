@@ -58,7 +58,9 @@ own files, memory and messages. Workspace and child Agents have no
 `await handle.state()` reads the target's current snapshot and waits for
 nothing. An AgentHandle's state includes its instructions, status, open
 WorkItems, active subscriptions with next fire, and the newest result version
-across its WorkItems. A WorkItem Handle states its phase, progress, what it
+across its WorkItems. It also states `availability`; an unavailable Agent
+adds `unavailable_cause`, `unavailable_failure` and `unavailable_reason`, the
+sentence a call through the Handle is refused with. A WorkItem Handle states its phase, progress, what it
 declared it waits for, and its latest result with version, title, files and
 completion time.
 
@@ -77,15 +79,10 @@ authorization remain in force.
 
 ## Message presentation
 
-An exact MessageDefinition controls whether a Message family can enter Agent
-context. If `transform` is absent, the Message is internal. If present, the
-registered transform consumes one canonical Message directly:
-
-1. `project` applies visibility, redaction, media, and handle rules and emits
-   data only.
-2. The common pipeline attaches canonical meta (including one timezone-aware
-   `at` conversion) and then asks the owner for ordered next-action guidance.
-   Unresolved or terminal facts have an empty guide.
+An exact Message name with a registered visibility becomes a Context input when
+it commits; a name without one stays internal. The context tail states each
+input the Agent reads, and the prompt renders that tail from the Context
+snapshot.
 
 The visible `meta.message_id` is the canonical Message identity and visible
 `data` is one object. There is no grouping stage, plural source identity, or

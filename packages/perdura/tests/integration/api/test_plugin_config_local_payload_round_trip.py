@@ -232,7 +232,6 @@ def _write_generic_package(root: Path) -> Path:
 async def _editors_observation(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> JsonObject:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     source = _write_generic_package(root)
 
     @contextmanager

@@ -18,6 +18,7 @@ from helpers.declared_waker_fixtures import (
     state_with_active_step,
     state_with_prior_run,
 )
+from helpers.inbox_eligibility import message_is_inbox_eligible
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_owned_operations import OperationOperation
@@ -80,7 +81,6 @@ from perdura.kernel.run.inbox_models import (
 from perdura.kernel.run.inbox_projection import (
     deliverable_pending,
     deliverable_wake_message_ids,
-    message_is_inbox_eligible,
 )
 from perdura.primitive.identities import (
     ChannelId,

@@ -48,7 +48,6 @@ def _execution_identity_locations(value: object, path: str = "") -> list[str]:
 async def test_public_and_agent_reads_keep_execution_evidence_on_dashboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "evidence-planes"
     turn = code_tool_turn(
         "Replying and reading the addressable Channel projection.",

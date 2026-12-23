@@ -6,16 +6,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.builtin_plugins import register_standard_plugins
-from perdura.abi.execution.syscall import SyscallResult
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.events import TimerEverySource
-from perdura.abi.plugin.tool_result import PluginToolResultPayload
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.context.events.tool_guide import events_subscribe_payload_guide
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.events.events import (
     EventSubscriptionHandle,
@@ -26,9 +22,6 @@ from perdura.plugins.builtin.events.events import (
     TimerEverySourceTool,
     UnsubscribeTool,
     WebhookSourceTool,
-)
-from perdura.primitive.identities import (
-    OperationId,
 )
 
 
@@ -220,45 +213,3 @@ def tool_docs() -> ToolDocsSnapshot:
         )
     )
     return registry.build_tool_docs_snapshot()
-
-
-def test_a_successful_subscribe_result_guides_to_unsubscribe(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    """FLOW-CHAIN-002 (ACTION mode, second point)."""
-    row = PluginToolResultPayload(
-        operation_id=OperationId("operation-1"),
-        tool_name="events.subscribe",
-        result=SyscallResult(value={"subscription_id": "subscription-1"}),
-    )
-
-    guide = events_subscribe_payload_guide(
-        row, AgentViewContext(tool_docs_snapshot=tool_docs)
-    )
-
-    assert guide == ()
-    unsubscribe = next(
-        method
-        for handle in tool_docs.handle_specs
-        if handle.handle_type == "EventSubscriptionHandle"
-        for method in handle.methods
-        if method.name == "unsubscribe"
-    )
-    assert unsubscribe.kernel_ops == frozenset({"event.cancel_subscription"})
-
-
-def test_a_different_events_tool_result_adds_nothing(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    row = PluginToolResultPayload(
-        operation_id=OperationId("operation-1"),
-        tool_name="events.list_subscriptions",
-        result=SyscallResult(value=[]),
-    )
-
-    assert (
-        events_subscribe_payload_guide(
-            row, AgentViewContext(tool_docs_snapshot=tool_docs)
-        )
-        == ()
-    )

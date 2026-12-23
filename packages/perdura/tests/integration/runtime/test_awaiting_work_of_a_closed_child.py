@@ -45,7 +45,6 @@ def _closed_with_its_work_done(state: ContextState) -> bool:
 async def test_code_awaits_work_its_closed_child_completed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     tasks = {"keep-number": "await item.complete(result=20)"}
     with DelegatedWorkInference("Ready.", tasks=tasks) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)

@@ -58,7 +58,6 @@ async def _open_workspace(host: LaneHost) -> str:
 async def test_archive_lets_waiting_code_finish_its_cancellation_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -115,7 +114,6 @@ async def test_archive_lets_waiting_code_finish_its_cancellation_cleanup(
 async def test_archive_settles_code_that_has_not_claimed_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     claim_entered, release_claim = anyio.Event(), anyio.Event()
     submit = ContextSupervisor.submit
 

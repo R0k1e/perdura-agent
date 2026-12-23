@@ -78,11 +78,6 @@ except (OperationFailed, PermissionError):
 )
 
 
-@pytest.fixture(autouse=True)
-def native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 async def _values(host: LaneHost, context: str, count: int) -> list[str | None]:
     state = await wait_for_context_state(
         host_server_state(host.app),

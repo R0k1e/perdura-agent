@@ -178,6 +178,23 @@ describe("MarkdownBlock", () => {
     expect(container.querySelector("table")).not.toBeNull();
   });
 
+  it("closes bold after full-width punctuation that a letter follows", async () => {
+    const text = "**结论：**alpha 全部一致，**金额（含税）**为准";
+    const node = await render(text);
+
+    expect(node.textContent).not.toContain("*");
+    expect([...node.querySelectorAll("strong")].map((el) => el.textContent)).toEqual([
+      "结论：",
+      "金额（含税）",
+    ]);
+
+    await act(async () => {
+      root?.render(<MarkdownBlock authoring="message" text={text} />);
+    });
+    expect(node.textContent).not.toContain("*");
+    expect(node.querySelectorAll("strong")).toHaveLength(2);
+  });
+
   it("renders GFM strikethrough, task lists and bare-URL autolinks", async () => {
     const node = await render(
       ["~~deprecated~~", "", "- [x] done", "- [ ] pending", "", "https://example.com/path"].join(

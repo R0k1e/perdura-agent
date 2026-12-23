@@ -147,9 +147,6 @@ from perdura.kernel.messaging.message_log import (
     MessageTimeKey,
     PositionedMessage,
 )
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.operation.stop_clock import SharedStopClock
@@ -177,7 +174,6 @@ from returns.result import Failure
 @dataclass(frozen=True)
 class ContextActorArtifacts:
     commands: CommandDefinitionRegistry
-    guides: MessageGuideContributionRegistry
     message_definitions: EffectiveMessageDefinitionRegistry
     publication_loader: StartupMessageDefinitionLoader
     publication_installer: CommittedMessageDefinitionInstaller

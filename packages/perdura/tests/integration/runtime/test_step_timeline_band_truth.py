@@ -47,7 +47,6 @@ def _recorded_overlaps(
 async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path, monkeypatch, (_STEP_ONE, _IDLE, _STEP_TWO, _IDLE, _STEP_THREE, _IDLE)
     ):

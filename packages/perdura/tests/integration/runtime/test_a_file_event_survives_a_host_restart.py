@@ -140,7 +140,6 @@ def _parked_on_inbox(snapshot: ContextState) -> bool:
 
 def _park_then_hold_for_the_kill(root: Path, connection: Connection, cut: str) -> None:
     async def run(monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         if cut in _LOST_HINTS:
             monkeypatch.setattr(
                 "perdura.infra.runtime.event_source_binding.NativeNotifications",
@@ -238,7 +237,6 @@ async def test_a_waiting_file_subscription_wakes_its_context_after_a_host_restar
     monkeypatch: pytest.MonkeyPatch,
     written: str,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "instance"
     if written in _LOST_HINTS:
         monkeypatch.setattr(

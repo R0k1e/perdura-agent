@@ -157,7 +157,6 @@ async def _start_and_finish(
         [sys.executable, "-m", "perdura", "session"],
         env=host_subprocess_environment(
             PERDURA_INSTANCE_DIR=str(store_root),
-            PERDURA_EXPERIMENTAL_ASYNC_RUNTIME="1",
         ),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -280,7 +279,6 @@ async def test_session_subprocess_stays_clean_ndjson_through_a_real_provider_fai
     its state once the work ended: idle after a return, failed after the
     provider failure.
     """
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "session-instance"
     responses = (
         [execute_python_turn("Finish the Run", return_expression("'done'"))]
@@ -316,7 +314,6 @@ async def test_session_start_works_in_its_prepared_folder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "session-instance"
     folder = tmp_path / "prepared"
     folder.mkdir()

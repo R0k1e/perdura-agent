@@ -16,10 +16,8 @@ from perdura.kernel.execution.step_sentences import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-PARSER_VERSION = "execute-python-tool-v1"
 EXECUTE_PYTHON_TOOL_NAME = "execute_python"
 MODEL_INFER_SYSCALL = SyscallName("model.infer")
-COMPLETION_PARSE_ERROR_LOCATION = "LiveAgentStepExecution.run.parse_completion"
 # SPAWN-INPUT-003: appended to a SyntaxError reason when the rejected body
 # still holds a script broken across lines inside a quoted argv string -- one
 # whose own quotes end the literal, so reading its line breaks as escapes did
@@ -283,11 +281,9 @@ def _canonicalize_executable_code(raw_code: str) -> str:
 
 
 __all__ = [
-    "COMPLETION_PARSE_ERROR_LOCATION",
     "EXECUTE_PYTHON_TOOL_NAME",
     "HEREDOC_IN_ARGV_REMEDY",
     "MODEL_INFER_SYSCALL",
-    "PARSER_VERSION",
     "PARSE_BLOCK_DID_NOT_RUN",
     "AgentCompletionParsePolicy",
     "ParsedAgentCompletion",

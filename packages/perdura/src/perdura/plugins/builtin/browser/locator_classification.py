@@ -301,7 +301,7 @@ LOCATOR_CLASSIFICATION: tuple[ClassificationRow, ...] = (
         permission=PermissionClass.GATED,
         description=(
             "Starts a durable wait for the element to reach `state` and returns "
-            "at once. The get method returns a bounded wait summary."
+            "at once. Awaiting the Handle returns a bounded wait summary."
         ),
         adapter=ResultAdapter.ASYNC_HANDLE,
         returns="BrowserWaitHandle",
@@ -392,7 +392,7 @@ LOCATOR_CLASSIFICATION: tuple[ClassificationRow, ...] = (
             "Starts a durable wait until expression, called with this locator's "
             "element and arg, returns a truthy value, and returns a "
             "BrowserWaitHandle immediately. The element is located again on every "
-            "check, so a re-render does not end the wait. The get method returns the wait "
+            "check, so a re-render does not end the wait. Awaiting the Handle returns the wait "
             "summary without a value; read the element after the wake. A "
             "throwing expression fails the wait."
         ),

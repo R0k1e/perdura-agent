@@ -243,7 +243,6 @@ async def test_a_failed_keyed_backend_does_not_fall_through_to_provider_search(
     """SEARCH-ONE-ROUTE: a selected keyed backend does not fall through."""
 
     backend = _KeyedBackend(answers=False)
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     backend.release.set()
     _a_keyed_backend_is_configured(monkeypatch, backend)
     programs = (_FAILED_ROUTE_PROGRAM, "The selected route failed.")
@@ -334,7 +333,6 @@ async def test_tavily_without_a_key_raises_in_the_submitting_step(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     """SEARCH-SHORT-CIRCUIT: missing tavily key refuses before a handle exists."""
 
     backend = _KeyedBackend(answers=True)
@@ -413,7 +411,6 @@ async def _a_started_run(
 ]:
     """Start one scripted run on a model whose provider declares hosted search."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     programs = (_SUBMIT_PROGRAM, _COLLECT_PROGRAM, "The results are recorded.")
     async with scripted_inference(
         store_root,

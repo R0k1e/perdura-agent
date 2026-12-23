@@ -784,15 +784,6 @@ class ISandboxCtx(Protocol):
         """Materialize one Host-projected runtime value graph."""
         ...
 
-    def record_suspend_request(self) -> None:
-        """Record that this step asked to park, before the signal is raised.
-
-        SuspendSignal is a BaseException travelling through the Agent's own
-        frames, and Agent code may legally catch it. The verdict is therefore
-        recorded here, where nothing the Agent writes can reach it.
-        """
-        ...
-
     def mark_work_item_started(self, item_id: str) -> None:
         """Record a successful ``work.start`` for this live Step."""
         ...

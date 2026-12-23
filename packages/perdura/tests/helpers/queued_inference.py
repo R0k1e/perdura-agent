@@ -55,7 +55,6 @@ from perdura.app.provider_configuration import ProviderSetRequest
 from perdura.bootstrap.settings_command import open_settings_command
 from perdura.contracts.config.models import ModelEntryPatch
 from perdura.infra.setup.constants import (
-    SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
     SETUP_PROVIDER_TEST_INSTRUCTIONS,
 )
 from perdura.kernel.context.state import ContextState
@@ -629,9 +628,8 @@ def is_setup_provider_test_request(payload: object) -> bool:
         return False
     messages = payload.get("messages")
     first = messages[0] if isinstance(messages, list) and messages else None
-    return isinstance(first, dict) and first.get("content") in (
-        SETUP_PROVIDER_TEST_INSTRUCTIONS,
-        SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
+    return isinstance(first, dict) and (
+        first.get("content") == SETUP_PROVIDER_TEST_INSTRUCTIONS
     )
 
 

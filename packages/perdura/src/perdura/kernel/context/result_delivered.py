@@ -17,16 +17,11 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_transform import (
-    AgentViewContext,
-    AgentVisibleMessageProjection,
-)
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     OwnRunAudience,
     WakeAlways,
 )
-from perdura.abi.tool.documentation_snapshot import render_next_call_guide
 from perdura.kernel.context.aggregate_reduction import reduce_context_observation
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
@@ -150,67 +145,9 @@ RESULT_DELIVERED_VISIBILITY = MessageVisibility(
 )
 
 
-class _VisibleResultDelivered(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    handle: str | None = None
-    handle_type: str
-    title: str | None
-    files: tuple[DeliveredResultFile, ...]
-
-
 def _payload(message: Message, location: str) -> ContextResultDelivered:
     return require_closed_frozen_model_instance(
         message.data, model_type=ContextResultDelivered, location=location
-    )
-
-
-def _handle_name(
-    payload: ContextResultDelivered, context: AgentViewContext
-) -> str | None:
-    """The public path of that Agent's AgentHandle, when one is bound."""
-
-    return next(
-        (
-            name.public_path
-            for name in context.handle_names
-            if name.handle_type == "AgentHandle"
-            and name.identity_value("context_id") == str(payload.context_id)
-        ),
-        None,
-    )
-
-
-class ResultDeliveredPresentation:
-    def __call__(
-        self, message: Message, context: AgentViewContext
-    ) -> AgentVisibleMessageProjection:
-        payload = _payload(message, "context.result_delivered.projection")
-        projection = _VisibleResultDelivered(
-            handle=_handle_name(payload, context),
-            handle_type="AgentHandle",
-            title=payload.title,
-            files=payload.files,
-        )
-        # An unbound Handle or an untitled result states nothing for it.
-        return AgentVisibleMessageProjection(
-            data=projection.model_dump(mode="json", exclude_none=True)
-        )
-
-
-def result_delivered_guide(
-    message: Message, context: AgentViewContext
-) -> tuple[str, ...]:
-    """Name the call that copies a delivered file, when the Handle is bound."""
-
-    payload = _payload(message, "context.result_delivered.guide")
-    if _handle_name(payload, context) is None:
-        return ()
-    return render_next_call_guide(
-        context.tool_docs_snapshot,
-        "AgentHandle.fetch",
-        "Copy a delivered file into your own files.",
-        name_only=True,
     )
 
 
@@ -221,8 +158,6 @@ __all__ = [
     "ContextResultDelivered",
     "DeliveredResultFile",
     "RecordContextResultDelivered",
-    "ResultDeliveredPresentation",
     "result_delivered_command_definition",
-    "result_delivered_guide",
     "result_delivered_message_definition",
 ]

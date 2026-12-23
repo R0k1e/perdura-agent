@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from perdura.abi.json import JsonObject
+from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunRef,
     DashboardCodeRunView,
@@ -25,12 +26,29 @@ class _WorkView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class DashboardDelegationUnavailable(_WorkView):
+    """Why the Workspace a delegation went to cannot be read now."""
+
+    # The Context whose owner cannot serve: the Workspace or an ancestor.
+    context_id: ContextId
+    # None when its owner is excluded without a recorded cause, as during
+    # deletion or shutdown.
+    cause: ContextUnavailableCause | None
+    failure: ContextOwnerFailure | None
+    plugins: tuple[str, ...]
+
+
 class DashboardPersonalDelegationView(_WorkView):
     request_message_id: MessageId
     workspace_id: ContextId
     work_item_id: WorkItemId
+    # The WorkItem goal; while the Workspace cannot be read, the task as
+    # Personal sent it.
     goal: str
-    phase: DashboardContextWorkPhase
+    # None while the Workspace cannot be read and Personal has received no
+    # end for the delegation: only the Workspace knows its phase.
+    phase: DashboardContextWorkPhase | None
+    unavailable: DashboardDelegationUnavailable | None = None
 
 
 class DashboardWorkItemRefView(_WorkView):

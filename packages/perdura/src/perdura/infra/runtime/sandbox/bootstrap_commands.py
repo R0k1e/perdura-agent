@@ -15,8 +15,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, runtime_checkable
 
-import greenback
-from loguru import logger
 from perdura.abi.execution.canonical_code import canonicalize_agent_code
 from perdura.abi.execution.current_context import (
     set_sandbox_ctx as bind_sandbox_context,
@@ -51,10 +49,6 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_CANCEL,
     CODE_RUN_RESULT,
     CODE_RUN_START,
-)
-from perdura.infra.runtime.sandbox.exec_flow import (
-    emit_escaped_failure,
-    exec_step_flow,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_raw_impl
 from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
@@ -110,54 +104,6 @@ def _require_namespace_dict(ns: ITaskExecutionNamespace) -> TaskExecutionNamespa
         "sandbox bootstrap expected TaskExecutionNamespace dict runtime; "
         f"got {type(ns).__name__}"
     )
-
-
-def _schedule_exec_step(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    tool_maps: ToolMaps,
-    loop: asyncio.AbstractEventLoop,
-) -> None:
-    current = ctx.exec_task
-    if current is not None and not current.done():
-        raise RuntimeError(
-            "sandbox bootstrap received overlapping exec commands; "
-            f"context_id={ctx.context_id!r} run_id={ctx.run_id!r} "
-            f"submission_token={msg.get('submission_token')!r}"
-        )
-    ctx.exec_result_sent = False
-    task = loop.create_task(
-        greenback.with_portal_run(
-            exec_step_flow, msg, _require_namespace_dict(ns), ctx, tool_maps
-        ),
-        name=f"sandbox-exec:{msg.get('submission_token', 'unknown')}",
-    )
-    ctx.exec_task = task
-
-    def _release_exec_task(completed: asyncio.Task[None]) -> None:
-        if ctx.exec_task is completed:
-            ctx.exec_task = None
-        if completed.cancelled():
-            return
-        error = completed.exception()
-        if error is not None:
-            if not ctx.exec_result_sent:
-                raw_seq = msg.get("seq")
-                emit_escaped_failure(
-                    ctx, seq=raw_seq if type(raw_seq) is int else 0, error=error
-                )
-            logger.opt(exception=error).error(
-                "[sandbox.exec] owned asyncio task failed | context_id={} | run_id={} | submission_token={} | "
-                "type={} | error={}",
-                ctx.context_id,
-                ctx.run_id,
-                msg.get("submission_token"),
-                type(error).__name__,
-                error,
-            )
-
-    task.add_done_callback(_release_exec_task)
 
 
 def _dispatch_liveness_probe(
@@ -728,7 +674,6 @@ _ASYNC_DISPATCH_HANDLERS: dict[
         None,
     ],
 ] = {
-    "exec": _schedule_exec_step,
     CODE_RUN_START: _schedule_code_run,
     CODE_RUN_CANCEL: _cancel_code_run,
 }

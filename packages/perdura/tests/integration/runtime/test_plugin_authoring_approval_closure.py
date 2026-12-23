@@ -38,6 +38,7 @@ from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
     read_written_json_object,
 )
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_owned_operations import PluginOperation
 from perdura.abi.execution.run_phase import RunPhase
@@ -962,6 +963,33 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     _CALCULATE_PORT,
                     _HISTORY_PORT,
                 ]
+
+                # The reclaimed verifier lists the inherited app as unavailable,
+                # with the refusal its port call meets.
+                await wait_for_context_state(
+                    state,
+                    context_id=verification_context_id,
+                    predicate=lambda current: current.record.lifecycle
+                    is ContextLifecycle.CLOSED,
+                    what="the settled verifier to be reclaimed",
+                )
+                closed = next(
+                    item
+                    for item in await _context_applications_for_run(
+                        raw, context_id=verification_context_id
+                    )
+                    if item["plugin_name"] == _PLUGIN_NAME
+                )
+                assert closed["unavailable_reason"] == (
+                    f"context_not_open: Context {verification_context_id} is closed"
+                ), closed
+                closed_bridge = closed["bridge"]
+                assert isinstance(closed_bridge, dict)
+                refused = await raw.post(
+                    f"/bridge/v1/plugin-ports/{closed_bridge['token']}/{_CALCULATE_PORT}",
+                    json={"expression": "1 + 1"},
+                )
+                assert refused.status_code == 403, refused.text
 
 
 async def _refused_and_cancelled(

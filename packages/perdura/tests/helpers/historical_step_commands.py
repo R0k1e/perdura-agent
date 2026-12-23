@@ -31,7 +31,6 @@ from perdura.kernel.execution.code_history_compaction import CodeHistoryCompacti
 from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
-    WORKDIR_CONTRIBUTOR_ID,
     RunOpeningBrief,
 )
 from perdura.kernel.execution.opening_statement import RunOpeningBriefStatement
@@ -115,7 +114,7 @@ def recorded_empty_opening(run_id: RunId) -> RunOpeningBrief:
         run_id=run_id,
         statements=(
             RunOpeningBriefStatement(
-                contributor_id=WORKDIR_CONTRIBUTOR_ID,
+                contributor_id="workdir",
                 statement="me.workspace currently has no listed paths.",
             ),
         ),
@@ -179,7 +178,8 @@ def _step_work_scope(
 ) -> tuple[WorkItemId, ...]:
     if step.mode is not StepMode.NORMAL:
         return ()
-    latest = context.latest_step(step.run_id)
+    step_ids = context.run(step.run_id).step_ids
+    latest = context.step(step_ids[-1]) if step_ids else None
     for identity in step.wake_message_ids:
         frame = context.inbox.frame(identity)
         if not (

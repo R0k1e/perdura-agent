@@ -6,6 +6,7 @@ import pytest
 from helpers.context_definitions import context_commands, context_message_registry
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.conversation_state import validated_conversation_state
+from helpers.inbox_eligibility import message_is_inbox_eligible
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
@@ -15,17 +16,12 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import (
-    AgentViewContext,
-)
-from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
     ContextChanged,
-    ContextChangeKind,
     ContextChangeLine,
     ContextMetadataChangeLine,
     PluginChangeLine,
@@ -36,11 +32,6 @@ from perdura.kernel.context.change import (
     context_changed_messages,
     line_addresses_context,
 )
-from perdura.kernel.context.change_transform import (
-    ContextChangedPresentation,
-    ContextChangedProjection,
-    ContextChangeEntry,
-)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.inference_admission import INFERENCE_TERMINATED
 from perdura.kernel.context.metadata_commands import (
@@ -49,7 +40,6 @@ from perdura.kernel.context.metadata_commands import (
     ChangeContextMetadata,
     ContextMetadataChanged,
 )
-from perdura.kernel.context.metadata_transform import InstructionsRevisedPresentation
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -77,7 +67,6 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
-from perdura.kernel.run.inbox_projection import message_is_inbox_eligible
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
@@ -85,9 +74,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    PluginContentDigest,
     PluginName,
-    PluginVersion,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -132,47 +119,6 @@ def _active_work() -> WorkState:
     )
 
 
-def _entry(line: ContextChangeLine) -> ContextChangeEntry:
-    projection = ContextChangedProjection.model_validate(
-        ContextChangedPresentation()(
-            _message(
-                CONTEXT_CHANGED, ContextChanged(lines=(line,)), message_id="change-1"
-            ),
-            AgentViewContext(),
-        ).data
-    )
-    return projection.lines[0]
-
-
-def _entry_fields(line: ContextChangeLine) -> frozenset[str]:
-    return frozenset(
-        name for name, value in _entry(line).model_dump().items() if value is not None
-    )
-
-
-def test_a_work_line_names_the_goal_and_none_of_the_completion_payload() -> None:
-    completed = _message(
-        WORK_COMPLETED,
-        WorkCompleted(work_item_id=_ITEM),
-        message_id="work-completed-1",
-    )
-
-    lines = work_change_lines((completed,), _active_work())
-
-    assert lines == (
-        WorkChangeLine(
-            transition=WorkChangeTransition.COMPLETED,
-            goal=_GOAL,
-            owner_context_id=_OWNER,
-            cause=WorkChangeCause.OWNER_CALL,
-        ),
-    )
-    assert _entry_fields(lines[0]) == frozenset({"change", "transition", "goal"})
-    assert (
-        _entry_fields(lines[0]) & frozenset(WorkCompleted.model_fields) == frozenset()
-    )
-
-
 def test_a_work_line_reads_its_goal_from_the_fact_that_created_the_item() -> None:
     definition = WorkItemDefinition(
         work_item_id=_ITEM,
@@ -204,29 +150,6 @@ def test_a_work_line_reads_its_goal_from_the_fact_that_created_the_item() -> Non
         (WorkChangeTransition.CREATED, _GOAL, _OWNER),
         (WorkChangeTransition.STARTED, _GOAL, _OWNER),
     )
-
-
-def test_a_plugin_line_names_the_plugin_and_not_its_binding_identity() -> None:
-    binding = PluginBinding(
-        name=PluginName("web"),
-        version=PluginVersion("1.0.0"),
-        content_digest=PluginContentDigest("a" * 64),
-        binding_message_id=MessageId("binding-1"),
-    )
-    lines = (
-        PluginChangeLine(plugin=binding.name, scope=PluginChangeScope.JOB),
-        PluginChangeLine(
-            plugin=binding.name, scope=PluginChangeScope.TASK, context_id=_OWNER
-        ),
-    )
-    for line in lines:
-        assert _entry_fields(line) == frozenset({"change", "plugin", "scope"})
-        assert _entry(line).plugin == binding.name
-        assert _entry(line).scope is line.scope
-        private_binding_fields = frozenset(
-            {"binding_message_id", "content_digest", "version", "context_id"}
-        )
-        assert _entry_fields(line).isdisjoint(private_binding_fields)
 
 
 def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None:
@@ -294,42 +217,6 @@ def _instructions_request(
             content_authority=MessageAuthority.RUNTIME,
             component_id=RuntimeComponentId("test:context-change"),
         ),
-    )
-
-
-def test_an_instructions_revision_names_the_previous_text() -> None:
-    pending = _context_state(with_step=True)
-    definition = _metadata_definition()
-    (canonical,) = definition.decision(
-        _instructions_request(pending, "Revised release note"), pending
-    )
-    assert isinstance(canonical.data, ContextMetadataChanged)
-    assert canonical.data.previous_instructions == _GOAL
-    assert canonical.data.instructions == "Revised release note"
-    assert canonical.data.title == pending.record.title
-    projection = InstructionsRevisedPresentation()(canonical, AgentViewContext())
-    assert projection.data == {
-        "previous_instructions": _GOAL,
-        "instructions": "Revised release note",
-    }
-    changed = (
-        context_message_registry()
-        .resolve_current(canonical.meta.name)
-        .reducer(pending, canonical)
-    )
-    assert changed.record.instructions == "Revised release note"
-    assert changed.record.title == pending.record.title
-    assert (
-        message_is_inbox_eligible(
-            pending,
-            pending.runs[-1],
-            context_message_registry()
-            .resolve_current(CONTEXT_METADATA_CHANGED)
-            .schema_version,
-            canonical,
-            context_message_registry(),
-        )
-        is True
     )
 
 
@@ -446,54 +333,6 @@ def test_no_summarised_change_mints_no_fact_and_the_id_is_derived_once() -> None
     assert first[0].meta.caused_by == started.meta.id
     assert first[0].meta.at == started.meta.at
     assert first[0].meta.name == CONTEXT_CHANGED
-
-
-def test_every_line_kind_is_projected_and_named_by_its_own_kind() -> None:
-    lines: tuple[ContextChangeLine, ...] = (
-        ContextMetadataChangeLine(),
-        ContextMetadataChangeLine(),
-        PluginChangeLine(plugin=PluginName("web"), scope=PluginChangeScope.JOB),
-    )
-
-    projected = [
-        ContextChangedProjection.model_validate(
-            ContextChangedPresentation()(
-                _message(
-                    CONTEXT_CHANGED,
-                    ContextChanged(lines=(line,)),
-                    message_id=f"change-{index}",
-                ),
-                AgentViewContext(),
-            ).data
-        ).lines[0]
-        for index, line in enumerate(lines)
-    ]
-    projected.append(
-        ContextChangedProjection.model_validate(
-            ContextChangedPresentation()(
-                _message(
-                    CONTEXT_CHANGED,
-                    ContextChanged(
-                        lines=(
-                            WorkChangeLine(
-                                transition=WorkChangeTransition.STARTED,
-                                goal=_GOAL,
-                                owner_context_id=_OWNER,
-                            ),
-                        )
-                    ),
-                    message_id="change-work",
-                ),
-                AgentViewContext(),
-            ).data
-        ).lines[0]
-    )
-
-    assert tuple(entry.change for entry in projected) == (
-        *(line.kind for line in lines),
-        ContextChangeKind.WORK,
-    )
-    assert set(ContextChangeKind) == {entry.change for entry in projected}
 
 
 def _definition(origin: WorkItemOrigin) -> WorkItemDefinition:

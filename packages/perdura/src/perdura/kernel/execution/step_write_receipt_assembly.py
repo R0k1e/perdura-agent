@@ -67,16 +67,6 @@ from perdura.kernel.execution.step_write_receipt_transform import (
 from perdura.kernel.run.commands import RecordStepExit
 
 
-def step_changes_files(command: RecordStepExit) -> bool:
-    """Whether this Step changed a file in its workspace.
-
-    The same merge `build_step_write_receipt` mints its receipt from, so
-    the two cannot disagree about what a changed file is.
-    """
-
-    return bool(_merged_changes(command.captured_file_writes, command.workdir_delta))
-
-
 def build_step_write_receipt(
     command: RecordStepExit,
     operations: OperationState,
@@ -357,9 +347,8 @@ def _captured_kind(
     after_status: WriteContentCaptureStatus | None,
 ) -> WriteReceiptEntryKind:
     if after_status is None:
-        # A ledger flushed to the Host always carries a resolved after-side
-        # (`_validated_captured_file_writes` refuses otherwise). Nothing was
-        # read here either way, and that is what the entry says.
+        # A ledger flushed to the Host always carries a resolved after-side.
+        # Nothing was read here either way, and that is what the entry says.
         return WriteReceiptEntryKind.UNCAPTURED
     return _CAPTURED_KINDS[after_status]
 

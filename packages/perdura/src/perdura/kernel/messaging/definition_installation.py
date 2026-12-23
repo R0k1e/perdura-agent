@@ -15,10 +15,7 @@ from perdura.abi.notice.message_definition import (
     MessageScope,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import (
-    MessagePresentation,
-    MessagePresentationRegistration,
-)
+from perdura.abi.notice.message_transform import MessagePresentationRegistration
 from perdura.abi.notice.message_visibility import MessageVisibility
 from perdura.kernel.messaging.definition_publication_names import (
     CONTEXT_PLUGIN_BOUND,
@@ -112,16 +109,13 @@ class EffectiveMessageDefinitionRegistry:
     def supported_versions(self, name: MessageName) -> tuple[SchemaVersion, ...]:
         return self.snapshot().supported_versions(name)
 
-    def resolve_presentation(self, name: MessageName) -> MessagePresentation:
-        return self.snapshot().resolve_presentation(name)
-
     def resolve_visibility(self, name: MessageName) -> MessageVisibility:
         """The registration's declared visibility."""
 
         return self.snapshot().resolve_visibility(name)
 
-    def has_presentation(self, name: MessageName) -> bool:
-        return self.snapshot().has_presentation(name)
+    def has_visibility(self, name: MessageName) -> bool:
+        return self.snapshot().has_visibility(name)
 
     def validate_payload(
         self,
@@ -215,21 +209,19 @@ class _CommittedMessageDefinitionInstaller:
                 if definition.name in superseded_names:
                     continue
                 next_snapshot.register(definition)
-            for registered in current_snapshot._presentations_for_installation():
+            for registered in current_snapshot._visibilities_for_installation():
                 if registered.target in superseded_names:
                     continue
-                next_snapshot.register_presentation(
+                next_snapshot.register_visibility(
                     registered.target,
-                    registered.presentation,
                     owner=registered.owner,
                     visibility=registered.visibility,
                 )
             for definition in definitions:
                 next_snapshot.register(definition)
             for registration in presentations:
-                next_snapshot.register_presentation(
+                next_snapshot.register_visibility(
                     registration.target,
-                    registration.presentation,
                     owner=f"current:{registration.target}",
                     visibility=registration.visibility,
                 )
@@ -312,21 +304,19 @@ class _CommittedMessageDefinitionInstaller:
                 # two MessageDefinition objects for the same MessageName
                 continue
             next_snapshot.register(definition)
-        for registered in current_snapshot._presentations_for_installation():
+        for registered in current_snapshot._visibilities_for_installation():
             if registered.target in published_names:
                 continue
-            next_snapshot.register_presentation(
+            next_snapshot.register_visibility(
                 registered.target,
-                registered.presentation,
                 owner=registered.owner,
                 visibility=registered.visibility,
             )
         for definition in published_definitions:
             next_snapshot.register(definition)
         for registration in published_presentations:
-            next_snapshot.register_presentation(
+            next_snapshot.register_visibility(
                 registration.target,
-                registration.presentation,
                 owner=f"published:{registration.target}",
                 visibility=registration.visibility,
             )

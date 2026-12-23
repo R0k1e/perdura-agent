@@ -165,7 +165,6 @@ async def test_starting_downloads_returns_handles_without_waiting(
     monkeypatch: pytest.MonkeyPatch,
     measure: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with _Origin() as origin:
         async with scripted_agent_host(
             store_root=tmp_path,

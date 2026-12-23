@@ -11,13 +11,20 @@ from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
 )
+from helpers.host_context_observation import parked as parked_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import subprocess_environment
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -44,13 +51,19 @@ _CHOICE_PROGRAM = execute_python_turn(
     options=[{"value": "blue", "label": "Blue"}, {"value": "red", "label": "Red"}],
 )
 await choice.handle()
-await suspend()""",
+"""
+    + return_expression(),
 )
 _WAIT_PROGRAM = execute_python_turn(
-    "Wait for the next operator message.",
-    """await suspend()""",
+    "Wait for the next operator message.", return_expression()
 )
-_DONE_PROGRAM = execute_python_turn("Finish after the operator acted.", "return True")
+_DONE_PROGRAM = execute_python_turn(
+    "Finish after the operator acted.", return_expression("True")
+)
+
+
+def _failed(snapshot: ContextState) -> bool:
+    return any(fact.phase is RunPhase.FAILED for fact in inference_read_facts(snapshot))
 
 
 class _BrowserObservation(BaseModel):
@@ -153,12 +166,10 @@ async def _create_waiting_context(
     parked = await wait_for_context_state(
         state,
         context_id=str(started.context_id),
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and snapshot.runs[-1].phase
-        in (RunPhase.WAITING, RunPhase.FAILED, RunPhase.SUCCEEDED),
+        predicate=lambda snapshot: parked_state(snapshot) or _failed(snapshot),
         what=f"the Context waiting for the operator ({instructions})",
     )
-    assert parked.runs[-1].phase is RunPhase.WAITING, describe_context_progress(parked)
+    assert not _failed(parked), describe_context_progress(parked)
     return str(started.context_id)
 
 
@@ -233,8 +244,8 @@ async def test_six_dashboard_tabs_complete_send_read_and_request_choice(
                         context_id=context_id,
                         predicate=lambda snapshot: run_outcome(snapshot).status
                         in {RunOutcomeStatus.RETURNED, RunOutcomeStatus.FAILED}
-                        or any(run.phase is RunPhase.FAILED for run in snapshot.runs),
-                        what="the actual browser action's resumed Run to settle",
+                        or _failed(snapshot),
+                        what="the actual browser action's inference to settle",
                     )
                     outcome = run_outcome(completed)
                     assert outcome.status is RunOutcomeStatus.RETURNED, (

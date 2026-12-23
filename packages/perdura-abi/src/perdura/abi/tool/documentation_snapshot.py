@@ -449,10 +449,8 @@ def resolve_recorded_call_name(
     ``[Capabilities]`` and :func:`resolve_callable_contract` expect. Left
     unresolved, every failed Handle-method call was misreported by
     ``step_failure_guide.py`` as "not a registered callable", because the
-    recorded name matched no contract. ``process_ipc.py``'s
-    ``_invoked_name_at_line`` has no ``ToolDocsSnapshot`` and cannot do this
-    translation itself; it lives here, at render time, where the snapshot is
-    available.
+    recorded name matched no contract. The translation lives here, at render
+    time, where the snapshot is available.
 
     A name that already resolves through :func:`resolve_callable_contract` is
     returned unchanged -- this covers every module-owned tool (whose recorded

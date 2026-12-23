@@ -44,7 +44,6 @@ def _answered(state: ContextState, message_id: str, notes: int) -> bool:
 async def test_a_workspace_agent_is_woken_by_messages_not_by_its_own_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "own-writes"
     turns = (
         code_tool_turn("Writing the note.", _WRITE),

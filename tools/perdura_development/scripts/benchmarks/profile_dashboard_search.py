@@ -72,6 +72,12 @@ class CurrentOnly:
             return ReceiptWorkHistory()
         return await self.reads.read_receipt_work(call_context(), state)
 
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        # Every generated Context opens, so search never asks for a title.
+        return (await self.current(call, context_id)).record.title
+
     async def configuration_for(
         self, state: ContextState, run_id: RunId | None = None
     ) -> ResolvedContext:

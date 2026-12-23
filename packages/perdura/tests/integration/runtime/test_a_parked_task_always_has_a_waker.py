@@ -24,7 +24,6 @@ _SEARCH_THEN_SUSPEND_PROGRAM = code_tool_turn(
 async def test_a_step_that_searches_and_suspends_stays_waiting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path, monkeypatch, (_SEARCH_THEN_SUSPEND_PROGRAM, "No more to do.")
     ) as inference:

@@ -36,7 +36,7 @@ restricted to the private `plugins/` namespace.
 A run may also provision a package without any Agent action, by naming an
 absolute host path (a source directory or canonical ZIP) in `ContextCreateSpec.plugins`
 (CLI: repeatable `--plugin /abs/path`); it is admitted and bound to the explicit Context
-before the run's first Step, so its Skills are already effective and
+before the Context's first inference, so its Skills are already effective and
 `skill.activate(name)` needs no prior install.
 
 `pack`, `install`, and `remove` never accept scope.
