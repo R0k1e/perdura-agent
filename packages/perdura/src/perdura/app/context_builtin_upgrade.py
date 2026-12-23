@@ -7,8 +7,8 @@ Builtins are part of the running Host. Their digest is the digest of their
 source, so a source update changes it without a version change. Before any
 Context owner opens, each Context with changed Builtin pins or configuration
 commits one native `context.upgrade_builtin_plugins` Command. The same Command
-gives each unfinished Run the shipped Builtins; its other Plugins keep their
-exact packages.
+gives each unfinished Run and the unfinished Inference the shipped Builtins;
+their other Plugins keep their exact packages.
 The change of execution identity is a canonical fact; history is unchanged.
 
 A configuration the shipped Builtin does not accept stays stored under the
@@ -44,6 +44,7 @@ from perdura.app.plugin.configuration import (
 )
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
+from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.models import (
     ContextDefinitionPin,
     ContextMetadata,
@@ -51,6 +52,7 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.plugin_commands import (
     ContextBuiltinPluginUpgrade,
+    InferenceBuiltinPluginUpgrade,
     RunBuiltinPluginUpgrade,
     RunBuiltinReplacement,
     UpgradeContextBuiltinPlugins,
@@ -93,6 +95,7 @@ class ContextBuiltinSnapshot:
     disabled_plugins: tuple[PluginName, ...]
     definition_pins: tuple[ContextDefinitionPin, ...]
     unfinished_runs: tuple[RunRecord, ...]
+    unfinished_inference: InferenceExecution | None = None
 
 
 class ContextBuiltinRepinRuntime(Protocol):
@@ -246,6 +249,13 @@ class ContextBuiltinRepin:
             if (upgrade := self._run_upgrade(run, shipped, message_id, refused))
             is not None
         )
+        inference = (
+            None
+            if state.unfinished_inference is None
+            else self._inference_upgrade(
+                state.unfinished_inference, context_id, shipped, message_id, refused
+            )
+        )
         if refused:
             # The Context works without this configuration. Only a person can
             # decide how to configure the shipped Builtin again.
@@ -265,7 +275,7 @@ class ContextBuiltinRepin:
                     ),
                 )
             )
-        if not (upgrades or releases or inherited_configurations or runs):
+        if not (upgrades or releases or inherited_configurations or runs or inference):
             return state
         payload = UpgradeContextBuiltinPlugins(
             context_id=context_id,
@@ -275,6 +285,7 @@ class ContextBuiltinRepin:
             releases=tuple(releases),
             inherited_configurations=tuple(inherited_configurations),
             runs=runs,
+            inference=inference,
             message_id=message_id,
             occurred_at=self._catalog.command_time(),
             source=RuntimeMessageSource(
@@ -293,12 +304,14 @@ class ContextBuiltinRepin:
         )
         logger.info(
             "Context Builtin pins follow the shipped Builtins: context_id={} "
-            "plugins={} inherited_configurations={} released={} runs={}",
+            "plugins={} inherited_configurations={} released={} runs={} "
+            "inference={}",
             context_id,
             [str(item.old_binding.name) for item in upgrades],
             [str(item.name) for item in inherited_configurations],
             [str(item.name) for item in releases],
             [str(item.run_id) for item in runs],
+            None if inference is None else str(inference.inference_id),
         )
         return await self._runtime.read_builtin_snapshot(context_id)
 
@@ -309,17 +322,67 @@ class ContextBuiltinRepin:
         message_id: MessageId,
         refused: dict[PluginName, str],
     ) -> RunBuiltinPluginUpgrade | None:
-        """The shipped Builtins one unfinished Run goes on with.
+        """The shipped Builtins one unfinished Run goes on with."""
 
-        A Builtin that does not accept the Run's saved configuration, or whose
-        Skill the Run uses and the Host no longer ships, keeps its old pin. The
-        Run then ends with that cause when it starts.
+        upgrades, releases = self._unfinished_builtins(
+            run.configuration,
+            run.invocation.context_id,
+            frozenset(pin.plugin_name for pin in run.execution_skills),
+            shipped,
+            message_id,
+            refused,
+        )
+        if not (upgrades or releases):
+            return None
+        return RunBuiltinPluginUpgrade(
+            run_id=run.invocation.run_id, upgrades=upgrades, releases=releases
+        )
+
+    def _inference_upgrade(
+        self,
+        inference: InferenceExecution,
+        context_id: ContextId,
+        shipped: dict[PluginName, PluginPackageRegistration],
+        message_id: MessageId,
+        refused: dict[PluginName, str],
+    ) -> InferenceBuiltinPluginUpgrade | None:
+        """The shipped Builtins the unfinished Inference goes on with."""
+
+        admission = inference.admission
+        upgrades, releases = self._unfinished_builtins(
+            inference.configuration,
+            context_id,
+            frozenset(pin.plugin_name for pin in admission.effective_skills),
+            shipped,
+            message_id,
+            refused,
+        )
+        if not (upgrades or releases):
+            return None
+        return InferenceBuiltinPluginUpgrade(
+            inference_id=admission.origin.operation_id,
+            upgrades=upgrades,
+            releases=releases,
+        )
+
+    def _unfinished_builtins(
+        self,
+        configuration: ResolvedContext,
+        context_id: ContextId,
+        used_skills: frozenset[PluginName],
+        shipped: dict[PluginName, PluginPackageRegistration],
+        message_id: MessageId,
+        refused: dict[PluginName, str],
+    ) -> tuple[tuple[RunBuiltinReplacement, ...], tuple[PluginBinding, ...]]:
+        """The Builtin replacements and releases of an unfinished execution.
+
+        A Builtin that does not accept the saved configuration, or whose Skill
+        the execution uses and the Host no longer ships, keeps its old pin. The
+        execution then ends with that cause when it starts.
         """
 
-        configuration = run.configuration
         catalog = self._catalog.state.plugins
         stored = {item.name for item in (*catalog.packages, *catalog.refused_packages)}
-        used_skills = {pin.plugin_name for pin in run.execution_skills}
         upgrades: list[RunBuiltinReplacement] = []
         releases: list[PluginBinding] = []
         for selected in configuration.plugins:
@@ -345,7 +408,7 @@ class ContextBuiltinRepin:
                         if item.name == binding.name
                     ),
                     *(
-                        (run.invocation.context_id, item.config)
+                        (context_id, item.config)
                         for item in configuration.instance_configurations
                         if item.name == binding.name
                     ),
@@ -366,13 +429,7 @@ class ContextBuiltinRepin:
                     ),
                 )
             )
-        if not (upgrades or releases):
-            return None
-        return RunBuiltinPluginUpgrade(
-            run_id=run.invocation.run_id,
-            upgrades=tuple(upgrades),
-            releases=tuple(releases),
-        )
+        return tuple(upgrades), tuple(releases)
 
     def _configuration(
         self,

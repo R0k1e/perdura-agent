@@ -48,24 +48,8 @@ _CLAUDE_CODE_TOKEN = "claude-code-test-token"  # pragma: allowlist secret
 # the inference.
 _DONE_CODE = '"done"'
 _DONE_TEXT = "Done."
-# The native code tool; `messages_reply` names its call by the Step-era tool.
+# The native code tool, which `messages_reply` calls by default.
 _CODE_TOOL = "code"
-_REPLIED_TOOL = b'"execute_python"'
-
-
-def _code_reply(
-    request: httpx.Request, payload: dict[str, object], *, sequence: int, code: str
-) -> httpx.Response:
-    """A reply that calls the native code tool with `code`."""
-
-    replied = messages_reply(request, payload, sequence=sequence, code=code)
-    named = replied.content.replace(_REPLIED_TOOL, f'"{_CODE_TOOL}"'.encode())
-    return httpx.Response(
-        replied.status_code,
-        content=named,
-        headers={"content-type": replied.headers["content-type"]},
-        request=request,
-    )
 
 
 @dataclass
@@ -107,13 +91,15 @@ class _AnthropicEndpoint:
         if self.next_code is not None:
             code = self.next_code
             self.next_code = None
-            return _code_reply(request, payload, sequence=self.step_requests, code=code)
+            return messages_reply(
+                request, payload, sequence=self.step_requests, code=code
+            )
         if self.done_served:
             return messages_reply(
                 request, payload, sequence=self.step_requests, text=_DONE_TEXT
             )
         self.done_served = True
-        return _code_reply(
+        return messages_reply(
             request, payload, sequence=self.step_requests, code=_DONE_CODE
         )
 

@@ -381,12 +381,15 @@ async def _start_parked_activation(
         if record.message_id == identity.delivery.message_id
     ]
     if source_held:
-        # The delivery observer may start the held send before or after the
-        # held inbound catch-up; either way no attempt has completed.
+        # A provider attempt is a post-commit effect of the greeting's commit
+        # and is not ordered behind the inbound catch-up the test holds. An
+        # observer pass whose inbound step ran before the attach and whose
+        # outbound step reads the greeting starts the attempt; a later pass
+        # waits behind the hold. The held provider completes no attempt.
         assert delivery.phase in {DeliveryPhase.PENDING, DeliveryPhase.ATTEMPTING}
-        assert delivery.completed_attempts == 0
+        assert delivery.completed_attempts == 0, delivery
     else:
-        assert delivery.phase is DeliveryPhase.ATTEMPTING
+        assert delivery.phase is DeliveryPhase.ATTEMPTING, delivery
     return context_id
 
 
