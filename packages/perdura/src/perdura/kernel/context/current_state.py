@@ -215,8 +215,8 @@ def _run_configurations(
         }
     )
     stored: dict[str, ResolvedContext] = {}
-    for key in materialization.record_keys(CONTEXT_RUN_CONFIGURATION.partition):
-        (digest,) = parse_actor_state_record_key(key)
+    for key in CONTEXT_RUN_CONFIGURATION.record_keys(materialization):
+        (digest,) = CONTEXT_RUN_CONFIGURATION.key_parts(key)
         stored[digest] = read.get(digest) or UnreadRunConfiguration.named(
             digest, sizes.get(digest)
         )
@@ -254,9 +254,7 @@ def _run_configurations(
             digests=frozenset(stored),
             parts=tuple(
                 KeptRecord(record_key=key)
-                for key in materialization.record_keys(
-                    CONTEXT_RUN_CONFIGURATION_PART.partition
-                )
+                for key in CONTEXT_RUN_CONFIGURATION_PART.record_keys(materialization)
             ),
         ),
         held,
@@ -267,36 +265,14 @@ def prepare_context_state_keys(state: ContextState) -> None:
     prepare_projected_partition_keys(CONTEXT_PARTITION_PROJECTIONS, state)
 
 
-_DEFERRED_NATIVE_PARTITIONS = frozenset(
-    {
-        CONTEXT_MAINTAINED_HISTORY.partition,
-        CONTEXT_CODE_GOAL_REVISION.partition,
-        CONTEXT_CODE_RUN_ACTIVE.partition,
-        CONTEXT_CODE_RUN_PENDING.partition,
-        CONTEXT_CODE_RUN_SETTLED.partition,
-        CONTEXT_CODE_RUN_RECORD.partition,
-        CONTEXT_INFERENCE_NOTE.partition,
-        CONTEXT_INFERENCE_TURN.partition,
-        CONTEXT_INFERENCE_ADMISSION.partition,
-        CONTEXT_NAMESPACE_VIEW.partition,
-        CONTEXT_RECLAIM_ARCHIVE.partition,
-        CONTEXT_DELEGATION.partition,
-        CONTEXT_WORKSPACE_GRANTS.partition,
-        CONTEXT_SECTIONS_HEAD.partition,
-        CONTEXT_SECTION_ENTRY.partition,
-        CONTEXT_RUN_CONFIGURATION_PART.partition,
-    }
-)
-
-
 def plan_initial_context_state(state: ContextState) -> ActorStateInitialPlan:
     if state.log_position != 0:
         raise ValueError("Initial Context state must precede its first Message")
     deltas = tuple(
-        initial_partition_delta(partition=projection.partition, values=values)
+        initial_partition_delta(
+            partition=projection.partition, values=projection.read_values(state)
+        )
         for projection in CONTEXT_PARTITION_PROJECTIONS
-        if (values := projection.read_values(state))
-        or projection.partition not in _DEFERRED_NATIVE_PARTITIONS
     )
     return ActorStateInitialPlan(
         scope=MessageScope.CONTEXT,
@@ -357,11 +333,15 @@ def _hydrate_steps(
 # Partitions only a read of history needs. A Context opens without them; the
 # current partitions hold the Steps and Operations current state uses.
 CONTEXT_HISTORY_PARTITIONS = (
-    CONTEXT_VALUE.partition,
     CONTEXT_OPERATION.partition,
-    CONTEXT_PROMPT_DEFINITION.partition,
-    CONTEXT_STEP.partition,
-    CONTEXT_STEP_PROMPT.partition,
+    CONTEXT_VALUE.partition,
+)
+
+# Kinds of the legacy execution partition only a read of history needs: the
+# Step history and its prompts. A Context opens with the rest of it.
+CONTEXT_HISTORY_LEGACY_KINDS: frozenset[str] = frozenset(
+    str(contract.kind)
+    for contract in (CONTEXT_PROMPT_DEFINITION, CONTEXT_STEP, CONTEXT_STEP_PROMPT)
 )
 
 
@@ -491,6 +471,7 @@ def _current_fields(
         materialization, stored_runs, admissions
     )
     claims = CONTEXT_CODE_RUN_ACTIVE.payloads(materialization)
+    stored_goal_revision = CONTEXT_CODE_GOAL_REVISION.holds_records(materialization)
     return {
         "log_position": root.position,
         "record": ContextRecord(
@@ -523,11 +504,10 @@ def _current_fields(
         "code_runs": CodeRunState(
             goal_revision=(
                 CONTEXT_CODE_GOAL_REVISION.singleton(materialization)
-                if CONTEXT_CODE_GOAL_REVISION.partition in partitions
+                if stored_goal_revision
                 else CodeGoalRevision(value=materialization.context_goal_revision)
             ),
-            uses_stored_goal_revision=CONTEXT_CODE_GOAL_REVISION.partition
-            in partitions,
+            uses_stored_goal_revision=stored_goal_revision,
             pending=CONTEXT_CODE_RUN_PENDING.payloads(materialization),
             running=claims,
             settled=CONTEXT_CODE_RUN_SETTLED.payloads(materialization),
@@ -564,7 +544,7 @@ def _current_fields(
         ),
         "results": (
             CONTEXT_RESULT_STORE.singleton(materialization)
-            if CONTEXT_RESULT_STORE.partition in partitions
+            if CONTEXT_RESULT_STORE.holds_records(materialization)
             else ResultStore()
         ),
         "work": WorkState(items=CONTEXT_WORK_ITEM.payloads(materialization)),
@@ -639,7 +619,9 @@ def message_pin_sources(
         contract: ActorStatePartitionContract[PayloadT],
     ) -> tuple[PayloadT, ...]:
         return tuple(
-            contract.decode_record(record) for record in records_of(contract.partition)
+            contract.decode_record(record)
+            for record in records_of(contract.partition)
+            if contract.owns_key(record.record_key)
         )
 
     return MessagePinSources(

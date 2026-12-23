@@ -30,12 +30,9 @@ from perdura.kernel.context.partitions.configuration import (
 from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
 from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN
 from perdura.kernel.messaging.actor_current_state import (
-    ActorStatePartitionDescriptor,
     actor_state_record_key,
-    digest_partition_descriptors,
     parse_actor_state_record_key,
 )
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.json_codec import canonical_model_json
 from perdura.kernel.run.configuration_parts import (
     RunConfigurationPart,
@@ -44,7 +41,6 @@ from perdura.kernel.run.configuration_parts import (
 from perdura.kernel.run.configuration_storage import StoredRun, StoredRunMessage
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -52,8 +48,10 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 
+from ..partition_rewrite import reseal_partition_root
 from ..payload_bytes import decode_payload_bytes
 from ..record_payload import pack_record_payload, unpack_record_payload
+from .retired import stored_under
 
 _RUN_CHANGES = {"run.cancel_requested", "run.failed", "run.pause_requested"}
 
@@ -77,7 +75,7 @@ def _interaction_mode(
     row = connection.execute(
         "SELECT payload_json FROM actor_state_record WHERE partition = ? AND record_key = ?",
         (
-            CONTEXT_RUN_CONFIGURATION.partition.value,
+            stored_under(CONTEXT_RUN_CONFIGURATION),
             str(actor_state_record_key(digest)),
         ),
     ).fetchone()
@@ -89,7 +87,7 @@ def _interaction_mode(
         part = connection.execute(
             "SELECT payload_json FROM actor_state_record WHERE partition = ? AND record_key = ?",
             (
-                CONTEXT_RUN_CONFIGURATION_PART.partition.value,
+                stored_under(CONTEXT_RUN_CONFIGURATION_PART),
                 str(actor_state_record_key(part_digest)),
             ),
         ).fetchone()
@@ -204,7 +202,7 @@ def _retained_admissions(
         run.invocation.run_id: run
         for (payload,) in connection.execute(
             "SELECT payload_json FROM actor_state_record WHERE partition = ?",
-            (CONTEXT_RUN.partition.value,),
+            (stored_under(CONTEXT_RUN),),
         )
         for run in (StoredRun.model_validate_json(unpack_record_payload(payload)),)
     }
@@ -246,7 +244,7 @@ def _retained_admissions(
 
 
 def _materialize(connection: sqlite3.Connection, through: int) -> None:
-    partition = CONTEXT_INFERENCE_ADMISSION.partition.value
+    partition = stored_under(CONTEXT_INFERENCE_ADMISSION)
     existing = {
         key
         for (key,) in connection.execute(
@@ -288,20 +286,7 @@ def _materialize(connection: sqlite3.Connection, through: int) -> None:
         "VALUES (?, ?, ?, ?, ?, ?)",
         records,
     )
-    descriptors = tuple(
-        ActorStatePartitionDescriptor(
-            partition=ActorStatePartition(name),
-            record_count=count,
-            last_changed_position=LogPosition(changed),
-        )
-        for name, count, changed in connection.execute(
-            "SELECT partition, record_count, last_changed_position FROM actor_state_partition ORDER BY partition"
-        )
-    )
-    connection.execute(
-        "UPDATE actor_state_root SET root_sha256 = ? WHERE singleton = 1",
-        (str(digest_partition_descriptors(descriptors)),),
-    )
+    reseal_partition_root(connection)
 
 
 def materialize_inference_admissions(connection: sqlite3.Connection) -> None:

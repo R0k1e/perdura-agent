@@ -5,12 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Collection
 
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStatePartitionDescriptor,
-    digest_partition_descriptors,
-)
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
-from perdura.primitive.identities import LogPosition
+from perdura.kernel.messaging.actor_current_state import digest_partition_rows
 
 _UPDATE_BATCH = 10_000
 
@@ -68,14 +63,14 @@ def delete_partition_records(
 
 
 def reseal_partition_root(connection: sqlite3.Connection) -> None:
-    """Recompute the current-state root digest from its partition descriptors."""
+    """Recompute the current-state root digest from its partition descriptors.
 
-    descriptors = tuple(
-        ActorStatePartitionDescriptor(
-            partition=ActorStatePartition(name),
-            record_count=count,
-            last_changed_position=LogPosition(changed),
-        )
+    The descriptors are read by their stored names: an upgrade step reseals a
+    store whose partitions the current catalog does not name.
+    """
+
+    rows = tuple(
+        (str(name), int(count), int(changed))
         for name, count, changed in connection.execute(
             "SELECT partition, record_count, last_changed_position "
             "FROM actor_state_partition ORDER BY partition"
@@ -83,7 +78,7 @@ def reseal_partition_root(connection: sqlite3.Connection) -> None:
     )
     connection.execute(
         "UPDATE actor_state_root SET root_sha256 = ? WHERE singleton = 1",
-        (str(digest_partition_descriptors(descriptors)),),
+        (str(digest_partition_rows(rows)),),
     )
 
 

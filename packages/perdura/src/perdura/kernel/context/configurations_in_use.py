@@ -55,9 +55,13 @@ def configurations_in_use(records: Iterable[ActorStateStoredRecord]) -> frozense
     historical: list[_RunHead] = []
     native_aliases: set[RunId] = set()
     for record in records:
-        if record.partition is CONTEXT_RUN.partition:
+        if record.partition is CONTEXT_RUN.partition and CONTEXT_RUN.owns_key(
+            record.record_key
+        ):
             historical.append(_RunHead.model_validate_json(record.payload_json))
-        elif record.partition is CONTEXT_INFERENCE_ADMISSION.partition:
+        elif record.partition is CONTEXT_INFERENCE_ADMISSION.partition and (
+            CONTEXT_INFERENCE_ADMISSION.owns_key(record.record_key)
+        ):
             inference = _InferenceHead.model_validate_json(record.payload_json)
             if inference.lifecycle is not None:
                 if inference.origin.run_id is not None:

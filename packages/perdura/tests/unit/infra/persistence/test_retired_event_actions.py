@@ -27,7 +27,6 @@ from perdura.kernel.context.events.registration import (
     action_program,
     cancelled_commands_program,
 )
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.primitive.json import canonical_json
 
 pytestmark = pytest.mark.contract_family("runtime.storage")
@@ -89,7 +88,7 @@ def _upgraded(
         connection.execute(
             "INSERT INTO actor_state_record VALUES (?, 'event:1', 0, ?, ?)",
             (
-                ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION.value,
+                "context.event_subscription",
                 pack_record_payload(text),
                 sha256(text.encode("utf-8")).hexdigest(),
             ),

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
@@ -28,12 +28,17 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
 )
+from perdura.kernel.context.partitions.catalog import CONTEXT_PARTITION_CONTRACTS
 from perdura.kernel.context.partitions.channel import CONTEXT_COMMUNICATION_CHANNEL
 from perdura.kernel.context.partitions.configuration import (
     CONTEXT_RUN_CONFIGURATION,
     CONTEXT_RUN_CONFIGURATION_PART,
 )
-from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN
+from perdura.kernel.context.partitions.legacy_execution import (
+    CONTEXT_RUN,
+    CONTEXT_STEP_PROMPT,
+)
+from perdura.kernel.context.partitions.metadata import CONTEXT_CODE_GOAL_REVISION
 from perdura.kernel.messaging.actor_current_state import (
     ActorCurrentStateMaterialization,
     ActorCurrentStateRoot,
@@ -46,11 +51,14 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
     actor_state_record_key,
 )
+from perdura.kernel.messaging.actor_state_contracts import (
+    KindedPartitionDeclaration,
+    PartitionKind,
+)
 from perdura.kernel.messaging.actor_state_partitions import (
     CONTEXT_STATE_PARTITIONS,
     INSTANCE_STATE_PARTITIONS,
     ActorStatePartition,
-    accepts_partition_catalog,
 )
 from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
@@ -96,11 +104,15 @@ SELECT partition, record_key, ordinal, payload_json, payload_sha256,
 FROM actor_state_record
 WHERE partition = ? AND record_key = ?
 """
-RUN_CONFIGURATION_PARTITIONS = (
-    CONTEXT_RUN_CONFIGURATION.partition,
-    CONTEXT_RUN_CONFIGURATION_PART.partition,
-)
+RUN_CONFIGURATION_PARTITIONS = (CONTEXT_RUN_CONFIGURATION.partition,)
 HIGH_WATER_QUERY = "SELECT COALESCE(MAX(seq), 0) FROM message_log"
+# A store whose partitions are not the current revision's holds the shape an
+# unreleased build wrote under the same revision number; it is not upgraded.
+EARLIER_SHAPE_GUIDANCE = (
+    "This store was written by an unreleased build in an earlier shape of its "
+    "format revision and cannot be opened; create the Instance again from a "
+    "copy of a released Instance, which upgrades on open"
+)
 
 
 def current_state_root(
@@ -118,6 +130,18 @@ def current_state_root(
     position is not the log's high water.
     """
 
+    expected_partitions = {
+        MessageScope.INSTANCE: INSTANCE_STATE_PARTITIONS,
+        MessageScope.CONTEXT: CONTEXT_STATE_PARTITIONS,
+    }[scope]
+    actual_names = tuple(str(row[0]) for row in descriptor_rows)
+    if actual_names != tuple(item.value for item in expected_partitions):
+        raise ValueError(
+            "current_state_root: partition catalog does not match Actor scope; "
+            f"path={path} scope={scope.value!r} "
+            f"expected={[item.value for item in expected_partitions]!r} "
+            f"actual={list(actual_names)!r}. {EARLIER_SHAPE_GUIDANCE}"
+        )
     descriptors = tuple(
         ActorStatePartitionDescriptor.model_validate(
             {
@@ -128,18 +152,6 @@ def current_state_root(
         )
         for row in descriptor_rows
     )
-    expected_partitions = {
-        MessageScope.INSTANCE: INSTANCE_STATE_PARTITIONS,
-        MessageScope.CONTEXT: CONTEXT_STATE_PARTITIONS,
-    }[scope]
-    actual_partitions = tuple(item.partition for item in descriptors)
-    if not accepts_partition_catalog(actual_partitions, expected_partitions):
-        raise ValueError(
-            "current_state_root: partition catalog does not match Actor scope; "
-            f"path={path} scope={scope.value!r} "
-            f"expected={[item.value for item in expected_partitions]!r} "
-            f"actual={[item.value for item in actual_partitions]!r}"
-        )
     if root_row[0] != scope.value:
         raise ValueError(
             "current_state_root: root scope mismatch; "
@@ -178,6 +190,20 @@ def stored_record(row: tuple[object, ...]) -> ActorStateStoredRecord:
     )
 
 
+_KINDED_PARTITIONS = frozenset(
+    declaration.partition
+    for declaration in CONTEXT_PARTITION_CONTRACTS
+    if isinstance(declaration, KindedPartitionDeclaration)
+)
+
+
+def kind_prefix(key: ActorStateRecordKey) -> str | None:
+    """The kind a record key names first, when it names one."""
+
+    head, separator, _ = str(key).partition("\0")
+    return head if separator and not head.startswith("absent:") else None
+
+
 def _stored_keys(
     connection: sqlite3.Connection, partition: ActorStatePartition, count: int
 ) -> tuple[ActorStateRecordKey, ...]:
@@ -195,10 +221,28 @@ def _stored_keys(
     }
     if not keys.keys() <= set(range(count)):
         raise ValueError(f"{partition.value} holds more records than its count states")
-    return tuple(
-        keys.get(ordinal) or actor_state_record_key(f"absent:{ordinal}")
-        for ordinal in range(count)
-    )
+    placed: list[ActorStateRecordKey] = []
+    for ordinal in range(count):
+        key = keys.get(ordinal)
+        if key is None:
+            # Kinds hold contiguous ordinals: a gap takes the kind beside it.
+            beside = (
+                placed[-1]
+                if placed
+                else next(
+                    (keys[later] for later in sorted(keys) if later > ordinal), None
+                )
+            )
+            kind = (
+                None
+                if beside is None or partition not in _KINDED_PARTITIONS
+                else kind_prefix(beside)
+            )
+            key = actor_state_record_key(f"absent:{ordinal}")
+            if kind is not None:
+                key = ActorStateRecordKey(f"{kind}\0{key}")
+        placed.append(key)
+    return tuple(placed)
 
 
 def read_configuration_records(
@@ -210,18 +254,18 @@ def read_configuration_records(
     """
 
     def read(
-        partition: ActorStatePartition, keys: Iterable[str]
+        contract: PartitionKind, keys: Iterable[str]
     ) -> tuple[ActorStateStoredRecord, ...]:
         rows = (
             connection.execute(
                 CURRENT_STATE_RECORD_QUERY,
-                (partition.value, str(actor_state_record_key(key))),
+                (contract.partition.value, str(contract.key(key))),
             ).fetchone()
             for key in sorted(keys)
         )
         return tuple(stored_record(tuple(row)) for row in rows if row is not None)
 
-    configurations = read(CONTEXT_RUN_CONFIGURATION.partition, digests)
+    configurations = read(CONTEXT_RUN_CONFIGURATION, digests)
     parts = {
         digest
         for record in configurations
@@ -231,7 +275,7 @@ def read_configuration_records(
         )
         for digest in stored.parts.values()
     }
-    return (*configurations, *read(CONTEXT_RUN_CONFIGURATION_PART.partition, parts))
+    return (*configurations, *read(CONTEXT_RUN_CONFIGURATION_PART, parts))
 
 
 def _hydrate_record(
@@ -243,7 +287,8 @@ def _hydrate_record(
     bodies: dict[HistoryBlob, bytes] | None = None,
 ) -> ActorStateStoredRecord:
     if (
-        record.partition is ActorStatePartition.CONTEXT_STEP_PROMPT
+        record.partition is CONTEXT_STEP_PROMPT.partition
+        and CONTEXT_STEP_PROMPT.owns_key(record.record_key)
         and is_prompt_reference(record.payload_json)
     ):
         body = ActorStatePayload(
@@ -286,6 +331,7 @@ def read_current_state_on(
     scope: MessageScope,
     owner_database: Path | None = None,
     omitted_partitions: tuple[ActorStatePartition, ...] = (),
+    unread_kinds: Mapping[ActorStatePartition, frozenset[str]] | None = None,
     held_messages: bool = False,
 ) -> ActorCurrentStateMaterialization:
     """Read one materialization on the caller's coherent snapshot.
@@ -313,16 +359,15 @@ def read_current_state_on(
         and scope is MessageScope.CONTEXT
         and MESSAGE_PARTITION not in omitted_partitions
     )
-    if omitted_partitions or chosen or holding:
+    unread = dict(unread_kinds or {})
+    if omitted_partitions or chosen or holding or unread:
         record_rows = tuple(
             row
             for partition in sorted(ActorStatePartition, key=lambda item: item.value)
             if partition not in omitted_partitions
             and not (chosen and partition in RUN_CONFIGURATION_PARTITIONS)
             and not (holding and partition is MESSAGE_PARTITION)
-            for row in connection.execute(
-                CURRENT_STATE_PARTITION_RECORDS_QUERY, (partition.value,)
-            )
+            for row in _partition_rows(connection, partition, unread.get(partition))
         )
     else:
         record_rows = tuple(connection.execute(CURRENT_STATE_RECORDS_QUERY).fetchall())
@@ -372,6 +417,17 @@ def read_current_state_on(
             for partition in RUN_CONFIGURATION_PARTITIONS
             if partition in declared
         )
+    partial_partitions = (
+        *partial_partitions,
+        *(
+            ActorStatePartialPartition(
+                partition=partition,
+                record_keys=_stored_keys(connection, partition, declared[partition]),
+            )
+            for partition in sorted(unread, key=lambda item: item.value)
+            if partition in declared and partition not in omitted_partitions
+        ),
+    )
     if holding and MESSAGE_PARTITION in declared:
         held = _held_message_records(connection, records)
         records = tuple(
@@ -404,9 +460,41 @@ def read_current_state_on(
         context_goal_revision=(
             context_goal_revision_on(connection, through=high_water)
             if scope is MessageScope.CONTEXT
-            and ActorStatePartition.CONTEXT_CODE_GOAL_REVISION not in declared
+            and not any(
+                record.partition is CONTEXT_CODE_GOAL_REVISION.partition
+                and CONTEXT_CODE_GOAL_REVISION.owns_key(record.record_key)
+                for record in records
+            )
             else 0
         ),
+    )
+
+
+_PARTITION_RECORDS_LEAVING_KINDS_QUERY = """
+SELECT partition, record_key, ordinal, payload_json, payload_sha256,
+       last_changed_position
+FROM actor_state_record
+WHERE partition = ?
+  AND substr(record_key, 1, instr(record_key, char(0)) - 1)
+      NOT IN (SELECT value FROM json_each(?))
+ORDER BY ordinal
+"""
+
+
+def _partition_rows(
+    connection: sqlite3.Connection,
+    partition: ActorStatePartition,
+    unread_kinds: frozenset[str] | None,
+) -> Iterable[tuple[object, ...]]:
+    """The rows of one partition, leaving out the records of some of its kinds."""
+
+    if not unread_kinds:
+        return connection.execute(
+            CURRENT_STATE_PARTITION_RECORDS_QUERY, (partition.value,)
+        )
+    return connection.execute(
+        _PARTITION_RECORDS_LEAVING_KINDS_QUERY,
+        (partition.value, json.dumps(sorted(unread_kinds))),
     )
 
 
@@ -430,6 +518,7 @@ def _held_message_records(
         channels=tuple(
             CONTEXT_COMMUNICATION_CHANNEL.decode_record(record)
             for record in records_of(CONTEXT_COMMUNICATION_CHANNEL.partition)
+            if CONTEXT_COMMUNICATION_CHANNEL.owns_key(record.record_key)
         ),
         read_cursors=sources.read_cursors,
         pins=message_pins(sources),
@@ -488,8 +577,13 @@ def read_current_state_partitions(
     *,
     scope: MessageScope,
     partitions: tuple[ActorStatePartition, ...],
+    unread_kinds: Mapping[ActorStatePartition, frozenset[str]] | None = None,
 ) -> ActorCurrentStateMaterialization:
-    """Read selected current partitions without opening a log or loading history."""
+    """Read selected current partitions without opening a log or loading history.
+
+    Of a partition named in `unread_kinds`, the records of those kinds are left
+    unread.
+    """
     scope_partitions = {
         MessageScope.INSTANCE: INSTANCE_STATE_PARTITIONS,
         MessageScope.CONTEXT: CONTEXT_STATE_PARTITIONS,
@@ -508,6 +602,7 @@ def read_current_state_partitions(
                     key=lambda item: item.value,
                 )
             ),
+            unread_kinds=unread_kinds,
         )
     finally:
         connection.close()
@@ -623,7 +718,7 @@ def read_result_read_records(
             WHERE partition = ? AND last_changed_position <= ?
             ORDER BY ordinal
             """,
-            (ActorStatePartition.CONTEXT_OPERATION.value, through),
+            (ActorStatePartition.CONTEXT_OPERATION_HISTORY.value, through),
         ):
             payload = unpack_record_payload(stored)
             if "operation_id" not in payload:
@@ -641,7 +736,7 @@ def read_result_read_records(
             path,
             scope=MessageScope.CONTEXT,
             owner_id=owner_id,
-            partition=ActorStatePartition.CONTEXT_OPERATION,
+            partition=ActorStatePartition.CONTEXT_OPERATION_HISTORY,
             record_key=ActorStateRecordKey(row[0]),
         )
         for row in rows

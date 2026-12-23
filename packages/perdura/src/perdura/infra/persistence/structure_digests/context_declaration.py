@@ -7,35 +7,8 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_WORKSPACE_GRANTS: PersistedStructure(
-        digest="dd8ff5b3371bc3bb2ec7fe778c1933ba252180a54ae67f1537743b163e14d31c"  # pragma: allowlist secret
-    ),
-    ActorStatePartition.CONTEXT_DEFINITION_PIN: PersistedStructure(
-        digest="f780acb6a865451f1e1f16d50cd9ffc6e7abfb5f3a477e270e25b59bef35dd09"
-    ),
-    ActorStatePartition.CONTEXT_PERMISSION_RULE: PersistedStructure(
-        digest="58bbe8c40a107903634af22391197d03bf50acbb68bd7ae54c64ac86b42035ba"
-    ),
-    ActorStatePartition.CONTEXT_PLUGIN_BINDING: PersistedStructure(
-        digest="29e10ef37f96b3042df3172eb91f46312ea4c93185601cbfd1ba5417315b325e"
-    ),
-    ActorStatePartition.CONTEXT_PLUGIN_CONFIGURATION: PersistedStructure(
-        digest="ede65d55dbe5e7ce20f0d3eb1e547134f4ee28faaae18b7c78cc14dc64b32a23"
-    ),
-    ActorStatePartition.CONTEXT_PLUGIN_DISABLEMENT: PersistedStructure(
-        digest="07b91c182c1eb8a91c5c96c997caa4aa9d31318532e4f51b7217c30b802f94bb"
-    ),
-    ActorStatePartition.CONTEXT_RESOURCE_GRANT: PersistedStructure(
-        digest="cfdb6316d24590c080ec5a86ce562a7b49cf7854da38b850d356f656259b19c1"
-    ),
-    ActorStatePartition.CONTEXT_SECRET_BINDING: PersistedStructure(
-        digest="1adc0b53545b3b4c6b6d73f8d25796291c07977e28c3bb1b45a265f64d6216a7"
-    ),
-    ActorStatePartition.CONTEXT_SECRET_DISABLEMENT: PersistedStructure(
-        digest="edd9581cb05e7fa4e3fea3231f17901c1094f1997c359e35baaf5eaf8a138449"
-    ),
-    ActorStatePartition.CONTEXT_SETTINGS: PersistedStructure(
-        digest="98f84567960e6ad4b5154633d70d73be99748df3a48d18b4e3d94671e7bcec42"
+    ActorStatePartition.CONTEXT_DECLARATION: PersistedStructure(
+        digest="a2d6678d23a16dd69417b5ce471092d8dd7c08081c2c34c4f0e0cde8ee505b52"  # pragma: allowlist secret
     ),
     MessageName("context.workspace_granted"): PersistedStructure(
         digest="935b9c01f174ebc2c343061e489a916241a3a84f031d2b65b83f144513dfe74f"  # pragma: allowlist secret

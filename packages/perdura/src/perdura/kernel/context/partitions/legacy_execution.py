@@ -9,6 +9,7 @@ from perdura.kernel.execution.step_prompt_record import StepPromptRecord
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStatePartitionDeclaration,
+    KindedPartitionDeclaration,
     keyed_partition_contract,
     singleton_partition_contract,
 )
@@ -21,66 +22,88 @@ from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
 
 CONTEXT_RUN = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_RUN,
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
     StoredRun,
     lambda item: actor_state_record_key(str(item.invocation.run_id)),
+    kind="run",
+    retired="context.execution",
 )
 
 CONTEXT_STEP = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_STEP,
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
     StoredStepProjection,
     lambda item: actor_state_record_key(str(item.step_id)),
+    kind="step",
+    retired="context.step",
 )
 
 # The current Steps, each whole, so a Context opens without its Step history.
 CONTEXT_CURRENT_STEP = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_CURRENT_STEP,
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
     StepProjection,
     lambda item: actor_state_record_key(str(item.step_id)),
+    kind="current_step",
+    retired="context.current_step",
 )
 
 CONTEXT_STEP_PROMPT = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_STEP_PROMPT,
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
     StepPromptRecord,
     lambda item: actor_state_record_key(str(item.step_id)),
+    kind="step_prompt",
+    retired="context.step_prompt",
 )
 
 CONTEXT_PROMPT_DEFINITION = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_PROMPT_DEFINITION,
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
     PromptDefinitionRecord,
     lambda item: actor_state_record_key(item.digest),
+    kind="prompt_definition",
+    retired="context.prompt_definition",
 )
 
 # The name people see for each named Run, kept out of the Run record.
 CONTEXT_RUN_NAME = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_RUN_NAME,
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
     RunNameEntry,
     lambda item: actor_state_record_key(str(item.run_id)),
+    kind="run_name",
+    retired="context.run_name",
 )
 
 # At most one record: the conversation lineage every Run of the Context extends.
 CONTEXT_CONVERSATION = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_CONVERSATION,
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
     ConversationLineage,
     lambda _item: actor_state_record_key("lineage"),
+    kind="conversation",
+    retired="context.conversation",
 )
 
 CONTEXT_MAINTAINED_HISTORY = singleton_partition_contract(
-    ActorStatePartition.CONTEXT_MAINTAINED_HISTORY, MaintainedContextHistory
+    ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
+    MaintainedContextHistory,
+    kind="maintained_history",
+    retired="context.maintained_history",
 )
 
 
 CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (
-    CONTEXT_RUN,
-    CONTEXT_STEP,
-    CONTEXT_CURRENT_STEP,
-    CONTEXT_STEP_PROMPT,
-    CONTEXT_PROMPT_DEFINITION,
-    CONTEXT_RUN_NAME,
-    CONTEXT_CONVERSATION,
-    CONTEXT_MAINTAINED_HISTORY,
+    KindedPartitionDeclaration(
+        ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
+        _KINDS := (
+            CONTEXT_RUN,
+            CONTEXT_STEP,
+            CONTEXT_CURRENT_STEP,
+            CONTEXT_STEP_PROMPT,
+            CONTEXT_PROMPT_DEFINITION,
+            CONTEXT_RUN_NAME,
+            CONTEXT_CONVERSATION,
+            CONTEXT_MAINTAINED_HISTORY,
+        ),
+    ),
 )
-PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
+_KIND_PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
     ActorStatePartitionProjection[ContextState](
         partition=CONTEXT_RUN.partition,
         read_segments=lambda state: (
@@ -144,3 +167,21 @@ PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
         ),
     ),
 )
+PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
+    ActorStatePartitionProjection[ContextState](
+        partition=ActorStatePartition.CONTEXT_LEGACY_EXECUTION,
+        read_segments=lambda state: tuple(
+            segment
+            for projection in _KIND_PROJECTIONS
+            for segment in projection.read_segments(state)
+        ),
+    ),
+)
+
+
+def legacy_kinds_except(*kept: str | None) -> frozenset[str]:
+    """Every kind of the legacy partition but these, for a read that skips them."""
+
+    return frozenset(
+        str(contract.kind) for contract in _KINDS if contract.kind not in kept
+    )

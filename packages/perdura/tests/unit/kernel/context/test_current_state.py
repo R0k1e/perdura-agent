@@ -60,6 +60,16 @@ from perdura.kernel.context.models import (
     ContextRecord,
     retain_definition_pins,
 )
+from perdura.kernel.context.partitions.declaration import CONTEXT_WORKSPACE_GRANTS
+from perdura.kernel.context.partitions.metadata import (
+    CONTEXT_METADATA,
+    CONTEXT_RECLAIM_ARCHIVE,
+)
+from perdura.kernel.context.partitions.section import (
+    CONTEXT_SECTION_ENTRY,
+    CONTEXT_SECTIONS_HEAD,
+)
+from perdura.kernel.context.partitions.work import CONTEXT_WORK_ITEM
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
@@ -74,7 +84,6 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
     digest_partition_descriptors,
 )
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.identities import (
@@ -267,7 +276,7 @@ def test_control_revision_roundtrips_with_or_without_latest_cancel(
     (metadata,) = (
         json.loads(record.payload_json)
         for record in persisted.records
-        if record.partition is ActorStatePartition.CONTEXT_METADATA
+        if CONTEXT_METADATA.owns_key(record.record_key)
     )
     if last_cancel_revision:
         assert metadata["last_cancel_revision"] == last_cancel_revision
@@ -335,8 +344,9 @@ def test_an_archived_reclaim_survives_reassembly() -> None:
 
     archived = state().model_copy(update={"reclaimed_close_archived": True})
     plan = plan_initial_context_state(archived)
-    assert ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE in plan.required_partitions
-    restored = assemble_context_state(materialize(plan))
+    materialized = materialize(plan)
+    assert CONTEXT_RECLAIM_ARCHIVE.holds_records(materialized)
+    restored = assemble_context_state(materialized)
     assert restored.reclaimed_close_archived
     assert restored.current_view() == archived.current_view()
 
@@ -347,14 +357,15 @@ def test_an_archived_reclaim_survives_reassembly() -> None:
         owner_id=ActorStateOwnerId("research"),
     )
     assert tuple(delta.partition for delta in unarchived.partition_deltas) == (
-        ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE,
+        CONTEXT_RECLAIM_ARCHIVE.partition,
     )
-    assert unarchived.partition_deltas[0].record_count == 0
+    # Only the Context's own record is left in its metadata.
+    assert unarchived.partition_deltas[0].record_count == 1
 
 
 def test_a_store_without_the_archive_partition_reads_no_archive() -> None:
     plan = plan_initial_context_state(state())
-    assert ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE not in plan.required_partitions
+    assert not CONTEXT_RECLAIM_ARCHIVE.holds_records(materialize(plan))
     assert not assemble_context_state(materialize(plan)).reclaimed_close_archived
 
 
@@ -364,8 +375,9 @@ def test_a_workspace_grant_survives_reassembly() -> None:
     entry = AlwaysAllowEntry(kind=EscalationKind.NETWORK, target="example.test:443")
     granted = state().model_copy(update={"workspace_grants": (entry,)})
     plan = plan_initial_context_state(granted)
-    assert ActorStatePartition.CONTEXT_WORKSPACE_GRANTS in plan.required_partitions
-    restored = assemble_context_state(materialize(plan))
+    materialized = materialize(plan)
+    assert CONTEXT_WORKSPACE_GRANTS.holds_records(materialized)
+    restored = assemble_context_state(materialized)
     assert restored.workspace_grants == (entry,)
     assert restored.current_view() == granted.current_view()
 
@@ -376,14 +388,16 @@ def test_a_workspace_grant_survives_reassembly() -> None:
         owner_id=ActorStateOwnerId("research"),
     )
     assert tuple(delta.partition for delta in ended.partition_deltas) == (
-        ActorStatePartition.CONTEXT_WORKSPACE_GRANTS,
+        CONTEXT_WORKSPACE_GRANTS.partition,
     )
-    assert ended.partition_deltas[0].record_count == 0
+    assert ended.partition_deltas[0].deletes == (
+        CONTEXT_WORKSPACE_GRANTS.key("singleton"),
+    )
 
 
 def test_a_store_without_the_grant_partition_reads_no_workspace_grant() -> None:
     plan = plan_initial_context_state(state())
-    assert ActorStatePartition.CONTEXT_WORKSPACE_GRANTS not in plan.required_partitions
+    assert not CONTEXT_WORKSPACE_GRANTS.holds_records(materialize(plan))
     assert assemble_context_state(materialize(plan)).workspace_grants == ()
 
 
@@ -409,16 +423,17 @@ def test_context_sections_survive_reassembly() -> None:
     )
     edited = state().model_copy(update={"context_sections": sections})
     plan = plan_initial_context_state(edited)
-    assert ActorStatePartition.CONTEXT_SECTIONS_HEAD in plan.required_partitions
-    assert ActorStatePartition.CONTEXT_SECTION_ENTRY in plan.required_partitions
-    restored = assemble_context_state(materialize(plan))
+    materialized = materialize(plan)
+    assert CONTEXT_SECTIONS_HEAD.holds_records(materialized)
+    assert CONTEXT_SECTION_ENTRY.holds_records(materialized)
+    restored = assemble_context_state(materialized)
     assert restored.context_sections == sections
     assert restored.current_view() == edited.current_view()
 
 
 def test_a_store_without_context_sections_reads_empty_lists() -> None:
     plan = plan_initial_context_state(state())
-    assert ActorStatePartition.CONTEXT_SECTIONS_HEAD not in plan.required_partitions
+    assert not CONTEXT_SECTIONS_HEAD.holds_records(materialize(plan))
     assert assemble_context_state(materialize(plan)).context_sections == (
         ContextSections()
     )
@@ -480,9 +495,14 @@ def test_a_new_result_only_changes_its_keyed_partition() -> None:
         owner_id=ActorStateOwnerId("research"),
     )
     assert tuple(delta.partition for delta in plan.partition_deltas) == (
-        ActorStatePartition.CONTEXT_WORK_ITEM,
+        CONTEXT_WORK_ITEM.partition,
     )
-    assert plan.partition_deltas[0].record_count == 1
+    (upserted,) = (
+        item
+        for item in plan.partition_deltas[0].upserts
+        if CONTEXT_WORK_ITEM.owns_key(item.record_key)
+    )
+    assert upserted.record_key == CONTEXT_WORK_ITEM.key("result-work")
 
 
 def test_wrong_owner_is_refused_before_a_context_commit() -> None:

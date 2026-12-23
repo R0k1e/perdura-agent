@@ -32,11 +32,15 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.json import is_string_object_dict
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.revision6.retired import stored_under
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.partitions.section import (
+    CONTEXT_SECTION_ENTRY,
+    CONTEXT_SECTIONS_HEAD,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.legacy.runs import original_invocation
 from perdura.kernel.messaging.actor_current_state import digest_partition_rows
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.run.final_failure import awaits_system_recovery
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
@@ -134,8 +138,8 @@ def _forget_sections(store: Path, context_id: str) -> None:
     """Leave the store as a release without context sections wrote it."""
 
     partitions = (
-        ActorStatePartition.CONTEXT_SECTIONS_HEAD.value,
-        ActorStatePartition.CONTEXT_SECTION_ENTRY.value,
+        stored_under(CONTEXT_SECTIONS_HEAD),
+        stored_under(CONTEXT_SECTION_ENTRY),
     )
     with sqlite3.connect(context_store_path(store, ContextId(context_id))) as database:
         database.execute(

@@ -26,6 +26,7 @@ from helpers.first_version_store import (
     remove_grounded_write_projection,
     remove_pending_event_projection,
 )
+from helpers.revision5_partitions import kind_rows
 from perdura.infra.persistence.message_log.generation_materialization import (
     plan_message_log_generation,
     publish_message_log_upgrade,
@@ -37,6 +38,7 @@ from perdura.infra.persistence.message_log.prompt_reference import (
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
+from perdura.infra.persistence.message_log.revision6.retired import stored_under
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     read_store_generation,
@@ -45,12 +47,12 @@ from perdura.kernel.context.execution_input import (
     pending_context_deliveries,
     release_ended_run_carries,
 )
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.context.partitions.inbox import CONTEXT_RUN_INBOX_DELIVERY
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_STEP_PROMPT
 
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
-_PROMPT = ActorStatePartition.CONTEXT_STEP_PROMPT.value
-_DELIVERY = ActorStatePartition.CONTEXT_RUN_INBOX_DELIVERY.value
+_PROMPT = stored_under(CONTEXT_STEP_PROMPT)
 # One decided wake that returned, then four that failed before reading.
 _FAILED_BACKLOG = (
     Path(__file__).parents[3]
@@ -66,11 +68,7 @@ def _prompt_rows(database: Path) -> list[str]:
     with sqlite3.connect(database) as connection:
         return [
             payload
-            for (payload,) in connection.execute(
-                "SELECT payload_json FROM actor_state_record WHERE partition = ? "
-                "ORDER BY ordinal",
-                (_PROMPT,),
-            )
+            for (payload,) in kind_rows(connection, CONTEXT_STEP_PROMPT, "payload_json")
         ]
 
 
@@ -115,11 +113,9 @@ async def test_a_native_prompt_stays_in_the_log_alone(tmp_path: Path) -> None:
         logged = connection.execute(
             "SELECT count(*) FROM message_log WHERE name = 'inference.prompt_recorded'"
         ).fetchone()
-        copied = connection.execute(
-            "SELECT count(*) FROM actor_state_record WHERE partition = ?", (_PROMPT,)
-        ).fetchone()
+        copied = kind_rows(connection, CONTEXT_STEP_PROMPT, "record_key")
     assert logged == (2,)
-    assert copied == (0,)
+    assert copied == []
     assert live.step_prompts.records == ()
 
     recovered = await recover_aging_context(tmp_path, context.definitions)
@@ -157,11 +153,8 @@ async def test_the_upgrade_releases_a_seeded_backlog_and_keeps_the_rendered_inpu
     assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
     assert all(is_prompt_reference(row) for row in _prompt_rows(database))
     with sqlite3.connect(database) as connection:
-        stored = connection.execute(
-            "SELECT record_count FROM actor_state_partition WHERE partition = ?",
-            (_DELIVERY,),
-        ).fetchone()
-    assert stored == (len(expected.inbox.deliveries),)
+        stored = kind_rows(connection, CONTEXT_RUN_INBOX_DELIVERY, "record_key")
+    assert len(stored) == len(expected.inbox.deliveries)
 
     recovered = await recover_aging_context(tmp_path, definitions)
 

@@ -35,6 +35,7 @@ from .actor_current_state import (
     ActorStatePartitionDelta,
     ActorStatePartitionValues,
     ActorStateRecordKey,
+    ActorStateRecordMove,
     ActorStateRecordValue,
     ordered_partition_values,
     ordinal_payloads_by_key,
@@ -203,6 +204,7 @@ def _plan_projection[StateT: BaseModel](
         leaving[record_key] = (ordinal, payload)
     arriving: dict[ActorStateRecordKey, int] = {}
     upserts: list[ActorStateRecordValue] = []
+    moves: list[ActorStateRecordMove] = []
     index = previous_index
     for ordinal, record_key, payload in _records(
         resulting_segments, span.start, span.resulting_stop
@@ -218,6 +220,10 @@ def _plan_projection[StateT: BaseModel](
                 _refuse_duplicate_key(record_key, ordinal)
         elif _retains_record(stored, ordinal, payload):
             continue
+        elif isinstance(payload, KeptRecord):
+            # Only its place changed; a kept record is never read to rewrite.
+            moves.append(ActorStateRecordMove(record_key=record_key, ordinal=ordinal))
+            continue
         upserts.append(
             ActorStateRecordValue.capture(
                 partition=partition,
@@ -228,7 +234,7 @@ def _plan_projection[StateT: BaseModel](
         )
     deletes = tuple(sorted(frozenset(leaving) - frozenset(arriving), key=str))
     resulting_index = _resulting_key_index(index, leaving, arriving)
-    if not upserts and not deletes:
+    if not upserts and not deletes and not moves:
         return _PlannedPartition(delta=None, resulting_index=resulting_index)
     return _PlannedPartition(
         delta=ActorStatePartitionDelta(
@@ -236,6 +242,7 @@ def _plan_projection[StateT: BaseModel](
             record_count=sum(len(segment.members) for segment in resulting_segments),
             upserts=tuple(upserts),
             deletes=deletes,
+            moves=tuple(moves),
         ),
         resulting_index=resulting_index,
     )
@@ -432,6 +439,17 @@ def plan_partition_delta(
 
     previous_by_key = ordinal_payloads_by_key(previous)
     resulting_by_key = ordinal_payloads_by_key(resulting)
+    changed = tuple(
+        (ordinal, record_key, payload)
+        for ordinal, (record_key, payload) in enumerate(resulting)
+        if force
+        or not _retains_record(previous_by_key.get(record_key), ordinal, payload)
+    )
+    moves = tuple(
+        ActorStateRecordMove(record_key=record_key, ordinal=ordinal)
+        for ordinal, record_key, payload in changed
+        if isinstance(payload, KeptRecord) and record_key in previous_by_key
+    )
     upserts = tuple(
         ActorStateRecordValue.capture(
             partition=partition,
@@ -439,9 +457,8 @@ def plan_partition_delta(
             ordinal=ordinal,
             payload=payload,
         )
-        for ordinal, (record_key, payload) in enumerate(resulting)
-        if force
-        or not _retains_record(previous_by_key.get(record_key), ordinal, payload)
+        for ordinal, record_key, payload in changed
+        if not (isinstance(payload, KeptRecord) and record_key in previous_by_key)
     )
     deletes = tuple(
         sorted(
@@ -449,13 +466,14 @@ def plan_partition_delta(
             key=str,
         )
     )
-    if not force and not upserts and not deletes:
+    if not force and not upserts and not deletes and not moves:
         return None
     return ActorStatePartitionDelta(
         partition=partition,
         record_count=len(resulting),
         upserts=upserts,
         deletes=deletes,
+        moves=moves,
     )
 
 

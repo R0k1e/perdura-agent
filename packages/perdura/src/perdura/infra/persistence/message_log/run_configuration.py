@@ -13,11 +13,8 @@ from perdura.kernel.context.partitions.configuration import (
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
-    actor_state_record_key,
 )
-from perdura.kernel.messaging.actor_state_contracts import (
-    ActorStatePartitionDeclaration,
-)
+from perdura.kernel.messaging.actor_state_contracts import PartitionKind
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
 from perdura.kernel.run.configuration_storage import RunConfigurationRef
 
@@ -27,12 +24,12 @@ from .schema import readonly_uri
 
 def _record(
     connection: sqlite3.Connection,
-    contract: ActorStatePartitionDeclaration,
+    contract: PartitionKind,
     digest: str,
 ) -> ActorStateStoredRecord:
     cursor = connection.execute(
         CURRENT_STATE_RECORD_QUERY,
-        (contract.partition, actor_state_record_key(digest)),
+        (contract.partition.value, str(contract.key(digest))),
     )
     try:
         row = cursor.fetchone()

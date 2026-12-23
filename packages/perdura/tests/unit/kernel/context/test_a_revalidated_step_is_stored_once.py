@@ -9,9 +9,9 @@ from helpers.observed_step_history import (
     with_revalidated_steps,
 )
 from perdura.kernel.context.current_state import plan_context_state_commit
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_STEP
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.run import step_storage
 from perdura.primitive.identities import LogPosition
 
@@ -32,7 +32,8 @@ def _step_delta(plan):
         (
             delta
             for delta in plan.partition_deltas
-            if delta.partition is ActorStatePartition.CONTEXT_STEP
+            if delta.partition is CONTEXT_STEP.partition
+            and any(CONTEXT_STEP.owns_key(item.record_key) for item in delta.upserts)
         ),
         None,
     )
@@ -87,5 +88,9 @@ def test_equal_new_steps_are_planned_without_serializing_them(
     parsed.clear()
     delta = _step_delta(_plan(rebuilt, with_revalidated_steps(changed)))
     assert delta is not None
-    assert [upsert.ordinal for upsert in delta.upserts] == [len(state.steps) - 2]
+    assert [
+        upsert.record_key
+        for upsert in delta.upserts
+        if CONTEXT_STEP.owns_key(upsert.record_key)
+    ] == [CONTEXT_STEP.key(str(last.step_id))]
     assert len(parsed) == 1

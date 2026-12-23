@@ -196,7 +196,7 @@ def _index(database: Path) -> tuple[str, ...]:
             key
             for (key,) in db.execute(
                 "SELECT record_key FROM actor_state_record "
-                "WHERE partition = 'context.history_blob' ORDER BY ordinal"
+                "WHERE partition IN ('context.history_blob', 'context.value') ORDER BY ordinal"
             )
         )
 

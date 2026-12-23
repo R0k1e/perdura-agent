@@ -360,7 +360,7 @@ async def _initialize_actor_state(
                     str(record.payload_sha256),
                 ),
             )
-        if delta.partition is ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE:
+        if delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
             await run_on_connection_thread(
                 connection,
                 partial(

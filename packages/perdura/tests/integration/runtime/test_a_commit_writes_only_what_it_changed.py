@@ -52,9 +52,9 @@ from perdura.primitive.operation_identity import (
     derive_operation_id,
 )
 
-_OPERATION_PARTITION = ActorStatePartition.CONTEXT_OPERATION.value
+_OPERATION_PARTITION = ActorStatePartition.CONTEXT_OPERATION_HISTORY.value
 # Unsettled Operations are current state too, copied in the same commit.
-_CURRENT_OPERATION_PARTITION = ActorStatePartition.CONTEXT_CURRENT_OPERATION.value
+_CURRENT_OPERATION_PARTITION = ActorStatePartition.CONTEXT_OPERATION.value
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -150,7 +150,7 @@ def _operation_ordinals(store: Path) -> dict[str, int]:
             FROM actor_state_record
             WHERE partition = ?
             """,
-            (ActorStatePartition.CONTEXT_OPERATION.value,),
+            (ActorStatePartition.CONTEXT_OPERATION_HISTORY.value,),
         ).fetchall()
     finally:
         connection.close()

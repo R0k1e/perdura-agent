@@ -12,18 +12,19 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from helpers.revision5_partitions import kind_rows
 from perdura.infra.persistence.message_log.generation_materialization import (
     plan_message_log_generation,
     publish_message_log_upgrade,
 )
 from perdura.infra.persistence.message_log.held_messages import (
-    MESSAGE_PARTITION,
     StoredMessageQueries,
     read_stored_messages,
 )
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
+from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
 from perdura.primitive.identities import ChannelId
 
 pytestmark = [pytest.mark.no_dashboard_release_input]
@@ -43,11 +44,7 @@ _STORES = (
 
 def _stored_messages(database: Path) -> list[dict[str, object]]:
     with sqlite3.connect(database) as connection:
-        rows = connection.execute(
-            "SELECT payload_json FROM actor_state_record WHERE partition = ? "
-            "ORDER BY ordinal",
-            (MESSAGE_PARTITION.value,),
-        ).fetchall()
+        rows = kind_rows(connection, CONTEXT_COMMUNICATION_MESSAGE, "payload_json")
     return [json.loads(unpack_record_payload(payload)) for (payload,) in rows]
 
 

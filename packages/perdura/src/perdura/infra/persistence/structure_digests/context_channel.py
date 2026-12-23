@@ -7,17 +7,8 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_COMMUNICATION_CHANNEL: PersistedStructure(
-        digest="5c7c95bab7ff720b2a162cdaa241ceac58dadeea242cd81949962adb7f85afbd"
-    ),
-    ActorStatePartition.CONTEXT_COMMUNICATION_ENDPOINT: PersistedStructure(
-        digest="3b81b0965eac4c479c819486f0e4ca451289dbb051c3397e4ca505217a85a6f1"
-    ),
-    ActorStatePartition.CONTEXT_COMMUNICATION_MEMBERSHIP: PersistedStructure(
-        digest="c5bf3a0617f250aac93d6ab73b4efbc85f21af288f19d7e2e0ebc3e257456565"
-    ),
-    ActorStatePartition.CONTEXT_COMMUNICATION_READ_CURSOR: PersistedStructure(
-        digest="830472ac14885728276f5aeff46e06b568daa00c0a8da71aa91e1e586585bc4a"
+    ActorStatePartition.CONTEXT_CHANNEL: PersistedStructure(
+        digest="6e5d7bd7554db93e94bf3283379178f9326a698f4b021b51933cf97f81dbb5b5"  # pragma: allowlist secret
     ),
     MessageName("communication.channel_closed"): PersistedStructure(
         digest="2f165b44694d8453179077be1305bddf4cf86bf232b3019efd72aa08b9f5cbdf"

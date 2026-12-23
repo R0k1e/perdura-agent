@@ -17,7 +17,7 @@ from collections.abc import Iterable, Sequence
 
 from .record_payload import unpack_record_payload
 
-MESSAGE_PARTITION_NAME = "context.communication_message"
+MESSAGE_PARTITION_NAME = "context.message"
 MESSAGE_INDEX_TABLE = "message_index"
 MESSAGE_INDEX_TABLE_SQL = """
 CREATE TABLE message_index (
@@ -185,8 +185,14 @@ def create_message_index_on(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
-def rebuild_message_index_on(connection: sqlite3.Connection) -> None:
-    """Write the index of every stored Message record again, from the records."""
+def rebuild_message_index_on(
+    connection: sqlite3.Connection, partition: str = MESSAGE_PARTITION_NAME
+) -> None:
+    """Write the index of every stored Message record again, from the records.
+
+    An upgrade step that runs before the partition took its current name
+    passes the name the records are stored under.
+    """
 
     connection.execute("DROP TABLE IF EXISTS message_index")
     create_message_index_on(connection)
@@ -195,7 +201,7 @@ def rebuild_message_index_on(connection: sqlite3.Connection) -> None:
         for ordinal, key, payload in connection.execute(
             "SELECT ordinal, record_key, payload_json FROM actor_state_record "
             "WHERE partition = ? ORDER BY ordinal",
-            (MESSAGE_PARTITION_NAME,),
+            (partition,),
         )
     ]
     write_message_index_on(connection, rows)

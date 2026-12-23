@@ -45,6 +45,7 @@ from perdura.kernel.context.messages import (
     reduce_context_message,
 )
 from perdura.kernel.context.models import ContextPluginConfiguration, ContextRecord
+from perdura.kernel.context.partitions.configuration import CONTEXT_RUN_CONFIGURATION
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
@@ -68,7 +69,6 @@ from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
 )
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
@@ -260,10 +260,7 @@ async def test_ten_unchanged_admissions_reference_one_exact_configuration(
         assert refs[10] != refs[0]
         assert starts == [{"run_id": f"run-{number}"} for number in range(11)]
         persisted = await log.read_complete_state()
-        assert (
-            len(persisted.record_keys(ActorStatePartition.CONTEXT_RUN_CONFIGURATION))
-            == 2
-        )
+        assert len(CONTEXT_RUN_CONFIGURATION.record_keys(persisted)) == 2
     finally:
         await log.close()
 
@@ -333,7 +330,7 @@ def _store_whole(path: Path, configuration: ResolvedContext) -> None:
     with closing(sqlite3.connect(path)) as store, store:
         changed = store.execute(
             "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
-            "WHERE partition = 'context.run_configuration' AND ordinal = 0",
+            "WHERE partition = 'context.configuration' AND ordinal = 0",
             (body, sha256(body.encode()).hexdigest()),
         )
         assert changed.rowcount == 1

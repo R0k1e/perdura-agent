@@ -66,7 +66,7 @@ _KEYED = keyed_partition_contract(
     lambda record: actor_state_record_key(record.identity),
 )
 _CONTEXTUAL = contextual_partition_contract(
-    ActorStatePartition.CONTEXT_SECRET_BINDING,
+    ActorStatePartition.CONTEXT_CHANNEL,
     _Record,
     lambda record: (record.identity,),
 )
@@ -80,7 +80,7 @@ _PROJECTIONS: tuple[ActorStatePartitionProjection[_State], ...] = (
         read_segments=lambda state: (_KEYED.segment(state.records),),
     ),
     ActorStatePartitionProjection(
-        partition=ActorStatePartition.CONTEXT_SECRET_BINDING,
+        partition=ActorStatePartition.CONTEXT_CHANNEL,
         read_segments=lambda state: tuple(
             _CONTEXTUAL.contextual_segment((group.name,), group.records)
             for group in state.groups

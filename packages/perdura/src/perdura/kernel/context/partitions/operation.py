@@ -15,9 +15,10 @@ from perdura.kernel.operation.records import NativeOperationRecord
 # The Operations of the current Steps, kept apart from the Operation history
 # so a Context opens without reading that history.
 CONTEXT_CURRENT_OPERATION = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_CURRENT_OPERATION,
+    ActorStatePartition.CONTEXT_OPERATION,
     NativeOperationRecord,
     lambda item: actor_state_record_key(str(item.operation_id)),
+    retired="context.current_operation",
 )
 
 

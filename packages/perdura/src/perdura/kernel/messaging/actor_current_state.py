@@ -97,6 +97,19 @@ class ActorStateRecordValue(BaseModel):
         return self
 
 
+class ActorStateRecordMove(BaseModel):
+    """A stored record that keeps its payload and takes another ordinal.
+
+    Kinds share one partition's ordinals, so a kind that grows moves the
+    records of the kinds after it, read or not.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    record_key: ActorStateRecordKey
+    ordinal: int = Field(ge=0)
+
+
 class ActorStatePartitionDelta(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -104,6 +117,7 @@ class ActorStatePartitionDelta(BaseModel):
     record_count: int = Field(ge=0)
     upserts: tuple[ActorStateRecordValue, ...] = ()
     deletes: tuple[ActorStateRecordKey, ...] = ()
+    moves: tuple[ActorStateRecordMove, ...] = ()
 
     @model_validator(mode="after")
     def _validate_delta(self) -> Self:
@@ -117,6 +131,14 @@ class ActorStatePartitionDelta(BaseModel):
             raise ValueError(
                 "ActorStatePartitionDelta.deletes: duplicate record key; "
                 f"partition={self.partition.value!r} keys={self.deletes!r}"
+            )
+        moved = tuple(move.record_key for move in self.moves)
+        if len(moved) != len(frozenset(moved)) or frozenset(moved) & (
+            frozenset(upsert_keys) | frozenset(self.deletes)
+        ):
+            raise ValueError(
+                "ActorStatePartitionDelta.moves: a moved record is moved once and "
+                f"neither written nor deleted; partition={self.partition.value!r}"
             )
         overlap = frozenset(upsert_keys) & frozenset(self.deletes)
         if overlap:
@@ -553,6 +575,7 @@ __all__ = [
     "ActorStatePartitionValues",
     "ActorStatePayload",
     "ActorStateRecordKey",
+    "ActorStateRecordMove",
     "ActorStateRecordValue",
     "ActorStateStoredRecord",
     "StoredPayloadDamaged",

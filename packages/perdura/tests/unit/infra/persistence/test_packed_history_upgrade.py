@@ -27,6 +27,7 @@ from helpers.first_version_store import (
     remove_grounded_write_projection,
     remove_pending_event_projection,
 )
+from helpers.revision5_partitions import kind_rows, revision5_identity
 from perdura.infra.persistence.message_log.generation_materialization import (
     plan_message_log_generation,
     publish_message_log_upgrade,
@@ -39,15 +40,17 @@ from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
 )
+from perdura.infra.persistence.message_log.revision6.retired import stored_under
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     read_store_generation,
 )
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_CURRENT_STEP
+from perdura.kernel.context.partitions.resource import CONTEXT_GROUNDED_WRITE_VERSION
 
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
-_CURRENT_STEP = ActorStatePartition.CONTEXT_CURRENT_STEP.value
+_CURRENT_STEP = stored_under(CONTEXT_CURRENT_STEP)
 # Two decided wakes whose current Steps kept their execution, as revision 2 did.
 _HELD_STEPS = (
     Path(__file__).parents[3]
@@ -59,10 +62,17 @@ _HELD_STEPS = (
 )
 
 
-def _records(database: Path) -> dict[tuple[str, str], tuple[str, str]]:
+def _records(
+    database: Path, *, merged: bool = False
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """Each record by the partition and key revision 5 kept it under."""
+
+    def identity(partition: str, key: str) -> tuple[str, str]:
+        return revision5_identity(partition, key) if merged else (partition, key)
+
     with sqlite3.connect(database) as connection:
         return {
-            (partition, key): (unpack_record_payload(payload), digest)
+            identity(partition, key): (unpack_record_payload(payload), digest)
             for partition, key, payload, digest in connection.execute(
                 "SELECT partition, record_key, payload_json, payload_sha256 "
                 "FROM actor_state_record"
@@ -140,7 +150,7 @@ async def test_the_upgrade_packs_a_revision_two_store_without_changing_a_record(
     publish_message_log_upgrade(database, plan=plan_message_log_generation(database))
 
     assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
-    after = _records(database)
+    after = _records(database, merged=True)
     assert after.keys() == before.keys()
     changed = {key for key in after if after[key] != before[key]}
     assert changed == set(held)
@@ -152,10 +162,7 @@ async def test_the_upgrade_packs_a_revision_two_store_without_changing_a_record(
     with sqlite3.connect(database) as connection:
         assert connection.execute("PRAGMA freelist_count").fetchone() == (0,)
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert connection.execute(
-            "SELECT record_count FROM actor_state_partition WHERE partition = ?",
-            (ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION.value,),
-        ).fetchone() == (0,)
+        assert kind_rows(connection, CONTEXT_GROUNDED_WRITE_VERSION, "record_key") == []
         packed = connection.execute(
             "SELECT count(*) FROM actor_state_record WHERE typeof(payload_json) = 'blob'"
         ).fetchone()[0]

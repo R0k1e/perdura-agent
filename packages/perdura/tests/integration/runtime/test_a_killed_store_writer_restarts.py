@@ -301,7 +301,7 @@ def _reply_operation(root: Path, operation_id: str) -> NativeOperationRecord | N
         with sqlite_transaction(path) as database:
             row = database.execute(
                 "SELECT payload_json FROM actor_state_record "
-                "WHERE partition = 'context.operation' AND record_key = ?",
+                "WHERE partition = 'context.operation_history' AND record_key = ?",
                 (operation_id,),
             ).fetchone()
         if row is not None:

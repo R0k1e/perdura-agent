@@ -34,8 +34,6 @@ from perdura.primitive.identities import (
 
 _FRONT = "static front " * 4000
 _OPERATION = ActorStatePartition.CONTEXT_OPERATION.value
-_PROMPT = ActorStatePartition.CONTEXT_STEP_PROMPT.value
-_DEFINITION = ActorStatePartition.CONTEXT_PROMPT_DEFINITION.value
 
 
 def _retained_turn(index: int) -> AgentGenerationTurn:

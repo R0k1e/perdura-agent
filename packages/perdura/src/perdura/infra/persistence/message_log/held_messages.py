@@ -45,7 +45,7 @@ from perdura.primitive.identities import (
 from .message_index import MESSAGE_PARTITION_NAME
 from .record_payload import unpack_record_payload
 
-MESSAGE_PARTITION = ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE
+MESSAGE_PARTITION = ActorStatePartition.CONTEXT_MESSAGE
 _PARTITION = MESSAGE_PARTITION.value
 if _PARTITION != MESSAGE_PARTITION_NAME:
     raise RuntimeError("The Message index names another partition")
@@ -184,7 +184,7 @@ class StoreMessageCatalog:
 _FROM = " FROM message_index AS m WHERE m.ordinal < ?"
 _JOINED = (
     " FROM message_index AS m JOIN actor_state_record AS r"
-    " ON r.partition = 'context.communication_message'"
+    " ON r.partition = 'context.message'"
     " AND r.record_key = m.record_key WHERE m.ordinal < ?"
 )
 _IN_CHANNEL = " AND m.channel_id = ?"

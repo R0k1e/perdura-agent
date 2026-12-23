@@ -170,8 +170,8 @@ async def test_a_packed_revision_three_store_retires_its_program_action(tmp_path
     with sqlite3.connect(context_path) as connection:
         (stored, digest) = connection.execute(
             "SELECT payload_json, payload_sha256 FROM actor_state_record "
-            "WHERE partition = 'context.event_subscription' AND record_key = ?",
-            (FILE_SUBSCRIPTION,),
+            "WHERE partition = 'context.subscription' AND record_key = ?",
+            (f"subscription\0{FILE_SUBSCRIPTION}",),
         ).fetchone()
     connection.close()
     text = unpack_record_payload(stored)

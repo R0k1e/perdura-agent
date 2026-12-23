@@ -28,8 +28,9 @@ from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
 from perdura.kernel.context.message_migrations import CONTEXT_MESSAGE_MIGRATIONS
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.primitive.json import canonical_json
+
+from helpers.revision5_partitions import split_context_objects
 
 _SETTLED_SYSCALLS = frozenset(
     {
@@ -40,11 +41,9 @@ _SETTLED_SYSCALLS = frozenset(
         "syscall.timed_out",
     }
 )
-_REWRITTEN_PARTITIONS = (
-    ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION,
-    ActorStatePartition.CONTEXT_RUN_INBOX_FRAME,
-    ActorStatePartition.CONTEXT_SCHEDULE,
-)
+_EVENT_SUBSCRIPTION = "context.event_subscription"
+_SCHEDULE = "context.schedule"
+_REWRITTEN_PARTITIONS = (_EVENT_SUBSCRIPTION, "context.run_inbox_frame", _SCHEDULE)
 
 
 def _with_action(
@@ -82,14 +81,14 @@ def _first_version(
 
 
 def _first_record(
-    partition: ActorStatePartition,
+    partition: str,
     record: JsonObject,
     actions: Mapping[str, JsonObject],
 ) -> JsonObject:
-    if partition is ActorStatePartition.CONTEXT_SCHEDULE:
+    if partition == _SCHEDULE:
         # Long due: the Host was stopped past the time.
         return {**record, "due_at": 1.0}
-    if partition is ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION:
+    if partition == _EVENT_SUBSCRIPTION:
         subscription = record["subscription"]
         assert isinstance(subscription, dict)
         return {
@@ -119,15 +118,16 @@ def _first_record(
 
 
 def remove_work_terminal_projection(connection: sqlite3.Connection) -> None:
-    """Stores through revision five lacked terminals and native wait positions."""
+    """Stores through revision five lacked terminals and native wait positions.
+
+    They also kept each kind of record in a partition of its own.
+    """
+    split_context_objects(connection)
     connection.execute("DROP TABLE IF EXISTS work_terminal")
-    for partition in (
-        ActorStatePartition.CONTEXT_OPERATION,
-        ActorStatePartition.CONTEXT_CURRENT_OPERATION,
-    ):
+    for partition in ("context.operation", "context.current_operation"):
         for key, payload in connection.execute(
             "SELECT record_key, payload_json FROM actor_state_record WHERE partition = ?",
-            (partition.value,),
+            (partition,),
         ):
             record = json.loads(unpack_record_payload(payload))
             if "request_position" not in record:
@@ -140,7 +140,7 @@ def remove_work_terminal_projection(connection: sqlite3.Connection) -> None:
                 (
                     pack_record_payload(changed),
                     sha256(changed.encode("utf-8")).hexdigest(),
-                    partition.value,
+                    partition,
                     key,
                 ),
             )
@@ -149,7 +149,7 @@ def remove_work_terminal_projection(connection: sqlite3.Connection) -> None:
 def remove_pending_event_projection(connection: sqlite3.Connection) -> None:
     """Stores through revision five did not contain outstanding callback records."""
     remove_work_terminal_projection(connection)
-    partition = ActorStatePartition.CONTEXT_PENDING_EVENT_FIRING.value
+    partition = "context.pending_event_firing"
     connection.execute(
         "DELETE FROM actor_state_record WHERE partition = ?", (partition,)
     )
@@ -161,7 +161,8 @@ def remove_pending_event_projection(connection: sqlite3.Connection) -> None:
 
 def remove_grounded_write_projection(connection: sqlite3.Connection) -> None:
     """Stores through revision four did not yet contain this derived partition."""
-    partition = ActorStatePartition.CONTEXT_GROUNDED_WRITE_VERSION.value
+    split_context_objects(connection)
+    partition = "context.grounded_write_version"
     connection.execute(
         "DELETE FROM actor_state_record WHERE partition = ?", (partition,)
     )
@@ -179,6 +180,7 @@ def write_as_first_version(database: Path, *, actions: Mapping[str, JsonObject])
 
     changed = 0
     with sqlite3.connect(database) as connection:
+        split_context_objects(connection)
         for seq, name, data in connection.execute(
             "SELECT seq, name, data_json FROM message_log ORDER BY seq"
         ).fetchall():
@@ -197,7 +199,7 @@ def write_as_first_version(database: Path, *, actions: Mapping[str, JsonObject])
             for key, data in connection.execute(
                 "SELECT record_key, payload_json FROM actor_state_record "
                 "WHERE partition = ?",
-                (partition.value,),
+                (partition,),
             ).fetchall():
                 record = json.loads(unpack_record_payload(data))
                 text = canonical_json(_first_record(partition, record, actions))
@@ -207,7 +209,7 @@ def write_as_first_version(database: Path, *, actions: Mapping[str, JsonObject])
                     (
                         pack_record_payload(text),
                         sha256(text.encode("utf-8")).hexdigest(),
-                        partition.value,
+                        partition,
                         key,
                     ),
                 )
