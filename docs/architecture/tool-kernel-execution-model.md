@@ -173,8 +173,15 @@ Object answers update the existing object-rule authority on the requesting
 Context: workspace lifetime for a workspace answer, continuing lifetime for
 Always allow. Allow once on a card of code stores no rule. It admits the call
 whose card it is; an approval code asked for with `request_approval` admits the
-first later call that needs it. A retained card of an earlier Step still leaves
-a workspace-lifetime rule. A child never inherits a rule an Allow once left.
+first later call that needs it. A call of running code may ask before its
+effect or while it is in flight, such as the traffic of a command it spawned.
+Before the effect, the wait is the call's pre-effect note. In flight, the effect
+has begun, so no note is written: the card itself names the call, and the
+call's next check finds the answer through that card. Either way the card
+expires when the call settles. The interaction mode the call's Inference was
+admitted under decides whether it may wait; a Run that states none is
+interactive. A retained card of an earlier Step still leaves a
+workspace-lifetime rule. A child never inherits a rule an Allow once left.
 Changing a recorded NONE is a separate, explicit continuing operator edit of
 the rule on its actual writer. That card does not offer a workspace replacement:
 expiry must not accidentally remove the original refusal. Wider rule scope

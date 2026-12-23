@@ -64,7 +64,11 @@ from perdura.kernel.context.models import (
     ContextRecord,
     retain_definition_pins,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
@@ -74,7 +78,7 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.message_log import CommandIdReuseDetected
-from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -122,11 +126,11 @@ class _SkillsOnlyPackage:
         return _Publication(message)
 
 
-def _available(run: RunRecord, plugin: PluginName, name: str) -> bool:
+def _available(configuration: ResolvedContext, plugin: PluginName, name: str) -> bool:
     return (
         plugin == PLUGIN
         and name in {"alpha", "zeta"}
-        and any(item.binding == BINDING for item in run.configuration.plugins)
+        and any(item.binding == BINDING for item in configuration.plugins)
     )
 
 
@@ -284,15 +288,17 @@ async def test_queued_admission_recovers_with_all_initial_skills_and_exact_retry
                 after=LogPosition(int(receipt.first_position) - 1), limit=10
             )
         ).records
+        # The admitted Run reads its input through its native Inference.
         assert tuple(item.message_name for item in records) == (
             "run.admitted",
+            "inference.admitted",
             "run.skill_activated",
             "run.skill_activated",
         )
-        assert tuple(item.batch_index for item in records) == (0, 1, 2)
-        assert tuple(item.batch_size for item in records) == (3, 3, 3)
-        assert tuple(item.command_id for item in records) == (command.command_id,) * 3
-        assert tuple(item.message_id for item in records[1:]) == tuple(
+        assert tuple(item.batch_index for item in records) == (0, 1, 2, 3)
+        assert tuple(item.batch_size for item in records) == (4, 4, 4, 4)
+        assert tuple(item.command_id for item in records) == (command.command_id,) * 4
+        assert tuple(item.message_id for item in records[2:]) == tuple(
             MessageId(
                 derive_intent_digest(
                     "context.run.initial_skill", "run-admitted", str(index)
@@ -300,13 +306,13 @@ async def test_queued_admission_recovers_with_all_initial_skills_and_exact_retry
             )
             for index in range(2)
         )
-        assert tuple(item.data["name"] for item in records[1:]) == ("zeta", "alpha")
+        assert tuple(item.data["name"] for item in records[2:]) == ("zeta", "alpha")
         assert tuple(
             (pin.plugin_name, pin.name, pin.activation_message_id)
             for pin in run.execution_skills
         ) == (
-            (PLUGIN, "alpha", records[2].message_id),
-            (PLUGIN, "zeta", records[1].message_id),
+            (PLUGIN, "alpha", records[3].message_id),
+            (PLUGIN, "zeta", records[2].message_id),
         )
         assert await actor.ref.ask(command, deadline=actor_test_deadline()) == receipt
     # Closing immediately after the one atomic admission models the crash cut:
@@ -323,7 +329,7 @@ async def test_queued_admission_recovers_with_all_initial_skills_and_exact_retry
                 after=LogPosition(int(receipt.first_position) - 1), limit=10
             )
         ).records
-        assert len(records) == 3
+        assert len(records) == 4
 
 
 @pytest.mark.parametrize("names", [("zeta", "unknown"), ("alpha", "alpha")])
@@ -355,7 +361,10 @@ async def test_empty_initial_selection_preserves_plain_conversation_admission(tm
                 after=LogPosition(int(receipt.first_position) - 1), limit=10
             )
         ).records
-        assert tuple(item.message_name for item in records) == ("run.admitted",)
+        assert tuple(item.message_name for item in records) == (
+            "run.admitted",
+            "inference.admitted",
+        )
 
 
 async def test_same_command_with_different_initial_selection_is_not_an_exact_retry(
@@ -666,8 +675,9 @@ async def test_instruction_only_bootstrap_needs_no_separate_post(tmp_path):
         assert tuple(item.message_name for item in records) == (
             "communication.message_posted",
             "run.admitted",
+            "inference.admitted",
         )
-        assert tuple(item.batch_size for item in records) == (2, 2)
+        assert tuple(item.batch_size for item in records) == (3, 3, 3)
 
 
 def test_history_requires_the_complete_identity_batch_before_admission():

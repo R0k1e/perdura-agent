@@ -70,7 +70,7 @@ from perdura.kernel.delivery.messages import (
     DeliverySucceeded,
 )
 from perdura.kernel.delivery.models import DeliveryState
-from perdura.kernel.delivery.notice_ownership import native_delivery_notice
+from perdura.kernel.delivery.notice_ownership import admitted_delivery_notice
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
@@ -1165,10 +1165,11 @@ class ContextState(BaseModel):
                     )
             elif frame.meta.name == CODE_RUN_SETTLED:
                 settled = CodeRunSettlement.model_validate(frame.payload)
+                # Current state keeps a settlement without its file facts.
                 if (
                     not settled.wakes
                     or settled.claim.context_id != self.record.context_id
-                    or settled not in self.code_runs.settled
+                    or settled.current_projection() not in self.code_runs.settled
                 ):
                     raise ValueError(
                         "Code outcome input requires its owning settlement"
@@ -1188,6 +1189,16 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Missed timer input requires its owning Context's fact"
                     )
+            elif frame.meta.name == parse_message_name("context.metadata_changed"):
+                # The creator's revision of this Context's own instructions.
+                if (
+                    not isinstance(frame.payload, dict)
+                    or frame.payload.get("context_id") != str(self.record.context_id)
+                    or frame.payload.get("previous_instructions") is None
+                ):
+                    raise ValueError(
+                        "Instructions input requires its own Context's revision"
+                    )
             elif frame.meta.name in CALL_END_MESSAGE_NAMES:
                 # The end of a call whose code no longer awaited it.
                 if not isinstance(frame.payload, dict):
@@ -1198,7 +1209,7 @@ class ContextState(BaseModel):
                     if frame.meta.name == DELIVERY_SUCCEEDED
                     else DeliveryAbandoned
                 )
-                if not native_delivery_notice(
+                if not admitted_delivery_notice(
                     self, payload_type.model_validate(frame.payload)
                 ):
                     raise ValueError(

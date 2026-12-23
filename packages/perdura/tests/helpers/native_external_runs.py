@@ -340,10 +340,10 @@ async def native_external_runs(
                         integrity_validator=partial(_verify_context_resource, root),
                     ),
                     execution_config=resolved_execution_config,
-                    skill_is_effective=lambda run, plugin, name: any(
+                    skill_is_effective=lambda configuration, plugin, name: any(
                         item.plugin_name == plugin and item.declaration.name == name
                         for item in plugins.effective_skills(
-                            control, configuration=run.configuration
+                            control, configuration=configuration
                         )
                     ),
                     delivery_policies=delivery_policies,
