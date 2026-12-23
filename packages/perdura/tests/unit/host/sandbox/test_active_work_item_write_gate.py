@@ -82,8 +82,7 @@ def agent_ctx(tmp_path: Path) -> Iterator[SandboxProcessContext]:
 
 
 def _writing(ctx: SandboxProcessContext) -> None:
-    ctx.configure_grounded_write_grants(())
-    ctx.configure_active_work_items(())
+    ctx.extend_grounded_write_grants(())
     ctx.in_agent_exec = True
 
 

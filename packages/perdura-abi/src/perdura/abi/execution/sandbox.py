@@ -784,15 +784,6 @@ class ISandboxCtx(Protocol):
         """Materialize one Host-projected runtime value graph."""
         ...
 
-    def record_suspend_request(self) -> None:
-        """Record that this step asked to park, before the signal is raised.
-
-        SuspendSignal is a BaseException travelling through the Agent's own
-        frames, and Agent code may legally catch it. The verdict is therefore
-        recorded here, where nothing the Agent writes can reach it.
-        """
-        ...
-
     def mark_work_item_started(self, item_id: str) -> None:
         """Record a successful ``work.start`` for this live Step."""
         ...
@@ -808,16 +799,6 @@ class ISandboxCtx(Protocol):
         saw a create. After a successful ``memory.write_entry``, the tool
         registers the after-content hash so a same-Task ``Path.write_text``
         on that absolute path is grounded.
-        """
-        ...
-
-    def visible_message(self, message_id: str) -> object | None:
-        """The object this Step binds for one committed Message id.
-
-        A Mailbox item under ``me.mailbox``, or ``me.task`` for the Task's own
-        ``task.created`` record; None outside an Agent Step or when no bound
-        view holds the id. It reads what the Step already binds and performs
-        no syscall.
         """
         ...
 

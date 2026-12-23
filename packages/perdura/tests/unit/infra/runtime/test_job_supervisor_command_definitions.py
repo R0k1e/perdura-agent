@@ -33,9 +33,6 @@ from perdura.kernel.messaging.definition_publication import (
     CurrentMessageDefinitionArtifacts,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
 
 
@@ -69,7 +66,6 @@ class _Artifacts:
         self.registries.append(commands)
         return ContextActorArtifacts(
             commands=commands,
-            guides=MessageGuideContributionRegistry(),
             message_definitions=effective,
             publication_loader=_Publications(),
             publication_installer=installer,

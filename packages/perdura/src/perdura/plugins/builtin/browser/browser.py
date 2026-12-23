@@ -191,7 +191,7 @@ class PageHandle(RefusedMembers, ChainCarrier, SessionHandle):
             "not a Response; screenshot returns the saved file's path, not "
             "bytes; requests, console_messages and page_errors return plain "
             "dicts; every wait_for_* returns a BrowserWaitHandle at once, "
-            "before the page meets it. A call made in the Step takes no "
+            "before the page meets it. A call that returns no Handle takes no "
             f"timeout argument and waits at most {IN_STEP_BOUND_MS} "
             "milliseconds. A Playwright member not offered here, such as "
             "on(), route() or click(selector) on the page, raises "

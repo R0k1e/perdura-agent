@@ -93,7 +93,6 @@ from perdura.infra.runtime.sandbox.step_verdict import (
 from perdura.kernel.execution.handle_registry import (
     decode_declared_handle,
 )
-from perdura.kernel.execution.namespace_state import StepRuntimeBinding
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
     build_value_excerpt,
@@ -153,12 +152,10 @@ def write_msg(
     (e.g. in unit tests that mock pub_socket without setting up the writer thread).
     """
     message_type = msg.get("type")
-    if message_type == "exec_result":
-        msg = {**msg, "assert_executed": ctx.step_assert_executed}
     sequenced_message = msg
-    # exec_result settles the Host wait even when prepare never minted a Step
-    # identity, so it is sequenced without current_step_id.
-    if message_type in {"exec_result", "code_run_result"} or (
+    # code_run_result settles the Host wait even when no Step identity was
+    # minted, so it is sequenced without current_step_id.
+    if message_type == "code_run_result" or (
         ctx.current_step_id is not None
         and message_type in {"syscall_request", "terminal_log"}
     ):
@@ -179,8 +176,6 @@ def write_msg(
         ctx.write_queue.put([ctx.ipc_capability.encode(), payload])
     else:
         ctx.pub_socket.send_multipart([ctx.ipc_capability.encode(), payload])
-    if message_type == "exec_result":
-        ctx.exec_result_sent = True
 
 
 def build_syscall_request(
@@ -541,9 +536,6 @@ class SandboxCtxBus:
             return handle
         return value
 
-    def record_suspend_request(self) -> None:
-        self._inner.step_verdict = RecordedStepVerdict(kind=StepVerdictKind.SUSPEND)
-
     def mark_work_item_started(self, item_id: str) -> None:
         self._inner.mark_work_item_started(item_id)
 
@@ -552,15 +544,6 @@ class SandboxCtxBus:
 
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         self._inner.register_grounded_write_grant(path=path, sha256=sha256)
-
-    def visible_message(self, message_id: str) -> object | None:
-        namespace = self._inner.namespace_ref
-        if namespace is None or "me" not in namespace._kernel_ns:
-            return None
-        binding = namespace._kernel_ns["me"]
-        if not isinstance(binding, StepRuntimeBinding):
-            return None
-        return binding.visible_message(message_id)
 
     def tool_scope(
         self,

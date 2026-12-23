@@ -745,8 +745,7 @@ forbidden_modules = [
 # The modules that assemble what an Agent reads state an error through its
 # agent sentence alone; developer text is never imported into them. The
 # architecture rule agent-text-reads-no-developer-diagnostic covers attribute
-# reads, which need no import, and also covers parked_waker, which builds the
-# diagnostic of the refusal it makes and so must import its type.
+# reads, which need no import.
 [[tool.importlinter.contracts]]
 name = "Agent text reads no developer diagnostic"
 type = "forbidden"
@@ -763,11 +762,8 @@ source_modules = [
     "perdura.kernel.execution.agent_prompt_rendering",
     "perdura.kernel.execution.agent_prompt_segments",
     "perdura.kernel.execution.agent_prompt_turn_visibility",
-    "perdura.kernel.execution.step_report_transform",
     "perdura.kernel.execution.code_history_entry",
     "perdura.kernel.execution.code_history_state",
-    "perdura.kernel.execution.step_failure_guide",
-    "perdura.kernel.run.boundary_refusal_guide",
     "perdura.abi.plugin.tool_result",
 ]
 forbidden_modules = [
@@ -800,7 +796,6 @@ min_confidence = 80
 # the gate passes it on the command line. A second copy here would drift the
 # moment a package is renamed.
 exclude = [
-    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_flow.py",
     "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py",
     "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway_server.py",
     "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py",

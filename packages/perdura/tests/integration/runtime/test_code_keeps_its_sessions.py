@@ -206,7 +206,6 @@ async def _conversation(
     monkeypatch: pytest.MonkeyPatch,
     configure: Callable[[Path], None] | None = None,
 ) -> AsyncIterator[_Conversation]:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     if configure is not None:
         configure(tmp_path)
     with QueuedInferenceServer(["Noted."] * 8) as inference:

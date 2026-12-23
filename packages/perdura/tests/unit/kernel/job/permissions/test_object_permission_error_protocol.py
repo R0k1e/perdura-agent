@@ -2,13 +2,13 @@
 
 import pytest
 from perdura.abi.execution.syscall import SyscallErrorCategory
-from perdura.abi.plugin.capability import published_requestable_permissions
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
     PermissionDeniedError,
     PermissionDisclosure,
     PermissionDisclosureContext,
     PermissionLevel,
+    PermissionRequest,
     PermissionRequiredError,
     PermissionRequirement,
     PermissionUnavailableError,
@@ -17,6 +17,9 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     normalize_vfs_error,
 )
 from perdura.primitive.identities import ContextId, InstanceId, MessageId, OperationId
+from pydantic import TypeAdapter
+
+_PUBLISHED = TypeAdapter(tuple[PermissionRequest, ...])
 
 
 def _requirement():
@@ -46,7 +49,7 @@ def test_pending_approval_retains_its_exact_object_and_request_identity() -> Non
             "interaction_intent": "approval",
         }
     ]
-    published = published_requestable_permissions(error=error)
+    published = _PUBLISHED.validate_python(error.details["requestable_permissions"])
     assert tuple(item.requirements for item in published) == ((requirement,),)
 
 
@@ -65,7 +68,7 @@ def test_none_and_non_interactive_refusals_offer_no_approval(refusal, code) -> N
     assert error.category is SyscallErrorCategory.POLICY
     assert error.code == code
     assert error.details["requirements"] == [requirement.model_dump(mode="json")]
-    assert published_requestable_permissions(error=error) == ()
+    assert not error.details.get("requestable_permissions")
     assert isinstance(error.details, dict)
     assert "pending_approvals" not in error.details
 

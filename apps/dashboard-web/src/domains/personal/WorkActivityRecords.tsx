@@ -83,33 +83,71 @@ export function feedEntries(items: readonly Item[], runs: readonly DashboardInfe
 type CodeRunItem = Extract<Item, { kind: "code_run" }>;
 type ReplyEntry = Readonly<{ kind: "item"; at: number; key: string; item: RunReturn }>;
 
+type EventFiredItem = Extract<Item, { kind: "event_fired" }>;
+
 type ActivityFeedRow =
   | Readonly<{ kind: "entry"; at: number; key: string; entry: Entry }>
-  | Readonly<{ kind: "replies"; at: number; key: string; members: readonly ReplyEntry[] }>;
+  | Readonly<{ kind: "replies"; at: number; key: string; members: readonly ReplyEntry[] }>
+  | Readonly<{ kind: "firings"; at: number; key: string; event: EventFiredItem; count: number; members: readonly Entry[] }>;
 
 function isReplyEntry(entry: Entry): entry is ReplyEntry {
   return entry.kind === "item" && isConversationReply(entry.item);
+}
+
+function firedEvent(entry: Entry): EventFiredItem | null {
+  return entry.kind === "item" && entry.item.kind === "event_fired" ? entry.item : null;
+}
+
+/** What one firing of a subscription ran: its code, or the Inference it woke. */
+function followsAFiring(entry: Entry): boolean {
+  if (entry.kind !== "item") return false;
+  const item = entry.item;
+  return (item.kind === "code_run" || item.kind === "code_run_outcome") && item.origin === "subscription"
+    || item.kind === "inference_returned" && (item.trigger === "schedule" || item.trigger === "file" || item.trigger === "webhook");
 }
 
 function dayOf(at: number): string {
   return new Date(at * 1000).toLocaleDateString(getLocale(), { year: "numeric", month: "long", day: "numeric" });
 }
 
-/** Fold adjacent replies within the recorded local day. */
+type Firings = { eventId: string; members: Entry[] };
+
+/**
+ * Fold adjacent replies within the recorded local day, and adjacent firings of
+ * one subscription with what each firing ran: a subscription that fires every
+ * minute would otherwise fill the feed with one row per firing.
+ */
 function feedRows(entries: readonly Entry[]): ActivityFeedRow[] {
-  const rows: (Entry | ReplyEntry[])[] = [];
+  const rows: (Entry | ReplyEntry[] | Firings)[] = [];
   for (const entry of entries) {
     const open = rows.at(-1);
-    if (!isReplyEntry(entry)) rows.push(entry);
-    else if (Array.isArray(open) && dayOf(open[0]!.at) === dayOf(entry.at)) open.push(entry);
-    else rows.push([entry]);
+    const event = firedEvent(entry);
+    if (isReplyEntry(entry)) {
+      if (Array.isArray(open) && dayOf(open[0]!.at) === dayOf(entry.at)) open.push(entry);
+      else rows.push([entry]);
+    } else if (event !== null) {
+      if (open !== undefined && "eventId" in open && open.eventId === event.event_id && dayOf(open.members[0]!.at) === dayOf(entry.at)) open.members.push(entry);
+      else {
+        // What the newest firing ran is listed before it: it joins its firing.
+        const members: Entry[] = [];
+        for (let last = rows.at(-1); last !== undefined && !Array.isArray(last) && !("eventId" in last) && followsAFiring(last) && dayOf(last.at) === dayOf(entry.at); last = rows.at(-1)) members.unshift(rows.pop() as Entry);
+        rows.push({ eventId: event.event_id, members: [...members, entry] });
+      }
+    } else if (followsAFiring(entry) && open !== undefined && !Array.isArray(open) && "eventId" in open && dayOf(open.members[0]!.at) === dayOf(entry.at)) open.members.push(entry);
+    else rows.push(entry);
   }
-  return rows.map(row => {
-    if (!Array.isArray(row)) return { kind: "entry", at: row.at, key: row.key, entry: row };
+  return rows.flatMap((row): ActivityFeedRow[] => {
+    if ("eventId" in row) {
+      const fired = row.members.flatMap(member => { const event = firedEvent(member); return event === null ? [] : [event]; });
+      if (fired.length < 2) return row.members.map(member => ({ kind: "entry", at: member.at, key: member.key, entry: member }));
+      const earliest = fired.reduce((left, right) => right.recorded_at < left.recorded_at ? right : left);
+      return [{ kind: "firings", at: row.members[0]!.at, key: `firings:${activityIdentity(earliest)}`, event: fired[0]!, count: fired.length, members: row.members }];
+    }
+    if (!Array.isArray(row)) return [{ kind: "entry", at: row.at, key: row.key, entry: row }];
     const first = row[0]!;
-    if (row.length === 1) return { kind: "entry", at: first.at, key: first.key, entry: first };
+    if (row.length === 1) return [{ kind: "entry", at: first.at, key: first.key, entry: first }];
     const earliest = row.reduce((left, right) => right.at < left.at ? right : left);
-    return { kind: "replies", at: first.at, key: `replies:${earliest.key}`, members: row };
+    return [{ kind: "replies", at: first.at, key: `replies:${earliest.key}`, members: row }];
   });
 }
 
@@ -178,6 +216,18 @@ function ReplyGroup({ members, open, onToggle, ownerLabels, onOpen }: { members:
   </>;
 }
 
+function FiringGroup({ event, count, members, open, onToggle, ownerLabels, onOpen }: { event: EventFiredItem; count: number; members: readonly Entry[]; open: boolean; onToggle: () => void; ownerLabels: ReadonlyMap<string, string> | undefined; onOpen: (item: Item) => void }) {
+  const { lead, subject } = activityLine(event);
+  return <>
+    <FeedRow className="records-row--group" aria-expanded={open} onClick={onToggle} time={<Clock at={members[0]!.at} />} owner={ownerLabel(ownerLabels, event.context_id)}>
+      <CaretRight className="records-row-caret" aria-hidden="true" size={12} weight="bold" />{lead}{subject === undefined ? null : <> <strong>{subject}</strong></>} · {t("personal.records.firingCount", { count })}
+    </FeedRow>
+    {open ? <ol className="records-group-members">{members.map(member => member.kind === "item" ? <li key={member.key}>
+      <FactRow item={member.item} ownerLabels={ownerLabels} onOpen={() => onOpen(member.item)} />
+    </li> : null)}</ol> : null}
+  </>;
+}
+
 function RunEntry({ run, observedAt, receivedAt, connectionId, onNavigate, ownerLabels }: { run: DashboardInferenceSummaryViewOutput; observedAt: number; receivedAt: number; connectionId: string; onNavigate: Navigate; ownerLabels: ReadonlyMap<string, string> | undefined }) {
   const owner = { connectionId, contextId: run.context_id, inferenceId: run.inference_id };
   return <FeedRow className="records-run" onClick={() => onNavigate(owner, "records", { kind: "inference" })}
@@ -185,7 +235,7 @@ function RunEntry({ run, observedAt, receivedAt, connectionId, onNavigate, owner
     endingClassName="records-run-state" endingTone={runTone(run.phase)} ending={<>
       <StatusDot tone={runTone(run.phase)} />{t(`personal.runPhase.${run.phase}`)}{isLiveRun(run) ? <> · <RunningDuration startedAt={run.started_at ?? run.admitted_at} observedAt={observedAt} receivedAt={receivedAt} /></> : run.started_at != null && run.settled_at != null ? <> · {formatSpan(Math.max(0, run.settled_at - run.started_at))}</> : null}<DetailCaret />
     </>}>
-    <strong>{ANSWER_INTENTS.has(run.trigger_excerpt ?? "") ? t("personal.activityRunContinued") : interactionTitle(run.name)}</strong><span className="records-row-note">{t("personal.activityExecutionRecord")}</span>{run.failure == null ? null : <span className="records-row-note">{failureCause(run)}</span>}
+    <strong>{run.maintenance ? t("personal.activityLine.trigger.maintenance") : ANSWER_INTENTS.has(run.trigger_excerpt ?? "") ? t("personal.activityRunContinued") : interactionTitle(run.name)}</strong><span className="records-row-note">{t("personal.activityExecutionRecord")}</span>{run.failure == null ? null : <span className="records-row-note">{failureCause(run)}</span>}
   </FeedRow>;
 }
 
@@ -211,7 +261,15 @@ export function ActivityFeed({ items, runs = null, everyInference = false, obser
     const header = day === previousDay ? null : <Text as="li" role="metadata" weight="semibold" className="records-day">{day}</Text>;
     previousDay = day;
     let body: ReactNode;
-    if (row.kind === "replies") {
+    if (row.kind === "firings") {
+      const keys = row.members.map(member => member.key);
+      const expanded = keys.some(key => openReplies.has(key));
+      body = <FiringGroup event={row.event} count={row.count} members={row.members} open={expanded} ownerLabels={ownerLabels} onOpen={open} onToggle={() => setOpenReplies(current => {
+        const next = new Set(current);
+        for (const key of keys) if (expanded) next.delete(key); else next.add(key);
+        return next;
+      })} />;
+    } else if (row.kind === "replies") {
       const keys = row.members.map(member => member.key);
       const expanded = keys.some(key => openReplies.has(key));
       body = <ReplyGroup members={row.members} open={expanded} ownerLabels={ownerLabels} onOpen={open} onToggle={() => setOpenReplies(current => {

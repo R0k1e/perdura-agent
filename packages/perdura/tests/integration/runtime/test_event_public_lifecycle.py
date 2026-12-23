@@ -222,11 +222,6 @@ pytestmark = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _native_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-
-
 async def _create_context(host: LaneHost, instructions: str) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(

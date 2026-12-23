@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from anyio import to_thread
+from loguru import logger
 from perdura.abi import __abi__ as ABI_VERSION
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.notice.message import (
@@ -56,6 +57,7 @@ from perdura.kernel.messaging.definition_publication_names import (
     RUN_ADMITTED,
 )
 from perdura.kernel.resource.definitions import ResourceStateSelector
+from perdura.kernel.resource.errors import ResourceCorrupt
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import (
@@ -411,9 +413,23 @@ class PinnedPluginMessageDefinitionPublicationLoader:
         tuple[MessageDefinition, ...],
         tuple[MessagePresentationRegistration, ...],
     ]:
-        """Verify exact bytes before binding the stored Message declarations."""
+        """Verify exact bytes before binding the stored Message declarations.
 
-        package = self._reader.read_verified(pin.package_id, state)
+        A package whose stored content is gone installs no definitions: only
+        that Plugin is unavailable, and its history rows stay readable through
+        the raw-history contract.
+        """
+
+        try:
+            package = self._reader.read_verified(pin.package_id, state)
+        except ResourceCorrupt as error:
+            logger.warning(
+                "[plugin-content] A pinned Plugin package cannot be read; it "
+                "installs no Message definitions; name={!r} cause={!r}",
+                pin.name,
+                str(error),
+            )
+            return (), ()
         _verify_package(package, pin=pin)
         cache_key = (pin.package_id, pin.content_digest, pin.scope)
         artifacts = self._cache.get(cache_key)

@@ -324,7 +324,6 @@ def never_turns(destination: Path):
 async def test_never_explains_without_waiting_and_explicit_review_does_not_restart(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with tempfile.TemporaryDirectory(
         prefix="perdura-never-card-", dir="/var/tmp"
     ) as parent:

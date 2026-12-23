@@ -103,7 +103,6 @@ await session.close()
 async def _refusals_observation(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> JsonObject:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = module_temp_root / "refusals" / "instance"
     store_root.mkdir(parents=True, exist_ok=True)
     protected = str(store_root / "_instance" / "db" / "domain.db")

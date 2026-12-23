@@ -279,7 +279,6 @@ class InteractionChooseOneResult(BaseModel):
     message_id: str | None = None
     value: str | None = None
     other_text: str | None = None
-    comment: str | None = None
 
 
 class InteractionChooseManyResult(BaseModel):
@@ -295,7 +294,6 @@ class InteractionChooseManyResult(BaseModel):
     message_id: str | None = None
     values: list[str] | None = None
     other_text: str | None = None
-    comment: str | None = None
 
 
 _APPROVAL_RESULT_SHAPE = shape_doc_from_model(
@@ -377,14 +375,12 @@ _CHOOSE_ONE_RESULT_SHAPE = shape_doc_from_model(
         "message_id": "The answering Message's identifier, once answered.",
         "value": "The chosen option's value, or None when the responder typed an answer instead of choosing.",
         "other_text": "What the responder typed, instead of or beside an option; empty when nothing was typed.",
-        "comment": "Optional free-text comment the responder attached.",
     },
     type_text={
         "status": "str",
         "message_id": "str | None",
         "value": "str | None",
         "other_text": "str | None",
-        "comment": "str | None",
     },
 )
 _CHOOSE_MANY_RESULT_SHAPE = shape_doc_from_model(
@@ -396,14 +392,12 @@ _CHOOSE_MANY_RESULT_SHAPE = shape_doc_from_model(
         "message_id": "The answering Message's identifier, once answered.",
         "values": "The chosen options' values; empty when the responder typed an answer instead of choosing.",
         "other_text": "What the responder typed, instead of or beside the options; empty when nothing was typed.",
-        "comment": "Optional free-text comment the responder attached.",
     },
     type_text={
         "status": "str",
         "message_id": "str | None",
         "values": "list[str] | None",
         "other_text": "str | None",
-        "comment": "str | None",
     },
 )
 
@@ -876,7 +870,7 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
             description=(
                 "Read one rooted reply thread of this channel: reply_to names a "
                 "message of that thread, as a send's returned Handle or a "
-                "mailbox item, and defaults to the received message this "
+                "message id, and defaults to the received message this "
                 "Handle answers; it is required on a Handle without one."
             ),
             signature=(

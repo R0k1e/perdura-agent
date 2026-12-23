@@ -13,6 +13,7 @@ from helpers.declared_waker_fixtures import (
     recorded_step_batch,
     state_with_active_step,
 )
+from helpers.inbox_eligibility import message_is_inbox_eligible
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message, MessageMeta
 from perdura.kernel.context.admission import admit_run
@@ -34,7 +35,6 @@ from perdura.kernel.execution.step_write_receipt import (
 )
 from perdura.kernel.run.inbox_lane import next_step_wake_message_ids, pending_lane_from
 from perdura.kernel.run.inbox_projection import (
-    message_is_inbox_eligible,
     resolve_run_delivery,
 )
 from perdura.kernel.run.models import RunInvocation

@@ -49,9 +49,6 @@ from perdura.kernel.messaging.definition_publication import (
     CurrentMessageDefinitionArtifacts,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.primitive.identities import OccurredAt
 
 SCALES = (3, 60)
@@ -83,7 +80,6 @@ class _Artifacts:
             commands.register(definition)
         commands.close()
         return ContextActorArtifacts(
-            guides=MessageGuideContributionRegistry(),
             commands=commands,
             message_definitions=definitions,
             publication_loader=_Publications(),

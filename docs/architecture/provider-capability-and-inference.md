@@ -433,9 +433,9 @@ inference. A cap there needs a recorded live acceptance first.
 - **Setup provider testing** overlays the complete unsaved model entry on the
   effective Instance inference configuration, then calls the same
   `LLMRegistry` and registered provider adapter used by normal inference. It
-  sends the request an inference sends -- the `code` tool and its
-  tool-choice policy, from `step_tool_request_kwargs` in
-  `perdura.infra.runtime.execution.step_decision_provider` -- with a tiny
+  sends the request an inference sends -- the `code` tool, from
+  `code_tool_request_kwargs` in
+  `perdura.app.code_tool_contract` -- with a tiny
   prompt, so it is refused exactly where an inference would be. It keeps its own
   bounded probe deadline and accepts success only after the shared retry and
   output-processing path returns a completion, with or without a call. A

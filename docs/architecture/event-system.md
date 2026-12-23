@@ -306,8 +306,8 @@ the fire-before-consumer crash gap. Paused Contexts queue it until explicit
 resume. No action supplies a task, arguments, return shape, foreign target or
 execution name.
 
-An input's gist retains subscription identity and canonical
-`event_firing_facts`; an action receives the same occurrence as its argument.
+An input's gist retains subscription identity and the canonical firing
+facts `event_task_argument` gives an action as its argument.
 Webhook content keeps external-data authority and existing payload/header
 redaction. Fire, consumption and the action's settlement are distinct facts;
 none of them settles a WorkItem.

@@ -39,7 +39,6 @@ def _latest_phase(state: ContextState) -> InferencePhase | None:
 async def test_the_next_inference_claims_the_input_a_failed_one_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     with QueuedInferenceServer(("Ready.", _REFUSED, "Both are read.")) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)

@@ -396,7 +396,6 @@ async def test_code_uses_every_open_tool(
 ) -> None:
     """Each call succeeds once; one that needs a person asks once."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     _answer_searches(monkeypatch)
     asked: dict[MessageId, str] = {}
     with StreamingOrigin() as origin:

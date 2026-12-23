@@ -105,7 +105,7 @@ try {
     await workItemNode.click();
     await page.waitForFunction(({ contextId, workItemId }) => {
       const preview = JSON.parse(new URL(window.location.href).searchParams.get("preview") ?? "null");
-      return preview?.target.connectionId === "local" && preview.target.contextId === contextId && preview.target.runId === null && preview.focus.kind === "work_item" && preview.focus.workItemId === workItemId;
+      return preview?.target.connectionId === "local" && preview.target.contextId === contextId && preview.target.inferenceId === null && preview.focus.kind === "work_item" && preview.focus.workItemId === workItemId;
     }, { contextId, workItemId });
     const previewUrl = new URL(page.url());
     previewUrl.searchParams.delete("preview");

@@ -8,6 +8,7 @@ import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
     START_RUN,
     START_STEP,
     RunOpeningFacts,
@@ -60,11 +61,11 @@ from perdura.kernel.context.definitions import (
     select_context_resources,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
+)
 from perdura.kernel.execution.code_history_compaction import (
     CodeHistoryCompactionPlan,
     CodeHistorySourceRange,
@@ -84,13 +85,9 @@ from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
     pending_inbox_ids_for_mode,
@@ -123,9 +120,7 @@ class _Observer:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "mode", [StepMode.NORMAL, StepMode.MAINTENANCE, StepMode.COMPRESSION]
-)
+@pytest.mark.parametrize("mode", [StepMode.NORMAL])
 @pytest.mark.parametrize("finish", ["return", "wait", "stdout_wait"])
 async def test_native_execution_return_and_wait_recover_the_exact_step(
     tmp_path: Path, mode: StepMode, finish: str
@@ -152,10 +147,9 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=(),
+        additional_registrations=(),
     )
     registry.close()
     definitions, installer = compose_effective_message_definition_registry(registry)

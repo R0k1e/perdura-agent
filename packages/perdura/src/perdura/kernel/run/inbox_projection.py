@@ -217,7 +217,7 @@ def _run_delivery(
     ):
         # Native input claims are Context-owned; a retained Run is not its receiver.
         return None
-    if not definitions.has_presentation(name):
+    if not definitions.has_visibility(name):
         return None
     visibility = definitions.resolve_visibility(name)
     payload = (
@@ -246,21 +246,6 @@ def _run_delivery(
         if not visibility.admit.predicate(message, context):
             return None
     return run_id
-
-
-def message_is_inbox_eligible(
-    state: ContextState,
-    run: RunRecord,
-    schema_version: SchemaVersion,
-    message: Message,
-    definitions: EffectiveMessageDefinitionRegistry,
-) -> bool:
-    """Whether one canonical Message belongs in this Task's next inbox."""
-
-    return (
-        resolve_run_delivery(state, run, schema_version, message, definitions)
-        is not None
-    )
 
 
 def _declared_payload(
@@ -578,7 +563,6 @@ __all__ = [
     "deliverable_among",
     "deliverable_pending",
     "deliverable_wake_message_ids",
-    "message_is_inbox_eligible",
     "project_run_inbox",
     "resolve_run_delivery",
 ]

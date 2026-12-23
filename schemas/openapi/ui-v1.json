@@ -6976,6 +6976,52 @@
         "title": "DashboardDamagedWorkspaceDeletionView",
         "type": "object"
       },
+      "DashboardDelegationUnavailable": {
+        "additionalProperties": false,
+        "description": "Why the Workspace a delegation went to cannot be read now.",
+        "properties": {
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextUnavailableCause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextOwnerFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plugins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugins",
+            "type": "array"
+          }
+        },
+        "required": [
+          "context_id",
+          "cause",
+          "failure",
+          "plugins"
+        ],
+        "title": "DashboardDelegationUnavailable",
+        "type": "object"
+      },
       "DashboardDeliveryPage": {
         "additionalProperties": false,
         "description": "One page of deliveries: unread first, then the period's, newest first.\n\n`unread_count` is current and ignores the period. `period_count` counts every\ndelivery, read or not, recorded inside the requested period. `incomplete` is\nset when a Context holds older deliveries than its bounded read examined or\na Context could not be read, so neither count is then a complete total.",
@@ -9590,6 +9636,17 @@
             "title": "Inference Id",
             "type": "string"
           },
+          "maintenance": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maintenance"
+          },
           "model_failure": {
             "anyOf": [
               {
@@ -11181,12 +11238,29 @@
             "type": "string"
           },
           "phase": {
-            "$ref": "#/components/schemas/DashboardContextWorkPhase"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardContextWorkPhase"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "request_message_id": {
             "minLength": 1,
             "title": "Request Message Id",
             "type": "string"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardDelegationUnavailable"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "work_item_id": {
             "minLength": 1,
@@ -13181,6 +13255,82 @@
         "title": "DashboardSearchSender",
         "type": "string"
       },
+      "DashboardSearchUnavailableContext": {
+        "additionalProperties": false,
+        "description": "A Context search could not read, with everything known about why.",
+        "properties": {
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextUnavailableCause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextOwnerFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opening": {
+            "title": "Opening",
+            "type": "boolean"
+          },
+          "plugins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugins",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "unavailable_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Context Id"
+          }
+        },
+        "required": [
+          "context_id",
+          "title",
+          "opening",
+          "unavailable_context_id",
+          "cause",
+          "failure",
+          "plugins"
+        ],
+        "title": "DashboardSearchUnavailableContext",
+        "type": "object"
+      },
       "DashboardSearchView": {
         "additionalProperties": false,
         "properties": {
@@ -13210,12 +13360,11 @@
             "title": "Truncated",
             "type": "boolean"
           },
-          "unavailable_context_ids": {
+          "unavailable": {
             "items": {
-              "minLength": 1,
-              "type": "string"
+              "$ref": "#/components/schemas/DashboardSearchUnavailableContext"
             },
-            "title": "Unavailable Context Ids",
+            "title": "Unavailable",
             "type": "array"
           },
           "work_items": {
@@ -13239,7 +13388,7 @@
           "work_items",
           "messages",
           "files",
-          "unavailable_context_ids",
+          "unavailable",
           "truncated",
           "incomplete"
         ],
@@ -15506,7 +15655,8 @@
           "work_item",
           "schedule",
           "file",
-          "webhook"
+          "webhook",
+          "maintenance"
         ],
         "title": "DashboardWorkActivityTrigger",
         "type": "string"

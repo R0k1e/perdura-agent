@@ -53,7 +53,6 @@ from perdura.abi.tool.catalog import reachable_handle_specs
 from perdura.abi.tool.definition import ToolCallOutcome, ToolGistContractError
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import (
-    mark_failure_reported,
     strip_implementation_traceback,
 )
 from perdura.abi.tool.specification import (
@@ -153,12 +152,6 @@ class _RaisedOutcome:
             agent_sentence=redact_exact_text(self.agent_sentence, replacements),
             expected=self.expected,
         )
-
-    @property
-    def states_the_failure(self) -> bool:
-        """Whether the tool result row this outcome mints states the failure itself."""
-
-        return self.expected
 
 
 def _raised_outcome(error: BaseException) -> _RaisedOutcome:
@@ -568,7 +561,6 @@ async def invoke_visible_tool_async(
     invocation_ctx = _require_tool_invocation_context(ctx)
     started_at = time.monotonic()
     raised: _RaisedOutcome | None = None
-    raised_exception: Exception | None = None
     gist: object = None
     receipt_payload: object = None
     signal_exit = False
@@ -617,9 +609,7 @@ async def invoke_visible_tool_async(
             raised = _raised_outcome(stated)
             public = _public_exception(stated)
             if public is not exc:
-                raised_exception = public
                 raise public from stated
-            raised_exception = exc
             strip_implementation_traceback(exc)
             raise
         except BaseException:
@@ -644,15 +634,6 @@ async def invoke_visible_tool_async(
                         raised=raised,
                     ),
                 )
-                # The row that states an expected failure is minted now, so this
-                # exact exception object may be left to it: the Step's report
-                # reads the mark instead of repeating the sentence.
-                if (
-                    raised is not None
-                    and raised.states_the_failure
-                    and raised_exception is not None
-                ):
-                    mark_failure_reported(raised_exception)
 
 
 def invoke_visible_tool_sync(

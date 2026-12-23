@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from perdura.abi.context import ContextLifecycle
+from perdura.abi.context import ContextAvailability, ContextLifecycle
 from perdura.abi.context_observation import (
     ContextResultObservation,
     ContextSubscriptionObservation,
@@ -13,11 +13,11 @@ from perdura.abi.context_observation import (
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.current_context import (
     get_sandbox_ctx,
-    get_sandbox_ctx_optional,
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.message_transform import agent_visible_gist
+from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
 from perdura.abi.tool.availability import (
     AVAILABLE,
     PERSONAL_ONLY,
@@ -28,7 +28,7 @@ from perdura.abi.tool.communication_message import (
     communication_message_handle,
 )
 from perdura.abi.tool.handle import BaseHandle, HandleTool
-from perdura.abi.tool.object_reference import OBJECT_GET, ResolvedObject
+from perdura.abi.tool.object_reference import read_current_fields
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.abi.tool.specification import (
@@ -48,10 +48,9 @@ from perdura.abi.tool.specification import (
 from perdura.abi.tool.submitted_handle import declared_handle_class
 from perdura.primitive.identities import (
     ContextId,
-    MessageId,
     OperationId,
 )
-from pydantic import ConfigDict, Field, PrivateAttr, TypeAdapter
+from pydantic import ConfigDict, Field, TypeAdapter
 from pydantic_core import to_jsonable_python
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
@@ -172,7 +171,12 @@ class AgentHandle(BaseHandle):
     plan: tuple[ContextWorkObservation, ...] = ()
     active_subscriptions: tuple[ContextSubscriptionObservation, ...] = ()
     latest_result: ContextResultObservation | None = None
-    _opened_message_id: MessageId | None = PrivateAttr(default=None)
+    # Whether its owner serves now. An unavailable Agent states the cause a
+    # call through this Handle would be refused with.
+    availability: ContextAvailability = ContextAvailability.AVAILABLE
+    unavailable_cause: ContextUnavailableCause | None = None
+    unavailable_failure: ContextOwnerFailure | None = None
+    unavailable_reason: str | None = None
 
     def __repr__(self) -> str:
         return (
@@ -180,21 +184,10 @@ class AgentHandle(BaseHandle):
             f"lifecycle={self.lifecycle.value}>"
         )
 
-    def _bind_opening(self, opened_message_id: MessageId | None) -> None:
-        self._opened_message_id = opened_message_id
-
-    @property
-    def opened_message_id(self) -> MessageId:
-        if self._opened_message_id is None:
-            raise ValueError(
-                "Only the bound current Context carries its opening Message"
-            )
-        return self._opened_message_id
-
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="AgentHandle",
         catalog_signed_methods=("delegate", "send"),
-        description="An Agent reference. state() reads instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available. Native code reads the authorized Context snapshot. A retained Step reads its boundary snapshot.",
+        description="An Agent reference. state() reads instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available, and availability with its cause and reason when the Agent cannot serve. Code reads the authorized Context snapshot.",
         resource_type="context",
         identity_fields=("context_id",),
         tier=HandleDisclosureTier.CHAIN,
@@ -229,6 +222,25 @@ class AgentHandle(BaseHandle):
                         display_key="latest_result",
                         type_text="ContextResultObservationDict | None",
                     ),
+                    HandleScalarProjection(
+                        select=HandleProjectionSelect.PRESENT,
+                        display_key="availability",
+                    ),
+                    HandleScalarProjection(
+                        select=HandleProjectionSelect.PRESENT,
+                        display_key="unavailable_cause",
+                        type_text="str | None",
+                    ),
+                    HandleScalarProjection(
+                        select=HandleProjectionSelect.PRESENT,
+                        display_key="unavailable_failure",
+                        type_text="str | None",
+                    ),
+                    HandleScalarProjection(
+                        select=HandleProjectionSelect.PRESENT,
+                        display_key="unavailable_reason",
+                        type_text="str | None",
+                    ),
                 )
             ),
             field_descriptions=(
@@ -238,6 +250,22 @@ class AgentHandle(BaseHandle):
                 ("plan", "Recorded Work progress."),
                 ("active_subscriptions", "Active wake-ups and their next fire."),
                 ("latest_result", "Latest recorded deliverable."),
+                (
+                    "availability",
+                    "available, or unavailable when its owner cannot serve now.",
+                ),
+                (
+                    "unavailable_cause",
+                    "Why it is unavailable: definition_pin_unavailable, parent_unavailable or owner_failed; absent when Perdura cannot tell.",
+                ),
+                (
+                    "unavailable_failure",
+                    "What failed for owner_failed: records_invalid, plugin_failed, store_failed or other.",
+                ),
+                (
+                    "unavailable_reason",
+                    "The sentence a call through this Handle is refused with now.",
+                ),
             ),
         ),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
@@ -265,8 +293,8 @@ class AgentHandle(BaseHandle):
             context_control_method_contract(
                 "history",
                 ContextHostOperation.HISTORY,
-                "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None) -> dict[str, object]",
-                "Read this Agent's recorded execution. Pass next_before as before for older rows. Filter by work_item_id for execution recorded against one WorkItem.",
+                "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None, refs: list[str] | None = None) -> dict[str, object]",
+                "Read this Agent's recorded execution. Pass next_before as before for older rows. Filter by work_item_id for execution recorded against one WorkItem. refs= reads the exact records those ids name (messages, CodeRuns, Operations, WorkItems), as me.history(refs=...) does.",
             ),
             context_control_method_contract(
                 "search",
@@ -314,7 +342,7 @@ class AgentHandle(BaseHandle):
                 "close",
                 ContextHostOperation.CLOSE,
                 'async def close() -> {"context_id": str, "lifecycle": str, "revision": int}',
-                "Request close of a Context below your own; it and every open Context below it close once their Runs settle. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure.",
+                "Request close of a Context below your own; it and every open Context below it close once their running work settles. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure.",
             ),
             context_control_method_contract(
                 "reopen",
@@ -346,20 +374,8 @@ class AgentHandle(BaseHandle):
         ),
     )
 
-    class state(BaseHandle.state):
-        async def __call__(self) -> JsonObject:
-            ctx = get_sandbox_ctx_optional()
-            if ctx is not None and ctx.run_id is None:
-                handle = self._handle
-                if not isinstance(handle, AgentHandle):
-                    raise TypeError("Agent state requires an AgentHandle")
-                current = ResolvedObject.model_validate(
-                    await ctx.sys_call(OBJECT_GET, {"object_id": handle.context_id})
-                )
-                if current.handle_type != AgentHandle.contract.handle_type:
-                    raise ValueError("Agent state resolved a different Handle type")
-                self._handle = AgentHandle.model_validate(current.fields)
-            return await super().__call__()
+    async def read_current(self) -> bool | None:
+        return await read_current_fields(self, str(self.context_id))
 
     class cancel(HandleTool):
         async def __call__(self) -> JsonObject:
@@ -395,7 +411,17 @@ class AgentHandle(BaseHandle):
             limit: int = 20,
             before: str | None = None,
             work_item_id: str | None = None,
+            refs: list[str] | tuple[str, ...] | None = None,
         ) -> JsonObject:
+            if refs:
+                # The exact records the ids name, read alone as me.history does.
+                return _JSON_OBJECT.validate_python(
+                    await _context_call(
+                        self._handle,
+                        ContextHostOperation.HISTORY,
+                        {"refs": [str(ref) for ref in refs]},
+                    )
+                )
             arguments: JsonObject = {"limit": limit}
             if before is not None:
                 arguments["before"] = before

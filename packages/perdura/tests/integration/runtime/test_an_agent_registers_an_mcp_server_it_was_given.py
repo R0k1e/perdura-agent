@@ -230,7 +230,6 @@ async def _bind_registration_secret(
 async def test_native_registers_a_credentialed_mcp_server_and_calls_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     calls: list[int] = []
     received: list[str | None] = []
     async with running_mcp_fixture(

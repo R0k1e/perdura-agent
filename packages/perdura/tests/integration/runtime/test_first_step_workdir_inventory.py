@@ -28,7 +28,6 @@ pytestmark = pytest.mark.contract_family("runtime.namespace")
 async def test_native_fresh_workspace_is_observed_before_its_first_memory_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (
         code_tool_turn(
             "Observe the workspace before making a memory entry.",

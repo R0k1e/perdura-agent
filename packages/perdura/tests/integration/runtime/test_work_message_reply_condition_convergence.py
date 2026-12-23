@@ -29,7 +29,6 @@ pytestmark = pytest.mark.contract_family("runtime.messaging")
 async def test_native_work_sends_one_message_and_retains_its_handle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (
         code_tool_turn(
             "Send one greeting from a WorkItem.",

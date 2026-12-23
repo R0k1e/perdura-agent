@@ -58,22 +58,6 @@ IM_SETUP_HANDLE_TYPE = "IMSetupHandle"
 IM_ACTIVATION_HANDLE_TYPE = "IMActivationHandle"
 BROWSER_WAIT_HANDLE_TYPE = "BrowserWaitHandle"
 
-# The Handle types no authority answers for at a Step's start, so their states
-# stay what the sandbox reported. A Channel and a Message are Job communication
-# state, an email account and an IM profile or session are Instance bindings,
-# an email message lives on its mail server, and `me.packages` (PackagesHandle)
-# is its Context's environment, whose commands each answer through their own
-# PackageHandle; none has an in-process authority on a Job's Step path. A type
-# leaves this set when a resolver for it is added behind the state source.
-LOCAL_STATE_HANDLE_TYPES = frozenset(
-    {
-        "ChannelHandle",
-        "IMConfiguredProfileHandle",
-        "IMSessionHandle",
-        "PackagesHandle",
-    }
-)
-
 
 class DurableControlObservation(BaseModel):
     """One kernel-observed Handle state: its current fields and its states."""

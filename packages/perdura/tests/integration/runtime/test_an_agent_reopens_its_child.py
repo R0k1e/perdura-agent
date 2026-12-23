@@ -114,7 +114,6 @@ def _reopen_program(helper_id: str, personal_id: str) -> str:
 async def test_a_workspace_reopens_its_helper_but_not_personal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     parent_phases: dict[str, object] = {_PARENT: _START_HELPER}
     server = _NativePhaseInference(

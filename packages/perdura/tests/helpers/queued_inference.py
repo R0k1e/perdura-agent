@@ -55,7 +55,6 @@ from perdura.app.provider_configuration import ProviderSetRequest
 from perdura.bootstrap.settings_command import open_settings_command
 from perdura.contracts.config.models import ModelEntryPatch
 from perdura.infra.setup.constants import (
-    SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
     SETUP_PROVIDER_TEST_INSTRUCTIONS,
 )
 from perdura.kernel.context.state import ContextState
@@ -153,8 +152,12 @@ def code_tool_turn(
     wait: float | None = None,
     notify: str | None = None,
     title: str | None = None,
+    cancel: tuple[str, ...] = (),
 ) -> ExecutePythonTurn:
-    """One native code call that also states the code tool's window options."""
+    """One native code call that also states the code tool's window options.
+
+    ``cancel`` names the CodeRuns the call cancels before its code runs.
+    """
 
     turn = execute_python_turn(summary, code)
     arguments: dict[str, object] = {"code": code}
@@ -166,6 +169,8 @@ def code_tool_turn(
         arguments["notify"] = notify
     if title is not None:
         arguments["title"] = title
+    if cancel:
+        arguments["cancel"] = list(cancel)
     return ExecutePythonTurn(
         summary=turn.summary, code=turn.code, raw_arguments=json.dumps(arguments)
     )
@@ -623,9 +628,8 @@ def is_setup_provider_test_request(payload: object) -> bool:
         return False
     messages = payload.get("messages")
     first = messages[0] if isinstance(messages, list) and messages else None
-    return isinstance(first, dict) and first.get("content") in (
-        SETUP_PROVIDER_TEST_INSTRUCTIONS,
-        SETUP_NATIVE_PROVIDER_TEST_INSTRUCTIONS,
+    return isinstance(first, dict) and (
+        first.get("content") == SETUP_PROVIDER_TEST_INSTRUCTIONS
     )
 
 

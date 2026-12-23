@@ -24,7 +24,7 @@ from perdura.primitive.identities import (
 class _Process:
     """In-memory peer supplied to the public IPC message handler."""
 
-    def __init__(self, *, handler=None, runtime_identity="runtime-1", deadline=None):
+    def __init__(self, *, handler=None, runtime_identity="runtime-1"):
         self._runtime_identity = runtime_identity
         self._context_id = ContextId("context-1")
         self._run_id = RunId("run-1")
@@ -33,7 +33,6 @@ class _Process:
         self._code_run_ends = {}
         self._code_run_submissions = {}
         self._on_syscall = handler
-        self._exec_deadline_at = deadline
 
     async def project_syscall_reply(self, request, reply):
         return reply
@@ -329,11 +328,8 @@ async def test_handle_syscall_missing_deadline_raises_precise_error() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("block_deadline", "expected"), [(35.0, 35.0), (20.0, 30.0), (None, 30.0)]
-)
-async def test_a_reply_is_delivered_for_as_long_as_its_block_is_awaited(
-    monkeypatch: pytest.MonkeyPatch, block_deadline: float | None, expected: float
+async def test_a_reply_is_delivered_until_the_call_deadline(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sent: list[object] = []
 
@@ -346,12 +342,12 @@ async def test_a_reply_is_delivered_for_as_long_as_its_block_is_awaited(
 
     async def capture(process, message, *, deadline):
         sent.append(message)
-        assert deadline.monotonic_at == expected
+        assert deadline.monotonic_at == 30.0
 
     monkeypatch.setattr(process_ipc.time, "time", lambda: 0.0)
     monkeypatch.setattr(process_ipc.anyio, "current_time", lambda: 0.0)
     monkeypatch.setattr(process_ipc, "send", capture)
-    process = _Process(handler=Handler(), deadline=block_deadline)
+    process = _Process(handler=Handler())
     await process_ipc.handle_syscall(
         process,
         {

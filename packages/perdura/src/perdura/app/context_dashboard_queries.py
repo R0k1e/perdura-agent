@@ -20,7 +20,6 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import Message, MessageAuthority
 from perdura.abi.observability import ContextUnavailableCause
 from perdura.abi.plugin.events import (
-    EventSubscriptionOrigin,
     EventSubscriptionStatus,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
@@ -51,6 +50,7 @@ from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
+from perdura.app.context_conversation_dispatch import PersonalRequestDelegation
 from perdura.app.context_delivery_page import DeliverySource, delivery_page
 from perdura.app.context_receipt_period import (
     ReceiptMeasures,
@@ -148,6 +148,7 @@ from perdura.contracts.dashboard.receipts import (
 from perdura.contracts.dashboard.result_page import DashboardResultPage
 from perdura.contracts.dashboard.work_items import (
     DashboardContextWorkItemDetailView,
+    DashboardDelegationUnavailable,
     DashboardPersonalDelegationView,
     DashboardWorkItemRefView,
 )
@@ -183,6 +184,7 @@ from perdura.kernel.context.events.projections import (
 )
 from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
+from perdura.kernel.context.reply_wait import waits_only_for_reply
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.run_attention import (
     inference_needing_attention,
@@ -237,16 +239,6 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.text import clip_cell
 
-_ACTIVE_OR_PAUSED_PHASES = frozenset(
-    {
-        RunPhase.QUEUED,
-        RunPhase.RUNNING,
-        RunPhase.PAUSING,
-        RunPhase.PAUSED,
-        RunPhase.CANCELLING,
-    }
-)
-
 
 def _code_execution(state: ContextState) -> DashboardCodeExecutionView | None:
     queue = state.code_runs
@@ -289,36 +281,6 @@ def _code_execution(state: ContextState) -> DashboardCodeExecutionView | None:
         active=bool(running),
         queued=len(queue.pending) - len(running),
         waits=tuple(sorted(waits)),
-    )
-
-
-def _waits_only_for_reply(state: ContextState) -> bool:
-    """Whether the Agent is parked with nothing to await but someone speaking.
-
-    The one rule every Dashboard surface reads an idle Agent from. A parked Run
-    awaits something only when it holds an Event subscription the Agent
-    registered, a pending deadline or an operation still in flight; a bare
-    park is a conversation waiting for someone to speak.
-    """
-
-    # Any parked Run is the park: a Run that settled after it does not undo it,
-    # and a Run still active or paused is not a wait for someone to speak.
-    if state.code_runs.active_inference() is not None:
-        return False
-    phases = {run.phase for run in historical_runs(state)}
-    if RunPhase.WAITING not in phases or phases & _ACTIVE_OR_PAUSED_PHASES:
-        return False
-    if any(
-        record.status is EventSubscriptionStatus.ACTIVE
-        and record.subscription.origin is EventSubscriptionOrigin.AGENT
-        for record in state.events.subscriptions
-    ):
-        return False
-    # Every unsettled Operation is current state, so a Context whose history
-    # is not loaded answers the same.
-    return all(
-        operation.phase is OperationPhase.SETTLED
-        for operation in state.current_operations.operations
     )
 
 
@@ -633,6 +595,41 @@ class _ReceiptDirectory:
     result_positions: dict[MessageId, int]
 
 
+def _personal_delegation_row(
+    workspace_id: ContextId, sent: PersonalRequestDelegation
+) -> DashboardPersonalDelegationView:
+    """One delegation row; a Workspace that cannot be read states why."""
+
+    if sent.item is not None:
+        return DashboardPersonalDelegationView(
+            request_message_id=sent.request_id,
+            workspace_id=workspace_id,
+            work_item_id=sent.item.work_item_id,
+            goal=sent.item.goal,
+            phase=DashboardContextWorkPhase(sent.item.phase.value),
+        )
+    unavailable = sent.unavailable
+    if unavailable is None:
+        raise ValueError("A delegation without its WorkItem must say why")
+    cause, failure, plugins = unavailable.seen_from(workspace_id)
+    outcome = sent.record.outcome
+    return DashboardPersonalDelegationView(
+        request_message_id=sent.request_id,
+        workspace_id=workspace_id,
+        work_item_id=sent.record.work_item_id,
+        goal=sent.record.task,
+        phase=None
+        if outcome is None
+        else DashboardContextWorkPhase(outcome.phase.value),
+        unavailable=DashboardDelegationUnavailable(
+            context_id=unavailable.context_id,
+            cause=cause,
+            failure=failure,
+            plugins=plugins,
+        ),
+    )
+
+
 class ContextDashboardQueries:
     def __init__(
         self,
@@ -642,7 +639,7 @@ class ContextDashboardQueries:
         result_queries: ContextResultQueries,
         work_handoffs: Callable[
             [ContextId, ContextId, frozenset[MessageId]],
-            Awaitable[tuple[tuple[MessageId, WorkItemRecord], ...]],
+            Awaitable[tuple[PersonalRequestDelegation, ...]],
         ]
         | None = None,
         activity_queries: ContextActivityQueries | None = None,
@@ -906,16 +903,10 @@ class ContextDashboardQueries:
                     entry.intent.context_id, personal_id, request_ids
                 )
             except ContextRuntimeUnavailableError:
+                # Personal itself cannot be read; its conversation says why.
                 continue
             rows.extend(
-                DashboardPersonalDelegationView(
-                    request_message_id=request_id,
-                    workspace_id=entry.intent.context_id,
-                    work_item_id=item.work_item_id,
-                    goal=item.goal,
-                    phase=DashboardContextWorkPhase(item.phase.value),
-                )
-                for request_id, item in work
+                _personal_delegation_row(entry.intent.context_id, sent) for sent in work
             )
         return tuple(rows)
 
@@ -1275,7 +1266,7 @@ class ContextDashboardQueries:
                 next_timer_fire_at=None
                 if (instant := next_agent_timer_fire_at(state)) is None
                 else OccurredAt(instant),
-                waits_only_for_reply=_waits_only_for_reply(state),
+                waits_only_for_reply=waits_only_for_reply(state),
                 code_execution=_code_execution(state),
                 paused=state.record.paused,
             ),
@@ -1555,7 +1546,7 @@ class ContextDashboardQueries:
             else InferenceAddress(str(historical_attention.invocation.run_id))
             if historical_attention is not None
             else None,
-            waits_only_for_reply=_waits_only_for_reply(state),
+            waits_only_for_reply=waits_only_for_reply(state),
             code_execution=_code_execution(state),
             continuation_conditions=self._continuation_conditions(state),
             paused=state.record.paused,
@@ -3245,6 +3236,7 @@ class ContextDashboardQueries:
             if display.recorded is None
             else DashboardInferenceNameSource(display.recorded.source.value),
             trigger_excerpt=display.excerpt,
+            maintenance=admission.maintenance or None,
             phase=DashboardInferencePhase(lifecycle.phase.value),
             admitted_at=admission.admitted_at,
             started_at=turns[0].requested_at

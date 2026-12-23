@@ -16,13 +16,9 @@ from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
-    SyscallRequest,
     SyscallResult,
 )
 from perdura.abi.notice.message import (
@@ -34,46 +30,20 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import (
     MessageDefinition,
-    MessageDefinitionNotFoundError,
     MessageScope,
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import (
-    MESSAGE_POSTED,
     AgentViewContext,
     AgentVisibleMessageProjection,
-    MessagePresentation,
 )
-from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
-    MessageVisibility,
-    WakeAlways,
-)
-from perdura.abi.plugin.provider import CostBasis, ModelCompletion, UsageMetrics
 from perdura.abi.plugin.tool_result import (
     PluginToolResultPayload,
-    PluginToolResultPresentation,
     build_plugin_tool_result_definition,
 )
-from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.recorded_step_decision import recorded_step_input_from_operation
-from perdura.kernel.communication.messages import (
-    MessagePosted,
-)
-from perdura.kernel.communication.models import MediaMessageContent, MessageContentKind
-from perdura.kernel.communication.transform import (
-    CommunicationMessagePresentation,
-)
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.change import (
-    CONTEXT_CHANGED,
-    context_changed_message_definition,
-)
-from perdura.kernel.context.change_transform import (
-    ContextChangedPresentation,
-)
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -85,30 +55,19 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
-)
 from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryError,
     MessageDefinitionRegistry,
-)
-from perdura.kernel.operation.records import (
-    NativeOperationRecord as OperationRecord,
 )
 from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
-    ChannelId,
     CommandId,
-    EndpointId,
     MessageId,
     OccurredAt,
     OperationId,
     PluginName,
-    ResourceId,
     RuntimeComponentId,
     SchemaVersion,
     StepId,
@@ -208,24 +167,6 @@ def _hidden_definition() -> MessageDefinition:
     )
 
 
-def _change_registry(*, hidden: bool = False) -> EffectiveMessageDefinitionRegistry:
-    registry = MessageDefinitionRegistry()
-    registry.register(context_changed_message_definition(_keep_state))
-    registry.register_presentation(
-        CONTEXT_CHANGED,
-        MessagePresentation(projector=ContextChangedPresentation()),
-        owner="test",
-        visibility=MessageVisibility(
-            audience=ContextBroadcastAudience(), wake=WakeAlways()
-        ),
-    )
-    if hidden:
-        registry.register(_hidden_definition())
-    registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
-    return effective
-
-
 def _plugin_tool_result_message(
     message_id: str,
     *,
@@ -264,74 +205,6 @@ def _plugin_tool_result_message(
     )
 
 
-def test_media_message_attachment_path_survives_message_projection() -> None:
-    message = Message(
-        meta=MessageMeta(
-            id=MessageId("media-1"),
-            name=MESSAGE_POSTED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:media"),
-            ),
-            at=OccurredAt(4.0),
-        ),
-        data=MessagePosted(
-            origin=None,
-            channel_id=ChannelId("channel-1"),
-            sender_endpoint_id=EndpointId("context:long-context"),
-            content=MediaMessageContent(
-                kind=MessageContentKind.MEDIA,
-                caption="scan of page 2",
-                media_type="image/png",
-            ),
-            attachments=(
-                ResourceAttachment(
-                    resource_id=ResourceId("resource-media-1"),
-                    name="page-2.png",
-                ),
-            ),
-        ),
-    )
-    transform = CommunicationMessagePresentation()
-    view = AgentViewContext()
-    visible = transform(message, view)
-
-    projected = visible.data
-    assert projected["content"] == {
-        "kind": "media",
-        "caption": "scan of page 2",
-        "media_type": "image/png",
-    }
-    assert projected["attachments"] == [
-        {
-            "name": "page-2.png",
-            "path": "attachments/resource-media-1/page-2.png",
-        }
-    ]
-
-
-def test_unknown_or_invalid_message_payloads_fail_before_projection() -> None:
-    registry = _change_registry()
-    with pytest.raises(MessageDefinitionNotFoundError, match="definition not found"):
-        registry.resolve(parse_message_name("work.invented"), SchemaVersion(1))
-    with pytest.raises(ValueError):
-        registry.validate_payload(
-            CONTEXT_CHANGED,
-            SchemaVersion(1),
-            _CanonicalPromptPayload(text="x", private_trace="y"),
-        )
-    foreign = _plugin_tool_result_message(
-        "foreign",
-        plugin="other",
-        tool_name="shell.exec",
-        failed=False,
-    )
-    transform = PluginToolResultPresentation(name=PluginName("acme"))
-    with pytest.raises(ValueError, match="another Plugin Message"):
-        transform(foreign, AgentViewContext())
-
-
 def test_most_specific_message_name_ownership_is_deterministic() -> None:
     plugin_definition = build_plugin_tool_result_definition(
         PluginName("acme"), scope=MessageScope.CONTEXT
@@ -359,7 +232,7 @@ def test_most_specific_message_name_ownership_is_deterministic() -> None:
         )
         is plugin_definition
     )
-    assert not registry.has_presentation(parse_message_name("plugin.acme.note"))
+    assert not registry.has_visibility(parse_message_name("plugin.acme.note"))
 
     duplicate = MessageDefinitionRegistry()
     duplicate.register(
@@ -511,53 +384,3 @@ def test_executed_code_alone_is_not_completion_but_a_python_return_is() -> None:
     assert terminal is not None and terminal.output is not None
     assert terminal.output.value == python_value_ref("succeeded-output")
     assert any(message.meta.name == STEP_EXIT_RECORDED for message in finished_messages)
-
-
-def _succeeded_infer_operation(completion: ModelCompletion) -> OperationRecord:
-    return OperationRecord(
-        host_handle_source_operation_id=None,
-        operation_id=OperationId("op-infer"),
-        context_id=_run().invocation.context_id,
-        run_id=_run().invocation.run_id,
-        origin=StepOperationOrigin(step_id=StepId("step-0")),
-        request=SyscallRequest(
-            name=MODEL_INFER_SYSCALL,
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={"driver": "llm"},
-        ),
-        request_message_id=MessageId("infer-requested"),
-        requested_at=OccurredAt(1.0),
-        deadline_at=OccurredAt(2.0),
-        phase=OperationPhase.SETTLED,
-        outcome=OperationOutcome.SUCCEEDED,
-        terminal_message_id=MessageId("infer-succeeded"),
-        terminal_at=OccurredAt(3.0),
-        result=SyscallResult(
-            value=completion.model_dump(mode="json"),
-        ),
-    )
-
-
-def test_recorded_inference_evidence_preserves_usage_and_cache_metadata() -> None:
-    completion = ModelCompletion(
-        content="answer",
-        usage=UsageMetrics(
-            input_tokens=120,
-            cached_input_tokens=90,
-            output_tokens=8,
-            total_tokens=128,
-            total_cost=0.5,
-            cost_basis=CostBasis.PRICE_TABLE,
-        ),
-        finish_reason="stop",
-    )
-    recorded = recorded_step_input_from_operation(
-        _succeeded_infer_operation(completion)
-    )
-
-    assert isinstance(recorded, ModelCompletion)
-    assert recorded.usage.input_tokens == 120
-    assert recorded.usage.cached_input_tokens == 90
-    assert recorded.usage.uncached_input_tokens == 30
-    assert recorded.usage.cache_hit_rate == 0.75
-    assert recorded.content == "answer"

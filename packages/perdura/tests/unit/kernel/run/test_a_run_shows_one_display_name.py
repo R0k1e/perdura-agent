@@ -11,9 +11,8 @@ from perdura.kernel.communication.models import MessageContentKind, TextMessageC
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.run.display_name import (
-    run_display_name,
+    run_display,
     run_displays,
-    run_trigger_excerpt,
 )
 
 
@@ -27,7 +26,7 @@ def test_an_unnamed_workspace_execution_shows_the_immutable_workspace_goal() -> 
     run = state.runs[0]
 
     assert state.recorded_name(run.invocation.run_id) is None
-    assert run_display_name(state, run) == state.record.instructions
+    assert run_display(state, run).name == state.record.instructions
 
 
 def test_a_conversation_run_shows_its_trigger_message() -> None:
@@ -48,7 +47,7 @@ def test_a_conversation_run_shows_its_trigger_message() -> None:
         }
     )
 
-    assert run_display_name(state, conversation) == message_preview_text(
+    assert run_display(state, conversation).name == message_preview_text(
         trigger, communication=state.communication
     )
 
@@ -85,7 +84,7 @@ def test_a_trigger_message_citing_a_host_path_shows_no_path() -> None:
         }
     )
 
-    shown = run_display_name(state, conversation)
+    shown = run_display(state, conversation).name
 
     assert "framework-comparison.md" in shown
     assert "/" not in shown
@@ -110,5 +109,5 @@ def test_a_long_personal_history_keeps_its_recorded_names_and_excerpts() -> None
         == captured
     )
     for run, display in displays:
-        assert run_display_name(state, run) == display.name
-        assert run_trigger_excerpt(state, run) == display.excerpt
+        assert run_display(state, run).name == display.name
+        assert run_display(state, run).excerpt == display.excerpt

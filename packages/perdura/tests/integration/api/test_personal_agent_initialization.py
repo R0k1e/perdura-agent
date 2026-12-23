@@ -45,7 +45,6 @@ from helpers.tool_sandbox_lane_support import (
 )
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.interaction_protocol import (
     InteractionResponse,
@@ -63,14 +62,18 @@ from perdura.abi.plugin.permission import (
     PluginBindingPermissionObject,
 )
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
-from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
 )
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.code_run_state import CodeRunOutcome, inference_public_id
+from perdura.kernel.context.code_run_state import (
+    CodeRunOutcome,
+    InferenceExecution,
+    inference_public_id,
+)
 from perdura.kernel.context.inference_reading import (
     InferenceReadFacts,
     inference_read_facts,
@@ -81,7 +84,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -146,14 +149,12 @@ async def test_own_dashboard_reports_need_no_text_specific_grant(
             "except OperationFailed:\n    pass\n"
             'else:\n    raise RuntimeError("Other channels still require permission")\n'
             'await me.dashboard.send("Plan recorded")\n'
-            'await me.dashboard.send("Deliverable ready")',
+            'await me.dashboard.send("Deliverable ready")\n' + return_expression(),
         ),
-        execute_python_turn("Finish reporting.", "return {}"),
         execute_python_turn(
             "Report a new observation after recovery.",
-            'await me.dashboard.send("Later observation")',
+            'await me.dashboard.send("Later observation")\n' + return_expression(),
         ),
-        execute_python_turn("Finish the later report.", "return {}"),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_lane_host(store_root) as host:
@@ -166,13 +167,11 @@ async def test_own_dashboard_reports_need_no_text_specific_grant(
             )
             assert isinstance(result, Success), result
             context_id = result.unwrap().context_id
-            run_id = await _initial_execution(host, context_id)
-            steps = await run_steps(host, context_id, run_id)
-            assert all(step.error is None for step in steps), steps
+            await _initial_execution(host, context_id)
+            await _ended_without_code_failure(host, context_id)
         async with open_lane_host(store_root) as host:
-            later_run = await converse(host, context_id, "Report the next observation")
-            later_steps = await run_steps(host, context_id, later_run)
-            assert all(step.error is None for step in later_steps), later_steps
+            await converse(host, context_id, "Report the next observation")
+            await _ended_without_code_failure(host, context_id)
             channel_id = operator_channel_id(ContextId(context_id))
             history = await host.http.get(
                 f"/ui-api/v1/contexts/{context_id}/channels/{channel_id}/messages"
@@ -201,14 +200,9 @@ async def test_own_dashboard_report_preserves_explicit_object_none(
     monkeypatch.setenv("HOME", str(isolated_home))
     turn = execute_python_turn(
         "Respect the operator's explicit decision on ordinary reports.",
-        'refused = False\ntry:\n    await me.dashboard.send("Blocked report")\n'
-        "except OperationFailed:\n    refused = True\nassert refused",
+        'await me.dashboard.send("Blocked report")\n' + return_expression(),
     )
-    async with scripted_inference(
-        store_root,
-        monkeypatch,
-        (turn, execute_python_turn("Finish constraint check.", "return {}")),
-    ) as inference:
+    async with scripted_inference(store_root, monkeypatch, (turn,)) as inference:
         async with open_lane_host(store_root) as host:
 
             async def deny_owned_channel(created):
@@ -241,11 +235,34 @@ async def test_own_dashboard_report_preserves_explicit_object_none(
                 idempotency_key="constrained-report",
             )
             context_id = created.context_id
-            run_id = await _initial_execution(host, context_id)
-            steps = await run_steps(host, context_id, run_id)
-            assert all(step.error is None for step in steps), steps
+            owned = ChannelPermissionObject(
+                instance_id=LOCAL_INSTANCE_ID,
+                context_id=ContextId(context_id),
+                channel_id=operator_channel_id(ContextId(context_id)),
+            )
+
+            def names_the_owned_channel(state: ContextState) -> bool:
+                return any(
+                    isinstance(message.content, InteractionRequestContent)
+                    and message.content.request.intent.value == "approval"
+                    and any(
+                        requirement.object == owned
+                        for permission in message.content.request.permissions
+                        for requirement in permission.requirements
+                    )
+                    for message in state.communication.messages
+                )
+
+            # The explicit none stays in force: the report waits on the card
+            # that names the rule, and nothing is posted.
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=names_the_owned_channel,
+                what="the card naming the owned conversation's explicit none",
+            )
             history = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/channels/{operator_channel_id(ContextId(context_id))}/messages"
+                f"/ui-api/v1/contexts/{context_id}/channels/{owned.channel_id}/messages"
             )
             assert history.status_code == 200, history.text
             assert not any(
@@ -355,6 +372,17 @@ def _later_runs_settled(
 async def _converse_after_goal(host: LaneHost, context_id: str, text: str) -> str:
     """Post `text` after the earlier work ended; return the inference it began."""
     return await converse(host, context_id, text)
+
+
+async def _ended_without_code_failure(host: LaneHost, context_id: str) -> None:
+    """Await every admitted inference ending, then require each CodeRun succeeded."""
+    state = await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=_idle,
+        what="every admitted inference ending",
+    )
+    assert not _code_runs_failed(state), describe_context_progress(state)
 
 
 def _code_runs_failed(state: ContextState) -> list[object]:
@@ -1193,13 +1221,15 @@ def _approval_request(plugin: str) -> str:
 async def test_each_typed_answer_reaches_a_later_invocation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # One initial Run raises every typed request; each answer admits its own
-    # later Run. The approvals name distinct permissions so that no request
-    # joins another's pending one, and the durable "always" answer comes last.
+    # One initial inference raises every typed request; each answer admits
+    # its own later inference, which awaits the request it answers. The
+    # approvals name distinct permissions so that no request joins another's
+    # pending one, and the durable "always" answer comes last.
     await _late_answer_case(
         tmp_path,
         monkeypatch,
-        request_code="\n".join(
+        request_code="answered = 0\nasks = [\n"
+        + ",\n".join(
             (
                 'me.dashboard.request_input("Input", "Provide it.", fields=[{"key": "name", "label": "Name"}])',
                 'me.dashboard.request_choice("Choose", "Pick one.", question="Which?", options=[{"value": "north", "label": "North"}, {"value": "south", "label": "South"}])',
@@ -1209,7 +1239,8 @@ async def test_each_typed_answer_reaches_a_later_invocation(
                 _approval_request("weixin"),
                 _approval_request("telegram"),
             )
-        ),
+        )
+        + "\n]",
         responses=(
             {
                 "intent": "collect_input",
@@ -1222,7 +1253,11 @@ async def test_each_typed_answer_reaches_a_later_invocation(
             {"intent": "approval", "decision": "deny"},
             {"intent": "approval", "decision": "always"},
         ),
-        observer_code='report = {"answer": next(item.gist["content"]["answer"] for item in me.mailbox[me.step] if isinstance(item.gist, dict) and item.gist.get("content", {}).get("kind") == "interaction_response")}\nawait me.dashboard.send("answer-report: " + repr(report))\nreturn {}',
+        # An awaited secret answer keeps its opaque references typed; the
+        # report carries their JSON form, as the delivered answer states it.
+        observer_code="import json\n"
+        'answer = json.loads(json.dumps(await asks[answered], default=lambda value: value.model_dump(mode="json")))\n'
+        'answered += 1\nawait me.dashboard.send("answer-report: " + repr({"answer": answer}))',
         expected_mailbox_answer=True,
     )
 
@@ -2023,7 +2058,7 @@ def _leave_answer_pending_in_private_host(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The interpolated turn requests the fixed email binding with quoted identity data; the fixed recovery turns only suspend, return or disable that binding in the already prepared temporary Host.",
+    reason="The interpolated turn requests the fixed email binding with quoted identity data; the fixed recovery turns only end, return or disable that binding in the already prepared temporary Host.",
 )
 @pytest.mark.anyio
 async def test_pending_answer_recovers_without_restoring_allow_once_after_host_restart(
@@ -2036,16 +2071,22 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
     answer_committed = process_context.Event()
     turns = (
         execute_python_turn(
-            "Request the actual plugin binding and explicitly wait.",
-            _approval_request("email") + "\nawait suspend()",
+            "Request the actual plugin binding and end this inference.",
+            _approval_request("email") + "\n" + return_expression(),
         ),
         execute_python_turn(
             "This provider response belongs to the killed Host.",
-            "return",
+            return_expression(),
+        ),
+        # The restarted Host runs the interrupted inference again; the answer
+        # that arrived beside it starts its own inference once it ends.
+        execute_python_turn(
+            "Finish the interrupted continuation.", return_expression()
         ),
         execute_python_turn(
             "Consume the recovered answer without reconstructing the old Host grant.",
-            'try:\n    await workspace.plugins.disable("email")\nexcept OperationFailed:\n    refused = True\nelse:\n    refused = False\nassert refused\nawait me.dashboard.send("answer-report: " + repr({"refused": refused}))\nreturn {}',
+            'try:\n    await workspace.plugins.disable("email")\nexcept OperationFailed:\n    refused = True\nelse:\n    refused = False\nawait me.dashboard.send("answer-report: " + repr({"refused": refused}))\n'
+            + return_expression(),
         ),
     )
     with _HoldSecondConversationTurn(turns) as inference:
@@ -2070,7 +2111,7 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
                 else "private Host did not publish its committed answer",
             )
             evidence = json.loads(readiness.read_text(encoding="utf-8"))
-            assert inference.request_count == 2
+            assert inference.selected == 2
             # Match the existing private Host recovery fixture: no graceful
             # shutdown can consume the committed pending answer before restart.
             process.kill()
@@ -2086,7 +2127,7 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
                 process.join, RUNTIME_OBSERVATION_BUDGET_SECONDS
             )
             inference.release.set()
-        assert inference.request_count == 2
+        assert inference.selected == 2
         async with open_lane_host(store_root) as restarted:
             owner = evidence["context_id"]
             response_id = MessageId(evidence["response_id"])
@@ -2097,10 +2138,10 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
             assert reopened.status_code == 200, reopened.text
 
             def receiver_settled(snapshot: ContextState) -> bool:
-                return any(
-                    delivery.phase is RunInboxDeliveryPhase.CONSUMED
-                    and snapshot.run(delivery.run_id).phase in SETTLED_RUN_PHASES
-                    for delivery in snapshot.inbox.deliveries_of_message(response_id)
+                return _idle(snapshot) and any(
+                    snapshot.code_runs.admissions_reading(
+                        snapshot.inbox_id(response_id)
+                    )
                 )
 
             await wait_for_context_state(
@@ -2119,24 +2160,27 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
                 for row in history.json()["messages"]
                 if row["message_id"] == evidence["response_id"]
             )
-            consumed = [
-                row
+            # The interrupted continuation saw the answer arrive; one later
+            # inference read it.
+            readers = {
+                row["read_by_inference_id"]
                 for row in answer["inference_inbox_deliveries"]
                 if row["phase"] == "consumed"
-            ]
+            }
+            assert len(readers) == 1, answer
+            (reader,) = readers
             plugins = await restarted.http.get(f"/ui-api/v1/contexts/{owner}/plugins")
             assert plugins.status_code == 200, plugins.text
             assert not next(
                 row for row in plugins.json()["bindings"] if row["name"] == "email"
             )["disabled"]
             assert await _reported_value(
-                restarted, owner, consumed[0]["inference_id"], evidence["history_path"]
+                restarted, owner, reader, evidence["history_path"]
             ) == {"refused": True}
-            assert len(consumed) == 1
-            assert consumed[0]["inference_id"] != evidence["old_run"]
+            assert reader != evidence["old_run"]
             old = await _outcome(restarted, owner)
             assert old.status is RunOutcomeStatus.RETURNED, old.error
-            assert inference.request_count == 3
+            assert inference.unserved_turns == 0
 
 
 @local_launch_effect(
@@ -2422,7 +2466,7 @@ async def test_a_message_originates_at_most_one_automatic_run(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Only quoted local instance and fixed email binding identities enter the approval turn; the other fixed turns inspect mailbox answers and disable that binding without acquiring dependencies.",
+    reason="Only quoted local instance and fixed email binding identities enter the approval turn; the later fixed turn awaits that request's answer and disables that binding without acquiring dependencies.",
 )
 @pytest.mark.anyio
 async def test_failed_answer_admission_waits_for_new_channel_input_across_restart(
@@ -2433,70 +2477,52 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
     answer_id = derive_message_id(
         derive_ingress_command_id(response_key, RESOLVE_INTERACTION), 0
     )
-    original_start = ContextRuntimeQueries.require_context_access
+    original_execute = ContextCodeInferenceExecutor.__call__
     failed_receivers: list[str] = []
-    original_dispatch = (
-        ContextConversationDispatcher.dispatch_pending_context_conversation
-    )
-    restart_context: ContextId | None = None
     fail_answer_armed = False
-    restart_dispatch_done = anyio.Event()
 
-    async def observe_restart_dispatch(
-        dispatcher: ContextConversationDispatcher, context_id: ContextId
+    async def fail_the_answer_receiver(
+        executor: ContextCodeInferenceExecutor,
+        state: ContextState,
+        execution: InferenceExecution,
     ) -> None:
-        await original_dispatch(dispatcher, context_id)
-        if context_id == restart_context:
-            restart_dispatch_done.set()
-
-    async def fail_answer_before_its_step(
-        queries: ContextRuntimeQueries, context_id: ContextId
-    ) -> None:
-        if not fail_answer_armed or restart_context is not None:
-            return await original_start(queries, context_id)
-        state = host_server_state(host.app).services.runtime.resident_state(context_id)
-        run = state.runs[-1] if state.runs else None
-        origin = None if run is None else run.invocation.communication_origin
-        if (
-            run is not None
-            and run.phase is RunPhase.QUEUED
-            and origin is not None
-            and origin.message_id == answer_id
+        admission = execution.admission
+        origin = admission.communication_origin
+        if fail_answer_armed and (
+            admission.origin.input_message_id == answer_id
+            or (origin is not None and origin.message_id == answer_id)
         ):
             if failed_receivers:
-                # A duplicate admission fails this test. Waiting here holds
-                # Host shutdown for the Step escalation budget, which outlives
-                # the runner and kills its worker.
                 raise RuntimeError("Controlled answer receiver admitted a second time")
-            failed_receivers.append(str(run.invocation.run_id))
+            failed_receivers.append(str(inference_public_id(admission.origin)))
             raise RuntimeError(
-                "Controlled answer receiver failure before Step admission"
+                "Controlled answer receiver failure before its first request"
             )
-        await original_start(queries, context_id)
+        await original_execute(executor, state, execution)
+
+    def reading_the_answer(snapshot: ContextState) -> tuple[str, ...]:
+        return tuple(
+            str(inference_public_id(admission.origin))
+            for admission in snapshot.code_runs.admissions_reading(
+                snapshot.inbox_id(answer_id)
+            )
+        )
 
     turns = (
         execute_python_turn(
-            "Request one object and keep the requesting goal live.",
-            _approval_request("email") + "\nawait suspend()",
-        ),
-        execute_python_turn(
-            "Observe the next mailbox window before acting.",
-            'answers = [item.gist["content"]["answer"] for item in me.mailbox[me.step] if isinstance(item.gist, dict) and item.gist.get("content", {}).get("kind") == "interaction_response"]\nanswer = answers[0] if answers else None\nprint("Observe the next mailbox window before applying the answer")',
+            "Request one object and end this inference.",
+            "ask = " + _approval_request("email") + "\n" + return_expression(),
         ),
         execute_python_turn(
             "Consume the canonical answer and apply its continuing object permission.",
-            'if answer is None:\n    answer = next(item.gist["content"]["answer"] for item in me.mailbox[me.step] if isinstance(item.gist, dict) and item.gist.get("content", {}).get("kind") == "interaction_response")\neffect = await workspace.plugins.disable("email")\nreport = {"decision": answer["decision"], "applied": True}\nawait me.dashboard.send("answer-report: " + repr(report))\nreturn {}',
+            'answer = await ask\neffect = await workspace.plugins.disable("email")\nreport = {"decision": answer["decision"], "applied": True}\nawait me.dashboard.send("answer-report: " + repr(report))\n'
+            + return_expression(),
         ),
     )
     with _HoldSecondConversationTurn(turns) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
         monkeypatch.setattr(
-            ContextRuntimeQueries, "require_context_access", fail_answer_before_its_step
-        )
-        monkeypatch.setattr(
-            ContextConversationDispatcher,
-            "dispatch_pending_context_conversation",
-            observe_restart_dispatch,
+            ContextCodeInferenceExecutor, "__call__", fail_the_answer_receiver
         )
         async with open_lane_host(store_root) as host:
             initial = await host.sdk.contexts.create(
@@ -2537,7 +2563,8 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: any(
+                predicate=lambda snapshot: _idle(snapshot)
+                and any(
                     run.phase is RunPhase.FAILED
                     for run in _later_runs(snapshot, initial_run_id)
                 ),
@@ -2560,34 +2587,35 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
             assert failed_steps.json()["items"] == []
             history = await host.http.get(_dashboard_history_path(path))
             assert history.status_code == 200, history.text
-            pending_answer = next(
+            failed_answer = next(
                 row
                 for row in history.json()["messages"]
                 if row["message_id"] == str(answer_id)
             )
-            assert len(pending_answer["inference_inbox_deliveries"]) == 1
-            assert pending_answer["inference_inbox_deliveries"][0]["phase"] == "pending"
-        monkeypatch.setattr(
-            ContextRuntimeQueries, "require_context_access", original_start
-        )
-        restart_context = ContextId(context_id)
+            assert [
+                (row["inference_id"], row["inference_failed"])
+                for row in failed_answer["inference_inbox_deliveries"]
+            ] == [(failed_id, True)], failed_answer
+        monkeypatch.setattr(ContextCodeInferenceExecutor, "__call__", original_execute)
         async with open_lane_host(store_root) as restarted:
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await restart_dispatch_done.wait()
-            state = host_server_state(restarted.app).services.runtime.resident_state(
-                ContextId(context_id)
+            # A Host start reopens the Context but admits nothing for the
+            # answer its failed receiver read: the answer waits for new input.
+            reopened = await restarted.http.get(_dashboard_history_path(path))
+            assert reopened.status_code == 200, reopened.text
+            state = await wait_for_context_state(
+                host_server_state(restarted.app),
+                context_id=context_id,
+                predicate=_idle,
+                what="the restarted Context at rest",
             )
-            assert len(state.runs) == 2
-            assert str(state.run(RunId(failed_id)).phase) == "failed"
-            pending = next(
-                item
-                for item in state.conversation_inputs
-                if item.message_id == answer_id
-            )
-            assert pending.assigned_run_id is None
-            deliveries = state.inbox.deliveries_of_message(answer_id)
-            assert len(deliveries) == 1 and str(deliveries[0].phase) == "pending"
-            assert inference.request_count == 1
+            facts = inference_read_facts(state)
+            assert [str(fact.inference_id) for fact in facts] == [
+                initial_run_id,
+                failed_id,
+            ]
+            assert facts[-1].phase is RunPhase.FAILED
+            assert reading_the_answer(state) == (failed_id,)
+            assert inference.selected == 1
             try:
                 fresh = await restarted.http.post(
                     path,
@@ -2601,24 +2629,15 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
                 state = await wait_for_context_state(
                     host_server_state(restarted.app),
                     context_id=context_id,
-                    predicate=lambda snapshot: any(
-                        item.message_id == answer_id
-                        and item.assigned_run_id is not None
-                        for item in snapshot.conversation_inputs
-                    ),
-                    what="assignment of the recovered answer",
+                    predicate=lambda snapshot: len(reading_the_answer(snapshot)) == 2,
+                    what="the fresh inference to read the recovered answer",
                 )
-                pending = next(
-                    item
-                    for item in state.conversation_inputs
-                    if item.message_id == answer_id
-                )
-                receiver_id = pending.assigned_run_id
-                assert str(receiver_id) != failed_id
-                assert (
-                    state.run(receiver_id).invocation.communication_origin.message_id
-                    != answer_id
-                )
+                receiver_id = reading_the_answer(state)[-1]
+                assert receiver_id not in {failed_id, initial_run_id}
+                receiver = state.code_runs.active_inference()
+                assert receiver is not None
+                assert str(inference_public_id(receiver.origin)) == receiver_id
+                assert receiver.origin.input_message_id != answer_id
                 rules = state.record.declarations.permissions.rules
                 assert not any(
                     str(rule.approval_message_id) == request["message_id"]
@@ -2634,37 +2653,21 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
                 } in _always_allow_entries(settings.json())
             finally:
                 inference.release.set()
-            await wait_for_context_state(
+            state = await wait_for_context_state(
                 host_server_state(restarted.app),
                 context_id=context_id,
-                predicate=lambda snapshot: snapshot.run(receiver_id).phase
-                in SETTLED_RUN_PHASES,
+                predicate=lambda snapshot: _idle(snapshot)
+                and any(
+                    str(fact.inference_id) == receiver_id
+                    and fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(snapshot)
+                ),
                 what="settlement of the recovered answer's receiver",
             )
-            result = await _reported_value(
-                restarted, context_id, str(receiver_id), path
-            )
+            assert not _code_runs_failed(state), describe_context_progress(state)
+            result = await _reported_value(restarted, context_id, receiver_id, path)
             assert result == {"decision": "always", "applied": True}
-            history = await restarted.http.get(_dashboard_history_path(path))
-            assert history.status_code == 200, history.text
-            answer = next(
-                row
-                for row in history.json()["messages"]
-                if row["message_id"] == str(answer_id)
-            )
-            consumed = [
-                row
-                for row in answer["inference_inbox_deliveries"]
-                if row["phase"] == "consumed"
-            ]
-            assert len(consumed) == 1 and consumed[0]["inference_id"] == str(
-                receiver_id
-            )
-            state = host_server_state(restarted.app).services.runtime.resident_state(
-                ContextId(context_id)
-            )
-            assert len(state.runs) == 3
-            assert str(state.run(RunId(failed_id)).phase) == "failed"
+            assert len(inference_read_facts(state)) == 3
             policy = await restarted.http.get(
                 f"/ui-api/v1/contexts/{context_id}/permissions"
             )
@@ -2674,14 +2677,6 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
                 for scope in policy.json()["effective_scopes"]
                 for rule in scope["permissions"]["rules"]
             )
-            settings = await restarted.http.get("/ui-api/v1/settings/instance")
-            assert settings.status_code == 200, settings.text
-            assert {
-                "kind": "plugin-change",
-                "target": "email",
-                "extent": "exact",
-                "command": None,
-            } in _always_allow_entries(settings.json())
             plugins = await restarted.http.get(
                 f"/ui-api/v1/contexts/{context_id}/plugins"
             )

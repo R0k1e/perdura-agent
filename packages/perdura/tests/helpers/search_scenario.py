@@ -1,6 +1,6 @@
 """One workspace, its child, Personal and their files, as Dashboard search reads them."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -14,6 +14,7 @@ from perdura.abi.resource_attachment import (
 from perdura.abi.result_reference import PublicationFile, ResultVersionRef
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import BoundaryCallContext
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.dashboard_search import DashboardSearchUseCases
 from perdura.app.dashboard_search_sources import DashboardSearchSources
 from perdura.app.file_use_cases import FileRuntime, FileUseCases
@@ -112,6 +113,10 @@ class SearchScenario:
     roots: dict[ContextId, ContextFilesystemRoots]
     instance_dir: Path
     snapshot_reads: int = 0
+    # Contexts whose owner cannot serve, each with the refusal a read meets.
+    unavailable: dict[ContextId, ContextRuntimeUnavailableError] = field(
+        default_factory=dict
+    )
 
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
         return ContextDirectory(
@@ -141,7 +146,15 @@ class SearchScenario:
     async def current(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextState:
+        refusal = self.unavailable.get(context_id)
+        if refusal is not None:
+            raise refusal
         return self.states[context_id].current_view()
+
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        return self.states[context_id].record.title
 
     async def snapshot(
         self, call: BoundaryCallContext, context_id: ContextId

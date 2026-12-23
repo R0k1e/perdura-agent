@@ -17,7 +17,6 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 async def test_a_tools_only_code_run_continues_to_the_next_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -51,7 +50,6 @@ async def test_a_tools_only_code_run_continues_to_the_next_turn(
 async def test_a_replying_code_run_continues_to_the_next_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,

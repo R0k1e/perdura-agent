@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.long_context_history import long_context
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context

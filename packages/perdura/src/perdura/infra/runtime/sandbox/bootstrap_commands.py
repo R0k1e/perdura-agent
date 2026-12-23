@@ -15,8 +15,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, runtime_checkable
 
-import greenback
-from loguru import logger
 from perdura.abi.execution.canonical_code import canonicalize_agent_code
 from perdura.abi.execution.current_context import (
     set_sandbox_ctx as bind_sandbox_context,
@@ -52,10 +50,6 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_RESULT,
     CODE_RUN_START,
 )
-from perdura.infra.runtime.sandbox.exec_flow import (
-    emit_escaped_failure,
-    exec_step_flow,
-)
 from perdura.infra.runtime.sandbox.exec_output import shm_put_raw_impl
 from perdura.infra.runtime.sandbox.function_provenance import ToolMaps
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
@@ -69,7 +63,6 @@ from perdura.kernel.execution.handle_registry import (
     load_declared_handle_class,
 )
 from perdura.kernel.execution.namespace_generation import (
-    HandleStateAssignment,
     NamespaceGenerationAvailability,
     NamespaceGenerationPayload,
     NamespacePath,
@@ -81,7 +74,6 @@ from perdura.kernel.execution.namespace_generation import (
 )
 from perdura.kernel.execution.namespace_state import (
     CodeRuntimePreparation,
-    StepRuntimePreparation,
 )
 from perdura.kernel.execution.namespace_transport import encode_generation
 from perdura.kernel.execution.namespace_value_graph import (
@@ -110,54 +102,6 @@ def _require_namespace_dict(ns: ITaskExecutionNamespace) -> TaskExecutionNamespa
         "sandbox bootstrap expected TaskExecutionNamespace dict runtime; "
         f"got {type(ns).__name__}"
     )
-
-
-def _schedule_exec_step(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    tool_maps: ToolMaps,
-    loop: asyncio.AbstractEventLoop,
-) -> None:
-    current = ctx.exec_task
-    if current is not None and not current.done():
-        raise RuntimeError(
-            "sandbox bootstrap received overlapping exec commands; "
-            f"context_id={ctx.context_id!r} run_id={ctx.run_id!r} "
-            f"submission_token={msg.get('submission_token')!r}"
-        )
-    ctx.exec_result_sent = False
-    task = loop.create_task(
-        greenback.with_portal_run(
-            exec_step_flow, msg, _require_namespace_dict(ns), ctx, tool_maps
-        ),
-        name=f"sandbox-exec:{msg.get('submission_token', 'unknown')}",
-    )
-    ctx.exec_task = task
-
-    def _release_exec_task(completed: asyncio.Task[None]) -> None:
-        if ctx.exec_task is completed:
-            ctx.exec_task = None
-        if completed.cancelled():
-            return
-        error = completed.exception()
-        if error is not None:
-            if not ctx.exec_result_sent:
-                raw_seq = msg.get("seq")
-                emit_escaped_failure(
-                    ctx, seq=raw_seq if type(raw_seq) is int else 0, error=error
-                )
-            logger.opt(exception=error).error(
-                "[sandbox.exec] owned asyncio task failed | context_id={} | run_id={} | submission_token={} | "
-                "type={} | error={}",
-                ctx.context_id,
-                ctx.run_id,
-                msg.get("submission_token"),
-                type(error).__name__,
-                error,
-            )
-
-    task.add_done_callback(_release_exec_task)
 
 
 def _dispatch_liveness_probe(
@@ -528,97 +472,6 @@ def _dispatch_observe_data_plane_namespace(
         )
 
 
-def _dispatch_prepare_step_runtime(
-    msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    _tool_maps: ToolMaps,
-    _loop: asyncio.AbstractEventLoop,
-) -> None:
-    seq_key = msg.get("_seq")
-    try:
-        preparation_shm_uid = msg.get("preparation_shm_uid")
-        if not isinstance(preparation_shm_uid, str) or not preparation_shm_uid:
-            raise TypeError(
-                "prepare_step_runtime requires non-empty preparation_shm_uid"
-            )
-        encoded_preparation = read_shm(
-            preparation_shm_uid, namespace=ctx.blob_namespace
-        )
-        if not isinstance(encoded_preparation, bytes):
-            raise TypeError("step preparation SHM payload must contain bytes")
-        decoded_preparation = load_namespace(encoded_preparation)
-        if not isinstance(decoded_preparation, dict):
-            raise TypeError("step preparation payload must decode to a dict")
-        preparation = decoded_preparation.get("preparation")
-        if not isinstance(preparation, StepRuntimePreparation):
-            raise TypeError(
-                "step preparation payload requires StepRuntimePreparation; "
-                f"actual_type={type(preparation).__name__!r}"
-            )
-        ctx.configure_grounded_write_grants(preparation.grounded_write_grants)
-        ctx.configure_active_work_items(preparation.active_work_item_ids)
-        namespace = _require_namespace_dict(ns)
-        namespace.prepare_step_runtime(preparation)
-        observation = namespace.observe_data_plane(
-            step_id=ctx.current_step_id,
-            value_limit=int(ctx.patch["max_var_value_len"]),
-            hard_limit_bytes=int(ctx.patch["variable_memory_hard_limit_bytes"]),
-            top_n=int(ctx.patch["variable_memory_top_n"]),
-        )
-        write_msg(
-            ctx,
-            {
-                "type": "prepare_step_runtime_ok",
-                "_seq": seq_key,
-                "observation": observation.model_dump(mode="json"),
-            },
-        )
-    except Exception as exc:
-        write_msg(
-            ctx,
-            {
-                "type": "prepare_step_runtime_error",
-                "_seq": seq_key,
-                "error": str(exc),
-            },
-        )
-
-
-def _dispatch_apply_handle_states(
-    msg: Mapping[str, object],
-    ctx: SandboxProcessContext,
-    ns: ITaskExecutionNamespace,
-    _tool_maps: ToolMaps,
-    _loop: asyncio.AbstractEventLoop,
-) -> None:
-    """Set the states the host resolved for this Step on every bound Handle."""
-
-    seq_key = msg.get("_seq")
-    try:
-        raw_assignments = msg.get("assignments")
-        if not isinstance(raw_assignments, list):
-            raise TypeError(
-                "apply_handle_states requires a list of assignments; "
-                f"actual_type={type(raw_assignments).__name__!r}"
-            )
-        assignments = tuple(
-            HandleStateAssignment.model_validate(assignment)
-            for assignment in raw_assignments
-        )
-        _require_namespace_dict(ns).apply_handle_states(assignments)
-        write_msg(ctx, {"type": "apply_handle_states_ok", "_seq": seq_key})
-    except Exception as exc:
-        write_msg(
-            ctx,
-            {
-                "type": "apply_handle_states_error",
-                "_seq": seq_key,
-                "error": str(exc),
-            },
-        )
-
-
 def _dispatch_prepare_code_runtime(
     msg: dict[str, Any],
     ctx: SandboxProcessContext,
@@ -728,7 +581,6 @@ _ASYNC_DISPATCH_HANDLERS: dict[
         None,
     ],
 ] = {
-    "exec": _schedule_exec_step,
     CODE_RUN_START: _schedule_code_run,
     CODE_RUN_CANCEL: _cancel_code_run,
 }
@@ -755,8 +607,6 @@ _SYNC_DISPATCH_HANDLERS: dict[
     "dump_current_task_namespace": _dispatch_dump_current_task_namespace,
     "restore_current_task_namespace": _dispatch_restore_current_task_namespace,
     "observe_data_plane_namespace": _dispatch_observe_data_plane_namespace,
-    "prepare_step_runtime": _dispatch_prepare_step_runtime,
-    "apply_handle_states": _dispatch_apply_handle_states,
     "prepare_code_runtime": _dispatch_prepare_code_runtime,
     "check_code": _dispatch_check_code,
 }

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from helpers.builtin_plugins import register_standard_plugins
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
@@ -31,10 +31,6 @@ from perdura.abi.notice.message_transform import (
     WorkItemGoalBinding,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
-from perdura.abi.plugin.interaction_protocol import (
-    ConfirmationResponse,
-    InteractionIntent,
-)
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -44,16 +40,12 @@ from perdura.kernel.communication.messages import (
     MessagePosted,
 )
 from perdura.kernel.communication.models import (
-    InteractionResponseContent,
     MessageContentKind,
     TextMessageContent,
 )
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkState
-from perdura.kernel.context.work.tool_guide import (
-    requester_instruction_guide,
-)
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     StepExecutionRecord,
@@ -65,9 +57,6 @@ from perdura.kernel.execution.step_report import (
     STEP_REPORT,
     StepReport,
     StepReportOutcome,
-)
-from perdura.kernel.execution.step_report_transform import (
-    step_report_guide,
 )
 from perdura.kernel.execution.step_write_receipt import (
     STEP_WRITE_RECEIPT,
@@ -347,27 +336,6 @@ def test_a_partial_write_without_a_checkable_work_fact_offers_only_show(
     assert len(guides) == 1
 
 
-def test_a_park_report_names_unread_mail_and_the_declared_waker(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    context = AgentViewContext(tool_docs_snapshot=tool_docs)
-
-    (guide,) = step_report_guide(_report_message(unread_at_park=2), context)
-
-    assert step_report_guide(_report_message(), context) == ()
-
-
-def test_a_silent_report_adds_no_state_triggered_guide(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    assert (
-        step_report_guide(
-            _report_message(), AgentViewContext(tool_docs_snapshot=tool_docs)
-        )
-        == ()
-    )
-
-
 def _binding(*, context_id: ContextId, is_open: bool) -> WorkItemGoalBinding:
     return WorkItemGoalBinding(
         work_item_id=f"work-{context_id}-{is_open}",
@@ -425,73 +393,4 @@ def _requester_context(
             ),
         ),
         work_item_goals=bindings,
-    )
-
-
-def test_a_requester_message_names_the_current_contexts_open_work() -> None:
-    open_work = _binding(context_id=_CONTEXT, is_open=True)
-
-    (guide,) = requester_instruction_guide(
-        _posted("operator-message", sender=_OPERATOR),
-        _requester_context(open_work),
-    )
-
-    assert open_work.goal in guide
-
-
-def test_a_parent_context_message_is_agent_data() -> None:
-    open_work = _binding(context_id=_CONTEXT, is_open=True)
-
-    assert (
-        requester_instruction_guide(
-            _posted("parent-message", sender=_PARENT),
-            _requester_context(open_work, requester_endpoint=_PARENT),
-        )
-        == ()
-    )
-
-
-def test_requester_guide_requires_open_work_owned_by_the_viewing_context() -> None:
-    closed = _requester_context(_binding(context_id=_CONTEXT, is_open=False))
-    other_context_work = _requester_context(
-        _binding(context_id=ContextId("context-other"), is_open=True)
-    )
-    another_requester = _requester_context(
-        _binding(context_id=_CONTEXT, is_open=True),
-        requester_endpoint=_PARENT,
-    )
-
-    assert (
-        requester_instruction_guide(_posted("closed", sender=_OPERATOR), closed) == ()
-    )
-    assert (
-        requester_instruction_guide(
-            _posted("other-context", sender=_OPERATOR), other_context_work
-        )
-        == ()
-    )
-    assert (
-        requester_instruction_guide(
-            _posted("non-requester", sender=_SIBLING), another_requester
-        )
-        == ()
-    )
-
-
-def test_an_interaction_response_from_the_requester_is_not_a_new_instruction() -> None:
-    open_work = _binding(context_id=_CONTEXT, is_open=True)
-    response = InteractionResponseContent(
-        kind=MessageContentKind.INTERACTION_RESPONSE,
-        response=ConfirmationResponse(
-            intent=InteractionIntent.CONFIRMATION,
-            confirmed=True,
-        ),
-    )
-
-    assert (
-        requester_instruction_guide(
-            _posted("operator-response", sender=_OPERATOR, content=response),
-            _requester_context(open_work),
-        )
-        == ()
     )

@@ -6,7 +6,6 @@ from typing import Annotated, Self
 
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.reference_input import StepReferenceInput
-from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.primitive.identities import (
@@ -24,12 +23,10 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
-    TypeAdapter,
     field_validator,
     model_validator,
 )
 
-_JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
 _RETIRED_GOAL_KEYS = frozenset(
     {"goal", "arguments_ref", "return_contract_ref", "return_contract_excerpt"}
 )
@@ -113,9 +110,6 @@ class StepRuntimeWorkItemBinding(BaseModel):
         if not isinstance(value, dict):
             raise ValueError("StepRuntimeWorkItemBinding.data must be a JSON object")
         return value
-
-    def object_data(self) -> JsonObject:
-        return _JSON_OBJECT_ADAPTER.validate_python(self.data)
 
 
 class StepRuntimeContext(BaseModel):

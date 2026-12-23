@@ -88,7 +88,6 @@ def _maintenance_ended(state: ContextState) -> bool:
 async def test_a_tail_prune_and_a_state_edit_apply_at_the_next_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -153,7 +152,6 @@ async def test_a_tail_prune_and_a_state_edit_apply_at_the_next_inference(
 async def test_a_hidden_state_entry_returns_when_its_value_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -188,7 +186,6 @@ async def test_a_hidden_state_entry_returns_when_its_value_changes(
 async def test_variables_share_one_bound_in_the_current_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -219,7 +216,6 @@ async def test_variables_share_one_bound_in_the_current_state(
 async def test_required_state_cannot_be_hidden(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -259,7 +255,6 @@ async def test_required_state_cannot_be_hidden(
 async def test_maintenance_publishes_its_revision_and_keeps_messages_sent_meanwhile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     late = "Also: pay the invoices by card"
     asked = "Please tidy your notes"
     async with scripted_inference(tmp_path, monkeypatch, ("Noted.",)) as inference:
@@ -342,7 +337,6 @@ async def test_maintenance_publishes_its_revision_and_keeps_messages_sent_meanwh
 async def test_failed_maintenance_keeps_the_previous_revision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -431,7 +425,6 @@ async def test_an_entry_over_a_limit_is_refused_and_the_other_edits_apply(
 async def test_an_entry_names_the_records_it_came_from(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -508,7 +501,6 @@ async def test_cached_prefixes_change_only_when_maintenance_publishes(
     edit and a Maintenance publish. Set PERDURA_CACHE_PREFIX_REPORT to a path
     to keep the per-turn rows as JSON."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = [
         ("plain", "Hello", ("Hello there.",)),
         (
@@ -602,7 +594,6 @@ _SMALL_WINDOW = 12_000
 async def test_an_over_budget_context_completes_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     pasted = "Pasted log line.\n" * 800
     with QueuedInferenceServer(
@@ -671,7 +662,6 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
     """The tail spans several pages: the first is in the prompt, the code prints
     the last and edits one entry of it, and nobody reads those between."""
 
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     pastes = [f"Paste {index}: " + f"line {index}. " * 160 for index in range(8)]
     with QueuedInferenceServer(tuple(f"Noted {i}." for i in range(8))) as inference:
@@ -835,7 +825,6 @@ def _killed_maintenance(root: Path, connection: Connection, cut: str) -> None:
     del cut
 
     async def run(monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
         async with scripted_inference(root, monkeypatch, ("Noted.",)) as inference:
             async with open_lane_host(root) as host:
                 reached = await _reach_half_done_maintenance(host, inference)
@@ -850,7 +839,6 @@ def _killed_maintenance(root: Path, connection: Connection, cut: str) -> None:
 async def test_maintenance_cut_off_with_its_host_leaves_no_edit_and_can_run_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     if ending == "kill":
         before = _CutMaintenance.model_validate_json(
             await kill_host_at_cut(_killed_maintenance, tmp_path, ending)

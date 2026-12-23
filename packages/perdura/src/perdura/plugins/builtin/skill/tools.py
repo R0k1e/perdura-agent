@@ -66,7 +66,7 @@ class SkillActivateTool(Tool):
         name="activate",
         execution=_execution("skill_activate"),
         description=(
-            "Add the exact Skill's complete SKILL.md text to [Instructions] from the next Step, including later full views; let this Step's code finish and the next Step follows at once. Read it before following its procedure. Activation changes instructions only; it grants no permission and blocks no tool call."
+            "Add the exact Skill's complete SKILL.md text to [Instructions]. The added text arrives with this code's result; read it before following its procedure. Activation changes instructions only; it grants no permission and blocks no tool call."
         ),
         signature="await skill.activate(name: str) -> SkillActivationResultDict",
         tier=ToolTier.NAMED,
@@ -89,7 +89,7 @@ class SkillDeactivateTool(Tool):
         name="deactivate",
         execution=_execution("skill_deactivate"),
         description=(
-            "Remove this Skill's SKILL.md text from [Instructions] in the next Step; an already inactive effective Skill stays inactive."
+            "Remove this Skill's SKILL.md text from [Instructions] at your next inference; an already inactive effective Skill stays inactive."
         ),
         signature="await skill.deactivate(name: str) -> SkillDeactivationResultDict",
         # DISCLOSURE-RULES-001 V3: skill's flow owns no chain, Skill, or

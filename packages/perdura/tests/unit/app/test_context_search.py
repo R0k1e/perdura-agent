@@ -12,7 +12,6 @@ from perdura.abi.execution.context_operations import (
     ContextHostOperation,
     parse_context_request,
 )
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     OperationPhase,
     StepOperationOrigin,
@@ -53,10 +52,6 @@ from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_observation_rendering import (
-    CallResult,
-    render_call_result,
-)
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     AgentPromptSnapshot,
@@ -80,7 +75,6 @@ from perdura.kernel.execution.runtime_context import (
     StepDashboardBinding,
     StepRuntimeContext,
 )
-from perdura.kernel.execution.step_report import StepReport, StepReportOutcome
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.models import RunInvocation
@@ -512,36 +506,6 @@ async def test_evicted_page_is_found_at_its_step_coordinate():
     assert isinstance(excerpts, list) and len(excerpts) == 1
     assert excerpts[0]["at"] == 7210
     assert phrase in excerpts[0]["text"]
-
-
-@pytest.mark.anyio
-async def test_an_evicted_call_result_is_found_at_its_step_coordinate():
-    phrase = "ledger balance 4417"
-    result_text = render_call_result(
-        CallResult(
-            step_index=StepSeq(2),
-            outcome=StepReportOutcome.COMPLETED,
-            report=StepReport(
-                context_id=CTX,
-                run_id=RUN,
-                step_id=StepId("step-2"),
-                index=StepSeq(2),
-                mode=StepMode.NORMAL,
-                outcome=StepReportOutcome.COMPLETED,
-                text_output=f"{phrase}\n",
-            ),
-        )
-    ).text
-    result = await _search_observations(
-        {0: "prelude " * 40, 1: "filler " * 40, 2: "more filler", 3: result_text},
-        phrase,
-    )
-    assert result["steps"] == [3]
-    items = result["items"]
-    assert isinstance(items, list)
-    excerpts = items[0]["observation"]
-    assert isinstance(excerpts, list) and len(excerpts) == 1
-    assert excerpts[0]["text"] == result_text
 
 
 @pytest.mark.anyio

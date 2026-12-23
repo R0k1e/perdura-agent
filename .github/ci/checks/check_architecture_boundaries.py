@@ -440,7 +440,7 @@ ANY_BOUNDARY_INVENTORY = {
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap_commands.py": (
-        27,
+        25,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_flow.py": (
@@ -450,14 +450,6 @@ ANY_BOUNDARY_INVENTORY = {
     "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_protocol.py": (
         1,
         "external-protocol",
-    ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_flow.py": (
-        31,
-        "runtime-schema",
-    ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py": (
-        2,
-        "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/function_provenance.py": (
         4,
@@ -473,7 +465,7 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_ipc.py": (
-        25,
+        16,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py": (
@@ -1176,12 +1168,8 @@ def shape_doc_keys_match_returns(corpus: Corpus) -> Iterator[Finding]:
 # keeps out of these modules.
 _AGENT_TEXT_MODULES = (
     f"{PERDURA}/kernel/execution/agent_prompt_",
-    f"{PERDURA}/kernel/execution/step_report_transform.py",
     f"{PERDURA}/kernel/execution/code_history_entry.py",
     f"{PERDURA}/kernel/execution/code_history_state.py",
-    f"{PERDURA}/kernel/execution/step_failure_guide.py",
-    f"{PERDURA}/kernel/run/boundary_refusal_guide.py",
-    f"{PERDURA}/kernel/run/parked_waker.py",
     f"{ABI}/abi/plugin/tool_result.py",
 )
 

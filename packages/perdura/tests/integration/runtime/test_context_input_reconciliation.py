@@ -40,7 +40,6 @@ pytestmark = [
 async def test_resuming_an_idle_context_does_not_invent_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "idle-resume"
     async with scripted_inference(root, monkeypatch, ()) as inference:
         async with open_lane_host(root) as host:
@@ -74,17 +73,12 @@ async def test_resuming_an_idle_context_does_not_invent_work(
 async def test_pausing_a_queued_execution_releases_its_input_for_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "queued-pause"
     starting, release = anyio.Event(), anyio.Event()
     initialize = ContextRunLoop.__init__
     held = False
 
-    def initialize_loop(loop, *, execute_inference=None, **arguments):
-        if execute_inference is None:
-            initialize(loop, execute_inference=None, **arguments)
-            return
-
+    def initialize_loop(loop, *, execute_inference, **arguments):
         async def hold_first_inference(state, execution):
             nonlocal held
             if not held:
@@ -162,7 +156,6 @@ await me.get(request["message_id"]).reply("retained input handled")""",
 async def test_a_read_handle_notification_does_not_wake_a_settled_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "read-handle"
     turn = code_tool_turn(
         "Read the shell result and end this inference.",
@@ -201,7 +194,6 @@ async def test_a_read_handle_notification_does_not_wake_a_settled_context(
 async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "retained-event"
     subscribe = code_tool_turn(
         "Subscribe to the file before ending the inference.",
@@ -293,7 +285,6 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
 async def test_an_inspection_survives_a_concurrent_context_control(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     root = tmp_path / "inspection"
     turn = code_tool_turn("Record one CodeRun before the inspection.", "None")
     async with scripted_inference(

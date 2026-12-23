@@ -130,7 +130,6 @@ reachable""",
 async def test_a_native_subscription_handle_reads_current_committed_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     clock = _HeldClock(monkeypatch)
     turns = (
         _REGISTER,

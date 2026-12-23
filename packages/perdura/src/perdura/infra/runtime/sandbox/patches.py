@@ -1746,8 +1746,8 @@ def install_patches(
     redundant under any boundary -- an OS namespace enforces a path but hands
     this layer no content and knows nothing about what the Agent has
     observed -- so both configure and run unconditionally, and the grant
-    projection already configured on every Task boot
-    (``configure_grounded_write_grants``) is finally consulted by the writes
+    projection seeded on every Code run
+    (``extend_grounded_write_grants``) is finally consulted by the writes
     it was projected for. A write through a subprocess or a native extension
     does not cross this Python grounding check.
     """
@@ -2098,8 +2098,7 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
     "getrlimit",
     "setrlimit",
     "prlimit64",
-    # Every Step reports its own CPU and peak RSS through
-    # resource_usage_snapshot(), which is getrusage(RUSAGE_SELF).
+    # Code reads its own CPU and peak RSS through getrusage(RUSAGE_SELF).
     "getrusage",
     "timerfd_create",
     "timerfd_settime",

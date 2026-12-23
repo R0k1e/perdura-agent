@@ -13,6 +13,7 @@ import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
 from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
     START_RUN,
     START_STEP,
     RunOpeningFacts,
@@ -188,9 +189,6 @@ from perdura.kernel.messaging.definition_publication import (
     CurrentMessageDefinitionArtifacts,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.commands import (
     RecordStepExit,
@@ -199,7 +197,6 @@ from perdura.kernel.run.commands import (
     RunReturn,
     RunWait,
 )
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -278,7 +275,6 @@ class Artifacts:
             commands.register(definition)
         commands.close()
         return ContextActorArtifacts(
-            guides=MessageGuideContributionRegistry(),
             commands=commands,
             message_definitions=definitions,
             publication_loader=Publications(),

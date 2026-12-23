@@ -804,7 +804,7 @@ async def test_non_retryable_configuration_failure_classification_matches_motiva
     invalid_configuration/BadRequestError-style failure -- the case that
     never reaches INFERENCE_RETRY_EXHAUSTED -- still records a typed
     classification, with cause_type read from the same ProviderError.context
-    key _provider_error() (step_decision_provider.py) already reads."""
+    key _provider_error() (model_request.py) already reads."""
 
     class BadConfigLLM:
         async def complete(self, messages, **kwargs):

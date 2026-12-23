@@ -571,7 +571,7 @@ def project_conversation_input(
             return state
         return _own_input(state, position=position, message=message)
     if message.meta.name != MESSAGE_POSTED:
-        if not definitions.has_presentation(message.meta.name):
+        if not definitions.has_visibility(message.meta.name):
             return state
         visibility = definitions.resolve_visibility(message.meta.name)
         if not isinstance(

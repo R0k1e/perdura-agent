@@ -50,7 +50,7 @@ _EMAIL_ADDRESS_INPUT_TYPE = f"str | {_EMAIL_ADDRESS_OBJECT_TYPE}"
 # Sending returns at the queue; the server answers later. Both send and reply
 # state that the answer arrives whatever it is, so silence is never success.
 _SEND_OUTCOME = (
-    "How the server answers arrives later as a Mailbox item naming the "
+    "How the server answers arrives later as a new input naming the "
     "receipt's message_id, whatever it is: communication.delivery_succeeded "
     "when it accepted the message, listing in refused_recipients each "
     "recipient it refused with its reply, or communication.delivery_abandoned "

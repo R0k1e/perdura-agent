@@ -159,7 +159,6 @@ class SetupService:
         plugin_configs: SetupPluginConfigPort,
         change_setup_phase_command: Callable[..., Command],
         runtime_operation_timeout_seconds: float,
-        native_code_runtime: bool = False,
     ) -> None:
         self._plugin_registry = plugin_registry
         self._config_service = config_service
@@ -182,7 +181,6 @@ class SetupService:
             plugin_registry=plugin_registry,
             inference_config_reader=inference_config_reader,
             read_secret_values=self.read_secret_values,
-            native_code_runtime=native_code_runtime,
         )
 
     @property

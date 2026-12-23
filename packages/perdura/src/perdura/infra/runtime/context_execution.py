@@ -67,7 +67,10 @@ from perdura.infra.runtime.execution.code_run_sandbox import code_run_peer_loss_
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.infra.runtime.sandbox.code_run_protocol import read_code_run_positions
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CodeRunLoopBlock,
+    read_code_run_positions,
+)
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -135,9 +138,6 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.unread_configuration import (
     StoredRunConfigurationInvalid,
-)
-from perdura.kernel.execution.directives import (
-    ExecuteCommittedStep,
 )
 from perdura.kernel.execution.models import (
     CancellationMode,
@@ -315,6 +315,9 @@ class ExecutionConfigurations(Protocol):
 
 # How long a cancelled CodeRun may take to end before its process is closed.
 _CODE_CANCEL_GRACE_SECONDS = 10.0
+# How often the Host reads whether a CodeRun's synchronous code holds the loop.
+_CODE_LOOP_POLL_SECONDS = 1.0
+_CODE_LOOP_BLOCKED_INTENT = "code_run.loop_blocked"
 _CODE_CONTEXT_CLOSING = "The Context is closing"
 
 
@@ -359,6 +362,10 @@ class ExecuteCodeRun(Protocol):
     async def cancel(self, claim: CodeRunClaim) -> None: ...
 
     def stop_points(self) -> dict[str, CodeRunStopPoint]: ...
+
+    def loop_block(self) -> CodeRunLoopBlock | None:
+        """The CodeRun whose synchronous code holds the process's event loop."""
+        ...
 
     async def is_current(self, state: ContextState) -> bool:
         """Whether a process started now would have the same Tools and time zone."""
@@ -471,7 +478,7 @@ class ContextRunLoop:
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
-        execute_inference: ExecuteContextInference | None = None,
+        execute_inference: ExecuteContextInference,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
@@ -679,14 +686,11 @@ class ContextRunLoop:
         run: RunRecord,
         error: Exception,
         *,
-        directive: ExecuteCommittedStep | None = None,
         refused: tuple[Command, int] | None = None,
     ) -> None:
         state = await self._snapshot()
         current = state.run(run.invocation.run_id)
         if current.phase in SETTLED_RUN_PHASES:
-            return
-        if directive is not None and state.step(directive.step_id).terminal is not None:
             return
         active = state.active_step(current.invocation.run_id)
         operations = (
@@ -767,25 +771,12 @@ class ContextRunLoop:
             if active is None
             else active.started_message_id,
         )
-        if directive is not None or active is not None:
-            if directive is not None:
-                started_message_id, step_id = (
-                    directive.step_started_message_id,
-                    directive.step_id,
-                )
-            elif active is not None:
-                started_message_id, step_id = active.started_message_id, active.step_id
-            else:
-                raise RuntimeError("Step failure requires its exact active Step")
+        if active is not None:
             command = build_unrecorded_step_exit_failure_command(
-                step_started_message_id=started_message_id,
-                step_id=step_id,
+                step_started_message_id=active.started_message_id,
+                step_id=active.step_id,
                 # Preparation errors escape before the dispatch retry loop.
-                attempts=(
-                    1
-                    if directive is None
-                    else self._execution.max_kernel_recovery_attempts + 1
-                ),
+                attempts=1,
                 occurred_at=self._clock(),
                 fault=fault,
                 execution_evidence=evidence,
@@ -1142,8 +1133,6 @@ class ContextRunLoop:
             if state.record.lifecycle is not ContextLifecycle.OPEN:
                 return None
             execute = self._execute_inference
-            if execute is None:
-                raise ValueError("An admitted Inference requires its native executor")
             try:
                 execution = await self._configurations.inference_execution(
                     state, active.origin.operation_id
@@ -1907,12 +1896,6 @@ class ContextRunLoop:
                         "detail": active.cancellation_detail,
                     }
                 )
-            if self._execute_inference is None:
-                # Steps own the Agent's namespace on this Host, and one may be
-                # running: this CodeRun's names end with it, and the next
-                # process starts from the namespace the Steps left.
-                settlement = settlement.model_copy(update={"namespace_commit": None})
-                self._code_residency_broken = True
             if interrupted:
                 # The process that ran this code stopped: the next CodeRun
                 # starts a new one from the committed namespace.
@@ -1937,6 +1920,7 @@ class ContextRunLoop:
             async with anyio.create_task_group() as watchers:
                 watchers.start_soon(self._enforce_code_cancellation, active)
                 watchers.start_soon(self._remind_code_progress, active, submission)
+                watchers.start_soon(self._tell_blocked_loop, active, submission)
                 with active.scope:
                     await self._observe_code_cancellation()
                     try:
@@ -2045,6 +2029,66 @@ class ContextRunLoop:
             except ContextCommandRefused:
                 return
 
+    async def _tell_blocked_loop(
+        self, active: _RunningCode, submission: CodeRunSubmission
+    ) -> None:
+        """Tell the model, once per episode, that this CodeRun blocks the loop.
+
+        The sandbox's monitor names the CodeRun whose synchronous code holds
+        the event loop past the threshold; every other CodeRun in the process
+        is stalled behind it until it yields.
+        """
+
+        claim = active.claim
+        started = anyio.current_time()
+        episode = 0
+        told = False
+        while True:
+            await anyio.sleep(_CODE_LOOP_POLL_SECONDS)
+            try:
+                block = active.execute.loop_block()
+            except Exception:
+                block = None
+            if block is None or block.token != str(claim.claim_id):
+                told = False
+                continue
+            # Code already being cancelled is ending; it needs no decision.
+            if told or active.cancel_requested.is_set():
+                continue
+            told = True
+            episode += 1
+            command_id = CommandId(
+                derive_intent_digest(
+                    _CODE_LOOP_BLOCKED_INTENT, str(claim.claim_id), str(episode)
+                )
+            )
+            message_id = derive_message_id(command_id, 0)
+            try:
+                await self._submit_retry(
+                    Command(
+                        command_id=command_id,
+                        name=REMIND_CODE_RUN,
+                        data=RemindCodeRun(
+                            message_id=message_id,
+                            occurred_at=self._clock(),
+                            source=_SOURCE,
+                            reminder=CodeRunStillRunning(
+                                code_run_id=submission.code_run_id,
+                                context_id=self.context_id,
+                                claim_id=claim.claim_id,
+                                ordinal=episode,
+                                elapsed_seconds=anyio.current_time() - started,
+                                title=submission.title,
+                                stopped_at=block.stopped_at,
+                                blocked_loop_seconds=block.blocked_seconds,
+                            ),
+                        ),
+                    ),
+                    required_message_id=message_id,
+                )
+            except ContextCommandRefused:
+                return
+
     async def _enforce_code_cancellation(self, active: _RunningCode) -> None:
         """Cancel a CodeRun in its process, then abandon it if it does not end."""
 
@@ -2134,9 +2178,7 @@ class ContextRunLoop:
             # Subscribe first, then recover exactly the current materialized state.
             state = await self._supervised_state()
             # A settled Context keeps no interrupted Step and no working Run.
-            ends_steps = self._execute_inference is not None and not isinstance(
-                state, CurrentContextState
-            )
+            ends_steps = not isinstance(state, CurrentContextState)
             if ends_steps:
                 await self._request_controlled(state)
                 for run in state.runs:
@@ -2307,7 +2349,7 @@ class ContextExecutionSupervisor:
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
-        execute_inference: ExecuteContextInference | None = None,
+        execute_inference: ExecuteContextInference,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),

@@ -15,6 +15,7 @@ from helpers.actor_deadline import actor_test_deadline
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.context_execution import read_responsible, responsible_descriptor
 from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
     START_RUN,
     START_STEP,
     RunOpeningFacts,
@@ -76,7 +77,7 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
+from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.step_prompt_record import (
     derive_step_prompt_record,
     recorded_definition_segment,
@@ -91,7 +92,6 @@ from perdura.kernel.run.commands import (
     RunReturn,
     RunWait,
 )
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.inbox_lane import (
     next_step_wake_message_ids,
@@ -400,7 +400,7 @@ async def _inference(
                 name=MODEL_INFER_SYSCALL,
                 result_authority=MessageAuthority.RUNTIME,
                 arguments={
-                    "parser_version": PARSER_VERSION,
+                    "parser_version": "execute-python-tool-v1",
                     "driver": LlmDriverSpec(
                         model_id=ModelId("model"), description="Account actual call"
                     ).model_dump(mode="json"),

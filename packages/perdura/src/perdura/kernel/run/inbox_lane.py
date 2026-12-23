@@ -35,7 +35,7 @@ from perdura.kernel.run.inbox_projection import (
 )
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import LogPosition, MessageId, RunId, StepId
+from perdura.primitive.identities import MessageId, RunId, StepId
 
 
 class InboxLaneState(Protocol):
@@ -71,13 +71,6 @@ def pending_lane_from(
         return classify_inbox_lane(state, run_id, message_id, definitions)
 
     return classify
-
-
-def pending_inbox_ids(
-    state: InboxLaneState,
-    task: RunRecord,
-) -> tuple[MessageId, ...]:
-    return tuple(delivery.message_id for delivery in deliverable_pending(state, task))
 
 
 def pending_inbox_ids_for_mode(
@@ -184,7 +177,7 @@ def settle_special_step_output(
     no lane.
     """
 
-    if not definitions.has_presentation(name):
+    if not definitions.has_visibility(name):
         return state.inbox
     lane = definitions.resolve_visibility(name).lane
     if not isinstance(lane, ProducingStepLane) or not state.inbox.deliveries_of_message(
@@ -250,38 +243,13 @@ def _declared_step_id(
     return StepId(value)
 
 
-def wait_candidate_deliveries(
-    inbox: RunInboxState,
-    *,
-    after_position: LogPosition,
-) -> tuple[RunInboxDelivery, ...]:
-    """A Context-owned wait retains progress across execution boundaries.
-
-    One fact may be delivered to several executions. It remains one match,
-    so deduplicate by Message identity before the conjunctive assignment.
-    """
-    candidates: dict[MessageId, RunInboxDelivery] = {}
-    for delivery in inbox.deliveries_after(None, after_position):
-        first = inbox.first_delivery(delivery.message_id)
-        if first is not None and first.position > after_position:
-            candidates.setdefault(delivery.message_id, first)
-    return tuple(
-        sorted(
-            candidates.values(),
-            key=lambda delivery: (delivery.position, str(delivery.message_id)),
-        )
-    )
-
-
 __all__ = [
     "InboxLaneState",
     "PendingLaneClassifier",
     "classify_inbox_lane",
     "next_step_wake_message_ids",
-    "pending_inbox_ids",
     "pending_inbox_ids_for_mode",
     "pending_lane_from",
     "settle_special_step_output",
     "step_mode_for_run",
-    "wait_candidate_deliveries",
 ]

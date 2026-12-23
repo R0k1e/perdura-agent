@@ -195,7 +195,6 @@ def _hold_its_admission(monkeypatch: pytest.MonkeyPatch, operation: str) -> None
 async def _run_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str
 ) -> tuple[ContextState, dict[str, object]]:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     turns = (code_tool_turn("Store it.", code), *["Stored."] * 4)
     async with scripted_inference(tmp_path, monkeypatch, turns):
         async with open_lane_host(tmp_path) as host:
@@ -253,7 +252,6 @@ async def test_a_wait_for_a_person_does_not_count_against_the_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     limit = 2.0
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     code = _program(
         "(await instance.settings.write('temperature', 0.5))['value']",
         operation_timeout=limit,

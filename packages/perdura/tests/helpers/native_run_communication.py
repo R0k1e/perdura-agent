@@ -28,6 +28,7 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
+from perdura.kernel.run.commands import RecordStepExit
 from perdura.primitive.identities import (
     CommandId,
     InstanceId,
@@ -105,7 +106,7 @@ class FamilyContext:
     async def submit(self, command: Command):
         command_definitions = (
             historical_context_commands
-            if isinstance(command.data, (StartRun, StartStep))
+            if isinstance(command.data, (StartRun, StartStep, RecordStepExit))
             else context_commands
         )
         definitions = command_definitions(

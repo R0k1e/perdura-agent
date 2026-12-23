@@ -460,27 +460,6 @@ class RunInboxState(BaseModel):
         )
         return self.deliveries[first:last]
 
-    def deliveries_after(
-        self,
-        run_id: RunId | None,
-        position: LogPosition,
-    ) -> tuple[RunInboxDelivery, ...]:
-        """Deliveries after a position; None selects the Context's whole stream."""
-
-        if run_id is None:
-            first = bisect_right(
-                self.deliveries, position, key=lambda item: item.position
-            )
-            return self.deliveries[first:]
-        positions = _index_of(self).deliveries_of_run.get(run_id, ())
-        deliveries = self.deliveries
-        first = bisect_right(
-            positions,
-            position,
-            key=lambda at: deliveries[at].position,
-        )
-        return self._deliveries_at(positions[first:])
-
     def reserved_positions(
         self,
         step_id: StepId,

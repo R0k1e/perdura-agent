@@ -993,8 +993,8 @@ _REQUEST_APPROVAL_DESCRIPTION = (
     "Ask the user to grant permissions: one call asks for every permission in "
     "the list and returns one request Handle.\n"
     "\n"
-    "permissions is a list of permission dicts, written as a denial's mailbox "
-    "guide publishes them. Each one is settled by what already decides it. A "
+    "permissions is a list of permission dicts, written as a denial's "
+    "error publishes them. Each one is settled by what already decides it. A "
     "permission the effective policy allows is approved at once and one it "
     "denies is denied at once, with no prompt. A permission an unanswered "
     "request of this Context already asks for is not asked again. The rest go on "
@@ -1249,10 +1249,13 @@ def handle_state_contract(*, operation_backed: bool = False) -> HandleMethodSpec
         name="state",
         description=(
             "Return a flat dict of this Handle's declared state fields, with "
-            "reference and session state when applicable. Native result Handles "
-            "also read their current Operation's outcome, elapsed_seconds, "
-            "deadline_seconds and read fields from the runtime. The call returns "
-            "immediately from the runtime snapshot."
+            "reference and session state when applicable. An Agent's or a "
+            "WorkItem's Handle first reads its current committed state from the "
+            "Host, and native result Handles read their current Operation's "
+            "outcome, elapsed_seconds, deadline_seconds and read fields. "
+            "current=False appears only when that authority could not answer "
+            "and the fields are the ones this Handle last received. The call "
+            "returns immediately."
         ),
         signature="async def state() -> dict",
         executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,

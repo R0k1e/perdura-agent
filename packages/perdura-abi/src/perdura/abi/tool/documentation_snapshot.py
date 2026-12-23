@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import re
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
@@ -447,12 +446,9 @@ def resolve_recorded_call_name(
     ``HandleSpec.visible_prefix`` (see ``handle.py:handle_tool_result_name``),
     an internal record name -- never the ``HandleType.method`` form
     ``[Capabilities]`` and :func:`resolve_callable_contract` expect. Left
-    unresolved, every failed Handle-method call was misreported by
-    ``step_failure_guide.py`` as "not a registered callable", because the
-    recorded name matched no contract. ``process_ipc.py``'s
-    ``_invoked_name_at_line`` has no ``ToolDocsSnapshot`` and cannot do this
-    translation itself; it lives here, at render time, where the snapshot is
-    available.
+    unresolved, every failed Handle-method call was misreported as "not a
+    registered callable", because the recorded name matched no contract. The translation lives here, at render
+    time, where the snapshot is available.
 
     A name that already resolves through :func:`resolve_callable_contract` is
     returned unchanged -- this covers every module-owned tool (whose recorded
@@ -483,111 +479,6 @@ def resolve_recorded_call_name(
         if any(method.name == method_name for method in handle.methods):
             return f"{handle.handle_type}.{method_name}"
     return None
-
-
-def _dotted_attribute_chain(node: ast.expr) -> str | None:
-    """Unwind a chain of ``ast.Attribute`` nodes down to its base name.
-
-    ``work.create`` parses as nested ``Attribute(Attribute(Name))``; this
-    walks that chain and joins it back into ``"work.create"``. Returns
-    ``None`` the moment the chain does not bottom out in a plain ``ast.Name``
-    -- a call, a subscript, or any other non-literal base is not a call target
-    this static walk can name.
-    """
-    parts: list[str] = []
-    current = node
-    while isinstance(current, ast.Attribute):
-        parts.append(current.attr)
-        current = current.value
-    if not isinstance(current, ast.Name):
-        return None
-    parts.append(current.id)
-    return ".".join(reversed(parts))
-
-
-def canonical_code_attribute_call_targets(canonical_code: str) -> tuple[str, ...]:
-    """Every literal dotted attribute-call target in source order.
-
-    REJECTION-CONTRACT-004's reference set: a static walk of parsed
-    ``canonical_code`` for attribute-call targets written literally in source
-    -- ``module.operation(...)`` and ``module.submodule.operation(...)`` alike,
-    matching a registered :class:`ToolSpec`'s ``qualified_name`` shape however
-    many dotted parts it has -- deduplicated by first occurrence. A call
-    assembled dynamically -- ``getattr`` and equivalents, a computed attribute
-    name, or any call whose own target does not bottom out in a plain
-    ``ast.Name`` (see :func:`_dotted_attribute_chain`) -- is out of scope and
-    contributes nothing: this walk sees only syntax, never a runtime binding.
-    A ``canonical_code`` that fails to parse (should not happen for an
-    already-executed Step, but this walk makes no assumption about its
-    caller) yields no targets rather than raising.
-    """
-    try:
-        tree = ast.parse(canonical_code)
-    except SyntaxError:
-        return ()
-    targets: list[str] = []
-    seen: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-            continue
-        qualified = _dotted_attribute_chain(node.func)
-        if qualified is None or qualified in seen:
-            continue
-        seen.add(qualified)
-        targets.append(qualified)
-    return tuple(targets)
-
-
-_UNDISCLOSED_REFERENCE_REASON = "Also referenced in this Step's code:"
-
-
-def undisclosed_reference_guides(
-    referenced_targets: Sequence[str],
-    snapshot: ToolDocsSnapshot | None,
-    *,
-    resident: frozenset[str] = frozenset(),
-    exclude: frozenset[str] = frozenset(),
-) -> tuple[str, ...]:
-    """REJECTION-CONTRACT-004: every other referenced callable's contract.
-
-    Renders the contract of every target in ``referenced_targets`` that
-    resolves against ``snapshot`` and is named in neither ``resident``
-    (already stated in the resident capability block) nor ``exclude``
-    (typically the one callable REJECTION-CONTRACT-001/002 already named for
-    this same rejection, so it is not repeated a second time in one message).
-
-    The targets are the reference set
-    :func:`canonical_code_attribute_call_targets` derives from the Step's own
-    ``canonical_code``. They are taken as an argument rather than walked here
-    because the walk runs where ``canonical_code`` is in hand -- the sandbox
-    result boundary, beside the ``invoked_name`` derivation -- and the bounded
-    names it produced travel on the Step's terminal fact. Passing the code
-    itself this far would put an unbounded string on every failure fact and
-    duplicate ``StepExecutionRecord.canonical_code``.
-
-    Stateless by design, per the amendment recorded against this clause: no
-    memory of what an earlier Step's rejection already disclosed is consulted
-    or kept. Repeating a contract the Agent has already seen is cheap: the
-    alternative -- tracking per-Task disclosure across Steps to avoid a
-    repeat -- is a new authority the pure guide pipeline does not have and
-    this clause does not ask for. One rejection therefore teaches every
-    undisclosed contract that Step's code referenced, in one shot, every time
-    it is refused.
-
-    Returns nothing when ``snapshot`` is ``None``, the same discipline
-    :func:`render_next_call_guide` applies: never fabricate a contract from no
-    live snapshot.
-    """
-    if snapshot is None:
-        return ()
-    rendered: list[str] = []
-    for target in referenced_targets:
-        if target in resident or target in exclude:
-            continue
-        guide = render_callable_guide(snapshot, target, _UNDISCLOSED_REFERENCE_REASON)
-        if guide is not None:
-            rendered.append(guide)
-    return tuple(rendered)
 
 
 _PROTOCOL_METHOD_FIELDS = (
@@ -829,7 +720,6 @@ __all__ = [
     "ModuleNodeSnapshot",
     "ResolvedCallableContract",
     "ToolDocsSnapshot",
-    "canonical_code_attribute_call_targets",
     "fill_snapshot_bounds",
     "parse_tool_docs_snapshot",
     "render_callable_guide",
@@ -838,5 +728,4 @@ __all__ = [
     "resolve_callable_contract",
     "resolve_recorded_call_name",
     "tool_is_signed",
-    "undisclosed_reference_guides",
 ]

@@ -8,7 +8,6 @@ from pathlib import Path
 
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.abi.context import ContextRevision
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
@@ -19,23 +18,13 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
 from perdura.kernel.execution.handle_introspection import is_handle_value
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
 from perdura.kernel.execution.namespace_generation import NamespacePath
-from perdura.kernel.execution.namespace_state import (
-    StepContextBinding,
-    StepDashboardBinding,
-    StepRuntimeBinding,
-    StepRuntimePreparation,
-    StepRuntimeWorkItemBinding,
-)
 from perdura.plugins.builtin.im.im import IMConfiguredProfileHandle
 from perdura.plugins.builtin.primitives.package import PackagesHandle
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.primitive.identities import (
     ContextId,
-    EndpointId,
-    OccurredAt,
     RunId,
     StepId,
-    StepSeq,
 )
 
 HANDLE_CLASS_REGISTRY.register_class(WorkItemHandle)
@@ -46,33 +35,6 @@ HANDLE_CLASS_REGISTRY.register_class(PackagesHandle)
 
 class _RuntimeModule:
     _is_module = True
-
-
-def _preparation(tmp_path: Path, *, step: int) -> StepRuntimePreparation:
-    return StepRuntimePreparation(
-        context_id=ContextId("context-1"),
-        run_id=RunId("run-1"),
-        step_id=StepId(f"step-{step}"),
-        endpoint_id=EndpointId("context:context-1"),
-        step=StepSeq(step),
-        user_root=tmp_path,
-        workdir=tmp_path,
-        shared=tmp_path.parent / "shared",
-        started_at=OccurredAt(9.5),
-        context=StepContextBinding(
-            instructions="Ship",
-            revision=ContextRevision(context_id=ContextId("context-1"), revision=0),
-        ),
-        mailbox=(),
-        dashboard=StepDashboardBinding(
-            session_id="task-1",
-            channel_id="dashboard-1",
-            context_id=ContextId("context-1"),
-            owner_context_id=ContextId("context-1"),
-            status="ready",
-            display_name="Dashboard",
-        ),
-    )
 
 
 def test_sandbox_globals_keeps_single_underscore_top_level_names(
@@ -139,109 +101,6 @@ def test_checkpoint_snapshot_contains_only_task_owned_durable_names(
     assert ns.durable_items() == {"_kept": 7, "answer": {"value": 42}}
 
 
-def test_prepared_work_item_binding_is_live_and_explicitly_observed(
-    tmp_path: Path,
-) -> None:
-    first = TaskExecutionNamespace(
-        SandboxProcessContext(
-            context_id=ContextId("context-1"),
-            run_id=RunId("run-1"),
-            runtime_identity="runtime-1",
-            patch={},
-            workdir=str(tmp_path),
-        ),
-        kernel_ns={"__builtins__": builtins},
-    )
-    preparation = _preparation(tmp_path, step=2).model_copy(
-        update={
-            "work_item_bindings": (
-                StepRuntimeWorkItemBinding(
-                    public_name="greet",
-                    handle_type="WorkItemHandle",
-                    data={
-                        "work_item_id": "work:greeting",
-                        "context_id": "context-1",
-                        "goal": "Greet the user.",
-                        "done_when": "",
-                        "phase": "ready",
-                        "availability": "ready",
-                        "ref_records": [],
-                    },
-                ),
-            )
-        }
-    )
-
-    first.prepare_step_runtime(preparation)
-
-    dashboard = first["me"].dashboard
-    assert isinstance(dashboard, ChannelHandle)
-    assert dashboard.channel_id == preparation.dashboard.channel_id
-    assert dashboard.owner_context_id == preparation.context_id
-
-    greet = first["greet"]
-    assert isinstance(greet, WorkItemHandle)
-    assert greet.work_item_id == "work:greeting"
-    assert greet.phase == "ready"
-    assert "greet" in first.public_name_set()
-    observation = first.observe_data_plane(
-        step_id=StepId("step-1"),
-        hard_limit_bytes=0,
-        top_n=5,
-        value_limit=2_000,
-    )
-    assert tuple(handle.public_path for handle in observation.handles) == (
-        "me.dashboard",
-        "me.context",
-        "greet",
-    )
-
-
-def test_missing_work_item_binding_removes_previous_greet(
-    tmp_path: Path,
-) -> None:
-    namespace = TaskExecutionNamespace(
-        SandboxProcessContext(
-            context_id=ContextId("context-1"),
-            run_id=RunId("run-1"),
-            runtime_identity="runtime-1",
-            patch={},
-            workdir=str(tmp_path),
-        ),
-        kernel_ns={"__builtins__": builtins},
-    )
-    binding = StepRuntimeWorkItemBinding(
-        public_name="greet",
-        handle_type="WorkItemHandle",
-        data={
-            "work_item_id": "work:greeting",
-            "context_id": "context-1",
-            "goal": "Greet the user.",
-            "done_when": "",
-            "phase": "ready",
-            "availability": "ready",
-            "ref_records": [],
-        },
-    )
-    namespace.prepare_step_runtime(
-        _preparation(tmp_path, step=1).model_copy(
-            update={"work_item_bindings": (binding,)}
-        )
-    )
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=2))
-
-    observation = namespace.observe_data_plane(
-        step_id=StepId("step-2"),
-        hard_limit_bytes=0,
-        top_n=5,
-        value_limit=2_000,
-    )
-    assert tuple(handle.public_path for handle in observation.handles) == (
-        "me.dashboard",
-        "me.context",
-    )
-
-
 def _open_work_item_handle() -> WorkItemHandle:
     return WorkItemHandle(
         work_item_id="work:alpha",
@@ -270,81 +129,6 @@ def test_underscore_bind_of_an_open_work_item_is_the_public_name(
     assert tuple(item.public_path for item in observation.handles) == ("_work",)
     rendered = render_agent_data_plane_namespace_sections(observation)
     assert "_work:" in rendered.handles
-
-
-def test_last_public_delete_of_an_open_work_item_queues_cancel(
-    tmp_path: Path,
-) -> None:
-    namespace = _namespace(tmp_path)
-    handle = _open_work_item_handle()
-    namespace["_work"] = handle
-
-    del namespace["_work"]
-
-    payloads = namespace.take_pending_work_item_cancels()
-    assert len(payloads) == 1
-    assert payloads[0]["work_item_id"] == "work:alpha"
-    assert payloads[0]["result"] == "abandoned"
-
-
-def test_completed_last_public_delete_does_not_queue_cancel(
-    tmp_path: Path,
-) -> None:
-    namespace = _namespace(tmp_path)
-    handle = WorkItemHandle(
-        work_item_id="work:done",
-        context_id="context-1",
-        goal="Done task.",
-        phase="completed",
-    )
-    namespace["done_task"] = handle
-
-    del namespace["done_task"]
-
-    assert namespace.take_pending_work_item_cancels() == []
-
-
-def test_deleting_one_of_two_public_work_item_names_does_not_cancel(
-    tmp_path: Path,
-) -> None:
-    namespace = _namespace(tmp_path)
-    handle = _open_work_item_handle()
-    namespace["_work"] = handle
-    namespace["kept"] = handle
-
-    del namespace["_work"]
-
-    assert namespace.take_pending_work_item_cancels() == []
-    assert namespace["kept"] is handle
-
-
-def test_prepare_step_runtime_skips_an_already_bound_underscore_work_item(
-    tmp_path: Path,
-) -> None:
-    namespace = _namespace(tmp_path)
-    handle = _open_work_item_handle()
-    namespace["_work"] = handle
-    binding = StepRuntimeWorkItemBinding(
-        public_name="work_2",
-        handle_type="WorkItemHandle",
-        data={
-            "work_item_id": "work:alpha",
-            "context_id": "context-1",
-            "goal": "Alpha task.",
-            "done_when": "",
-            "phase": "ready",
-            "availability": "ready",
-            "ref_records": [],
-        },
-    )
-
-    namespace.prepare_step_runtime(
-        _preparation(tmp_path, step=1).model_copy(
-            update={"work_item_bindings": (binding,)}
-        )
-    )
-
-    assert namespace["_work"] is handle
 
 
 def test_handle_in_a_list_is_disclosed_at_its_subscript(tmp_path: Path) -> None:
@@ -550,39 +334,6 @@ def test_a_name_bound_to_the_namespace_does_not_relist_its_handles(
     observation = _observe(namespace)
 
     assert [handle.public_path for handle in observation.handles] == ["profile"]
-
-
-def test_a_detached_handle_is_reachable_on_me_until_it_is_rebound(
-    tmp_path: Path,
-) -> None:
-    """A restored nested Handle no container placed stays reachable on ``me``.
-
-    Binding it under a durable name retires it from ``me.detached_handles``.
-    """
-
-    namespace = _namespace(tmp_path)
-    profile = IMConfiguredProfileHandle(
-        owner_context_id=ContextId("context-1"), platform="telegram", name="main"
-    )
-    namespace.install_restored_handles(
-        ((("profiles", 0), profile),),
-        placed_paths=frozenset(),
-    )
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=1))
-    me = namespace["me"]
-    assert isinstance(me, StepRuntimeBinding)
-    assert dict(me.detached_handles) == {"profiles[0]": profile}
-    assert [binding.path for binding in namespace.handle_bindings()] == [
-        ("me.detached_handles", "profiles[0]")
-    ]
-
-    namespace["kept"] = me.detached_handles["profiles[0]"]
-
-    assert [binding.path for binding in namespace.handle_bindings()] == [("kept",)]
-    namespace.prepare_step_runtime(_preparation(tmp_path, step=2))
-    rebound_me = namespace["me"]
-    assert isinstance(rebound_me, StepRuntimeBinding)
-    assert dict(rebound_me.detached_handles) == {}
 
 
 # ── Handle-binding walk over arbitrary, possibly self-referencing, values ────

@@ -150,7 +150,6 @@ def _ordinal(fact: EventFired) -> int:
 async def test_firings_missed_across_a_stop_or_sleep_are_told_once_and_not_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interruption: str
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     clock = _HeldClock(monkeypatch)
     turns = (
@@ -212,7 +211,6 @@ async def test_firings_missed_across_a_stop_or_sleep_are_told_once_and_not_run(
 async def test_a_counted_timer_spends_no_count_on_missed_firings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     clock = _HeldClock(monkeypatch)
     turns = (
@@ -285,7 +283,6 @@ await finished.wait()""",
 async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     store_root = tmp_path / "instance"
     clock = _HeldClock(monkeypatch)
     fire_at = float(clock.now) + _HOUR

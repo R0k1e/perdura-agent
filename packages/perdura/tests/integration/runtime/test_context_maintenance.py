@@ -150,7 +150,6 @@ def _read_and_ended(state: ContextState, message_id: MessageId) -> bool:
 async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
     async with open_lane_host(tmp_path) as host:
         created = await host.http.post(
             "/ui-api/v1/contexts",
@@ -495,7 +494,6 @@ async def test_native_code_restores_the_committed_context_namespace(
 async def test_native_download_waits_for_the_body_without_blocking_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         url = origin.url("/gated?count=2&size=65536")
         async with scripted_inference(
@@ -592,7 +590,6 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
 async def test_native_download_resolves_an_opaque_credential(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with WireRecordingOrigin() as origin:
         async with scripted_inference(
             tmp_path,
@@ -652,7 +649,6 @@ async def test_native_download_resolves_an_opaque_credential(
 async def test_native_download_cancellation_reaches_the_awaiting_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         async with scripted_inference(tmp_path, monkeypatch, ("",)) as inference:
             run_permissions_preview(tmp_path)
@@ -727,7 +723,6 @@ async def test_native_download_cancellation_reaches_the_awaiting_python(
 async def test_code_run_cannot_await_an_unowned_download(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -786,7 +781,6 @@ def _await_reply_program(message_id: str) -> str:
 async def test_matching_followup_resumes_the_same_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ("",)) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
@@ -871,7 +865,6 @@ async def test_matching_followup_resumes_the_same_code_run(
 async def test_code_exception_preserves_the_resident_namespace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -921,7 +914,6 @@ async def test_code_exception_preserves_the_resident_namespace(
 async def test_host_runs_code_submissions_in_the_native_context_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -1033,7 +1025,6 @@ def _parent_channel(workspace: str, personal: str) -> str:
 async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     recipient: ContextId | None = None
     dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
 
@@ -1198,7 +1189,6 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
 async def test_personal_can_await_a_delegated_workspace_work_item(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
         with DelegatedWorkInference(
             "Workspace ready.",
@@ -1373,7 +1363,6 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
 async def test_native_host_routes_interleaved_workspace_results_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     paused_deliveries: set[ContextId] = set()
     delayed_reply_owner: ContextId | None = None
     second_report = "Independent invoice verification report"
@@ -1818,7 +1807,6 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
 async def test_native_host_replies_during_code_and_recovers_its_interrupted_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -2050,7 +2038,6 @@ def _operator_work_wait_program(context_id: str) -> str:
 async def test_native_work_item_wait_releases_on_durable_completion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     coordinators: list[ContextAdmissionCoordinator] = []
     open_residency = ContextCodeRuntimeFactory.__call__
 
@@ -2244,7 +2231,6 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
     revise_goal: bool,
     upgrade_from_v5: bool,
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     inspected_revised_goal = anyio.Event()
     enqueue_event_code = ContextRunLoop.enqueue_event_code
 
@@ -2449,7 +2435,6 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
 async def test_native_work_item_event_continues_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -2593,7 +2578,6 @@ async def test_native_work_item_event_continues_after_restart(
 async def test_managed_python_creates_and_completes_its_work_item(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -2699,7 +2683,6 @@ async def test_managed_python_creates_and_completes_its_work_item(
 async def test_managed_judgment_runs_without_another_user_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     final_text = "Use the approved invoice amount of 42."
     async with scripted_inference(
         tmp_path,
@@ -2753,7 +2736,6 @@ async def test_managed_judgment_runs_without_another_user_message(
 async def test_policy_change_replaces_idle_code_residency(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     changed = False
     original = ContextRuntimeQueries.runtime_file_policy
 
@@ -2811,7 +2793,6 @@ async def test_policy_change_replaces_idle_code_residency(
 async def test_native_conversation_stays_native_after_instruction_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -2895,7 +2876,6 @@ async def test_native_conversation_stays_native_after_instruction_edit(
 async def test_parent_instruction_change_leaves_workspace_code_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -2992,7 +2972,6 @@ async def test_parent_instruction_change_leaves_workspace_code_running(
 async def test_changed_authority_cancels_an_active_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_goal: bool
 ) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
         tmp_path,
         monkeypatch,
