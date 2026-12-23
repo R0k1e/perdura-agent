@@ -557,13 +557,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         self._real_stat_for_write_capture = real_stat
         self._write_capture_threshold_bytes = threshold_bytes
 
-    def configure_grounded_write_grants(
-        self, grants: tuple[GroundedWriteGrant, ...]
-    ) -> None:
-        """Replace the current Step's pre-write path/content authority."""
-        self._grounded_write_grants = {}
-        self.extend_grounded_write_grants(grants)
-
     def extend_grounded_write_grants(
         self, grants: tuple[GroundedWriteGrant, ...]
     ) -> None:
@@ -578,11 +571,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         self._grounded_write_authority_configured = False
         self._active_work_item_ids.clear()
         self._active_work_item_ids_configured = False
-
-    def configure_active_work_items(self, item_ids: tuple[str, ...]) -> None:
-        """Install the live WorkItem owners present when this Step starts."""
-        self._active_work_item_ids = set(item_ids)
-        self._active_work_item_ids_configured = True
 
     def mark_work_item_started(self, item_id: str) -> None:
         if not item_id:
@@ -1041,7 +1029,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
 
         Idempotent within a Step: the traversal advances the stored snapshot,
         so a second call would compare the workdir against itself and report
-        nothing. `_prepare_step_runtime` clears the cache per Step.
+        nothing.
 
         The root is resolved because every path the interception layer records
         has been through `os.path.realpath`, and on a host whose temporary

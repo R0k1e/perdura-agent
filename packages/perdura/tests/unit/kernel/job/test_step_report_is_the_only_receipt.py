@@ -182,11 +182,7 @@ def test_the_report_states_what_the_step_itself_produced() -> None:
         for message in batch
         if isinstance(message.data, StepExitRecorded)
     )
-    assert (
-        report.handles_now_reachable
-        == committed_handle_types
-        == ("CodeHandle", "ShellInvocationHandle")
-    )
+    assert report.handles_now_reachable == committed_handle_types == ()
     assert report.text_output == "printed"
     write_fields = {"writes"}
     assert write_fields.isdisjoint(type(report).model_fields)

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context

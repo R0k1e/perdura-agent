@@ -83,7 +83,7 @@ from perdura.primitive.identities import (
 )
 
 from helpers.config_service import build_test_config_service
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.instance_state import build_empty_instance_state
 from helpers.process_scratch import process_scratch_for_tests

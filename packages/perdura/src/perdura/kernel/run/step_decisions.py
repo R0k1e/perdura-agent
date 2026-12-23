@@ -15,9 +15,6 @@ from perdura.abi.notice.message import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
-from perdura.kernel.execution.handle_reachability import (
-    first_reachable_handle_types,
-)
 from perdura.kernel.execution.step_check_receipt_assembly import (
     step_check_receipt_messages,
 )
@@ -69,7 +66,9 @@ def decide_record_step_exit(
         terminal=data.terminal,
         execution=execution,
         transition=data.transition,
-        first_reachable=first_reachable_handle_types(data, context),
+        # Recovery never observed the interrupted code's namespace, so no
+        # Handle type became reachable through it.
+        first_reachable=(),
         phase=project_step_exit_phase(
             context.run(data.run_id),
             context.step(data.step_id).mode,

@@ -2,14 +2,11 @@
 
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessageCarrier,
-    ContextGoalReference,
 )
 from perdura.abi.tool.handle import BaseHandle
 
 
 def _message_id_from_tool_value(value: object) -> str:
-    if isinstance(value, ContextGoalReference):
-        return str(value.opened_message_id)
     if isinstance(value, AgentVisibleMessageCarrier):
         return str(value.meta["message_id"])
     if isinstance(value, str) and value:

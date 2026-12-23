@@ -17,6 +17,7 @@ from helpers.builtin_plugins import builtin_registry
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness, _Materializer, _Runtime
 from helpers.declared_waker_fixtures import exit_command, state_with_active_step
+from helpers.historical_step_commands import RECORD_STEP_EXIT
 from helpers.native_filesystem_views import HeldViewLookup
 from helpers.native_run_communication import (
     NoExternalInteraction,
@@ -152,7 +153,6 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.commands import RunReturn
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,

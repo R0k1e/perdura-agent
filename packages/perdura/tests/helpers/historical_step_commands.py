@@ -22,8 +22,13 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.kernel.config import ExecutionConfig
+from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_command_definitions
+from perdura.kernel.context.scheduling.messages import (
+    SCHEDULE_CANCELLED,
+    SCHEDULE_REGISTERED,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.capability_listing import RunBoundCapabilityListing
@@ -34,6 +39,7 @@ from perdura.kernel.execution.opening_brief import (
     RunOpeningBrief,
 )
 from perdura.kernel.execution.opening_statement import RunOpeningBriefStatement
+from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -44,7 +50,8 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.run.commands import RunCommand
+from perdura.kernel.run.command_decision import decide_run_command
+from perdura.kernel.run.commands import RecordStepExit, RunCommand
 from perdura.kernel.run.decision_support import (
     PreparedRunDecision,
     RunDecisionServices,
@@ -58,6 +65,7 @@ from perdura.kernel.run.inbox_lane import (
 )
 from perdura.kernel.run.messages import (
     RUN_STARTED,
+    STEP_EXIT_RECORDED,
     STEP_STARTED,
     RunStarted,
     StepStarted,
@@ -77,6 +85,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 START_RUN = CommandName("run.start")
 START_STEP = CommandName("run.start_step")
+# The old Step exit writer. The Host decides recovered Step exits internally
+# and never registers this name; only a seed Host here writes it.
+RECORD_STEP_EXIT = CommandName("run.record_step_exit")
 
 
 class RunOpeningFacts(BaseModel):
@@ -314,6 +325,42 @@ def historical_start_definitions(
     )
 
 
+def _authorize_step_exit(data: BaseModel, state: BaseModel) -> bool:
+    return (
+        isinstance(data, RecordStepExit)
+        and isinstance(state, ContextState)
+        and data.context_id == state.record.context_id
+        and state.run_position(data.run_id) is not None
+    )
+
+
+def historical_step_exit_definition(
+    execution_config: ExecutionConfig,
+    message_definitions: EffectiveMessageDefinitionRegistry,
+) -> CommandDefinition:
+    """The old Step exit writer, deciding through the Host's own Run rules."""
+    return CommandDefinition(
+        name=RECORD_STEP_EXIT,
+        actor_scope=ActorScope.CONTEXT,
+        input_model=RecordStepExit,
+        fingerprint_projector=default_fingerprint_projector(RecordStepExit),
+        authorizer=_authorize_step_exit,
+        decision=partial(
+            decide_run_command,
+            execution_config=execution_config,
+            pending_lane=pending_lane_from(message_definitions),
+            message_definitions=message_definitions,
+        ),
+        emitted_message_names=(
+            STEP_EXIT_RECORDED,
+            STEP_CHECK_RECEIPT,
+            SCHEDULE_CANCELLED,
+            SCHEDULE_REGISTERED,
+            CONTEXT_CHANGED,
+        ),
+    )
+
+
 def historical_run_command_definitions(
     execution_config: ExecutionConfig,
     *,
@@ -323,6 +370,7 @@ def historical_run_command_definitions(
         *run_command_definitions(
             execution_config, message_definitions=message_definitions
         ),
+        historical_step_exit_definition(execution_config, message_definitions),
         *historical_start_definitions(message_definitions),
     )
 
@@ -337,6 +385,7 @@ def historical_context_command_definitions(
         *context_command_definitions(
             execution_config, message_definitions=message_definitions, **kwargs
         ),
+        historical_step_exit_definition(execution_config, message_definitions),
         *historical_start_definitions(message_definitions),
     )
 

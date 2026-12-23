@@ -1746,8 +1746,8 @@ def install_patches(
     redundant under any boundary -- an OS namespace enforces a path but hands
     this layer no content and knows nothing about what the Agent has
     observed -- so both configure and run unconditionally, and the grant
-    projection already configured on every Task boot
-    (``configure_grounded_write_grants``) is finally consulted by the writes
+    projection seeded on every Code run
+    (``extend_grounded_write_grants``) is finally consulted by the writes
     it was projected for. A write through a subprocess or a native extension
     does not cross this Python grounding check.
     """

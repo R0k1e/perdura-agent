@@ -1,13 +1,14 @@
 """The complete Context owns pending-frame coverage and exact Run assignment."""
 
 import pytest
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import read_responsible
 from helpers.declared_waker_fixtures import (
     CONTEXT_ID,
     exit_command,
     project_context_batch,
 )
+from helpers.historical_step_commands import RECORD_STEP_EXIT
 from helpers.native_approval_contracts import resolve_native_approval
 from helpers.python_values import python_value_ref
 from perdura.abi.execution.run_phase import RunPhase
@@ -69,7 +70,6 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.commands import RunReturn
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
 from perdura.kernel.run.messages import RUN_FAILED, RunChanged
 from perdura.kernel.run.models import RunInvocation

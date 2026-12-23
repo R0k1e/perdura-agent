@@ -139,9 +139,6 @@ from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.unread_configuration import (
     StoredRunConfigurationInvalid,
 )
-from perdura.kernel.execution.directives import (
-    ExecuteCommittedStep,
-)
 from perdura.kernel.execution.models import (
     CancellationMode,
     CancellationModeOrigin,
@@ -481,7 +478,7 @@ class ContextRunLoop:
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
-        execute_inference: ExecuteContextInference | None = None,
+        execute_inference: ExecuteContextInference,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
@@ -689,14 +686,11 @@ class ContextRunLoop:
         run: RunRecord,
         error: Exception,
         *,
-        directive: ExecuteCommittedStep | None = None,
         refused: tuple[Command, int] | None = None,
     ) -> None:
         state = await self._snapshot()
         current = state.run(run.invocation.run_id)
         if current.phase in SETTLED_RUN_PHASES:
-            return
-        if directive is not None and state.step(directive.step_id).terminal is not None:
             return
         active = state.active_step(current.invocation.run_id)
         operations = (
@@ -777,25 +771,12 @@ class ContextRunLoop:
             if active is None
             else active.started_message_id,
         )
-        if directive is not None or active is not None:
-            if directive is not None:
-                started_message_id, step_id = (
-                    directive.step_started_message_id,
-                    directive.step_id,
-                )
-            elif active is not None:
-                started_message_id, step_id = active.started_message_id, active.step_id
-            else:
-                raise RuntimeError("Step failure requires its exact active Step")
+        if active is not None:
             command = build_unrecorded_step_exit_failure_command(
-                step_started_message_id=started_message_id,
-                step_id=step_id,
+                step_started_message_id=active.started_message_id,
+                step_id=active.step_id,
                 # Preparation errors escape before the dispatch retry loop.
-                attempts=(
-                    1
-                    if directive is None
-                    else self._execution.max_kernel_recovery_attempts + 1
-                ),
+                attempts=1,
                 occurred_at=self._clock(),
                 fault=fault,
                 execution_evidence=evidence,
@@ -1152,8 +1133,6 @@ class ContextRunLoop:
             if state.record.lifecycle is not ContextLifecycle.OPEN:
                 return None
             execute = self._execute_inference
-            if execute is None:
-                raise ValueError("An admitted Inference requires its native executor")
             try:
                 execution = await self._configurations.inference_execution(
                     state, active.origin.operation_id
@@ -1917,12 +1896,6 @@ class ContextRunLoop:
                         "detail": active.cancellation_detail,
                     }
                 )
-            if self._execute_inference is None:
-                # Steps own the Agent's namespace on this Host, and one may be
-                # running: this CodeRun's names end with it, and the next
-                # process starts from the namespace the Steps left.
-                settlement = settlement.model_copy(update={"namespace_commit": None})
-                self._code_residency_broken = True
             if interrupted:
                 # The process that ran this code stopped: the next CodeRun
                 # starts a new one from the committed namespace.
@@ -2205,9 +2178,7 @@ class ContextRunLoop:
             # Subscribe first, then recover exactly the current materialized state.
             state = await self._supervised_state()
             # A settled Context keeps no interrupted Step and no working Run.
-            ends_steps = self._execute_inference is not None and not isinstance(
-                state, CurrentContextState
-            )
+            ends_steps = not isinstance(state, CurrentContextState)
             if ends_steps:
                 await self._request_controlled(state)
                 for run in state.runs:
@@ -2378,7 +2349,7 @@ class ContextExecutionSupervisor:
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         code_work: CodeRunHandleWork | None = None,
         continue_code_calls: ContinueCodeCalls | None = None,
-        execute_inference: ExecuteContextInference | None = None,
+        execute_inference: ExecuteContextInference,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),

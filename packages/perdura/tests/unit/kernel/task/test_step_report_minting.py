@@ -23,28 +23,18 @@ from helpers.declared_waker_fixtures import (
     project_context_batch,
     recorded_step_batch,
     state_with_active_step,
-    tool_operation,
 )
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.file_write_capture import (
-    FILE_WRITE_OP_OPEN_WRITE,
-    CapturedFileWrite,
-    WriteContentCaptureStatus,
-)
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.execution.syscall import (
-    SyscallName,
-)
 from perdura.abi.notice.message import Message
 from perdura.kernel.context.current_state_contracts import CONTEXT_STEP
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepTextOutput,
 )
-from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
 from perdura.kernel.execution.observation_render import failure_boundary_statement
 from perdura.kernel.execution.step_report import (
     STEP_REPORT,
@@ -59,9 +49,6 @@ from perdura.kernel.messaging.actor_current_state import (
     actor_state_record_key,
 )
 from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
-from perdura.kernel.operation.records import (
-    NativeOperationState as OperationState,
-)
 from perdura.kernel.run.commands import (
     RunContinue,
     RunFail,
@@ -75,7 +62,7 @@ from perdura.kernel.run.messages import (
     StepExitRecorded,
 )
 from perdura.kernel.run.step_storage import StoredStepProjection
-from perdura.primitive.identities import LogPosition, OperationId
+from perdura.primitive.identities import LogPosition
 from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
 from pydantic import ValidationError
 
@@ -282,72 +269,6 @@ def test_the_report_takes_the_display_the_execution_record_already_holds() -> No
     assert (whole.text_output, whole.text_truncated) == ("brief", False)
     assert abbreviated.text_output == truncated.display
     assert abbreviated.text_truncated is True
-
-
-def test_the_report_carries_the_handle_types_its_batch_commits() -> None:
-    """Read off the sibling Messages, so the rule is not derived twice.
-
-    What the Step wrote is not among them. `step.write_receipt` is the one
-    budgeted observation of that, minted in this same batch
-    (a-written-effect-comes-back-as-a-receipt), so the report states the
-    Step's other facts and the write still reaches the same Run.
-    """
-
-    state = state_with_active_step()
-    observed_path = "/task/notes.md"
-    operations = OperationState(
-        operations=(
-            tool_operation(
-                operation_id="op-show",
-                tool_name="file.show",
-                syscall_name=SyscallName("file.show"),
-                result_value={"resolved_path": observed_path},
-            ),
-        )
-    )
-    command = continue_exit(
-        execution=execution_record(text_output="done").model_copy(
-            update={
-                "namespace_observation": StepNamespaceObservation(
-                    functions=(),
-                    handles=(),
-                    variables=(),
-                    variable_memory_total_bytes=0,
-                )
-            }
-        ),
-    ).model_copy(
-        update={
-            "namespace_handle_types": ("ShellInvocationHandle", "CodeHandle"),
-            "captured_file_writes": (
-                CapturedFileWrite(
-                    operation_id=OperationId("op-write"),
-                    op_name=FILE_WRITE_OP_OPEN_WRITE,
-                    path=observed_path,
-                    before_status=WriteContentCaptureStatus.CAPTURED,
-                    before_text="old",
-                    after_status=WriteContentCaptureStatus.CAPTURED,
-                    after_text="new",
-                ),
-            ),
-        }
-    )
-
-    batch = recorded_step_batch(command, state, operations)
-
-    report = _one_report(batch)
-    committed_handle_types = next(
-        message.data.first_reachable
-        for message in batch
-        if isinstance(message.data, StepExitRecorded)
-    )
-    assert (
-        report.handles_now_reachable
-        == committed_handle_types
-        == ("CodeHandle", "ShellInvocationHandle")
-    )
-    write_fields = {"writes"}
-    assert write_fields.isdisjoint(type(report).model_fields)
 
 
 def test_the_report_is_addressed_to_its_own_task_and_step() -> None:
