@@ -304,13 +304,13 @@ async def test_personal_operates_a_workspace_the_person_created(
 )
 def _sibling_attempts(sibling_id: str) -> str:
     attempts = {
-        "rename": "await sibling.rename('Taken over')",
-        "revise": "await sibling.revise('Other instructions')",
-        "reopen": "await sibling.reopen()",
-        "delete": "await sibling.delete()",
+        "rename": "await sibling().rename('Taken over')",
+        "revise": "await sibling().revise('Other instructions')",
+        "reopen": "await sibling().reopen()",
+        "delete": "await sibling().delete()",
     }
     return (
-        f"sibling = type(me.context)(context_id={sibling_id!r})\n"
+        f"def sibling():\n    return me.get({sibling_id!r})\n"
         "outcomes = {}\n"
         + "".join(
             f"try:\n    {call}\n    outcomes[{name!r}] = 'done'\n"

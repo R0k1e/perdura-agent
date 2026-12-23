@@ -49,7 +49,7 @@ async def test_a_default_wiki_write_and_explicit_directory_read(
             'try:\n    await wiki.read("emptydir/")\n'
             "except OperationFailed:\n    ambiguous = True\n"
             "else:\n    ambiguous = False\n"
-            'empty = await wiki.read("emptydir/", context=me.context)\n'
+            'empty = await wiki.read("emptydir/", context=me.get(me.context_id))\n'
             'report = {"written": written, "content": note["content"], '
             '"ambiguous": ambiguous, "empty": empty["content"]}\n',
         ),
