@@ -11,7 +11,6 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.catalog import (
     project_callable_capabilities,
     render_capability_catalog,
-    static_catalog_named_handle_methods,
 )
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.abi.tool.specification import (
@@ -108,9 +107,6 @@ def test_every_method_keeps_its_signature_and_only_unsigned_ones_are_names() -> 
     assert {name: method.signature for name, method in methods.items()} == {
         method.name: method.signature for method in handle.methods
     }
-    assert static_catalog_named_handle_methods(snapshot) == {
-        "FixtureHandle": {method.name for method in handle.methods}
-    }
     rendered = "\n".join(
         render_capability_catalog(project_callable_capabilities(snapshot))
     )
@@ -133,10 +129,6 @@ def test_a_signed_method_is_printed_with_its_description_instead_of_its_name() -
     handle = _handle("FixtureHandle", (_ASK, _READ), catalog_signed_methods=("ask",))
     snapshot = ToolDocsSnapshot(handle_specs=(handle,))
     rows = list(render_capability_catalog(project_callable_capabilities(snapshot)))
-
-    assert static_catalog_named_handle_methods(snapshot) == {
-        "FixtureHandle": {method.name for method in handle.methods}
-    }
     assert any("FixtureHandle:" in line for line in rows)
     signature = rows.index(f"    {_ASK.signature}")
     assert rows[signature + 1].startswith("      ")

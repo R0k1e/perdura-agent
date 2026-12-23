@@ -1168,12 +1168,8 @@ def shape_doc_keys_match_returns(corpus: Corpus) -> Iterator[Finding]:
 # keeps out of these modules.
 _AGENT_TEXT_MODULES = (
     f"{PERDURA}/kernel/execution/agent_prompt_",
-    f"{PERDURA}/kernel/execution/step_report_transform.py",
     f"{PERDURA}/kernel/execution/code_history_entry.py",
     f"{PERDURA}/kernel/execution/code_history_state.py",
-    f"{PERDURA}/kernel/execution/step_failure_guide.py",
-    f"{PERDURA}/kernel/run/boundary_refusal_guide.py",
-    f"{PERDURA}/kernel/run/parked_waker.py",
     f"{ABI}/abi/plugin/tool_result.py",
 )
 

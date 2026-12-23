@@ -169,17 +169,9 @@ class StepError(BaseModel):
     # None for an ordinary Python bug that names no tracked call, and for
     # every kernel-refusal location that carries no Agent code line at all.
     invoked_name: str | None = None
-    # REJECTION-CONTRACT-004: the reference set of this Step's own code -- the
-    # literal dotted attribute-call targets a static walk of its canonical_code
-    # named, in source order, deduplicated
-    # (perdura.abi.tool.documentation_snapshot.canonical_code_attribute_call_targets).
-    # Derived at the same boundary and for the same reason as invoked_name
-    # above: canonical_code is in hand there, and carrying the bounded names it
-    # yields lets the pure guide layer render each undisclosed contract without
-    # reaching across to another Message. The code itself is deliberately not
-    # carried -- StepExecutionRecord.canonical_code is its one authority, and an
-    # unbounded string has no business on every failure fact. Empty for a
-    # kernel refusal, and for any failure whose Step code could not be walked.
+    # The literal dotted attribute-call targets a recorded Step's code named,
+    # in source order. Only Step-era failures carry them; kept so those
+    # records decode. Empty for a kernel refusal.
     referenced_call_targets: tuple[str, ...] = ()
     # HOLD-001/HOLD-003: for a refused Task boundary, every WorkItem
     # holding it, why each one does, and the action class each admits.

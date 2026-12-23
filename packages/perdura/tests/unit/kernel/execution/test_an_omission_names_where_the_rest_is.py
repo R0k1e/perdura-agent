@@ -7,7 +7,6 @@ store can recover.
 from __future__ import annotations
 
 import ast
-import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,38 +20,30 @@ from perdura.abi.execution.long_text import (
 )
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.syscall import OperationPhase
-from perdura.abi.notice.agent_context import AgentContext
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import (
-    AgentViewContext,
     AgentVisibleMessage,
     AgentVisibleMessageMeta,
 )
-from perdura.abi.plugin.file_shown import FILE_SHOWN, FileShownFact
 from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK, upstream_error_text
 from perdura.abi.tool.handle_ready import ShellInvocationIdentity
 from perdura.infra.runtime.execution.long_text_spill import spill_json_value
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.execution.agent_observation_rendering import render_observations
 from perdura.kernel.execution.agent_prompt_mailbox_fold import render_gist
-from perdura.plugins.builtin.file.shown_message import FileShownPresentation
 from perdura.plugins.builtin.llm_wiki.store import INDEX_FILE_NAME
 from perdura.plugins.tool.handle_completion_tasks import CompletionSettlement
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    ResourceId,
     RuntimeComponentId,
-    StepSeq,
 )
 from perdura.primitive.text import (
     MAILBOX_ITEM_TEXT_CHAR_LIMIT,
@@ -185,38 +176,6 @@ def _show_message(name: str, data: dict[str, object]) -> AgentVisibleMessage:
         ),
         data=data,
     )
-
-
-def test_a_bare_media_show_over_budget_has_no_omission_line() -> None:
-    digest = hashlib.sha256(b"shown media fixture").hexdigest()
-    fact = FileShownFact(
-        path="/workspace/photo.png",
-        filename="photo.png",
-        media_type="image/png",
-        sha256=digest,
-        page=1,
-        page_count=1,
-        source_path="/workspace/photo.png",
-        resource_id=ResourceId(f"fixture:resource:{digest}"),
-        resource_path=f"/resources/{digest}",
-    )
-    projection = FileShownPresentation()(
-        Message.model_construct(data=fact), AgentViewContext()
-    )
-    shown = _show_message(str(FILE_SHOWN), dict(projection.data)).model_copy(
-        update={"media": projection.media}
-    )
-    context = AgentContext.model_construct(
-        visible_messages=(
-            _show_message("step.report", {"text": "s" * OBSERVATION_TEXT_CHAR_LIMIT}),
-            shown,
-        )
-    )
-
-    rendered = render_observations(context, step_index=StepSeq(1)).text
-
-    assert "# media attached" in rendered
-    assert _omissions(rendered) == ()
 
 
 def test_an_upstream_error_past_the_old_bound_is_masked_and_folded_once() -> None:

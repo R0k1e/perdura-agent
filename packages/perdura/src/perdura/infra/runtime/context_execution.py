@@ -139,9 +139,6 @@ from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.unread_configuration import (
     StoredRunConfigurationInvalid,
 )
-from perdura.kernel.execution.directives import (
-    ExecuteCommittedStep,
-)
 from perdura.kernel.execution.models import (
     CancellationMode,
     CancellationModeOrigin,
@@ -689,14 +686,11 @@ class ContextRunLoop:
         run: RunRecord,
         error: Exception,
         *,
-        directive: ExecuteCommittedStep | None = None,
         refused: tuple[Command, int] | None = None,
     ) -> None:
         state = await self._snapshot()
         current = state.run(run.invocation.run_id)
         if current.phase in SETTLED_RUN_PHASES:
-            return
-        if directive is not None and state.step(directive.step_id).terminal is not None:
             return
         active = state.active_step(current.invocation.run_id)
         operations = (
@@ -777,25 +771,12 @@ class ContextRunLoop:
             if active is None
             else active.started_message_id,
         )
-        if directive is not None or active is not None:
-            if directive is not None:
-                started_message_id, step_id = (
-                    directive.step_started_message_id,
-                    directive.step_id,
-                )
-            elif active is not None:
-                started_message_id, step_id = active.started_message_id, active.step_id
-            else:
-                raise RuntimeError("Step failure requires its exact active Step")
+        if active is not None:
             command = build_unrecorded_step_exit_failure_command(
-                step_started_message_id=started_message_id,
-                step_id=step_id,
+                step_started_message_id=active.started_message_id,
+                step_id=active.step_id,
                 # Preparation errors escape before the dispatch retry loop.
-                attempts=(
-                    1
-                    if directive is None
-                    else self._execution.max_kernel_recovery_attempts + 1
-                ),
+                attempts=1,
                 occurred_at=self._clock(),
                 fault=fault,
                 execution_evidence=evidence,

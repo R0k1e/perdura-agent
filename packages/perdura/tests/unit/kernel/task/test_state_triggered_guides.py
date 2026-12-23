@@ -58,9 +58,6 @@ from perdura.kernel.execution.step_report import (
     StepReport,
     StepReportOutcome,
 )
-from perdura.kernel.execution.step_report_transform import (
-    step_report_guide,
-)
 from perdura.kernel.execution.step_write_receipt import (
     STEP_WRITE_RECEIPT,
     StepWriteReceipt,
@@ -337,27 +334,6 @@ def test_a_partial_write_without_a_checkable_work_fact_offers_only_show(
     )
 
     assert len(guides) == 1
-
-
-def test_a_park_report_names_unread_mail_and_the_declared_waker(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    context = AgentViewContext(tool_docs_snapshot=tool_docs)
-
-    (guide,) = step_report_guide(_report_message(unread_at_park=2), context)
-
-    assert step_report_guide(_report_message(), context) == ()
-
-
-def test_a_silent_report_adds_no_state_triggered_guide(
-    tool_docs: ToolDocsSnapshot,
-) -> None:
-    assert (
-        step_report_guide(
-            _report_message(), AgentViewContext(tool_docs_snapshot=tool_docs)
-        )
-        == ()
-    )
 
 
 def _binding(*, context_id: ContextId, is_open: bool) -> WorkItemGoalBinding:

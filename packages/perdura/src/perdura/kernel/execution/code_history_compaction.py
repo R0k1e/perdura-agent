@@ -128,20 +128,9 @@ class CodeHistoryCompactionResult(BaseModel):
         return value
 
 
-class CodeHistoryCompactionRequest(BaseModel):
-    """Bounded exact source supplied to one autonomous compaction Step."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    plan: CodeHistoryCompactionPlan
-    source_text: str = Field(min_length=1)
-    previous_failure: str | None = None
-
-
 __all__ = [
     "COMPRESSION_OUTPUT_NAME",
     "CodeHistoryCompactionPlan",
-    "CodeHistoryCompactionRequest",
     "CodeHistoryCompactionResult",
     "CodeHistorySourceRange",
     "CompactablePrefixMode",
