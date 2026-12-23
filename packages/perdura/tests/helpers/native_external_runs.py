@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.context import PluginShellRuntime
+from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.api.http.deps import get_application_services
 from perdura.api.http.public.context_lifecycle import router
@@ -30,6 +31,7 @@ from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.plugin.activation import PluginRuntimeLifecycle
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_asset_access import PluginAssetGrantAuthority
+from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.context_secrets import (
     ConfiguredContextSecretResolvers,
     SameRunSecretWrites,
@@ -48,6 +50,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.plugin.install import PluginContextFactory
+from perdura.infra.plugin.manager import PluginPackage
 from perdura.infra.plugin.message_definition_package import (
     ResourcePluginPackageReader,
     StoredPluginMessageDeclarationReader,
@@ -55,6 +58,10 @@ from perdura.infra.plugin.message_definition_package import (
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.actor_state_recovery import recover_instance_state
+from perdura.infra.runtime.builtin_plugin_packages import (
+    builtin_plugin_package_identities,
+    load_builtin_plugin_message_artifacts,
+)
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.infra.runtime.context_external_creation import LocalExternalContextCreation
@@ -74,7 +81,9 @@ from perdura.kernel.context.definitions import (
 )
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
+from perdura.kernel.instance.context_provisioning_definitions import PROVISION_CONTEXT
 from perdura.kernel.instance.definition_state import select_resources
 from perdura.kernel.instance.definitions import (
     build_instance_command_definitions,
@@ -84,16 +93,24 @@ from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
+from perdura.kernel.messaging.idempotency import (
+    derive_ingress_command_id,
+    derive_message_id,
+)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.definitions import ResourceCommandDependencies
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
+from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId
 from returns.result import Success
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from helpers.actor_deadline import ACTOR_TEST_TIMEOUT_SECONDS
-from helpers.builtin_plugins import builtin_plugin_package_snapshot
+from helpers.builtin_plugins import (
+    builtin_plugin_package_snapshot,
+    register_builtin_plugin,
+)
 from helpers.config_service import build_test_config_service
 from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import responsible_descriptor
@@ -204,6 +221,24 @@ class NativeExternalRuns:
     conversation: ContextConversationDispatcher
 
 
+def _core_bindings(packages: tuple[PluginPackage, ...]) -> tuple[PluginBinding, ...]:
+    """The bindings a Host seeds Personal with, under its provisioning Message."""
+
+    message_id = derive_message_id(
+        derive_ingress_command_id(IdempotencyKey("create-personal"), PROVISION_CONTEXT),
+        0,
+    )
+    return tuple(
+        PluginBinding(
+            name=name,
+            version=version,
+            content_digest=digest,
+            binding_message_id=message_id,
+        )
+        for name, version, digest in sorted(builtin_plugin_package_identities(packages))
+    )
+
+
 def _verify_context_resource(root, record, state):
     if not isinstance(state, ContextState):
         raise ValueError("Context resource integrity requires Context state")
@@ -223,20 +258,36 @@ async def native_external_runs(
     capabilities=(),
     builtin_plugins: tuple[str, ...] = (),
 ):
-    selected_plugins = {}
-    if builtin_plugins:
-        selected_plugins = {
-            str(package.manifest.name): str(package.root)
-            for package in builtin_plugin_package_snapshot()
-            if str(package.manifest.name) in builtin_plugins
-        }
-        missing = set(builtin_plugins) - selected_plugins.keys()
-        if missing:
-            raise LookupError(
-                f"Canonical builtin fixture packages are absent: {missing}"
-            )
-    builtin_plugin_sources = tuple(selected_plugins[name] for name in builtin_plugins)
+    selected = {
+        str(package.manifest.name): package
+        for package in (builtin_plugin_package_snapshot() if builtin_plugins else ())
+        if str(package.manifest.name) in builtin_plugins
+    }
+    missing = set(builtin_plugins) - selected.keys()
+    if missing:
+        raise LookupError(f"Canonical builtin fixture packages are absent: {missing}")
+    # A core plugin is Host code: the registry holds it and Personal is seeded
+    # with its binding. The others are admitted as packages with the Context.
+    core = tuple(package for name, package in selected.items() if name in CORE_PLUGINS)
+    builtin_plugin_sources = tuple(
+        str(selected[name].root) for name in builtin_plugins if name not in CORE_PLUGINS
+    )
     registry = PluginRegistry(withdrawn_tool_modules=frozenset())
+    for package in core:
+        register_builtin_plugin(
+            PluginContext(
+                plugin_name="builtin",
+                egress=_refuse_egress,
+                registry=registry,
+                driver_registry=RuntimeDriverRegistry(
+                    VFSDispatcher(), browser_driver=None
+                ),
+            ),
+            str(package.manifest.name),
+        )
+    core_artifacts = load_builtin_plugin_message_artifacts(
+        core, scope=MessageScope.CONTEXT
+    )
     store = ContentAddressedResourceStore(instance_resources_root(root))
     definitions, installer = compose_effective_message_definition_registry(
         build_instance_message_definitions()
@@ -332,9 +383,9 @@ async def native_external_runs(
                         store=store,
                         scope=ResourceScope.INSTANCE,
                     ),
-                    builtin_package_identities=frozenset(),
-                    builtin_definitions=(),
-                    builtin_presentations=(),
+                    builtin_package_identities=builtin_plugin_package_identities(core),
+                    builtin_definitions=core_artifacts.definitions,
+                    builtin_presentations=core_artifacts.presentations,
                     resource_dependencies=ResourceCommandDependencies(
                         state_selector=select_context_resources,
                         integrity_validator=partial(_verify_context_resource, root),
@@ -453,7 +504,9 @@ async def native_external_runs(
                                 initial_responsible=responsible_descriptor(
                                     ContextId("personal")
                                 ),
-                                initial_declarations=ContextDeclarations(),
+                                initial_declarations=ContextDeclarations(
+                                    plugin_bindings=_core_bindings(core)
+                                ),
                             )
                         )
                     creation = LocalExternalContextCreation(
