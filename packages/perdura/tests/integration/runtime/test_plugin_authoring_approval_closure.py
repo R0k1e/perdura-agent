@@ -61,10 +61,10 @@ from perdura.app.app_command_ports import (
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.transport.remote_access.access import PERDURA_DASHBOARD_PORT_ENV
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId as RuntimeContextId
-from perdura.primitive.identities import RunId as RuntimeRunId
 from perdura.sdk import (
     ChannelId,
     Client,
@@ -167,8 +167,7 @@ confirmation_request = me.dashboard.request_confirmation(
         "Execution\\n"
         "  Network: none\\n"
         "  Steps: create → validate → install → enable → verify"
-    ))
-await suspend()""",
+    ))""",
 )
 
 _MANIFEST = """{
@@ -400,9 +399,8 @@ async def _confirmed_inference(
 
 
 # The creator acknowledges its verifier once the verifier has returned.
-_ACKNOWLEDGE_VERIFICATION_PROGRAM = execute_python_turn(
-    "Acknowledge the finished verification in the creator Context.",
-    "return True",
+_ACKNOWLEDGE_VERIFICATION_PROGRAM: ScriptedTurn = (
+    "The finished verification is acknowledged."
 )
 
 
@@ -411,7 +409,12 @@ _ACKNOWLEDGE_VERIFICATION_PROGRAM = execute_python_turn(
     reason="The checked-in pluginAuthoringFrameFlow.mjs runs through the prepared Node and Playwright installation against the loopback Dashboard; it does not invoke npm or install browsers.",
 )
 async def _verify_operator_plugin_ui(
-    *, base_url: str, context_id: str, run_id: str, application_id: str, credential: str
+    *,
+    base_url: str,
+    context_id: str,
+    inference_id: str,
+    application_id: str,
+    credential: str,
 ) -> JsonObject:
     completed = await anyio.run_process(
         [
@@ -419,7 +422,7 @@ async def _verify_operator_plugin_ui(
             "apps/dashboard-web/tests/integration/pluginAuthoringFrameFlow.mjs",
             base_url,
             context_id,
-            run_id,
+            inference_id,
             application_id,
         ],
         env={**subprocess_environment(), "PERDURA_TEST_API_TOKEN": credential},
@@ -634,11 +637,11 @@ async def _context_applications(
 
 
 async def _context_applications_for_run(
-    raw: httpx.AsyncClient, *, context_id: str, run_id: str | None = None
+    raw: httpx.AsyncClient, *, context_id: str, inference_id: str | None = None
 ) -> list[JsonObject]:
     response = await raw.get(
         f"/ui-api/v1/contexts/{context_id}/applications",
-        params={} if run_id is None else {"run_id": run_id},
+        params={} if inference_id is None else {"inference_id": inference_id},
     )
     assert response.status_code == 200, response.text
     return TypeAdapter(list[JsonObject]).validate_python(response.json()["items"])
@@ -729,13 +732,11 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 authoring_state = state.services.runtime.resident_state(
                     RuntimeContextId(started.context_id)
                 )
-                authoring_run_id = authoring_state.runs[-1].invocation.run_id
-                authoring_step = authoring_state.steps_of(authoring_run_id)[-1]
+                authoring_facts = inference_read_facts(authoring_state)
                 report = await read_written_json_object(
                     store_root,
                     RuntimeContextId(started.context_id),
                     context="confirmed plugin authoring report",
-                    step_index=int(authoring_step.seq),
                 )
                 assert report["status"] == PluginAdmissionStatus.INSTALLED.value
                 assert report["binding_context_id"] == started.context_id
@@ -771,61 +772,48 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                         PluginOperation.INSTALL,
                     }
                 )
-                verification_run = await _wait_for_settled_run(
-                    state, verification_context_id
+                await _wait_for_settled_run(state, verification_context_id)
+                # An Inference can end while its code still runs; the
+                # verification is over once the verifier's code stops too.
+                verification_state = await wait_for_context_state(
+                    state,
+                    context_id=verification_context_id,
+                    predicate=lambda current: not current.code_runs.running,
+                    what="the verifier's code to stop",
                 )
-                verification_state = state.services.runtime.resident_state(
-                    RuntimeContextId(verification_context_id)
-                )
+                verification_run = run_outcome(verification_state)
                 assert verification_state.record.parent_context_id == started.context_id
-                verification_run_id = verification_state.runs[-1].invocation.run_id
-                child_run_state = verification_state.run(
-                    RuntimeRunId(verification_run_id)
-                )
-                child_step_trace = tuple(
-                    {
-                        "index": int(step.seq),
-                        "terminal_kind": (
-                            None if step.terminal is None else step.terminal.kind.value
-                        ),
-                        "output": (
-                            None
-                            if step.terminal is None
-                            or step.terminal.output is None
-                            or step.terminal.output.public_projection is None
-                            else step.terminal.output.public_projection.value
-                        ),
-                        "error": (
-                            None
-                            if step.terminal is None or step.terminal.error is None
-                            else {
-                                "summary": step.terminal.error.developer.summary,
-                                "agent_sentence": step.terminal.error.agent_sentence,
-                                "invoked_name": step.terminal.error.invoked_name,
-                            }
-                        ),
-                    }
-                    for step in verification_state.steps_of(
-                        RuntimeRunId(verification_run_id)
+                verification_inference = inference_read_facts(verification_state)[-1]
+                verification_inference_id = str(verification_inference.inference_id)
+                verification_admission = (
+                    verification_state.code_runs.inference_for_public_id(
+                        verification_inference.inference_id
                     )
                 )
+                assert verification_admission is not None
+                child_code_trace = tuple(
+                    {
+                        "outcome": item.outcome.value,
+                        "value": item.value_excerpt,
+                        "traceback": item.traceback,
+                    }
+                    for item in verification_state.code_runs.settled
+                )
                 assert verification_run.status is RunOutcomeStatus.RETURNED, (
-                    f"run_phase={child_run_state.phase.value} "
-                    f"run_error={child_run_state.error!r} "
-                    f"steps={child_step_trace!r}; "
+                    f"inference_phase={verification_inference.phase.value} "
+                    f"inference_error={verification_inference.error!r} "
+                    f"code={child_code_trace!r}; "
                     f"{verification_run.error}; "
                     f"{describe_context_progress(verification_state)}"
                 )
-                assert verification_run.output is True
-                goal_execution_index = tuple(
-                    execution.invocation.run_id for execution in authoring_state.runs
-                ).index(authoring_run_id)
+                assert verification_run.output is True, child_code_trace
+                goal_execution_index = len(authoring_facts) - 1
                 # Creating an Agent delegates nothing: its return spends no
                 # turn of its creator, which the operator asks next.
                 creator = state.services.runtime.resident_state(
                     RuntimeContextId(started.context_id)
                 )
-                assert len(creator.runs) == goal_execution_index + 1
+                assert len(inference_read_facts(creator)) == goal_execution_index + 1
                 asked = await client.channels.send_message(
                     ContextId(started.context_id),
                     ChannelId(channel_id),
@@ -838,13 +826,14 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     context_id=started.context_id,
                     predicate=lambda snapshot: any(
                         execution.phase in SETTLED_RUN_PHASES
-                        for execution in snapshot.runs[goal_execution_index + 1 :]
+                        for execution in inference_read_facts(snapshot)[
+                            goal_execution_index + 1 :
+                        ]
                     ),
                     what="creator to acknowledge the finished verification",
                 )
-                verification_read = creator_after_verification.runs[
-                    goal_execution_index + 1
-                ]
+                creator_facts = inference_read_facts(creator_after_verification)
+                verification_read = creator_facts[goal_execution_index + 1]
                 assert verification_read.phase is RunPhase.SUCCEEDED, (
                     verification_read.error,
                     describe_context_progress(creator_after_verification),
@@ -853,10 +842,12 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     run_outcome(creator_after_verification).status
                     is RunOutcomeStatus.RETURNED
                 )
-                assert creator_after_verification.runs[0] == authoring_state.runs[0]
+                assert creator_facts[0] == authoring_facts[0]
                 inherited_plugin = next(
                     item
-                    for item in child_run_state.configuration.plugins
+                    for item in verification_state.inference_configuration(
+                        verification_admission.configuration_ref.sha256
+                    ).plugins
                     if str(item.name) == _PLUGIN_NAME
                 )
                 assert inherited_plugin.origin.context_id == started.context_id
@@ -887,7 +878,9 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     "frames": 1,
                 }
                 applications = await _context_applications_for_run(
-                    raw, context_id=verification_context_id, run_id=verification_run_id
+                    raw,
+                    context_id=verification_context_id,
+                    inference_id=verification_inference_id,
                 )
                 descriptor = next(
                     item
@@ -899,12 +892,12 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 assert isinstance(bridge, dict)
                 assert (
                     descriptor["context_id"],
-                    descriptor["run_id"],
+                    descriptor["inference_id"],
                     descriptor["plugin_name"],
                     descriptor["plugin_version"],
                 ) == (
                     verification_context_id,
-                    verification_run_id,
+                    verification_inference_id,
                     _PLUGIN_NAME,
                     _PLUGIN_VERSION,
                 )
@@ -927,7 +920,7 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 ui_report = await _verify_operator_plugin_ui(
                     base_url=base_url,
                     context_id=verification_context_id,
-                    run_id=verification_run_id,
+                    inference_id=verification_inference_id,
                     application_id=application_id,
                     credential=InstanceApiToken(store_root).read(),
                 )
@@ -984,7 +977,7 @@ async def _refused_and_cancelled(
                 written_report_return("authoring_report", return_value=True),
             ),
             _REQUEST_CONFIRMATION_PROGRAM,
-            # Never served: the Context is cancelled while it waits.
+            # Served at once; it awaits the answer when the Context is cancelled.
             _authoring_program(),
         ),
     ):
@@ -1036,8 +1029,13 @@ async def _refused_and_cancelled(
                     "cancel the calculator workbench proposal",
                     permissions=_CONFIRMATION_WAIT_PERMISSION,
                 )
-                parked = state.services.runtime.resident_state(
-                    RuntimeContextId(cancelled.context_id)
+                # Cancel while the next code awaits the answer.
+                parked = await wait_for_context_state(
+                    state,
+                    context_id=cancelled.context_id,
+                    predicate=lambda current: bool(current.code_runs.settled)
+                    and bool(current.code_runs.running),
+                    what="the authoring code to await the confirmation",
                 )
                 cancellation = await client.contexts.cancel(
                     ContextId(cancelled.context_id),
@@ -1049,10 +1047,21 @@ async def _refused_and_cancelled(
                 assert isinstance(cancellation, Success), cancellation
                 controlled = cancellation.unwrap()
                 assert controlled.control_revision == parked.record.control_revision + 1
-                snapshot = state.services.runtime.resident_state(
-                    RuntimeContextId(cancelled.context_id)
+                # Native cancellation ends the waiting Inference and stops the
+                # code that awaited the confirmation; nothing new is admitted.
+                snapshot = await wait_for_context_state(
+                    state,
+                    context_id=cancelled.context_id,
+                    predicate=lambda current: not current.code_runs.running
+                    and all(
+                        fact.phase in SETTLED_RUN_PHASES
+                        for fact in inference_read_facts(current)
+                    ),
+                    what="the cancelled Context's code and Inference to stop",
                 )
-                assert inference_read_facts(snapshot) == inference_read_facts(parked)
+                assert [
+                    fact.inference_id for fact in inference_read_facts(snapshot)
+                ] == [fact.inference_id for fact in inference_read_facts(parked)]
                 assert snapshot.record.control_action is not None
                 assert snapshot.record.control_action.value == "cancel"
                 assert snapshot.record.control_revision == controlled.control_revision
@@ -1060,7 +1069,13 @@ async def _refused_and_cancelled(
                     **await _no_plugin_operation(state, raw, cancelled),
                     "outcome": run_outcome(snapshot).status.value,
                     "control_action": snapshot.record.control_action.value,
-                    "code_waiting": bool(snapshot.code_runs.running),
+                    "code_outcomes": [
+                        item.outcome.value for item in snapshot.code_runs.settled
+                    ],
+                    "code_details": [
+                        item.detail or (item.traceback or "")
+                        for item in snapshot.code_runs.settled
+                    ],
                 }
     return observation
 
@@ -1118,9 +1133,12 @@ async def test_cancelled_confirmation_leaves_no_plugin_operation(
 
     assert run["plugin_operations"] == []
     assert run["plugin_applications"] == []
-    assert run["outcome"] == RunOutcomeStatus.PENDING.value
+    assert run["outcome"] == RunOutcomeStatus.CANCELLED.value
     assert run["control_action"] == "cancel"
-    assert run["code_waiting"] is True
+    assert run["code_outcomes"] == [
+        CodeRunOutcome.SUCCEEDED.value,
+        CodeRunOutcome.CANCELLED.value,
+    ], run["code_details"]
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

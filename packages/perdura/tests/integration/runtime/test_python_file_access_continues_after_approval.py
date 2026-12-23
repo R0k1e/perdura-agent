@@ -33,17 +33,22 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
+    OperationRecord,
     SyscallErrorCode,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalTermination
 from perdura.abi.plugin.permission import PermissionLevel
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.primitive.identities import InferenceAddress, MessageId
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -190,6 +195,39 @@ def _awaiting(state: ContextState):
         and operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
     )
+
+
+def _calling_code(operation: OperationRecord) -> MessageId:
+    """The claim of the CodeRun whose call made the operation."""
+
+    origin = operation.origin
+    assert isinstance(origin, CodeRunOperationOrigin), origin
+    return origin.claim_message_id
+
+
+def _inference_open(state: ContextState, inference_id: InferenceAddress) -> bool:
+    return any(
+        fact.inference_id == inference_id and fact.phase not in SETTLED_RUN_PHASES
+        for fact in inference_read_facts(state)
+    )
+
+
+def _inference_running_code(
+    state: ContextState, claim_id: MessageId
+) -> InferenceAddress:
+    """The open Inference whose CodeRun is running under this claim."""
+
+    submission = state.code_runs.running_submission(claim_id)
+    assert submission is not None and submission.inference_origin is not None, (
+        describe_context_progress(state)
+    )
+    inference_id = inference_public_id(submission.inference_origin)
+    assert _inference_open(state, inference_id), describe_context_progress(state)
+    return inference_id
+
+
+def _code_ended(state: ContextState, claim_id: MessageId) -> bool:
+    return any(item.claim.claim_id == claim_id for item in state.code_runs.settled)
 
 
 async def _answer(host, context_id, card, decision, termination=None):
@@ -497,10 +535,34 @@ async def test_python_file_approval_continues_the_original_call(
                 for item in requested_requirements
             )
             await _answer(host, context_id, card, decision)
+            answered = 1
+            if api == "shutil" and decision == "approve":
+                # A one-time approval covers its own call only. copy2 then
+                # sets the destination's times and mode by path: each is a
+                # further outside write, which asks again.
+                while True:
+                    asked = await wait_for_context_state(
+                        host_server_state(host.app),
+                        context_id=context_id,
+                        predicate=lambda state, seen=answered: len(_cards(state)) > seen
+                        or not state.code_runs.running,
+                        what="copy2's next metadata write or its end",
+                    )
+                    if len(_cards(asked)) == answered:
+                        break
+                    follow_up = _cards(asked)[answered]
+                    assert {
+                        getattr(item.object, "path", None)
+                        for permission in follow_up.content.request.permissions
+                        for item in permission.requirements
+                    } == {str(destination)}
+                    await _answer(host, context_id, follow_up, decision)
+                    answered += 1
+                assert answered > 1
             final = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: _settled(state),
+                predicate=lambda state: _settled(state) and not state.code_runs.running,
                 what="the original file call completing after approval",
             )
             result = await wait_for_context_completion(host.sdk, ContextId(context_id))
@@ -516,7 +578,7 @@ async def test_python_file_approval_continues_the_original_call(
             )
             assert len(final.code_runs.settled) == (2 if api == "show" else 1)
             assert final.code_runs.settled[0].claim == blocked_code
-            assert len(_cards(final)) == 1
+            assert len(_cards(final)) == answered
             rules = final.record.declarations.permissions.rules
             targets = {str(source), str(destination)}
             file_rules = [
@@ -633,28 +695,23 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
             )
             [operation] = _awaiting(waiting)
             operation_id = operation.operation_id
-            run_id = operation.run_id
-            assert run_id is not None
-            origin = operation.origin
-            step_id = getattr(origin, "step_id", None)
-            assert step_id is not None
+            claim_id = _calling_code(operation)
+            inference_id = _inference_running_code(waiting, claim_id)
             [card] = _cards(waiting)
             assert not destination.exists()
-            assert waiting.run(run_id).phase is RunPhase.RUNNING
         async with open_lane_host(instance) as restarted:
 
             def _still_waiting(state: ContextState) -> bool:
                 try:
                     preserved_operation = state.operations.get(operation_id)
-                    step = state.step(step_id)
-                    run = state.run(run_id)
-                except (LookupError, ValueError):
+                except LookupError:
+                    # The restarted Host has not loaded this history yet.
                     return False
                 return (
                     preserved_operation is not None
                     and preserved_operation.phase is OperationPhase.REQUEST_COMMITTED
-                    and run.phase is RunPhase.RUNNING
-                    and step.terminal is not None
+                    and _inference_open(state, inference_id)
+                    and _code_ended(state, claim_id)
                 )
 
             resumed = await wait_for_context_state(
@@ -751,22 +808,20 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
             )
             [operation] = _awaiting(waiting)
             operation_id = operation.operation_id
-            run_id = operation.run_id
-            assert run_id is not None
+            inference_id = _inference_running_code(waiting, _calling_code(operation))
             arguments = operation.request.arguments
             assert isinstance(arguments, dict)
             assert arguments.get("action") == "mkdir"
             assert operation.request.name == "file.python_io"
             [card] = _cards(waiting)
             assert not destination.exists()
-            assert waiting.run(run_id).phase is RunPhase.RUNNING
         async with open_lane_host(instance) as restarted:
 
             def _still_waiting(state: ContextState) -> bool:
                 try:
                     preserved_operation = state.operations.get(operation_id)
-                    run = state.run(run_id)
-                except (LookupError, ValueError):
+                except LookupError:
+                    # The restarted Host has not loaded this history yet.
                     return False
                 return (
                     preserved_operation is not None
@@ -774,7 +829,7 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
                     and preserved_operation.authorization is not None
                     and preserved_operation.authorization.state
                     is OperationAuthorizationState.AWAITING
-                    and run.phase is RunPhase.RUNNING
+                    and _inference_open(state, inference_id)
                 )
 
             resumed = await wait_for_context_state(
