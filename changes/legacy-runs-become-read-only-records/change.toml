@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "legacy-runs-become-read-only-records"
+
+[change.source]
+kind = "human_direction"
+summary = "Legacy record member of the architecture consolidation plan approved 2026-12-23/24 (sections 3.8 and 3.9 and the member table rows): retired Runs, Steps, Run names and Step prompts are read through one read-only interface in kernel/legacy, still backed by the current partitions, so the later storage member can move them into one legacy partition without touching readers; receipt buckets count incrementally only from CodeRuns and inferences; the Step receipt assembly, the inert WorkItem activity marks and the native call-result flag are removed."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized moving the readers of retired Run and Step records onto a kernel/legacy read interface, counting receipt buckets incrementally from CodeRuns and inferences only, and removing the three retired items of plan section 3.9, with no storage format change, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "120dd2c1d8a25f50b8cd3a76326b5818dc27f3c7" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Product code reads retired Runs, Steps, Run names, Step prompts, prompt definitions, the conversation lineage and the retained maintenance summary through kernel/legacy; outside kernel/legacy only the state model, its current-state projection and partition contracts, and the execution-scheduling files another member of the plan owns read those state fields directly."
+acceptance = ["A search of product code outside those files finds no read of the retired execution state fields.", "An import contract allows the Step-era decoding modules to be imported only by kernel/legacy and the named owners, and passes on the member tip.", "The targeted unit and integration tests of the moved readers pass unchanged in what they assert."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Receipt buckets are updated incrementally only from CodeRun records and inference turns; a change to a retired Step or to an operation a Step originated rebuilds the buckets from the whole state once, and that rebuild reads Steps through kernel/legacy. Retired usage is read through kernel/legacy."
+acceptance = ["Receipt and usage totals of retained Step-era stores are the same as before.", "A native CodeRun or inference still adds to its bucket without a rebuild."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The Step write and check receipt assembly, the WorkItem activity marks of the sandbox protocol and the native prompt's call-result flag are gone; the recovery of an interrupted Step and the display of recorded Step prompts behave as before."
+acceptance = ["No reference to the deleted assembly modules, `mark_work_item_started` or `mark_work_item_terminal` remains.", "Recorded Step prompts render the same provider messages as before.", "Interrupted Step recovery tests pass unchanged in what they assert."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A store a Step-era Host wrote, with Runs left running, pausing and cancelling, opens on this Host with its old execution readable."
+acceptance = ["With a real Host and a scripted model: each such retained store opens, its old CodeRuns stay listed by the Dashboard, its recorded usage total is unchanged, and the input of the interrupted Run is answered by exactly one native inference."]
+
+[change.contract.autonomy]
+allowed = ["Choose the read functions and module names within kernel/legacy", "Move callers, including readers the plan's count missed, and the tests that import moved names", "Delete code the requirements retire and the tests that only exercised it", "Add integration tests for the Host scenario"]
+requires_confirmation = ["Any change of a persisted shape, digest, partition or upgrade result", "Any change of Agent-visible text or of when an input wakes the model"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add the kernel/legacy reads, move the readers outside the scheduling files to them and add the import contract."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002", "REQ-003"]
+action = "Rework incremental receipt buckets and retired usage, delete the Step receipt assembly and the inert WorkItem marks, and remove the native call-result flag."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-004"]
+action = "Run the moved readers' targeted tests and the retained Step-era stores through a real Host."
