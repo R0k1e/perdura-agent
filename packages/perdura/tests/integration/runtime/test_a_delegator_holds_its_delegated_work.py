@@ -60,7 +60,10 @@ alpha = await alpha_ws.delegate('alpha-' + 'task')
 beta = await beta_ws.delegate('beta-' + 'task')
 await mine.update(waiting_for=alpha)
 await mine.update(waiting_for=beta.work_item_id)
-await asyncio.gather(alpha, beta)"""
+results = await asyncio.gather(alpha, beta)
+item = await mine.state()
+ledger = await alpha_ws.state()
+[results, item.get("waiting_for"), "current" in item, "current" in ledger, len(ledger["plan"])]"""
 
 _WAIT_FOR_A_CHOICE = """card = me.dashboard.request_choice(
     "Choose", "Pick one.", question="Which?",
@@ -167,11 +170,13 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
                 predicate=lambda state: len(state.code_runs.settled) == 2,
                 what="Personal's gather to return both results",
             )
-            assert gathered.code_runs.settled[-1].value_excerpt == repr(
-                ["main", "main"]
-            )
-            # Each declared wait cleared when the delegated item it named ended.
+            # Each declared wait cleared when the delegated item it named
+            # ended, and both Handles read that from the Host rather than
+            # from the fields they received before it.
             assert gathered.work.require(mine.work_item_id).waiting_for is None
+            assert gathered.code_runs.settled[-1].value_excerpt == repr(
+                [["main", "main"], None, False, False, 1]
+            )
 
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)

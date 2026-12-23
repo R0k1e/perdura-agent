@@ -1249,10 +1249,13 @@ def handle_state_contract(*, operation_backed: bool = False) -> HandleMethodSpec
         name="state",
         description=(
             "Return a flat dict of this Handle's declared state fields, with "
-            "reference and session state when applicable. Native result Handles "
-            "also read their current Operation's outcome, elapsed_seconds, "
-            "deadline_seconds and read fields from the runtime. The call returns "
-            "immediately from the runtime snapshot."
+            "reference and session state when applicable. An Agent's or a "
+            "WorkItem's Handle first reads its current committed state from the "
+            "Host, and native result Handles read their current Operation's "
+            "outcome, elapsed_seconds, deadline_seconds and read fields. "
+            "current=False appears only when that authority could not answer "
+            "and the fields are the ones this Handle last received. The call "
+            "returns immediately."
         ),
         signature="async def state() -> dict",
         executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
