@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from perdura.abi.execution.syscall import (
-    OPERATION_FAILURE_BY_OUTCOME,
     OperationOutcome,
     OperationState,
 )
@@ -19,9 +18,6 @@ from perdura.abi.notice.message_transform import (
     AgentViewContext,
     AgentVisibleMessageProjection,
     HandleResultBinding,
-)
-from perdura.abi.tool.documentation_snapshot import (
-    render_next_call_guide,
 )
 from perdura.abi.tool.handle_ready import ContextGoalIdentity, HandleReady
 from perdura.primitive.identities import MessageId, SchemaVersion
@@ -113,26 +109,6 @@ class HandleReadyProjection(BaseModel):
     line: int | None = None
 
 
-# A condition wait's result says whether its condition already held when the
-# wait started; a wake for one that did is not the event a wait observes.
-# The result key is read, never the Handle's kind.
-_HELD_AT_START_KEY = "held_at_start"
-_HELD_AT_START_GUIDE = (
-    "This condition already held when the wait started, so this wake is not a "
-    "new event. To observe a change, scope the predicate to the region being "
-    "watched, or read the baseline first and pass it in arg."
-)
-
-
-class HandleReadyPresentation:
-    def __call__(
-        self,
-        message: Message,
-        context: AgentViewContext,
-    ) -> AgentVisibleMessageProjection:
-        return _project(message, context)
-
-
 def handle_result_binding(
     message: Message,
     context: AgentViewContext,
@@ -156,81 +132,6 @@ def handle_result_binding(
             f"per readiness; operation_id={operation_id!r} matches={len(matches)}"
         )
     return matches[0] if matches else None
-
-
-def handle_ready_guide(
-    message: Message,
-    context: AgentViewContext,
-) -> tuple[str, ...]:
-    """Describe exceptional outcomes, or name an unread result's reader.
-
-    AgentHandle reads through result(); every other Handle is awaited. A
-    delivered value needs no second read, and a cancelled result owes none.
-    """
-
-    snapshot = context.tool_docs_snapshot
-    if snapshot is None:
-        return ()
-    payload = require_closed_frozen_model_instance(
-        message.data,
-        model_type=HandleReady,
-        location="operation.handle_ready.guide",
-    )
-    binding = handle_result_binding(message, context)
-    if binding is not None and binding.delivered is not None:
-        # The value is here, so no call is left to make for it.
-        delivered = binding.delivered.value
-        if isinstance(delivered, dict) and delivered.get(_HELD_AT_START_KEY) is True:
-            return (_HELD_AT_START_GUIDE,)
-        return ()
-    handle_type = handle_type_for_identity_kind(payload.identity.kind.value)
-    if handle_type is None:
-        return ()
-    # A recorded operation is not a Python binding. Recommend a call only
-    # when the same name lookup the projection uses can see the Handle.
-    reachable = _reachable_handle_name(payload, context) is not None
-    if payload.status is OperationOutcome.SUCCEEDED:
-        if not reachable:
-            return ()
-        if handle_type != "AgentHandle":
-            return ("Await the Handle to read its committed result.",)
-        # The Handle type's methods and signatures were taught when it first
-        # reached the Task, so the guide names the call and not its contract
-        # (GTE-READY-001).
-        return render_next_call_guide(
-            snapshot,
-            f"{handle_type}.result",
-            "Read its committed result.",
-            name_only=True,
-        )
-    if payload.status is OperationOutcome.CANCELLED:
-        # It was stopped and owes nothing: awaiting would raise, and there is no
-        # call this outcome obliges.
-        return ()
-    failure_entry = OPERATION_FAILURE_BY_OUTCOME.get(payload.status)
-    if failure_entry is None:
-        return ()
-    _, exception_type = failure_entry
-    # One call and one reason. How to catch a typed operation failure, and
-    # what an outcome_unknown status obliges before a retry, are the same on
-    # every occurrence, so they are rules and live in the static instruction
-    # (GUIDE-DENSITY-001).
-    reason = (
-        f"It ended with status={payload.status.value}; its result read raises "
-        f"{exception_type.__name__}. You can catch that public exception to inspect "
-        "the failure. Check the actual external state before repeating the effect; "
-        "a timeout or unknown outcome does not prove it did not happen."
-    )
-    if not reachable:
-        return (reason,)
-    history_guide = render_next_call_guide(
-        snapshot,
-        f"{handle_type}.history",
-        reason,
-    )
-    if history_guide:
-        return history_guide
-    return (reason,)
 
 
 def handle_ready_message_definition(
@@ -330,9 +231,7 @@ def _project(
 
 __all__ = [
     "HANDLE_READY",
-    "HandleReadyPresentation",
     "HandleReadyProjection",
-    "handle_ready_guide",
     "handle_ready_message_definition",
     "handle_result_binding",
     "handle_type_for_identity_kind",

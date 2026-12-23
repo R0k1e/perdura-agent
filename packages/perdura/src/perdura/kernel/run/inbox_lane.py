@@ -177,7 +177,7 @@ def settle_special_step_output(
     no lane.
     """
 
-    if not definitions.has_presentation(name):
+    if not definitions.has_visibility(name):
         return state.inbox
     lane = definitions.resolve_visibility(name).lane
     if not isinstance(lane, ProducingStepLane) or not state.inbox.deliveries_of_message(

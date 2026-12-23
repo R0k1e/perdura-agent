@@ -390,17 +390,31 @@ class BaseHandle(BaseModel):
                 "configuration, and mutable state cannot be declared as identity"
             )
 
+    async def read_current(self) -> bool | None:
+        """Refresh this Handle's state fields from the authority that owns it.
+
+        Return whether that authority answered, or None for a Handle type no
+        authority answers for, whose own fields are its state.
+        """
+
+        return None
+
     class state(HandleTool):
         async def __call__(self) -> JsonObject:
+            current = await self._handle.read_current()
             observation = project_local_handle_state(self._handle)
             operation: JsonObject = {}
             operation_id = observation.identity.get("operation_id")
             ctx = get_sandbox_ctx_optional()
-            if (
+            operation_backed = (
                 isinstance(operation_id, str)
-                and operation_id
+                and bool(operation_id)
                 and isinstance(self._handle, ResultCapability)
                 and _handle_spec(type(self._handle)).result_reader() is not None
+            )
+            if (
+                operation_backed
+                and isinstance(operation_id, str)
                 and ctx is not None
                 and ctx.run_id is None
             ):
@@ -413,6 +427,9 @@ class BaseHandle(BaseModel):
                     ),
                     location="BaseHandle.state.operation",
                 )
+                current = True
+            elif operation_backed and current is None:
+                current = False
             return {
                 "reference": observation.reference.value,
                 **(
@@ -422,6 +439,10 @@ class BaseHandle(BaseModel):
                 ),
                 **observation.details,
                 **operation,
+                # Said only when the authority that owns the object could not
+                # answer here, so the fields are the ones this Handle last
+                # received.
+                **({"current": False} if current is False else {}),
             }
 
     def __hash__(self) -> int:

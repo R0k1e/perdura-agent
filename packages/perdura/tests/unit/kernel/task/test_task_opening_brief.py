@@ -1,10 +1,7 @@
 """Historical opening messages retain their schema and reader projections."""
 
-from pathlib import Path
-
 import pytest
 from helpers.context_definitions import context_message_registry
-from helpers.historical_step_commands import recorded_empty_opening
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -13,14 +10,10 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_transform import AgentViewContext
-from perdura.kernel.communication.models import resolve_message_source_authority
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
     RunOpeningBrief,
-    RunOpeningBriefPresentation,
 )
-from perdura.kernel.execution.opening_statement import RunOpeningBriefStatement
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
@@ -73,37 +66,3 @@ def test_recorded_brief_requires_exactly_one_statement() -> None:
     assert refused.value.errors()[0]["loc"] == ("statements",)
     assert refused.value.errors()[0]["type"] == "too_long"
     assert definition.scope is MessageScope.CONTEXT
-
-
-def test_recorded_brief_retains_runtime_authority_and_workdir_projection() -> None:
-    message = _message(recorded_empty_opening(_RUN))
-    assert (
-        resolve_message_source_authority(message.meta.source, ())
-        is MessageAuthority.RUNTIME
-    )
-    projection = RunOpeningBriefPresentation()(message, AgentViewContext())
-    assert projection.data["statements"][0]["contributor_id"] == "workdir"
-
-
-def test_recorded_declared_inputs_project_to_confined_attachments() -> None:
-    message = _message(
-        RunOpeningBrief(
-            run_id=_RUN,
-            statements=(
-                RunOpeningBriefStatement(
-                    contributor_id="declared-inputs",
-                    statement="Inputs.",
-                    subjects=("res-a", "res-b"),
-                ),
-            ),
-        )
-    )
-    projection = RunOpeningBriefPresentation()(message, AgentViewContext())
-    attachments = projection.data["attachments"]
-    assert isinstance(attachments, list)
-    assert len(attachments) == 2
-    for attachment in attachments:
-        path = Path(attachment["path"])
-        assert not path.is_absolute()
-        assert path.parts[0] == "attachments"
-    assert projection.data["statements"][0]["subjects"] == []

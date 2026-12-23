@@ -257,6 +257,21 @@ def _start_failure_detail(error: Exception) -> str:
     return "The CodeRun process could not start"
 
 
+def _root_cause(error: BaseException) -> str:
+    """The innermost cause of an error, one line, for a settlement's detail."""
+
+    cause: BaseException = error
+    while True:
+        if isinstance(cause, BaseExceptionGroup) and cause.exceptions:
+            cause = cause.exceptions[0]
+        elif cause.__cause__ is not None:
+            cause = cause.__cause__
+        else:
+            break
+    text = " ".join(str(cause).split())
+    return f"{type(cause).__name__}: {text}" if text else type(cause).__name__
+
+
 class ExecutionContexts(Protocol):
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
@@ -1878,6 +1893,7 @@ class ContextRunLoop:
 
         claim = active.claim
         settled = False
+        settling = False
         stopped_detail = "The CodeRun process stopped"
 
         async def settle(
@@ -1885,7 +1901,8 @@ class ContextRunLoop:
             *,
             namespace: AgentDataPlaneNamespaceObservation | None = None,
         ) -> None:
-            nonlocal settled
+            nonlocal settled, settling
+            settling = True
             if settlement.claim != claim:
                 raise ValueError("Code executor returned another claim")
             interrupted = settlement.outcome is CodeRunOutcome.INTERRUPTED
@@ -1945,8 +1962,16 @@ class ContextRunLoop:
                         )
                         raise
                 watchers.cancel_scope.cancel()
-        except Exception:
+        except Exception as error:
             logger.exception("Code executor lost its claim: {}", claim.claim_id)
+            if settling:
+                # The code ended, but the Runtime could not record how: the
+                # settlement says so instead of a process stop that did not
+                # happen.
+                stopped_detail = (
+                    "The Runtime could not record this CodeRun's settlement, so "
+                    f"its result is lost: {_root_cause(error)}"
+                )
         finally:
             self._code_running.pop(claim.claim_id, None)
             self._code_ended.set()

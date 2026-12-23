@@ -672,7 +672,7 @@ def _waking_inputs() -> frozenset[MessageName]:
     return OWN_INPUTS | {
         item.name
         for item in context_message_definitions()
-        if registry.has_presentation(item.name)
+        if registry.has_visibility(item.name)
         and not isinstance(registry.resolve_visibility(item.name).wake, WakeNever)
     }
 

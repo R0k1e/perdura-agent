@@ -137,7 +137,7 @@ async def test_a_context_broadcast_fact_reaches_only_its_context_without_waking(
 
     assert isinstance(declaration.audience, ContextBroadcastAudience)
     assert isinstance(declaration.wake, WakeNever)
-    assert definitions.has_presentation(WORK_CREATED) is False
+    assert definitions.has_visibility(WORK_CREATED) is False
     assert change_id not in actor_after
     assert actor_after == actor_before
     assert bystander_after == bystander_before
@@ -159,7 +159,7 @@ async def test_context_lifecycle_facts_are_state_not_inference_input(
         delivered_ids = _delivery_ids(state)
 
     assert len(context_opened) == 1
-    assert definitions.has_presentation(CONTEXT_OPENED) is False
+    assert definitions.has_visibility(CONTEXT_OPENED) is False
     assert context_opened[0][2].meta.id not in delivered_ids
     assert not state.runs
 

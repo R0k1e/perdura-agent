@@ -137,7 +137,7 @@ def context_input_wakes(
             and (not state.runs or state.runs[-1].phase in _ENDED_EXECUTION_PHASES)
         ):
             return False
-    if not definitions.has_presentation(name):
+    if not definitions.has_visibility(name):
         return True
     first = state.inbox.first_delivery(message_id)
     addressed_run_id = run_id if first is None else first.run_id

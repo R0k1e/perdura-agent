@@ -86,9 +86,8 @@ def message_presentations():
     registry = MessageDefinitionRegistry()
     registry.register(artifacts.definitions[0])
     for registration in artifacts.presentations:
-        registry.register_presentation(
+        registry.register_visibility(
             registration.target,
-            registration.presentation,
             owner="weather",
             visibility=registration.visibility,
         )

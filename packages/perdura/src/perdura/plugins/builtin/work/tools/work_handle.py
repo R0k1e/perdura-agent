@@ -14,6 +14,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.availability import AVAILABLE, CallableAvailability
 from perdura.abi.tool.definition import ToolReturnKind
 from perdura.abi.tool.handle import BaseHandle, HandleTool, handle_states
+from perdura.abi.tool.object_reference import read_current_fields
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
     HandleDisclosureTier,
@@ -258,6 +259,9 @@ class WorkItemHandle(BaseHandle):
             "handle_states": handle_states(self).projection(),
             "operation": "work",
         }
+
+    async def read_current(self) -> bool | None:
+        return await read_current_fields(self, self.work_item_id)
 
     @property
     def refs(self) -> tuple[object, ...]:
