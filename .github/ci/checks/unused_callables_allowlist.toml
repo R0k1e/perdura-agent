@@ -57,6 +57,7 @@ names = [
   "apps/perdura-cli/src/perdura/cli/composition/observe.py:open_recorded_diagnostics",
   "apps/perdura-cli/src/perdura/cli/composition/observe.py:read_from_running_host",
   "apps/perdura-cli/src/perdura/cli/composition/observe.py:read_recorded_diagnostic_records",
+  "apps/perdura-cli/src/perdura/cli/composition/observe_runtime.py:read_runtime_report",
   "apps/perdura-cli/src/perdura/cli/composition/plugin_dependencies.py:install_plugin_dependencies",
   "apps/perdura-cli/src/perdura/cli/composition/plugin_dependencies.py:plugin_dependencies_status",
   "apps/perdura-cli/src/perdura/cli/composition/remote_client.py:connect_remote_client",

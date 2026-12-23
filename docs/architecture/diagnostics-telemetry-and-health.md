@@ -201,6 +201,29 @@ each series. Both ask the running Host over its Dashboard plane, which adds what
 it has not written yet, and otherwise read the recorded stores and files.
 `observe diagnostics` lists the diagnostics files directly.
 
+### Wakes and Maintenance effect
+
+`observe wakes` and `observe maintenance` read each Context's committed store,
+whether or not a Host runs, and add no sampling or stored state to the runtime.
+Both take `--context-id`, `--since` and `--limit`; a store not written since the
+window began is left unread.
+
+A wake row is one admitted Inference: the inputs it claimed, classified by their
+logged Message, whether it submitted code, sent a message, changed a WorkItem or
+edited its context, and its model calls. A succeeded Inference that did none of
+those is an empty wake. The model calls of an Inference count for the external
+events it claimed (a person's or another Agent's message, a delegation result, a
+subscription event or a timer); one that claimed none inherits the events of the
+Inference whose CodeRun or work it goes on with.
+
+The settlement that publishes a Maintenance records `maintenance_effect` on
+`inference.reply_recorded`: the estimated context size before and after (the
+characters over three of the standing, history and tail lists), how many entries
+it removed or rewrote, and the source ids only those entries named, at most
+2,000 with their full count. `observe maintenance` counts later successful
+`me.history(refs=...)` calls that returned one of them for the latest Maintenance
+that had folded it. A settlement without the field is listed without sizes.
+
 ### Context/execution observation series
 
 CLI `observe usage`, `run-series` and `trace` compose the native diagnostics

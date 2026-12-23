@@ -1,0 +1,47 @@
+"""What a published Maintenance revision is measured to have changed."""
+
+import pytest
+from perdura.kernel.context.context_sections import (
+    ContextEntry,
+    ContextSections,
+    ContextSectionsHead,
+    StagedMaintenance,
+)
+from perdura.kernel.context.maintenance_effect import measure_maintenance
+from perdura.primitive.identities import OperationId
+
+pytestmark = pytest.mark.contract_family("runtime.execution")
+
+
+def _entry(identity: str, text: str, *sources: str) -> ContextEntry:
+    return ContextEntry(id=identity, kind="fact", text=text, sources=sources)
+
+
+def test_only_what_the_revision_removed_or_rewrote_is_folded() -> None:
+    kept = _entry("kept", "Invoices are CSV.", "m_shared")
+    absorbed = _entry("absorbed", "x" * 300, "m_old", "m_shared")
+    rewritten = _entry("rewritten", "y" * 300, "c_code")
+    sections = ContextSections(
+        head=ContextSectionsHead(
+            version=1,
+            maintenance=StagedMaintenance(
+                inference_id=OperationId("maintenance"),
+                frozen_version=1,
+                frozen_tail=("absorbed", "rewritten"),
+                standing=(kept,),
+                history=(_entry("summary", "Short.", "m_old", "c_code"),),
+                tail=(rewritten.model_copy(update={"text": "z", "version": 2}),),
+            ),
+        ),
+        standing=(kept,),
+        tail=(absorbed, rewritten),
+    )
+
+    effect = measure_maintenance(sections)
+
+    assert effect.folded_entries == 2
+    # What an unchanged entry still names was not folded away.
+    assert effect.folded_refs == ("m_old", "c_code")
+    assert effect.folded_ref_count == 2
+    assert effect.before_tokens == (17 + 300 + 300) // 3
+    assert effect.after_tokens == (17 + 6 + 1) // 3
