@@ -8,7 +8,11 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.permission import PermissionRuleLifetime
 from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    InferenceAdmission,
+    InferencePhase,
+)
 from perdura.kernel.run.final_failure import run_finally_failed
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunRecord
@@ -48,7 +52,9 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
         ended_at = state.record.refusals_ended_at
         return ended_at is None or card.occurred_at > ended_at
     settled_at = record.settled_at
-    return settled_at is None or not any(
+    if settled_at is None:
+        return True
+    return not any(
         ends_refusals(run)
         and run.settled_at is not None
         and run.settled_at >= settled_at
@@ -57,6 +63,31 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
             or (run.admitted_at is not None and run.admitted_at >= settled_at)
         )
         for run in state.runs
+    ) and not any(
+        _inference_ends_refusals(admission)
+        and admission.lifecycle is not None
+        and admission.lifecycle.settled_at is not None
+        and admission.lifecycle.settled_at >= settled_at
+        and (
+            admission.origin.operation_id == record.inference_id
+            or admission.admitted_at >= settled_at
+        )
+        for admission in state.code_runs.admissions
+    )
+
+
+def _inference_ends_refusals(admission: InferenceAdmission) -> bool:
+    """Whether this Inference's end also ends the refusals its work received.
+
+    Like a Run, an Inference that succeeded or failed ends them; a cancelled
+    one and a maintenance round end nothing.
+    """
+
+    lifecycle = admission.lifecycle
+    return (
+        not admission.maintenance
+        and lifecycle is not None
+        and lifecycle.phase in (InferencePhase.SUCCEEDED, InferencePhase.FAILED)
     )
 
 
