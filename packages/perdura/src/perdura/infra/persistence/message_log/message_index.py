@@ -5,7 +5,9 @@ the same transaction as the record. The row holds what Message queries select
 on, so no query reads a Message body in SQL and the bodies rest packed like any
 other record. An interaction request's row names the order of the response
 that answers it (`answered_by_ordinal`), so the open requests of a Context are
-one indexed read. The table is derived from the Message partition alone:
+one indexed read. A row names its Message by identity, which is the record's
+key, and a lookup by identity reads the record table's own key index. The
+table is derived from the Message partition alone:
 `rebuild_message_index_on` writes it again from the records.
 """
 
@@ -19,12 +21,20 @@ from .record_payload import unpack_record_payload
 
 MESSAGE_PARTITION_NAME = "context.message"
 MESSAGE_INDEX_TABLE = "message_index"
+# Each Channel a Message names, numbered once, so an index row and its Channel
+# index entry hold a small number in place of the Channel identity.
+MESSAGE_CHANNEL_TABLE = "message_channel"
+MESSAGE_CHANNEL_TABLE_SQL = """
+CREATE TABLE message_channel (
+    number INTEGER PRIMARY KEY,
+    channel_id TEXT NOT NULL UNIQUE
+)
+"""
 MESSAGE_INDEX_TABLE_SQL = """
 CREATE TABLE message_index (
     ordinal INTEGER PRIMARY KEY CHECK (ordinal >= 0),
-    record_key TEXT NOT NULL UNIQUE,
-    message_id TEXT NOT NULL UNIQUE,
-    channel_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    channel INTEGER NOT NULL,
     kind TEXT NOT NULL,
     sender_endpoint_id TEXT NOT NULL,
     reply_to TEXT,
@@ -43,7 +53,7 @@ CREATE TABLE message_index (
 """
 MESSAGE_INDEX_INDEX_SQL: dict[str, str] = {
     "idx_message_index_channel": (
-        "CREATE INDEX idx_message_index_channel ON message_index (channel_id, ordinal)"
+        "CREATE INDEX idx_message_index_channel ON message_index (channel, ordinal)"
     ),
     "idx_message_index_reply": (
         "CREATE INDEX idx_message_index_reply ON message_index (reply_to, ordinal) "
@@ -51,19 +61,19 @@ MESSAGE_INDEX_INDEX_SQL: dict[str, str] = {
     ),
     "idx_message_index_request": (
         "CREATE INDEX idx_message_index_request ON message_index "
-        "(channel_id, ordinal) WHERE kind = 'interaction_request'"
+        "(channel, ordinal) WHERE kind = 'interaction_request'"
     ),
 }
 
 _REQUEST = "interaction_request"
 _RESPONSE = "interaction_response"
 _ROW_UPSERT = (
-    "INSERT INTO message_index (ordinal, record_key, message_id, channel_id, kind, "
+    "INSERT INTO message_index (ordinal, message_id, channel, kind, "
     "sender_endpoint_id, reply_to, occurred_at, addressing, alert, has_attachments, "
     "intent, waits_for_decision, goal_epoch, answered_by_policy, request_context_id, "
-    "request_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-    "ON CONFLICT(ordinal) DO UPDATE SET record_key = excluded.record_key, "
-    "message_id = excluded.message_id, channel_id = excluded.channel_id, "
+    "request_run_id) VALUES (?, ?, (SELECT number FROM message_channel "
+    "WHERE channel_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    "ON CONFLICT(ordinal) DO UPDATE SET message_id = excluded.message_id, channel = excluded.channel, "
     "kind = excluded.kind, sender_endpoint_id = excluded.sender_endpoint_id, "
     "reply_to = excluded.reply_to, occurred_at = excluded.occurred_at, "
     "addressing = excluded.addressing, alert = excluded.alert, "
@@ -76,8 +86,9 @@ _ROW_UPSERT = (
 )
 _ANSWER = (
     "UPDATE message_index SET answered_by_ordinal = ? "
-    "WHERE message_id = ? AND kind = 'interaction_request' "
-    "AND answered_by_ordinal IS NULL"
+    "WHERE ordinal = (SELECT ordinal FROM actor_state_record "
+    "WHERE partition = ? AND record_key = ?) "
+    "AND kind = 'interaction_request' AND answered_by_ordinal IS NULL"
 )
 
 type IndexRow = tuple[object, ...]
@@ -97,6 +108,8 @@ def message_index_row(ordinal: int, record_key: str, payload_json: str) -> Index
     payload = json.loads(payload_json)
     if not isinstance(payload, dict):
         raise ValueError("A Message record payload is a JSON object")
+    if payload.get("message_id") != record_key:
+        raise ValueError("A Message record is keyed by its Message identity")
     content = payload.get("content")
     if not isinstance(content, dict):
         raise ValueError("A Message record has no content object")
@@ -131,7 +144,6 @@ def message_index_row(ordinal: int, record_key: str, payload_json: str) -> Index
     return (
         ordinal,
         record_key,
-        str(payload["message_id"]),
         str(payload["channel_id"]),
         kind,
         str(payload["sender_endpoint_id"]),
@@ -153,6 +165,7 @@ def write_message_index_on(
     connection: sqlite3.Connection,
     rows: Sequence[IndexRow],
     deleted_keys: Iterable[str] = (),
+    partition: str = MESSAGE_PARTITION_NAME,
 ) -> None:
     """Index written or removed Message records, in their commit's transaction.
 
@@ -163,23 +176,39 @@ def write_message_index_on(
     deleted = tuple(deleted_keys)
     if deleted:
         connection.executemany(
-            "DELETE FROM message_index WHERE record_key = ?",
+            "DELETE FROM message_index WHERE message_id = ?",
             ((key,) for key in deleted),
         )
     if not rows:
         return
+    connection.executemany(
+        "INSERT OR IGNORE INTO message_channel (channel_id) VALUES (?)",
+        ((row[2],) for row in rows),
+    )
     connection.executemany(_ROW_UPSERT, rows)
     connection.executemany(
         _ANSWER,
         (
-            (row[0], row[6])
+            (row[0], partition, row[5])
             for row in sorted(rows, key=lambda item: int(str(item[0])))
-            if row[4] == _RESPONSE and row[6] is not None
+            if row[3] == _RESPONSE and row[5] is not None
         ),
     )
 
 
+_CHANNEL_NUMBERS = "(SELECT number FROM message_channel WHERE channel_id "
+
+
+def channel_number(count: int | None = None) -> str:
+    """The SQL naming the number of one Channel, or of `count` Channels."""
+
+    if count is None:
+        return _CHANNEL_NUMBERS + "= ?)"
+    return _CHANNEL_NUMBERS + "IN (" + ", ".join("?" * count) + "))"
+
+
 def create_message_index_on(connection: sqlite3.Connection) -> None:
+    connection.execute(MESSAGE_CHANNEL_TABLE_SQL)
     connection.execute(MESSAGE_INDEX_TABLE_SQL)
     for statement in MESSAGE_INDEX_INDEX_SQL.values():
         connection.execute(statement)
@@ -195,6 +224,7 @@ def rebuild_message_index_on(
     """
 
     connection.execute("DROP TABLE IF EXISTS message_index")
+    connection.execute("DROP TABLE IF EXISTS message_channel")
     create_message_index_on(connection)
     rows = [
         message_index_row(int(ordinal), str(key), unpack_record_payload(payload))
@@ -204,14 +234,17 @@ def rebuild_message_index_on(
             (partition,),
         )
     ]
-    write_message_index_on(connection, rows)
+    write_message_index_on(connection, rows, partition=partition)
 
 
 __all__ = [
+    "MESSAGE_CHANNEL_TABLE",
+    "MESSAGE_CHANNEL_TABLE_SQL",
     "MESSAGE_INDEX_INDEX_SQL",
     "MESSAGE_INDEX_TABLE",
     "MESSAGE_INDEX_TABLE_SQL",
     "MESSAGE_PARTITION_NAME",
+    "channel_number",
     "create_message_index_on",
     "message_index_row",
     "rebuild_message_index_on",
