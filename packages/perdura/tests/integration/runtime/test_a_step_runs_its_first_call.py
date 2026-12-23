@@ -23,6 +23,7 @@ from helpers.http_app import (
 from helpers.queued_inference import (
     SeveralCallsTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
     several_calls_call_id,
 )
@@ -39,7 +40,9 @@ _M1_REPLY = SeveralCallsTurn(
     summary="Gathering the workspace, the notes and the data.",
     codes=(_LIST_WORKSPACE, _READ_NOTES, _READ_DATA),
 )
-_RETURN = execute_python_turn("Returning after the first call ran.", 'return "done"')
+_RETURN = execute_python_turn(
+    "Returning after the first call ran.", return_expression('"done"')
+)
 
 
 def _calls_and_outputs(payload: object) -> tuple[list[str], list[str]]:
@@ -98,7 +101,7 @@ async def test_a_responses_reply_with_three_calls_runs_the_first_and_shows_only_
                 run = await execute_agent_program(client, "summarize the workspace")
             assert run.status is RunOutcomeStatus.RETURNED, run.error
             assert run.output == "done"
-            assert inference.request_count == 2
+            assert inference.request_count == 3
 
             code = await _first_step_code(store_root, run.context_id)
             assert "listing-of-the-workspace" in code
@@ -147,7 +150,7 @@ async def test_a_call_surfaced_twice_in_the_stream_is_one_call(
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 run = await execute_agent_program(client, "list the workspace once")
             assert run.status is RunOutcomeStatus.RETURNED, run.error
-            assert inference.request_count == 2
+            assert inference.request_count == 3
             calls, outputs = _calls_and_outputs(inference.received_payloads[1])
             assert outputs == calls
 
@@ -176,7 +179,7 @@ async def test_a_chat_reply_with_two_calls_replays_only_its_first(
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 run = await execute_agent_program(client, "list and read")
             assert run.status is RunOutcomeStatus.RETURNED, run.error
-            assert inference.request_count == 2
+            assert inference.request_count == 3
 
             code = await _first_step_code(store_root, run.context_id)
             assert "listing-of-the-workspace" in code

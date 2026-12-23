@@ -1,12 +1,12 @@
-"""An output-limit reply does not run, and the next Step continues its code.
+"""An output-limit reply does not run, and the next model turn continues its code.
 
-Runs go through the public HTTP plane with scripted Responses or Chat peers,
-the real Context and the real sandbox. The replies are the contract: one Run
-carries every continuing shape of an output-limit reply, each followed by a
-Step that runs, and one Run repeats the output limit until the Run ends. How a
-cut reply's code is salvaged, how an item ceiling continues inside one
-decision, and which finish reasons are an output limit are decided below the
-Run and held by their unit tests.
+Inferences go through the public HTTP plane with scripted Responses or Chat
+peers, the real Context and the real sandbox. The replies are the contract:
+one inference carries every continuing shape of an output-limit reply, each
+followed by a CodeRun, and one inference repeats the output limit until it
+ends. How a cut reply's code is salvaged, how an item ceiling continues inside
+one decision, and which finish reasons are an output limit are decided below
+the inference and held by their unit tests.
 """
 
 from __future__ import annotations
@@ -18,50 +18,62 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.http_app import (
-    open_test_http_client,
-    read_test_context_step_context,
-    read_test_context_step_detail,
-    read_test_context_steps,
-)
+from helpers.http_app import open_test_http_client, read_test_context_steps
 from helpers.queued_inference import (
     OutputLimitTurn,
     QueuedInferenceServer,
     ScriptedTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
-from helpers.recorded_step import RecordedStepPrompt
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from helpers.tool_sandbox_lane_support import execute_agent_program
-from perdura.kernel.run.failure import RunFailureClaimOrigin
+from perdura.kernel.context.state import ContextState
 from perdura.sdk import Client, ContextId
 
-_RETURN = execute_python_turn("Returning the continued value.", 'return "continued"')
+# The scripted server ends the inference once this CodeRun's value arrives.
+_RETURN = execute_python_turn(
+    "Returning the continued value.", return_expression('"continued"')
+)
 _CUT_ARGUMENTS = '{"code": "kept = 1\\nshown = kept +'
 _PARSED_SOURCE = "kept = 1\nprint(kept)\n"
+# A model reply that ends the inference closes each script.
+_ENDING = 1
 
 pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
 
 def _print(ordinal: int) -> ScriptedTurn:
-    """A Step that runs and observes something no earlier Step observed."""
+    """A CodeRun that runs and observes something no earlier one observed."""
 
     return execute_python_turn(
         "Printing so the Task continues.", f'print("went {ordinal}")'
     )
 
 
-def _context_text(context: RecordedStepPrompt) -> str:
-    chunks: list[str] = []
-    for message in context.full_context:
-        content = message.content
-        if isinstance(content, str):
-            chunks.append(content)
-            continue
-        chunks.append(json.dumps(list(content)))
-    return "\n".join(chunks)
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings(item)]
+    return []
+
+
+def _shows(payload: object, text: str) -> bool:
+    """Whether a provider request carries `text`, plain or JSON-escaped."""
+
+    escaped = json.dumps(text)[1:-1]
+    return any(text in item or escaped in item for item in _strings(payload))
+
+
+def _ran(state: ContextState) -> list[bool]:
+    """Whether each model turn of the Context submitted a CodeRun."""
+
+    return [turn.code_run_id is not None for turn in state.code_runs.turns]
 
 
 @asynccontextmanager
@@ -93,13 +105,13 @@ async def _scripted_responses_host(
 
 
 @pytest.mark.anyio
-async def test_each_output_limit_reply_is_continued_by_the_next_step(
+async def test_each_output_limit_reply_is_continued_by_the_next_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An empty, a cut, a parseable and a prose output-limit reply each fail
-    their own Step without running, the Step after each continues its code,
-    and a Step that runs resets the count of consecutive output limits."""
+    """An empty, a cut, a parseable and a prose output-limit reply each run
+    nothing, the turn after each continues its code, and a CodeRun resets the
+    count of consecutive output limits."""
 
     responses = (
         OutputLimitTurn(arguments=None, reason=None),
@@ -123,47 +135,30 @@ async def test_each_output_limit_reply_is_continued_by_the_next_step(
             run = await execute_agent_program(
                 client, "continue after each output limit"
             )
-        context_id = ContextId(run.context_id)
-        steps = await read_test_context_steps(store_root, context_id)
+        steps = await read_test_context_steps(store_root, ContextId(run.context_id))
+        payloads = list(inference.received_payloads)
 
-        async def detail(index: int):
-            return await read_test_context_step_detail(
-                store_root, context_id, steps[index].step_id
-            )
-
-        async def prompt(index: int) -> str:
-            return _context_text(
-                await read_test_context_step_context(
-                    store_root, context_id, steps[index].step_id
-                )
-            )
-
-        assert inference.request_count == len(responses), "no reply was retried"
-        assert run.output == "continued"
-        assert [step.status for step in steps] == [
-            *(["failed", "succeeded"] * 4),
-            "failed",
-            "failed",
-            "succeeded",
-        ], "a Step that runs resets the count of consecutive output limits"
-
-        empty = await detail(0)
-        assert empty.code is None, "an empty length reply ran no code"
-        assert empty.finish_reason is None
-        assert empty.error is not None
-        assert empty.error.category == "execution_failed"
-        assert (await detail(1)).code is not None, "the next Step ran"
-
-        assert (await detail(2)).code is None, "a cut statement ran no code"
-        after_cut = await prompt(3)
-        assert "kept = 1\n" in after_cut, "the cut reply's parseable prefix is shown"
-
-        assert (await detail(4)).code is None, (
-            "a length reply whose code parses still did not run"
-        )
-        assert _PARSED_SOURCE in await prompt(5), "the unrun code is shown whole"
-
-        assert (await detail(6)).code is None, "prose is not code"
+    assert inference.request_count == len(responses) + _ENDING, "no reply was retried"
+    assert run.output == "continued"
+    assert [step.status for step in steps] == ["succeeded"] * 5
+    # An empty, a cut, a parseable and a prose output-limit reply ran nothing.
+    assert _ran(run.state) == [
+        *([False, True] * 4),
+        False,
+        False,
+        True,
+        False,
+    ]
+    streaks = [
+        turn.progress.streak for turn in run.state.code_runs.turns if turn.progress
+    ]
+    assert streaks == [1, 1, 1, 1, 1, 2], (
+        "a CodeRun resets the count of consecutive output limits"
+    )
+    assert _shows(payloads[3], "kept = 1\n"), (
+        "the cut reply's parseable prefix is shown"
+    )
+    assert _shows(payloads[5], _PARSED_SOURCE), "the unrun code is shown whole"
 
 
 @pytest.mark.anyio
@@ -172,7 +167,7 @@ async def test_a_long_reply_cut_inside_its_code_shows_its_beginning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A long execute_python cut inside a string literal runs nothing, and the
-    next Step sees the beginning of that code, bounded, though no line prefix
+    next turn sees the beginning of that code, bounded, though no line prefix
     of it parses."""
 
     rows = "".join(f"row {index}\n" for index in range(3_000))
@@ -181,30 +176,20 @@ async def test_a_long_reply_cut_inside_its_code_shows_its_beginning(
     responses = (OutputLimitTurn(arguments=arguments[: len(arguments) - 40]), _RETURN)
     async with _scripted_responses_host(tmp_path, monkeypatch, responses) as (
         store_root,
-        _inference,
+        inference,
         client,
     ):
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(client, "write one long body")
-        context_id = ContextId(run.context_id)
-        steps = await read_test_context_steps(store_root, context_id)
-        cut = await read_test_context_step_detail(
-            store_root, context_id, steps[0].step_id
-        )
-        after = _context_text(
-            await read_test_context_step_context(
-                store_root, context_id, steps[1].step_id
-            )
-        )
+        steps = await read_test_context_steps(store_root, ContextId(run.context_id))
+        after = inference.received_payloads[1]
 
     assert run.output == "continued"
-    assert [step.status for step in steps] == ["failed", "succeeded"]
-    assert cut.code is None, "the cut reply ran no code"
-    assert cut.error is not None
-    assert cut.error.category == "execution_failed"
-    assert 'open("cut-marker", "w")' in after, "the beginning is shown"
-    assert "row 10\n" in after
-    assert "row 2990\n" not in after, "the excerpt is bounded"
+    assert [step.status for step in steps] == ["succeeded"]
+    assert _ran(run.state) == [False, True, False], "the cut reply ran no code"
+    assert _shows(after, 'open("cut-marker", "w")'), "the beginning is shown"
+    assert _shows(after, "row 10\n")
+    assert not _shows(after, "row 2990\n"), "the excerpt is bounded"
     assert not list(store_root.rglob("cut-marker")), "nothing was executed"
 
 
@@ -226,7 +211,7 @@ async def test_three_output_limit_summaries_fail_the_task(
             await execute_agent_program(client, "repeat the output limit")
         assert inference.request_count == 4
 
-    assert RunFailureClaimOrigin.SYSTEM_LIMIT.value in str(raised.value)
+    assert "unfinished answer after the code tool was closed" in str(raised.value)
 
 
 @pytest.mark.anyio
@@ -249,7 +234,7 @@ async def test_chat_output_limit_shows_cut_code_without_executing_it(
         ),
         execute_python_turn(
             "Check the cut code never ran.",
-            'assert "unrun" not in globals()\nreturn "continued"',
+            'assert "unrun" not in globals()\n' + return_expression('"continued"'),
         ),
     )
     async with scripted_inference(
@@ -261,17 +246,11 @@ async def test_chat_output_limit_shows_cut_code_without_executing_it(
         async with open_test_http_client(store_root) as client:
             run = await execute_agent_program(client, "continue after cut chat code")
             assert run.output == "continued"
-            assert inference.request_count == 2
+            assert inference.request_count == 2 + _ENDING
             steps = await read_test_context_steps(store_root, ContextId(run.context_id))
-            assert [step.status for step in steps] == ["failed", "succeeded"]
-            first = await read_test_context_step_detail(
-                store_root, ContextId(run.context_id), steps[0].step_id
-            )
-            assert first.code is None
-            following = await read_test_context_step_context(
-                store_root, ContextId(run.context_id), steps[1].step_id
-            )
-            assert "unrun = 42\n" in _context_text(following)
+            assert [step.status for step in steps] == ["succeeded"]
+            assert _ran(run.state) == [False, True, False]
+            assert _shows(inference.received_payloads[1], "unrun = 42\n")
 
 
 @pytest.mark.anyio
@@ -283,7 +262,7 @@ async def test_each_reply_is_requested_with_an_output_cap_and_a_cut_reply_contin
     expected: int,
 ) -> None:
     """The Host asks for the shipped cap, or the configured one, and a reply
-    that stops at that cap runs nothing and is continued by the next Step."""
+    that stops at that cap runs nothing and is continued by the next turn."""
 
     responses = (OutputLimitTurn(arguments=_CUT_ARGUMENTS), _RETURN)
     async with _scripted_responses_host(
@@ -294,9 +273,9 @@ async def test_each_reply_is_requested_with_an_output_cap_and_a_cut_reply_contin
         payloads = list(inference.received_payloads)
 
     assert run.output == "continued"
-    assert len(payloads) == 2
+    assert len(payloads) == 2 + _ENDING
     assert [
         payload["max_output_tokens"]
         for payload in payloads
         if isinstance(payload, dict)
-    ] == [expected, expected]
+    ] == [expected] * (2 + _ENDING)

@@ -32,7 +32,6 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -90,7 +89,6 @@ def _quiet(state: ContextState) -> bool:
     return (
         not state.code_runs.pending
         and state.code_runs.active_inference() is None
-        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
         and all(not item.unowned for item in state.conversation_inputs)
         and not any(
             (frame := state.inbox.frame(delivery.message_id)).meta.name

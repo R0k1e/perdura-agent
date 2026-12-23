@@ -35,11 +35,9 @@ from helpers.queued_inference import (
     scripted_inference,
     write_scripted_models,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.context_sections import ContextEntry
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 
@@ -75,8 +73,10 @@ def _volatile(payload: object) -> str:
 
 def _maintenance_ended(state: ContextState) -> bool:
     return any(
-        is_idle_maintenance(run.invocation) and run.phase in SETTLED_RUN_PHASES
-        for run in state.runs
+        item.maintenance
+        and item.lifecycle is not None
+        and item.lifecycle.phase is not InferencePhase.QUEUED
+        for item in state.code_runs.admissions
     )
 
 

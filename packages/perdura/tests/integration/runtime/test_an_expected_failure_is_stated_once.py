@@ -1,12 +1,13 @@
 """Expected and unexpected failures retain their typed evidence and failed call.
 
 A real Host runs an unexpected KeyError and an unsuccessful verification. The
-recorded Step and next prompt retain each failure without depending on teaching
-prose or a duplicate tool-result mailbox.
+settled CodeRun and the next CodeRun's prompt retain each failure without
+depending on teaching prose or a duplicate tool-result mailbox.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import httpx
@@ -23,12 +24,15 @@ from helpers.http_app import (
     read_test_context_step_context,
     read_test_context_steps,
 )
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.json import JsonObject
-from perdura.kernel.execution.models import StepTerminalKind
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunOutcome
 from perdura.primitive.identities import ContextId as RuntimeContextId
-from perdura.primitive.identities import RunId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -59,11 +63,11 @@ _VERIFY_FAILS = execute_python_turn(
 
 _RETURN = execute_python_turn(
     "Returning.",
-    """return {"done": True}""",
+    return_expression('{"done": True}'),
 )
 
-# Each failing Step's index; the Step after it reads what it was shown.
-_FAILING_STEPS = {"key_error": 1, "failed_check": 2}
+# Each failing CodeRun's index; the CodeRun after it reads what it was shown.
+_FAILING_CODE_RUNS = {"key_error": 1, "failed_check": 2}
 
 
 async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
@@ -102,26 +106,29 @@ async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
             run = result.unwrap()
             assert run.status is RunOutcomeStatus.RETURNED, run.error
             context_id = ContextId(run.context_id)
-            steps = await read_test_context_steps(store_root, context_id)
-            assert len(steps) == len(turns), steps
+            code_runs = await read_test_context_steps(store_root, context_id)
+            assert len(code_runs) == len(turns), code_runs
             state = await host_server_state(app).services.runtime.snapshot(
                 RuntimeContextId(str(run.context_id))
             )
             observation: JsonObject = {}
-            for failure, index in _FAILING_STEPS.items():
+            for failure, index in _FAILING_CODE_RUNS.items():
                 context = await read_test_context_step_context(
                     store_root,
                     context_id,
-                    steps[index + 1].step_id,
+                    code_runs[index + 1].step_id,
                 )
-                assert context.mailbox_items is not None
-                terminal = state.steps_of(RunId(steps[index].run_id))[index].terminal
-                assert terminal is not None and terminal.kind is StepTerminalKind.FAILED
-                assert terminal.error is not None
+                settlement = state.code_runs.settlement(
+                    CodeRunId(str(code_runs[index].step_id))
+                )
+                assert settlement is not None
+                assert settlement.outcome is CodeRunOutcome.FAILED, settlement
+                assert settlement.traceback is not None, settlement
                 observation[failure] = {
-                    "error": terminal.error.model_dump(mode="json"),
+                    "traceback": settlement.traceback,
                     "calls": [
-                        call.model_dump(mode="json") for call in steps[index].tool_calls
+                        call.model_dump(mode="json")
+                        for call in code_runs[index].tool_calls
                     ],
                     "replay": [
                         message.model_dump(mode="json")
@@ -132,7 +139,7 @@ async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
     return observation
 
 
-async def _step_after(
+async def _code_run_after(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> dict[str, object]:
     observation = await observed_once(
@@ -145,22 +152,23 @@ async def _step_after(
     return dict(read)
 
 
+def _failing_line(traceback: str) -> int:
+    """The line of the Agent's code the traceback names last."""
+
+    (*_, line) = re.findall(r'File "<coderun:[^"]+>", line (\d+)', traceback)
+    return int(line)
+
+
 @pytest.mark.anyio
 async def test_an_unexpected_exception_keeps_its_line_and_type(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    observed = await _step_after(module_temp_root, monkeypatch, "key_error")
-    error = observed["error"]
-    assert isinstance(error, dict)
-    assert error["category"] == "execution_failed"
-    assert error["location"] == "agent_code:2"
-    assert error["expected"] is False
-    diagnostic = error["developer"]
-    assert isinstance(diagnostic, dict)
-    summary = diagnostic["summary"]
-    assert isinstance(summary, str)
-    assert summary.rsplit("\n", 1)[-1].partition(":")[0] == "KeyError"
+    observed = await _code_run_after(module_temp_root, monkeypatch, "key_error")
+    traceback = observed["traceback"]
+    assert isinstance(traceback, str)
+    assert _failing_line(traceback) == 2, traceback
+    assert traceback.rstrip().rsplit("\n", 1)[-1].partition(":")[0] == "KeyError"
     replay = observed["replay"]
     assert isinstance(replay, list)
     assert any(isinstance(row, dict) and row["role"] == "tool" for row in replay)
@@ -171,11 +179,10 @@ async def test_a_failed_check_retains_its_failed_call(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    observed = await _step_after(module_temp_root, monkeypatch, "failed_check")
-    error = observed["error"]
-    assert isinstance(error, dict)
-    assert error["category"] == "execution_failed", error
-    assert error["location"] == "agent_code:1"
+    observed = await _code_run_after(module_temp_root, monkeypatch, "failed_check")
+    traceback = observed["traceback"]
+    assert isinstance(traceback, str)
+    assert _failing_line(traceback) == 1, traceback
     calls = observed["calls"]
     assert isinstance(calls, list)
     assert any(

@@ -27,7 +27,11 @@ from helpers.http_app import (
     read_test_context_steps,
     read_test_contextdir_file,
 )
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
@@ -129,7 +133,8 @@ project_report = {
 (Path(me.agentdir) / "project.json").write_text(
     json.dumps(project_report), encoding="utf-8"
 )
-return True""",
+"""
+    + return_expression("True"),
 )
 
 
@@ -205,7 +210,8 @@ version_report = {
 (Path(me.agentdir) / "uv_version.json").write_text(
     json.dumps(version_report), encoding="utf-8"
 )
-return True""",
+"""
+    + return_expression("True"),
 )
 
 
@@ -300,7 +306,8 @@ import json
 (Path(me.agentdir) / "install.json").write_text(
     json.dumps(install_report), encoding="utf-8"
 )
-return True""",
+"""
+    + return_expression("True"),
 )
 
 
