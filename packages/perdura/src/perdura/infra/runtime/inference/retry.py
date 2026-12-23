@@ -36,7 +36,13 @@ from perdura.infra.telemetry.otel import CompletionCaptureConfig, get_tracer
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.infra.telemetry.startup import try_active
 from perdura.kernel.execution.profile_config import RetryConfig
-from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    OperationId,
+    RunId,
+    StepId,
+)
 from perdura.primitive.text_redaction import redact_exact_text
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
@@ -496,14 +502,18 @@ class RetryWrappedLLMService:
                 provider=provider,
                 delay_ms=delay_ms,
                 context_id=context_id,
-                run_id=run_id,
-                step_id=step_id,
+                inference_id=_inference_address(inference_id or run_id),
+                code_run_id=None if step_id is None else str(step_id),
                 operation_id=inference_id,
                 provider_category=provider_category,
                 provider_code=provider_code,
                 cause_type=cause_type,
             )
         )
+
+
+def _inference_address(identity: str | None) -> InferenceAddress | None:
+    return None if identity is None else InferenceAddress(str(identity))
 
 
 def _str_context_value(context: dict[str, JsonValue], *keys: str) -> str | None:

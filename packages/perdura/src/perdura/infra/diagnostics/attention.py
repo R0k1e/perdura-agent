@@ -141,7 +141,7 @@ async def build_attention_view(
                             record
                             for record in diagnostics
                             if record.context_id == selected_context_id
-                            and record.run_id is None
+                            and record.inference_id is None
                             and record.code
                             is RuntimeDiagnosticCode.CONTEXT_OWNER_FAILED
                         ),
@@ -521,17 +521,18 @@ def _diagnostic_occurrences(
             subject=record.code.value,
             summary=record.summary,
             occurred_at=record.occurred_at,
-            code_run_number=numbers.get(str(record.step_id)),
-            code_run_id=None if record.step_id is None else str(record.step_id),
+            code_run_number=numbers.get(str(record.code_run_id)),
+            code_run_id=record.code_run_id,
             diagnostic_code=record.code,
             provider_code=_provider_code(record),
         )
         for record in diagnostics
         if record.context_id == context_id
         for inference_id in (
-            (None if record.run_id is None else InferenceAddress(str(record.run_id)))
-            if record.run_id is not None or record.operation_id is None
-            else native_executions.get(record.operation_id),
+            # An Inference's Operation names it under its public address.
+            record.inference_id
+            if record.operation_id is None
+            else native_executions.get(record.operation_id, record.inference_id),
         )
         if _diagnostic_outstanding(
             record, inference_id=inference_id, run_phases=run_phases
@@ -548,15 +549,13 @@ def _unclaimed_diagnostics(
             kind=AttentionKind.DIAGNOSTIC,
             severity=record.severity,
             context_id=record.context_id,
-            inference_id=None
-            if record.run_id is None
-            else InferenceAddress(str(record.run_id)),
+            inference_id=record.inference_id,
             inference_name=None,
             subject=record.code.value,
             summary=record.summary,
             occurred_at=record.occurred_at,
             code_run_number=None,
-            code_run_id=None if record.step_id is None else str(record.step_id),
+            code_run_id=record.code_run_id,
             diagnostic_code=record.code,
             provider_code=_provider_code(record),
         )

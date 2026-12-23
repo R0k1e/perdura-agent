@@ -14,7 +14,7 @@ from perdura.abi.runtime_diagnostics import (
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationFailure
-from perdura.primitive.identities import LogPosition
+from perdura.primitive.identities import InferenceAddress, LogPosition
 from returns.result import Result, Success
 
 _DIAGNOSTIC_TRUNCATION_MARKER = "…[truncated]…"
@@ -101,8 +101,8 @@ class NamespaceGenerationObservation:
                     failure.reason,
                 ),
                 context_id=failure.context_id,
-                run_id=failure.run_id,
-                step_id=failure.step_id,
+                inference_id=InferenceAddress(str(failure.run_id)),
+                code_run_id=str(failure.step_id),
             ),
             location="NamespaceGenerationObservation.publish",
         )
