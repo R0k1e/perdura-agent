@@ -435,6 +435,7 @@ def _held_message_records(
         pins=message_pins(sources),
         catalog=catalog,
         counted=counted_messages(sources.namespace_view),
+        goal_epoch=sources.permission_goal_epoch,
     )
     return tuple(catalog.records[order] for order in sorted(catalog.records))
 

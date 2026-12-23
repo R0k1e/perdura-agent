@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
+from perdura.abi.plugin.interaction_intent import InteractionIntent
 from perdura.kernel.communication.models import (
     MessageAddressing,
     MessageContentKind,
@@ -99,6 +100,16 @@ _OPEN_REQUESTS_QUERY = (
     "AND json_extract(payload_json, '$.content.kind') = ?) "
     "ORDER BY ordinal"
 )
+# A Channel's approval cards of one permission goal epoch, answered or not.
+_APPROVAL_CARDS_QUERY = (
+    "SELECT ordinal, record_key FROM actor_state_record "
+    "WHERE partition = 'context.communication_message' "
+    "AND json_extract(payload_json, '$.channel_id') = ? "
+    "AND json_extract(payload_json, '$.content.kind') = ? "
+    "AND json_extract(payload_json, '$.content.request.intent') = ? "
+    "AND json_extract(payload_json, '$.content.request.goal_epoch') = ? "
+    "ORDER BY ordinal"
+)
 if f"partition = '{_PARTITION}'" not in MESSAGE_CHANNEL_INDEX_SQL:
     raise RuntimeError("The Message index names another partition")
 _RECORD_QUERY = (
@@ -181,6 +192,17 @@ class StoreMessageCatalog:
         return self._orders(
             _REPLIES_QUERY,
             (str(message.channel_id), order, str(message.message_id)),
+        )
+
+    def approval_cards(self, channel_id: ChannelId, goal_epoch: int) -> Iterable[int]:
+        return self._orders(
+            _APPROVAL_CARDS_QUERY,
+            (
+                str(channel_id),
+                MessageContentKind.INTERACTION_REQUEST.value,
+                InteractionIntent.APPROVAL.value,
+                goal_epoch,
+            ),
         )
 
     def open_requests(self, channel_id: ChannelId) -> Iterable[int]:

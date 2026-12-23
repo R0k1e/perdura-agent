@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from anyio import to_thread
 from perdura.abi.execution.context import StepKernelCtx
@@ -52,7 +53,11 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.handle_ready import IMActivationDelivery
-from perdura.app.channel_use_cases import agent_channel_message_view
+from perdura.app.channel_use_cases import (
+    agent_channel_message_view,
+    stored_channel_slice,
+    stored_thread_slice,
+)
 from perdura.app.im_session_attachment import (
     attach_im_session,
     ensure_channel_member,
@@ -112,11 +117,12 @@ from perdura.kernel.communication.queries import (
 )
 from perdura.kernel.communication.reducer import (
     CommunicationState,
-    CommunicationTransitionError,
 )
 from perdura.kernel.communication.reply_queries import reply_thread_for_channel
+from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.history_not_loaded import messages_not_loaded
 from perdura.kernel.context.operation_source import (
     CodeRunOperationSource,
     LiveOperationSource,
@@ -137,6 +143,13 @@ from perdura.primitive.identities import (
     RunId,
 )
 from pydantic import BaseModel, ConfigDict
+
+
+@runtime_checkable
+class RunStoredMessages(Protocol):
+    """Paged reads of the Messages a state knows, for a view that holds some."""
+
+    async def stored_messages(self, state: ContextState) -> StoredMessageReads: ...
 
 
 class RunIMAdmission(Protocol):
@@ -469,12 +482,20 @@ class RunCommunicationOperations:
         intent = prepared.intent
         state = self.context.snapshot()
         self.require_member(intent.channel_id)
+        reads = None
+        if not state.communication.is_complete:
+            # A view released while code ran holds only some Messages: the
+            # page is read from the store, never by loading history.
+            if not isinstance(self.context, RunStoredMessages):
+                raise messages_not_loaded()
+            reads = await self.context.stored_messages(state)
         return await channel_history_page(
             state,
             prepared.operation,
             intent,
             instance_root=instance_root,
             private_root=self.filesystem_projection.shared_root,
+            reads=reads,
         )
 
     async def activation_binding(
@@ -652,7 +673,9 @@ class RunCommunicationOperations:
         )
         return self.context.snapshot().communication.posted_message(message_id)
 
-    def accepted_channel_send_result(self, arguments: JsonObject) -> JsonObject | None:
+    async def accepted_channel_send_result(
+        self, arguments: JsonObject
+    ) -> JsonObject | None:
         """Receipt if this SEND already committed ``communication.message_posted``.
 
         The derived MessageId is the same identity ``_channel_send`` would have
@@ -664,11 +687,18 @@ class RunCommunicationOperations:
         message_id = derive_message_id(
             self.context.command_id(ChannelOperation.SEND.value), 0
         )
-        try:
-            posted = self.context.snapshot().communication.posted_message(message_id)
-        except CommunicationTransitionError:
+        state = self.context.snapshot()
+        communication = state.communication
+        if communication.holds_message(message_id):
+            return self._channel_send_receipt(communication.posted_message(message_id))
+        if not communication.stores_message(message_id):
             return None
-        return self._channel_send_receipt(posted)
+        # A current view no longer holds the send once its Channel moved on.
+        if not isinstance(self.context, RunStoredMessages):
+            raise messages_not_loaded()
+        reads = await self.context.stored_messages(state)
+        found = (await reads.by_id((message_id,))).get(message_id)
+        return None if found is None else self._channel_send_receipt(found.message)
 
     def _channel_send_receipt(self, posted: PostedCommunicationMessage) -> JsonObject:
         text = (
@@ -1156,8 +1186,12 @@ async def channel_history_page(
     *,
     instance_root: Path,
     private_root: Path,
+    reads: StoredMessageReads | None = None,
 ) -> JsonObject:
-    """One page of a Channel's messages, or of one reply thread in it."""
+    """One page of a Channel's messages, or of one reply thread in it.
+
+    `reads` pages a current view's Messages from the store.
+    """
 
     async def materialize(messages: tuple[PostedCommunicationMessage, ...]) -> None:
         attachments = tuple(
@@ -1177,6 +1211,16 @@ async def channel_history_page(
             )
 
     before = MessageId(intent.cursor) if intent.cursor else None
+    if reads is not None:
+        return await _stored_history_page(
+            reads,
+            state,
+            operation,
+            intent,
+            before,
+            materialize=materialize,
+            private_root=private_root,
+        )
     if operation is ChannelOperation.MESSAGES:
         page = messages_for_channel(
             state.communication,
@@ -1223,6 +1267,68 @@ async def channel_history_page(
         ],
         "has_more": page.has_more,
         "next_cursor": page.next_cursor,
+    }
+
+
+async def _stored_history_page(
+    reads: StoredMessageReads,
+    state: ContextState,
+    operation: ChannelOperation,
+    intent: ChannelHistoryIntent,
+    before: MessageId | None,
+    *,
+    materialize: Callable[[tuple[PostedCommunicationMessage, ...]], Awaitable[None]],
+    private_root: Path,
+) -> JsonObject:
+    """`channel_history_page` read from the store, as the complete state reads."""
+
+    if operation is ChannelOperation.MESSAGES:
+        page = await stored_channel_slice(
+            reads, state, intent.channel_id, limit=intent.limit, cursor=before
+        )
+        await materialize(page.messages)
+        return {
+            "messages": [
+                agent_channel_message_view(
+                    message,
+                    state=page.viewed,
+                    private_root=private_root,
+                    reply_counts=page.reply_counts,
+                ).model_dump(mode="json")
+                for message in page.messages
+            ],
+            "has_more": page.has_more,
+            "next_cursor": page.next_cursor,
+        }
+    if not intent.reply_to_message_id:
+        raise ValueError("Channel thread requires its exact reply anchor")
+    thread = await stored_thread_slice(
+        reads,
+        state,
+        intent.channel_id,
+        MessageId(intent.reply_to_message_id),
+        limit=intent.limit,
+        cursor=before,
+    )
+    await materialize((thread.root, *thread.replies))
+    return {
+        "root": agent_channel_message_view(
+            thread.root,
+            state=thread.viewed,
+            private_root=private_root,
+            reply_counts=thread.reply_counts,
+        ).model_dump(mode="json"),
+        "replies": [
+            agent_channel_message_view(
+                message,
+                state=thread.viewed,
+                private_root=private_root,
+                reply_counts=thread.reply_counts,
+            ).model_dump(mode="json")
+            for message in thread.replies
+        ],
+        "has_more": thread.has_more,
+        "next_cursor": thread.next_cursor,
     }
 
 

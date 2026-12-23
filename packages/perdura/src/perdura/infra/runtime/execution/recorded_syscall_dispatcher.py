@@ -302,7 +302,7 @@ class CommittedMessageReporter(Protocol):
 class PostedChannelSendAcceptor(Protocol):
     """A Task-owned port that can reconstitute a SEND already in the Job log."""
 
-    def accepted_channel_send_result(
+    async def accepted_channel_send_result(
         self, arguments: JsonObject
     ) -> JsonObject | None: ...
 
@@ -436,7 +436,7 @@ class BoundVfsSyscallExecutor:
             )
             if expiry.refused:
                 return RecordedSyscallTimedOut(error=error)
-            posted_send = _accepted_posted_send(operations, request)
+            posted_send = await _accepted_posted_send(operations, request)
             if posted_send is not None:
                 return RecordedSyscallSuccess(
                     result=SyscallResult(
@@ -467,7 +467,7 @@ class BoundVfsSyscallExecutor:
         )
 
 
-def _accepted_posted_send(
+async def _accepted_posted_send(
     operations: CommittedMessageReporter,
     request: SyscallRequest,
 ) -> JsonObject | None:
@@ -478,7 +478,7 @@ def _accepted_posted_send(
     arguments = request.arguments
     if not isinstance(arguments, dict):
         return None
-    return operations.accepted_channel_send_result(arguments)
+    return await operations.accepted_channel_send_result(arguments)
 
 
 def _posted_ids_from_send_result(result: JsonObject) -> tuple[MessageId, ...]:

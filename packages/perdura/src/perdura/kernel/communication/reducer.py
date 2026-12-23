@@ -176,6 +176,19 @@ class CommunicationState(BaseModel):
             raise MessageNotLoaded(message_id)
         return message_index(self).reply_count(message_id)
 
+    def interaction_requests(self) -> tuple[PostedCommunicationMessage, ...]:
+        """Every interaction request this state holds, in order.
+
+        A current view holds every open request and every approval card of
+        the current permission goal epoch with its answer, which is all an
+        admission asks of the cards.
+        """
+
+        return tuple(
+            self.messages[position]
+            for position in message_index(self).request_positions()
+        )
+
     def open_requests(self) -> tuple[PostedCommunicationMessage, ...]:
         """Every interaction request no response answers yet, in order.
 
@@ -539,6 +552,15 @@ class MessageIndex:
         else:
             start = bisect_right(places, order, hi=stop, key=orders.__getitem__)
         return places[start:stop]
+
+    def request_positions(self) -> list[int]:
+        """The places of every interaction request, in order."""
+
+        return sorted(
+            position
+            for position in self.ledger.requests.values()
+            if position < self.length
+        )
 
     def open_requests(self) -> list[int]:
         """The places of the requests no response answers yet, in order."""

@@ -456,9 +456,10 @@ def pending_permission_request(
     ``subscription_id`` selects the cards that subscription raised; without
     it, only the cards a Run or code raised. ``without_run`` leaves out a
     Run's cards: code may outlive that Run, and nobody can allow one then.
-    ``among`` limits the search to cards one call already waits on.
+    ``among`` limits the search to cards one call already waits on. It reads
+    only the cards, which a current view holds for the current goal epoch.
     """
-    for posted in state.all_messages():
+    for posted in state.interaction_requests():
         content = posted.content
         if (
             isinstance(content, InteractionRequestContent)
@@ -498,10 +499,11 @@ def denied_permission_request(
     that does not leaves the same thing to be asked again.
 
     ``subscription_id`` selects the cards that subscription raised; without
-    it, only the cards a Run raised.
+    it, only the cards a Run raised. It reads only the cards, which a current
+    view holds for the current goal epoch.
     """
 
-    for posted in reversed(state.all_messages()):
+    for posted in reversed(state.interaction_requests()):
         content = posted.content
         if (
             not isinstance(content, InteractionRequestContent)

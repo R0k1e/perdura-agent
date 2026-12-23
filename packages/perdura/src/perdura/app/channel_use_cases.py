@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -852,9 +853,13 @@ def addressable_channel_message_data(
 
 
 def agent_channel_message_view(
-    message: PostedCommunicationMessage, *, state: ContextState, private_root: Path
+    message: PostedCommunicationMessage,
+    *,
+    state: ContextState,
+    private_root: Path,
+    reply_counts: Mapping[MessageId, int] | None = None,
 ) -> AgentChannelMessageView:
-    view = channel_message_view(message, state=state)
+    view = channel_message_view(message, state=state, reply_counts=reply_counts)
     content = message.content
     data = (
         AgentChannelInteractionRequestData(
@@ -880,16 +885,39 @@ def agent_channel_message_view(
     )
 
 
-async def _stored_message_page(
+@dataclass(frozen=True, slots=True)
+class StoredChannelSlice:
+    """Messages paged from the store, and the view that shows them."""
+
+    messages: tuple[PostedCommunicationMessage, ...]
+    viewed: ContextState
+    reply_counts: Mapping[MessageId, int]
+    has_more: bool
+    next_cursor: MessageId | None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredThreadSlice:
+    """One reply thread paged from the store, and the view that shows it."""
+
+    root: PostedCommunicationMessage
+    replies: tuple[PostedCommunicationMessage, ...]
+    viewed: ContextState
+    reply_counts: Mapping[MessageId, int]
+    has_more: bool
+    next_cursor: MessageId | None
+
+
+async def stored_channel_slice(
     reads: StoredMessageReads,
     state: ContextState,
     channel_id: ChannelId,
     *,
     limit: int,
     cursor: MessageId | None,
-    sender: EndpointId | None,
-    kind: MessageContentKind | None,
-) -> ChannelMessagePage:
+    sender: EndpointId | None = None,
+    kind: MessageContentKind | None = None,
+) -> StoredChannelSlice:
     """`messages_for_channel` paged from the store, newest first.
 
     It reads one Message past the page to say whether more exist.
@@ -920,15 +948,45 @@ async def _stored_message_page(
     )
     selected = candidates[:limit]
     has_more = len(candidates) > limit
-    viewed = await holding(reads, state, selected)
-    counts = stored_reply_counts(await reads.reply_edges(channel_id))
-    return ChannelMessagePage(
-        messages=[
-            channel_message_view(stored.message, state=viewed, reply_counts=counts)
-            for stored in selected
-        ],
+    return StoredChannelSlice(
+        messages=tuple(stored.message for stored in selected),
+        viewed=await holding(reads, state, selected),
+        reply_counts=stored_reply_counts(await reads.reply_edges(channel_id)),
         has_more=has_more,
         next_cursor=selected[-1].message.message_id if has_more else None,
+    )
+
+
+async def _stored_message_page(
+    reads: StoredMessageReads,
+    state: ContextState,
+    channel_id: ChannelId,
+    *,
+    limit: int,
+    cursor: MessageId | None,
+    sender: EndpointId | None,
+    kind: MessageContentKind | None,
+) -> ChannelMessagePage:
+    """`messages_for_channel` paged from the store, newest first."""
+
+    page = await stored_channel_slice(
+        reads,
+        state,
+        channel_id,
+        limit=limit,
+        cursor=cursor,
+        sender=sender,
+        kind=kind,
+    )
+    return ChannelMessagePage(
+        messages=[
+            channel_message_view(
+                message, state=page.viewed, reply_counts=page.reply_counts
+            )
+            for message in page.messages
+        ],
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
         stream_cursor=encode_message_log_cursor(
             state.log_position,
             context_id=state.record.context_id,
@@ -937,7 +995,7 @@ async def _stored_message_page(
     )
 
 
-async def _stored_reply_thread_page(
+async def stored_thread_slice(
     reads: StoredMessageReads,
     state: ContextState,
     channel_id: ChannelId,
@@ -945,7 +1003,7 @@ async def _stored_reply_thread_page(
     *,
     limit: int,
     cursor: MessageId | None,
-) -> ChannelReplyThreadPage:
+) -> StoredThreadSlice:
     """`reply_thread_for_channel` from the Channel's stored reply edges."""
 
     selected = (await reads.by_id((anchor,))).get(anchor)
@@ -963,20 +1021,42 @@ async def _stored_reply_thread_page(
     edges = await reads.reply_edges(channel_id)
     thread = stored_reply_thread(edges, anchor, limit=limit, cursor=cursor)
     bodies = await reads.by_id((thread.root, *thread.replies))
-    viewed = await holding(reads, state, bodies.values())
-    counts = stored_reply_counts(edges)
+    return StoredThreadSlice(
+        root=bodies[thread.root].message,
+        replies=tuple(bodies[identity].message for identity in thread.replies),
+        viewed=await holding(reads, state, bodies.values()),
+        reply_counts=stored_reply_counts(edges),
+        has_more=thread.has_more,
+        next_cursor=thread.next_cursor,
+    )
+
+
+async def _stored_reply_thread_page(
+    reads: StoredMessageReads,
+    state: ContextState,
+    channel_id: ChannelId,
+    anchor: MessageId,
+    *,
+    limit: int,
+    cursor: MessageId | None,
+) -> ChannelReplyThreadPage:
+    """`reply_thread_for_channel` from the Channel's stored reply edges."""
+
+    page = await stored_thread_slice(
+        reads, state, channel_id, anchor, limit=limit, cursor=cursor
+    )
     return ChannelReplyThreadPage(
         root=channel_message_view(
-            bodies[thread.root].message, state=viewed, reply_counts=counts
+            page.root, state=page.viewed, reply_counts=page.reply_counts
         ),
         replies=[
             channel_message_view(
-                bodies[identity].message, state=viewed, reply_counts=counts
+                message, state=page.viewed, reply_counts=page.reply_counts
             )
-            for identity in thread.replies
+            for message in page.replies
         ],
-        has_more=thread.has_more,
-        next_cursor=thread.next_cursor,
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
     )
 
 

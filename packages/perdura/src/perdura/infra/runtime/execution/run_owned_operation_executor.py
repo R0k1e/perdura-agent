@@ -271,9 +271,11 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.code_run_definitions import CodeRunSubmitted
 from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.history_not_loaded import messages_not_loaded
 from perdura.kernel.context.operation_source import (
     caller_endpoint,
     calling_code,
@@ -284,7 +286,7 @@ from perdura.kernel.context.permissions import (
     resolve_context_permissions,
 )
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.execution.file_shown_messages import (
@@ -306,6 +308,7 @@ from perdura.kernel.operation.handle_terminal_command import (
 )
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
+    NativeOperationState,
     project_operation_result,
 )
 from perdura.kernel.run.models import RunRecord
@@ -367,6 +370,27 @@ class WebSearchNotConfigured(Exception):
             "problem, not a permission: the user can configure "
             "a search service or a model with search."
         )
+
+
+def _live_calls(state: ContextState) -> NativeOperationState:
+    """The Operations that hold a live call: a current view holds each unsettled one.
+
+    The resident state is a current view once its history goes unused, while
+    a call of code may still run.
+    """
+
+    if isinstance(state, CurrentContextState):
+        return state.current_operations
+    return state.operations
+
+
+@runtime_checkable
+class StoredMessageStore(Protocol):
+    """Paged reads of one Context's stored Messages below one order."""
+
+    async def stored_messages(
+        self, context_id: ContextId, *, through: int
+    ) -> StoredMessageReads: ...
 
 
 class RunOperationContexts(ContextExecutionReceipts, Protocol):
@@ -634,6 +658,15 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             raise ContextAccessDenied("Operation read returned another Context")
         return state
 
+    async def stored_messages(self, state: ContextState) -> StoredMessageReads:
+        """Paged reads of the Messages `state` knows, below its count."""
+
+        if not isinstance(self.contexts, StoredMessageStore):
+            raise messages_not_loaded()
+        return await self.contexts.stored_messages(
+            self.context_id, through=state.communication.message_count
+        )
+
     def tool_call_operations(self, invocation_key: str) -> tuple[OperationRecord, ...]:
         state = self.snapshot()
         self._source(state)
@@ -722,12 +755,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return state
 
     def _source(self, state: ContextState) -> OperationRecord:
-        operation = state.operations.require(self.operation_id)
+        operations = _live_calls(state)
+        operation = operations.require(self.operation_id)
         if (
             operation.context_id != self.context_id
             or operation.run_id != self.origin_run_id
             or operation.origin != self.operation_origin
-            or state.operations.origin_step_id(operation) != self.origin_step_id
+            or operations.origin_step_id(operation) != self.origin_step_id
         ):
             raise ContextAccessDenied("Operation does not match its admitted origin")
         return operation
@@ -1006,7 +1040,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         self, files: tuple[ResourceId, ...] = ()
     ) -> RunCommunicationOperations:
         state = self.snapshot()
-        operation = state.operations.require(self.operation_id)
+        operation = _live_calls(state).require(self.operation_id)
         return RunCommunicationOperations(
             self,
             self.services.filesystem_projection,
@@ -1314,7 +1348,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def context_secret_revisions(self) -> Mapping[str, SecretRevision]:
         return context_secret_revisions(self.snapshot())
 
-    def accepted_channel_send_result(self, arguments: JsonObject) -> JsonObject | None:
+    async def accepted_channel_send_result(
+        self, arguments: JsonObject
+    ) -> JsonObject | None:
         state = self.snapshot()
         source = self._source(state)
         require_recorded_call(
@@ -1326,7 +1362,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 context_store_root(self.instance_root, self.context_id)
             ),
         )
-        return self._communication().accepted_channel_send_result(arguments)
+        return await self._communication().accepted_channel_send_result(arguments)
 
     def im_session_binding(
         self, *, platform: str, name: str, chat_id: str

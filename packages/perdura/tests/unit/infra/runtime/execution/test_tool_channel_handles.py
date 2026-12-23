@@ -1397,7 +1397,7 @@ async def test_accepted_send_requires_the_exact_recorded_owner_and_arguments(
         ChannelOperation.SEND.value, arguments, operation_id=OperationId("accepted")
     )
     result = await prepared_channel(executor, ChannelOperation.SEND.value, arguments)
-    assert executor.accepted_channel_send_result(arguments) == result
+    assert await executor.accepted_channel_send_result(arguments) == result
     command_count = len(access.commands)
     if mismatch == "context":
         source = access.state.operations.require(executor.operation_id)
@@ -1430,7 +1430,7 @@ async def test_accepted_send_requires_the_exact_recorded_owner_and_arguments(
         else arguments
     )
     with pytest.raises(ContextAccessDenied):
-        foreign.accepted_channel_send_result(changed)
+        await foreign.accepted_channel_send_result(changed)
     assert len(access.commands) == command_count
 
 

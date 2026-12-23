@@ -8,6 +8,8 @@ an owner opens with and returns to when its history goes unused, holds only:
   not send: what that reader has not read;
 - every Message a current partition names (`message_pins`);
 - every interaction request no response answers yet;
+- every approval card of the current permission goal epoch, answered or not,
+  with its answer: what admits, refuses or allows once in the current work;
 - every Message a Message Handle of the namespace names, with all its
   replies, so the Handle's reply count reads from the view
   (`counted_messages`);
@@ -28,6 +30,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.execution.syscall import OperationRecord
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import ObjectPermissionRule
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -75,6 +78,7 @@ class MessagePinSources:
     settled_code_runs: tuple[CodeRunSettlement, ...]
     read_cursors: tuple[ChannelReadCursor, ...]
     namespace_view: NamespaceView | None = None
+    permission_goal_epoch: int | None = None
 
 
 # The Handle type whose observation counts the replies to its Message.
@@ -209,6 +213,10 @@ class MessageCatalog(Protocol):
         """The orders of every reply to one Message."""
         ...
 
+    def approval_cards(self, channel_id: ChannelId, goal_epoch: int) -> Iterable[int]:
+        """The orders of one Channel's approval cards of one goal epoch."""
+        ...
+
 
 def select_held_messages(
     *,
@@ -217,6 +225,7 @@ def select_held_messages(
     pins: frozenset[MessageId],
     catalog: MessageCatalog,
     counted: frozenset[MessageId] = frozenset(),
+    goal_epoch: int | None = None,
 ) -> dict[int, PostedCommunicationMessage]:
     """The Messages a current view holds, by order."""
 
@@ -241,6 +250,10 @@ def select_held_messages(
             chosen.add(order)
     for channel in channels:
         chosen.update(catalog.open_requests(channel.definition.channel_id))
+        if goal_epoch is not None:
+            chosen.update(
+                catalog.approval_cards(channel.definition.channel_id, goal_epoch)
+            )
     counted_orders = {
         order
         for message_id in sorted(counted)
@@ -288,12 +301,15 @@ class _CompleteCatalog:
         self._channels: dict[ChannelId, list[int]] = {}
         self._responses: dict[MessageId, list[int]] = {}
         self._requests: list[int] = []
+        self._approvals: list[int] = []
         self._replies: dict[MessageId, list[int]] = {}
         for order, message in enumerate(messages):
             if message.reply_to is not None:
                 self._replies.setdefault(message.reply_to, []).append(order)
             if isinstance(message.content, InteractionRequestContent):
                 self._requests.append(order)
+                if isinstance(message.content.request, ApprovalRequest):
+                    self._approvals.append(order)
             self._orders.setdefault(message.message_id, order)
             self._channels.setdefault(message.channel_id, []).append(order)
             if (
@@ -332,6 +348,16 @@ class _CompleteCatalog:
     def replies(self, message: PostedCommunicationMessage, order: int) -> Iterable[int]:
         return self._replies.get(message.message_id, ())
 
+    def approval_cards(self, channel_id: ChannelId, goal_epoch: int) -> Iterable[int]:
+        return (
+            order
+            for order in self._approvals
+            if (message := self._messages[order]).channel_id == channel_id
+            and isinstance(content := message.content, InteractionRequestContent)
+            and isinstance(request := content.request, ApprovalRequest)
+            and request.goal_epoch == goal_epoch
+        )
+
     def open_requests(self, channel_id: ChannelId) -> Iterable[int]:
         return (
             order
@@ -348,6 +374,7 @@ def held_communication(
     communication: CommunicationState,
     pins: frozenset[MessageId],
     counted: frozenset[MessageId] = frozenset(),
+    goal_epoch: int | None = None,
 ) -> CommunicationState:
     """The current view of a complete communication slice."""
 
@@ -360,6 +387,7 @@ def held_communication(
         pins=pins,
         catalog=_CATALOGS.of(communication, lambda: _CompleteCatalog(messages)),
         counted=counted,
+        goal_epoch=goal_epoch,
     )
     stored = frozenset(message.message_id for message in messages)
     return held_view(communication, selected, stored=stored, counted=counted)

@@ -522,6 +522,7 @@ class ContextState(BaseModel):
             settled_code_runs=self.code_runs.settled,
             read_cursors=self.communication.channel_read_cursors,
             namespace_view=self.code_runs.namespace_view,
+            permission_goal_epoch=self.record.permission_goal_epoch,
         )
 
     def with_read_message(
@@ -549,6 +550,7 @@ class ContextState(BaseModel):
                 self.communication,
                 message_pins(self.message_pin_sources()),
                 counted_messages(self.code_runs.namespace_view),
+                self.record.permission_goal_epoch,
             ),
             steps=self.current_steps,
             operations=self.current_operations,

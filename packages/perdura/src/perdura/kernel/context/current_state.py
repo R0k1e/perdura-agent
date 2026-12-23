@@ -1134,6 +1134,10 @@ def message_pin_sources(
         settled_code_runs=decoded(CONTEXT_CODE_RUN_SETTLED),
         read_cursors=decoded(CONTEXT_COMMUNICATION_READ_CURSOR),
         namespace_view=next(iter(decoded(CONTEXT_NAMESPACE_VIEW)), None),
+        permission_goal_epoch=next(
+            (metadata.permission_goal_epoch for metadata in decoded(CONTEXT_METADATA)),
+            None,
+        ),
     )
 
 
