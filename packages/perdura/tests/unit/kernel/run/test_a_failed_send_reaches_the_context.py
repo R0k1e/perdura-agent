@@ -23,6 +23,7 @@ from helpers.declared_waker_fixtures import (
     state_with_prior_run,
 )
 from helpers.long_context_reads import call_context
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.notice.message import Message, MessageMeta
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
@@ -67,10 +68,15 @@ _DELIVERY = DeliveryId("weekly-report-delivery")
 _NOTICE = MessageId("weekly-report-abandoned")
 
 
-def _sent_by_ended_execution() -> ContextState:
-    """A workspace whose ended execution sent a Message that then failed."""
+def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
+    """A workspace whose ended execution sent a Message that then failed.
+
+    A native workspace has no Run: its sends are its CodeRuns' own.
+    """
 
     state = state_with_prior_run()
+    if native:
+        state = ContextState(record=state.record, communication=state.communication)
     posted = PostedCommunicationMessage(
         message_id=_SENT,
         channel_id=ChannelId("im-chat"),
@@ -101,6 +107,9 @@ def _sent_by_ended_execution() -> ContextState:
             category=DeliveryErrorCategory.PROVIDER_REJECTION, detail="chat closed"
         ),
     )
+    if native:
+        # A native send is its CodeRun's, and its outcome the CodeRun's input.
+        posted = posted.model_copy(update={"code_run_id": "r_weekly", "origin": None})
     record = state.record.model_copy(update={"layer": AgentRole.WORKSPACE})
     return state.model_copy(
         update={
@@ -212,3 +221,33 @@ async def test_a_failed_send_no_live_run_will_read_is_shown_to_the_person() -> N
 
     # It stays pending for the Context, so the next execution is given it.
     assert _NOTICE in {item.message_id for item in pending_context_deliveries(failed)}
+
+
+@pytest.mark.anyio
+async def test_a_native_failed_send_is_shown_until_a_consumer_claims_it() -> None:
+    failed = _abandon(_sent_by_ended_execution(native=True))
+    assert state_inputs(failed) == ((_NOTICE, False),)
+
+    (alert,) = await _alerts(failed)
+    assert (alert.message_id, alert.delivery_failed) == (_SENT, True)
+
+    claimed = failed.model_copy(
+        update={
+            "conversation_inputs": tuple(
+                item.model_copy(
+                    update={
+                        "claimed_by": InputClaim(
+                            kind=InputClaimKind.INFERENCE,
+                            consumer_id="inference-reading-the-notice",
+                        )
+                    }
+                )
+                for item in failed.conversation_inputs
+            )
+        }
+    )
+    assert await _alerts(claimed) == ()
+
+
+def state_inputs(state: ContextState) -> tuple[tuple[MessageId, bool], ...]:
+    return tuple((item.message_id, item.claimed) for item in state.conversation_inputs)

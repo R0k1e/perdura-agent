@@ -13,6 +13,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DeliveryAbandoned
 from perdura.kernel.delivery.models import DeliveryRecord
+from perdura.kernel.inbox.inputs import conversation_input
 from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import OccurredAt
@@ -23,7 +24,8 @@ def unread_failed_sends(
 ) -> tuple[tuple[DeliveryRecord, OccurredAt], ...]:
     """Each abandoned send of a workspace or child whose notice no Run will read.
 
-    A notice delivered to a Run that has not ended is that Run's to read.
+    A notice delivered to a Run that has not ended is that Run's to read; a
+    notice a native Context received as an input is read once it is claimed.
 
     Paired with when the failure was recorded, oldest first.
     """
@@ -34,15 +36,22 @@ def unread_failed_sends(
     unread: list[tuple[DeliveryRecord, OccurredAt]] = []
     for frame in state.inbox.frames_named(DELIVERY_ABANDONED):
         deliveries = state.inbox.deliveries_of_message(frame.message_id)
-        if not deliveries or any(
-            item.phase is RunInboxDeliveryPhase.CONSUMED
-            or (
-                run_position(state, item.run_id) is not None
-                and run_by_id(state, item.run_id).phase not in SETTLED_RUN_PHASES
-            )
-            for item in deliveries
-        ):
-            continue
+        if deliveries:
+            if any(
+                item.phase is RunInboxDeliveryPhase.CONSUMED
+                or (
+                    run_position(state, item.run_id) is not None
+                    and run_by_id(state, item.run_id).phase not in SETTLED_RUN_PHASES
+                )
+                for item in deliveries
+            ):
+                continue
+        else:
+            # A native Context reads the notice as an Inbox input: it is read
+            # once a consumer claimed that input.
+            notice_input = conversation_input(state, frame.message_id)
+            if notice_input is not None and notice_input.claimed:
+                continue
         notice = DeliveryAbandoned.model_validate(frame.payload)
         delivery = state.delivery.get(notice.delivery_id)
         if delivery is not None:
