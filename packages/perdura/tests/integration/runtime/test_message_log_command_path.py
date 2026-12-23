@@ -265,10 +265,10 @@ async def test_backend_command_path_is_exactly_idempotent(tmp_path: Path) -> Non
     assert tuple(row[0] for row in descriptors) == tuple(
         partition.value for partition in INSTANCE_STATE_PARTITIONS
     )
-    assert {row[0] for row in records} == {
-        "instance.context_root",
-        "instance.settings",
-        "instance.setup",
+    assert {(row[0], row[1].split("\0")[0]) for row in records} == {
+        ("instance.directory", "root"),
+        ("instance.settings", "settings"),
+        ("instance.settings", "setup"),
     }
     assert all(row[2] == 0 for row in descriptors)
     assert all(row[2] == 0 for row in records)
