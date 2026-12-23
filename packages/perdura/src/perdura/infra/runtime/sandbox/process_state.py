@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import os
 import queue
-import resource
 import secrets
 import threading
 from collections import deque
@@ -1105,9 +1104,3 @@ __all__ = [
     "SubmissionScope",
     "build_invocation_key",
 ]
-
-
-def resource_usage_snapshot() -> tuple[float, float, int]:
-    """Return (user_cpu_s, system_cpu_s, max_rss_kb) for this sandbox process."""
-    usage = resource.getrusage(resource.RUSAGE_SELF)
-    return (usage.ru_utime, usage.ru_stime, usage.ru_maxrss)

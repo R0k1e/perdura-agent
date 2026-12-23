@@ -347,9 +347,8 @@ def _captured_kind(
     after_status: WriteContentCaptureStatus | None,
 ) -> WriteReceiptEntryKind:
     if after_status is None:
-        # A ledger flushed to the Host always carries a resolved after-side
-        # (`_validated_captured_file_writes` refuses otherwise). Nothing was
-        # read here either way, and that is what the entry says.
+        # A ledger flushed to the Host always carries a resolved after-side.
+        # Nothing was read here either way, and that is what the entry says.
         return WriteReceiptEntryKind.UNCAPTURED
     return _CAPTURED_KINDS[after_status]
 

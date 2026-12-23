@@ -163,8 +163,6 @@ from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
 )
 from perdura.infra.runtime.sandbox.work_item_namespace import (
-    last_public_name_of_open_item,
-    merge_pending_cancel,
     mint_for_handle,
     public_work_item_ids,
 )
@@ -867,7 +865,6 @@ class TaskExecutionNamespace(dict):
         self._var_memory: dict[str, VariableMemoryItem] = {}
         self._handle_registry: dict[str, object] = {}
         self._context_handle_names: set[str] = set()
-        self._pending_work_cancels: list[JsonObject] = []
         # Restored Handles whose container did not survive a runtime
         # replacement, keyed by their original rendered path; reachable as
         # `me.detached_handles` until the Agent rebinds them.
@@ -904,10 +901,6 @@ class TaskExecutionNamespace(dict):
             if dict.__contains__(self, key):
                 self.__delitem__(key)
             return
-        if dict.__contains__(self, key):
-            previous = dict.__getitem__(self, key)
-            if previous is not value:
-                self._queue_last_name_work_cancel(key, previous)
         self._record_variable_write(key, value)
         super().__setitem__(key, value)
 
@@ -948,8 +941,6 @@ class TaskExecutionNamespace(dict):
                 "there is nothing to delete"
             )
         if super().__contains__(key):
-            previous = dict.__getitem__(self, key)
-            self._queue_last_name_work_cancel(key, previous)
             super().__delitem__(key)
         self._drop_variable_state(key)
 
@@ -1776,24 +1767,6 @@ class TaskExecutionNamespace(dict):
                 return function.agent_function()
         return None
 
-    def _queue_last_name_work_cancel(self, key: str, value: object) -> None:
-        payload = last_public_name_of_open_item(
-            name=key,
-            value=value,
-            agent_layer=dict(self),
-            kernel_layer=self._kernel_ns,
-        )
-        if payload is None:
-            return
-        self._pending_work_cancels = merge_pending_cancel(
-            self._pending_work_cancels, payload
-        )
-
-    def take_pending_work_item_cancels(self) -> list[JsonObject]:
-        payloads = list(self._pending_work_cancels)
-        self._pending_work_cancels = []
-        return payloads
-
     def _record_variable_write(self, key: str, value: object) -> None:
         self._var_step[key] = self._current_step
         if is_handle_value(value):
@@ -1926,7 +1899,6 @@ class TaskExecutionNamespace(dict):
         self._read_step_names.clear()
         self._last_flushed_reads = frozenset()
         self._handle_registry.clear()
-        self._pending_work_cancels = []
         self._detached_handles.clear()
         self._memory_total_bytes = 0
         self._last_full_memory_recompute_step = 0

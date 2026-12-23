@@ -179,7 +179,8 @@ def _step_work_scope(
 ) -> tuple[WorkItemId, ...]:
     if step.mode is not StepMode.NORMAL:
         return ()
-    latest = context.latest_step(step.run_id)
+    step_ids = context.run(step.run_id).step_ids
+    latest = context.step(step_ids[-1]) if step_ids else None
     for identity in step.wake_message_ids:
         frame = context.inbox.frame(identity)
         if not (

@@ -545,10 +545,6 @@ class ContextState(BaseModel):
     def step_progress_history(self) -> StepProgressHistory:
         return _INDEXES.of(self, lambda: _index(self)).progress
 
-    def latest_step(self, run_id: RunId) -> StepProjection | None:
-        run = self.run(run_id)
-        return None if not run.step_ids else self.step(run.step_ids[-1])
-
     def active_step(self, run_id: RunId) -> StepProjection | None:
         run = self.run(run_id)
         if not run.step_ids:

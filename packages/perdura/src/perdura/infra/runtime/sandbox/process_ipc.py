@@ -59,7 +59,6 @@ from perdura.abi.execution.syscall_wait import (
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.tool.effect import ToolEffect
-from perdura.abi.tool.results import ToolCallRecord
 from perdura.infra.process.process_broker import ProcessBrokerLost
 from perdura.infra.runtime.sandbox.blob_store import BlobPurpose
 from perdura.infra.runtime.sandbox.code_run_protocol import (
@@ -274,33 +273,6 @@ class _ToolCallWire(BaseModel):
         if not math.isfinite(self.duration_ms) or self.duration_ms < 0:
             raise ValueError("tool call duration_ms must be finite and non-negative")
         return self
-
-
-def _validated_captured_file_writes(
-    msg: dict[str, Any],
-) -> tuple[CapturedFileWrite, ...]:
-    """Validate the W3c write-capture ledger flushed once with this exec_result.
-
-    Missing entirely defaults to empty rather than raising: this field is
-    additive to the exec_result wire shape, so a peer or fixture that predates
-    it (or a Step where write capture never installed -- FILESYSTEM_ISOLATION,
-    a mode that releases isolation) reads as "nothing captured" rather than a
-    malformed message. When present, every entry must already be resolved: the sandbox
-    flushes the ledger exactly once, after resolving every pending write, so
-    an unresolved entry reaching the Host is a defect in that flush, not a
-    tolerable wire condition.
-    """
-    raw = msg.get("file_writes", [])
-    if not isinstance(raw, list):
-        raise ValueError("exec_result.file_writes must be a list")
-    validated = tuple(CapturedFileWrite.model_validate(entry) for entry in raw)
-    for entry in validated:
-        if entry.after_status is None:
-            raise ValueError(
-                "exec_result.file_writes: entry flushed unresolved; "
-                f"operation_id={entry.operation_id!r} path={entry.path!r}"
-            )
-    return validated
 
 
 def _normalize_syscall_result_message(msg: dict[str, Any]) -> dict[str, Any]:
@@ -766,8 +738,7 @@ def _validated_resolved_file_writes(
     syscall_request wire shape, so a peer that predates it (or a Step with
     nothing yet eligible to carry) reads as "nothing carried" rather than a
     malformed message. Every entry must already be resolved -- a still-pending
-    write is never carried early -- mirroring `_validated_captured_file_writes`'s
-    identical check for the once-per-Step `exec_result` flush.
+    write is never carried early.
     """
     raw = msg.get("resolved_file_writes", [])
     if not isinstance(raw, list):
@@ -1038,32 +1009,6 @@ def _syscall_boundary_error(
         ),
         details=details,
     )
-
-
-def _invoked_name_at_line(
-    tool_calls: tuple[ToolCallRecord, ...],
-    failed_line: int | None,
-) -> str | None:
-    """The qualified Tool/Handle-method name a failing Agent code line called.
-
-    REJECTION-CONTRACT-001/002's identity source: matches `failed_line`
-    against each already-tracked call's own `source_line` -- the same
-    attribution `me.mailbox`/Code History already reads, not a new inference.
-    Prefers a call this Step's own record marks failed; when none is marked
-    failed but exactly one call is attributed to that line, uses it (a
-    failure whose report predates the call's own outcome commit). Two or more
-    candidates, or zero, yields `None` rather than guessing -- an ordinary
-    Python bug that names no tracked call is the common `None` case.
-    """
-
-    if failed_line is None:
-        return None
-    at_line = tuple(call for call in tool_calls if call.source_line == failed_line)
-    failed_at_line = tuple(call for call in at_line if call.error is not None)
-    candidates = failed_at_line or at_line
-    if len(candidates) != 1:
-        return None
-    return candidates[0].tool_name
 
 
 async def send(
