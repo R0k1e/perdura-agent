@@ -381,8 +381,8 @@ Run admission and first non-naming provider request prove their identity,
 configuration reference and explicit request flags. The current lifecycle is
 materialized only from the matching stored execution and its actual terminal
 Message. The original log is unchanged. Incomplete source histories retain
-their original read contract. Then (`message_index`) it stores each Message
-record as text and indexes Message records by Channel.
+their original read contract. Then (`message_index`) it packs each long Message
+record and rebuilds the `message_index` table from the Message records.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without
@@ -458,13 +458,13 @@ Plugin artifact location is determined by Builtin-root or Instance-Catalog
 membership. Closed persisted payloads reject fields outside their declared
 schema; no alias or path-shape inference supplies artifact provenance.
 
-Namespace generations, Python-value documents and secret-operation documents
-carry revisions declared by their respective format owners. Each reader admits
+Namespace generations, retired Python-value manifests and secret-operation
+documents carry revisions declared by their respective format owners. Each reader admits
 its declared supported revision chain and leaves unsupported source bytes
 unchanged. A lane that fails the observation contract is unavailable.
 
-Namespace metadata, Handle bindings, observations and Python-value manifests
-are non-executable structured documents validated by the Host. Python graph
+Namespace metadata, Handle bindings, observations and retired Python-value
+manifests are non-executable structured documents validated by the Host. Python graph
 lanes and their buffers are opaque bytes: integrity validation, publication,
 copying, retained-reference checks and later-execution preparation never unpickle
 them on the Host. Only a receiving execution subprocess reconstructs these

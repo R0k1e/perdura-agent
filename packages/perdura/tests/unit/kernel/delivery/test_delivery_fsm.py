@@ -642,3 +642,37 @@ def test_breaker_open_half_open_and_close_are_durable_legal_transitions() -> Non
         raise AssertionError("successful probe must emit success")
     closed = reduce_delivery_succeeded(probing, success.succeeded)
     assert closed.circuit_breaker("slack").phase is CircuitBreakerPhase.CLOSED
+
+
+@given(st.lists(st.integers(min_value=0, max_value=60), min_size=1, max_size=30))
+def test_requests_keep_the_canonical_order_a_full_check_would_accept(
+    numbers: list[int],
+) -> None:
+    template = _requested_state().require(DeliveryId("delivery-1"))
+    state = DeliveryState()
+    requested: set[DeliveryId] = set()
+    for number in numbers:
+        delivery_id = DeliveryId(f"delivery-{number}")
+        payload = DeliveryRequested(
+            delivery_id=delivery_id,
+            message_id=MessageId(f"message-{number}"),
+            endpoint_id=template.endpoint_id,
+            provider_target=template.provider_target,
+        )
+        if delivery_id in requested:
+            with pytest.raises(DeliveryTransitionError):
+                reduce_delivery_requested(state, payload)
+            continue
+        state = reduce_delivery_requested(state, payload)
+        requested.add(delivery_id)
+
+    assert DeliveryState.model_validate(state.model_dump()) == state
+    assert {record.delivery_id for record in state.deliveries} == requested
+    replaced = state.with_replaced(
+        state.deliveries[-1].model_copy(update={"message_id": MessageId("other")})
+    )
+    assert [record.delivery_id for record in replaced.deliveries] == [
+        record.delivery_id for record in state.deliveries
+    ]
+    with pytest.raises(KeyError):
+        state.with_replaced(template.model_copy(update={"delivery_id": "absent"}))

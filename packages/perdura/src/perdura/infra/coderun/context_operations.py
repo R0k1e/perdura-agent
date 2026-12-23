@@ -53,9 +53,9 @@ from perdura.app.context_conversation_dispatch import ContextConversationDispatc
 from perdura.app.context_delegation import Attach
 from perdura.app.plugin_host.code_run_tool_surface import absent_operations
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
+from perdura.infra.coderun.host_services import CodeHostServices
 from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.communication.context_opening import parent_context_channel_id
@@ -111,7 +111,7 @@ def require_available_to_code(
 class CodeContextOperations:
     """The Context operations of one recorded call this Context's code made."""
 
-    runtime: ContextPythonRuntimeFactory
+    runtime: CodeHostServices
     operations: RunOwnedOperationExecutor
     conversations: ContextConversationDispatcher
     creation: ContextAgentCreation

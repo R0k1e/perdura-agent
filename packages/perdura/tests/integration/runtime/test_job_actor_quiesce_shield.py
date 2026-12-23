@@ -6,7 +6,7 @@ import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
-from helpers.native_run_execution import build_native_execution_supervisor
+from helpers.native_run_execution import build_native_scheduler
 from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.notice.message import (
@@ -153,7 +153,7 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
             )
 
         try:
-            async with build_native_execution_supervisor(
+            async with build_native_scheduler(
                 opened.contexts,
                 tmp_path,
                 complete,

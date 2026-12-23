@@ -15,6 +15,7 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.legacy.runs import run_by_id, run_for_operation
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation, RunRecord
@@ -82,6 +83,11 @@ def validate_admission(
         values=configuration.settings,
         origin={item.name: item.scope for item in configuration.setting_origins},
         plugin_configurations=configuration.instance_configurations,
+        core_bindings=tuple(
+            item.binding
+            for item in configuration.plugins
+            if item.name in CORE_PLUGINS and item.binding is not None
+        ),
     )
     if (
         configuration.lineage != lineage.revisions

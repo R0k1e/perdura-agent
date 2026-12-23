@@ -64,7 +64,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.setup_config_binding import SetupPluginConfigs
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
-from perdura.bootstrap.context_execution_services import (
+from perdura.infra.coderun.execution_authorities import (
     ContextExecutionAuthorities,
     compose_context_execution_authorities,
 )
@@ -92,6 +92,7 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
+from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_host import ContextHostRuntime
@@ -120,6 +121,7 @@ from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.messages import ProviderTarget
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.definitions import ResourceCommandDependencies
@@ -279,6 +281,11 @@ async def compose_context_owners(
             approval=runtime.configured_approval,
             network=runtime.configured_network,
             plugin_configurations=runtime.state.plugins.configurations,
+            core_bindings=tuple(
+                binding
+                for binding in runtime.state.plugins.bindings
+                if binding.name in CORE_PLUGINS
+            ),
         ),
         materializer=context_packages,
         security=runtime.host_security,
@@ -322,7 +329,7 @@ async def compose_context_owners(
     context_transports = ContextTransportPreparation(
         instance_state=lambda: runtime.state,
         instance_policies=registry.resolve_delivery_policy,
-        contexts=contexts,
+        targets=ContextDeliveryTargets(contexts),
         configurations=context_configurations,
         coordinator=context_admission,
     )

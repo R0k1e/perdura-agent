@@ -51,6 +51,7 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.actor_state_recovery import recover_instance_state
+from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
@@ -559,7 +560,7 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                         transports=ContextTransportPreparation(
                             instance_state=lambda: actor.state,
                             instance_policies=registry.resolve_delivery_policy,
-                            contexts=supervisor,
+                            targets=ContextDeliveryTargets(supervisor),
                             configurations=configurations,
                             coordinator=coordinator,
                         ),

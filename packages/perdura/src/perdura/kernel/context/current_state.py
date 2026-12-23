@@ -114,7 +114,7 @@ from perdura.kernel.context.partitions.subscription import (
     CONTEXT_PENDING_EVENT_FIRING,
     CONTEXT_SCHEDULE,
 )
-from perdura.kernel.context.partitions.value import CONTEXT_HISTORY_BLOB
+from perdura.kernel.context.partitions.value import CONTEXT_VALUE
 from perdura.kernel.context.partitions.work import (
     CONTEXT_DELEGATION,
     CONTEXT_RESULT_STORE,
@@ -130,6 +130,7 @@ from perdura.kernel.context.state import (
 from perdura.kernel.context.unread_configuration import (
     UnreadRunConfiguration,
 )
+from perdura.kernel.context.value_index import ValueIndex
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.delivery.models import DeliveryState
@@ -356,7 +357,7 @@ def _hydrate_steps(
 # Partitions only a read of history needs. A Context opens without them; the
 # current partitions hold the Steps and Operations current state uses.
 CONTEXT_HISTORY_PARTITIONS = (
-    CONTEXT_HISTORY_BLOB.partition,
+    CONTEXT_VALUE.partition,
     CONTEXT_OPERATION.partition,
     CONTEXT_PROMPT_DEFINITION.partition,
     CONTEXT_STEP.partition,
@@ -684,12 +685,12 @@ def assemble_context_state(
 
     if materialization.omitted_partitions:
         raise ValueError("Complete Context state requires its whole history")
-    history_blobs = CONTEXT_HISTORY_BLOB.payloads(materialization)
-    registered_blobs = frozenset(history_blobs)
+    value_index = ValueIndex(entries=CONTEXT_VALUE.payloads(materialization))
+    registered_bodies = value_index.result_body_digests()
     operations = CONTEXT_OPERATION.payloads(materialization)
     if any(
         operation.value_ref is not None
-        and operation.value_ref.blob not in registered_blobs
+        and operation.value_ref.blob.sha256 not in registered_bodies
         for operation in operations
     ):
         raise ValueError("Persisted syscall result has no Context history Resource pin")
@@ -697,7 +698,7 @@ def assemble_context_state(
         **_current_fields(materialization),
         steps=_hydrate_steps(CONTEXT_STEP.payloads(materialization)),
         operations=NativeOperationState(operations=operations),
-        history_blobs=history_blobs,
+        value_index=value_index,
         step_prompts=StepPromptState(
             records=CONTEXT_STEP_PROMPT.payloads(materialization)
         ),

@@ -15,7 +15,7 @@ from perdura.abi.notice.message import (
     revalidate_replaced_nodes,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.ownership import OwnerScopeKind
+from perdura.abi.plugin.ownership import OwnerScopeKind, PluginBinding
 from perdura.kernel.instance.plugins import InstancePluginConfiguration
 from perdura.kernel.instance.settings_models import (
     HOST_SUPPLIED_SETTING_FIELDS,
@@ -71,6 +71,7 @@ def instance_execution_settings_with_origin(
     approval: ApprovalPolicy | None = None,
     network: bool | None = None,
     plugin_configurations: tuple[InstancePluginConfiguration, ...] = (),
+    core_bindings: tuple[PluginBinding, ...] = (),
 ) -> ResolvedSettings:
     """Project the Instance-owned execution fields, each with what states it.
 
@@ -100,7 +101,10 @@ def instance_execution_settings_with_origin(
         None if code_program_timeout_seconds is None else OwnerScopeKind.INSTANCE
     )
     return ResolvedSettings(
-        values=values, origin=origin, plugin_configurations=plugin_configurations
+        values=values,
+        origin=origin,
+        plugin_configurations=plugin_configurations,
+        core_bindings=core_bindings,
     )
 
 

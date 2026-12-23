@@ -27,6 +27,7 @@ from perdura.abi.notice.message_history import MessageHistoryPage
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
 from perdura.abi.plugin.permission import ObjectPermissionRule
+from perdura.abi.plugin.resource import ResourceDigest
 from perdura.abi.runtime_diagnostics import (
     RUNTIME_DIAGNOSTIC_SUMMARY_MAX_CHARS,
     RuntimeDiagnosticCode,
@@ -68,6 +69,7 @@ from perdura.infra.plugin.message_definition_package import (
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.infra.runtime.stored_messages import SupervisedStoredMessages
+from perdura.infra.runtime.value_adoption import adopt_legacy_values
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.domain_command import _process_domain_command
 from perdura.kernel.actor.log_advance import (
@@ -1225,17 +1227,31 @@ class ContextSupervisor:
                     read_stored_run_configuration, path, digest
                 )
 
+            reconciled = False
+            # The Instance names an external creation's input in this
+            # Context's store before any fact of the Context indexes it.
+            preparation = entry.intent.creation_preparation
+            instance_named: frozenset[ResourceDigest] = (
+                frozenset()
+                if preparation is None or preparation.input.digest is None
+                else frozenset({ResourceDigest(preparation.input.digest)})
+            )
+
             async def history_loaded(state: ContextState) -> None:
-                # Interrupted preparation is discarded before the first write.
-                await to_thread.run_sync(
-                    partial(
-                        resource_store.reconcile_unpublished,
-                        state.resources.records,
-                        history_digests=tuple(
-                            blob.sha256 for blob in state.history_blobs
-                        ),
+                nonlocal reconciled
+                # Interrupted preparation is discarded before this open's
+                # first write. A later reload while the owner runs keeps the
+                # bytes a running writer put before its fact commits.
+                if not reconciled:
+                    await to_thread.run_sync(
+                        partial(
+                            resource_store.reconcile_unpublished,
+                            state.resources.records,
+                            indexed_digests=state.value_index.committed_digests()
+                            | instance_named,
+                        )
                     )
-                )
+                    reconciled = True
                 self._history_loads[context_id] = self.history_loads(context_id) + 1
 
             self._opening_steps[context_id] = _OpeningStep.PLUGINS
@@ -1269,6 +1285,12 @@ class ContextSupervisor:
                 read_message=read_message,
             )
             async with actor.running():
+                await adopt_legacy_values(
+                    actor,
+                    context_store_path(self._instance_root, context_id).parent,
+                    clock=self._clock,
+                    command_timeout_seconds=self._command_timeout_seconds,
+                )
                 self._actors[context_id] = actor
                 self._owner_artifacts[context_id] = artifacts
                 self._logs[context_id] = log

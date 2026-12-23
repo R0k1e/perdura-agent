@@ -30,7 +30,7 @@ from perdura.app.work_result_files import AgentSubmissionFiles, SubmissionFile
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOperationServices,
 )
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority

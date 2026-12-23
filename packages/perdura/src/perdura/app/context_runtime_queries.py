@@ -577,6 +577,23 @@ class ContextRuntimeQueries:
             return run
         return await self._read_run(run.invocation.context_id, run.invocation.run_id)
 
+    async def with_request_configuration(
+        self, state: ContextState, run_id: RunId | None
+    ) -> ContextState:
+        """The state with what states the flags of a retired Run's request.
+
+        Only a Run admitted before Runs recorded their flags needs a read. One
+        whose record is lost raises `StoredRunConfigurationInvalid`.
+        """
+
+        if run_id is None or (
+            state.code_runs.admission_for_legacy_run(run_id) is not None
+            or run_by_id(state, run_id).request_flags is not None
+        ):
+            return state
+        read = await self.run_with_configuration(run_by_id(state, run_id))
+        return state.with_read_configuration(read.configuration)
+
     async def with_flags_of(
         self, state: ContextState, run_id: RunId | None
     ) -> ContextState:

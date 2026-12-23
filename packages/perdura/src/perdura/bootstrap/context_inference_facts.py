@@ -41,8 +41,8 @@ from perdura.app.plugin_host.code_run_tool_surface import (
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
-from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
-from perdura.bootstrap.context_source_checks import (
+from perdura.infra.coderun.host_services import CodeHostServices
+from perdura.infra.coderun.source_checks import (
     HostFileAuthority,
     host_file_authority_held,
 )
@@ -156,7 +156,7 @@ def _granted_line(entry: AlwaysAllowEntry) -> str:
 class ContextInferenceFacts:
     """Read files, permissions, memory and deliveries as they are now."""
 
-    runtime: ContextPythonRuntimeFactory
+    runtime: CodeHostServices
 
     async def __call__(
         self,

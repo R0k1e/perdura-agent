@@ -23,10 +23,10 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
         digest="3fe86eef004e722a82af125333d8b5029e125fc856a28b471c5dfca5fbb4c760"
     ),
     ActorStatePartition.CONTEXT_STEP: PersistedStructure(
-        digest="91b81c8247f0f16f9cff42e421b468fa8f487343745cf6a2f0c994762b55d9f5"  # pragma: allowlist secret
+        digest="1c9c576dd4de681e0bda4b4dd2deb5ff585952837cf145c08bc9187d5fc92d21"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_CURRENT_STEP: PersistedStructure(
-        digest="7c5f134cf9507aa68eea465b09cc554209173a02d9eb6185fac025db6aa5742a"  # pragma: allowlist secret
+        digest="71192eec8e67f68aa192c4336be355541ec3bc7d71c0e2a61791191063a340d4"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_STEP_PROMPT: PersistedStructure(
         digest="651a62c4559bcf0c8d2d48b4c2c26c4beebbaf91cbeaf5be02e99fe6f14acaf5"
@@ -77,9 +77,9 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
         digest="23fb351f9a9b0f1f91fabe535d131f32730c1ce7e37bdaa68e552ff2ce32a3f3"
     ),
     MessageName("step.exit_recorded"): PersistedStructure(
-        digest="5a28a3e2965b98ddb420002f40090bc69c2f8efeb9beb89f419be10e70a25096"  # pragma: allowlist secret
+        digest="3f9ecbdff8759dde6226ff94d81cde8e0bc2d17d240a3c6ec887d0a20234a238"  # pragma: allowlist secret
     ),
     MessageName("step.started"): PersistedStructure(
-        digest="60b164b6724b6e7e781fe7e1d0fd2693e50c662f8dbf7783f7db4d34a83b474d"  # pragma: allowlist secret
+        digest="f87ec121a711db72004689d8f9ac167f527e9ac63248458629930a9281e6a6b3"  # pragma: allowlist secret
     ),
 }

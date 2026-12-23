@@ -79,7 +79,8 @@ source members it uses. The same canonical package objects select cache keep
 keys, supply snapshot holds and obtain their declaration documents; holding
 never resamples mutable source. Builtins use the shipped document when the
 digest matches. Catalog packages and a missing Instance-cache document use the
-admission path.
+admission path, except for the [core capabilities](#core-capabilities), whose
+document is only the shipped one.
 `PluginUseCases.reconcile_builtin_bindings` converges the
 exact Instance binding before Context/runtime capabilities are published.
 
@@ -258,9 +259,10 @@ stays bound until the operator releases it, and only then can it be removed.
 Authenticated operator routes own Instance administration and the explicit
 Context RELEASE operation. An admitted execution retains its frozen configuration.
 
-A Builtin manifest may declare `core` under `extensions.dev.perdura`; only a
-Builtin's declaration counts, and exactly `primitives`, `tool-context`,
-`tool-file` and `plugin` declare it. A core plugin is never disabled: the
+A core plugin is a Builtin in the [core capability set](#core-capabilities) or
+one whose manifest declares `core` under `extensions.dev.perdura`; only a
+Builtin's declaration counts, and `primitives`, `tool-context`, `tool-file` and
+`plugin` declare it. A core plugin is never disabled: the
 Context DISABLE decision (the operator route and `workspace.plugins.disable`)
 and the Instance deactivation refuse it with `PluginDisableRefused`, whose
 sentence states that the plugin is core and stays enabled. DISABLE also refuses
@@ -278,6 +280,31 @@ with those inputs unchanged, reuses the same view and driver owners. A real
 binding, configuration, package pin or secret change selects a distinct view.
 View reuse grants no authority: every operation still checks the current
 execution's effective permissions and contribution ownership.
+
+### Core capabilities
+
+Work, events, Context (`me`, agents, workspace and communication), the
+primitives and file are Host code, not packages a Context admits.
+[`CORE_PLUGINS`](../../packages/perdura/src/perdura/kernel/core_plugins.py)
+names them: `tool-work`, `tool-events`, `tool-context`, `primitives` and
+`tool-file`. `shell`, `skill`, `plugin`, `web` and every other Builtin are
+ordinary packages.
+
+- Their declarations are the documents shipped with the installed code. A
+  missing one is a build error that refuses the Host start; no cache or
+  admission child supplies it.
+- A disable of one stored before it was core has no effect on what a Context
+  resolves; the record stays. Where that disable removed the only binding in the
+  lineage, the Instance's shipped binding stands in.
+- A Context retains no definition pin for them. Pins stored by an earlier
+  release stay as identity evidence of its records.
+- The Host holds their packages for its lifetime. A Context view registers that
+  loaded package and takes no hold, verification or declaration read of its
+  own.
+
+Their bindings still name a version and digest, which a Host start re-pins like
+any Builtin's, so after a release an unfinished execution goes on with the new
+code, as with the rest of the kernel.
 
 `ContextCreateSpec.plugins` accepts absolute package-source or canonical ZIP paths from
 an authenticated external caller. The native external bootstrap described below
