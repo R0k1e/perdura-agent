@@ -88,8 +88,8 @@ class ContextAgentLifecycle:
                 raise ContextDeletedError(context_id)
             if context_id == caller.context_id:
                 raise ContextAccessDenied(
-                    "An Agent does not close its own Context: end the goal with "
-                    "return, or raise RunFailed"
+                    "An Agent does not close its own Context: settle its "
+                    "WorkItems with item.complete or item.cancel instead"
                 )
             if context_id not in directory.descendant_context_ids(caller.context_id):
                 raise ContextAccessDenied(

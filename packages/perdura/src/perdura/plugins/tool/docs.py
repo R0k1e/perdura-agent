@@ -739,7 +739,7 @@ class ToolDocProvider:
         schemas = {
             "fact.step.failed": (
                 "step.failed",
-                "Sandbox step execution failed.",
+                "Sandbox code execution failed.",
                 (
                     "executed_through",
                     "failure_site",
@@ -752,7 +752,7 @@ class ToolDocProvider:
             ),
             "fact.tool.result": (
                 "tool.result",
-                "Mailbox receipt for one visible tool invocation. It is not the current step's Python return value and does not replace canonical domain Messages.",
+                "Receipt for one visible tool invocation. It is not your code's Python value and does not replace canonical domain Messages.",
                 (
                     "tool_name",
                     "tool_call_id",
@@ -990,7 +990,7 @@ class ToolDocProvider:
             for item in docs.items:
                 if item.name == name:
                     return (
-                        f"{item.name}: a Mailbox item from module {module_name}\n"
+                        f"{item.name}: a message item from module {module_name}\n"
                         + "\n".join(f"  {line}" for line in item.text.splitlines())
                     )
         return None

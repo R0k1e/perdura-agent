@@ -40,7 +40,7 @@ from pydantic import ConfigDict, Field, PrivateAttr, TypeAdapter, field_validato
 
 @dataclass(frozen=True, slots=True)
 class UnlocatedWorkRef:
-    """A cited Message no view bound in this Step holds.
+    """A cited Message no view bound to this code holds.
 
     It keeps the ref's place in ``refs`` and states its id, so a ref
     is never dropped silently.
@@ -49,10 +49,7 @@ class UnlocatedWorkRef:
     message_id: str
 
     def __repr__(self) -> str:
-        return (
-            f"<ref message_id={self.message_id!r}: no Mailbox "
-            "bound in this Step holds it>"
-        )
+        return f"<ref message_id={self.message_id!r}: read it with me.get(message_id)>"
 
 
 def _method(
@@ -153,7 +150,7 @@ class WorkItemHandle(BaseHandle):
                 "cancel",
                 description=(
                     "On a WorkItem you delegated, cancel asks its owner to stop; the owner settles it. "
-                    "On your own ready or active WorkItem: result='abandoned' means it is no longer wanted; result='failed' means every available route was tried without meeting the goal and requires note= describing what you tried and where you got stuck. A completed or cancelled item is returned unchanged. The returned phase confirms this item is terminal; cancellation does not complete your goal. Report to the person separately when needed."
+                    "On your own ready or active WorkItem: result='abandoned' means it is no longer wanted; result='failed' means every available route was tried without meeting the goal and requires note= describing what you tried and where you got stuck. A completed or cancelled item is returned unchanged. The returned phase confirms this item is terminal; Cancellation reports nothing to the person; send them a message when needed."
                 ),
                 signature=(
                     "async def cancel(result: Literal['abandoned', 'failed'] = 'abandoned', "
@@ -266,9 +263,8 @@ class WorkItemHandle(BaseHandle):
     def refs(self) -> tuple[object, ...]:
         """The items this WorkItem cites, in the order ``[Handles]`` shows them.
 
-        Each is the ``me.mailbox`` item its recorded coordinate reads,
-        so its full content is one attribute away. A ref no bound view holds is an
-        ``UnlocatedWorkRef`` in its place.
+        A ref is the message view bound for its id, when there is one. A ref no
+        bound view holds is an ``UnlocatedWorkRef`` in its place.
         """
 
         ctx = get_sandbox_ctx_optional()
