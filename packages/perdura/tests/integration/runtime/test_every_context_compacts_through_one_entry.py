@@ -1,49 +1,38 @@
 """Every context compacts through one entry.
 
-A scripted model prints a large page per Step against a small context window.
-The provider reports input tokens from the request's size, so the context
-budget sees the prompt grow. Whenever the runtime asks for a Compression Step
-the model answers it with a short summary, and a Maintenance Step with a Step
-that changes nothing; everything else is the script.
+A native Context keeps every entry it was given. When the next prompt cannot
+hold them all, the oldest tail entries leave the prompt and the Context asks
+for Maintenance; a provider that refuses a prompt for its size asks for the
+same Maintenance. Maintenance is the one place that rewrites the context.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import math
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import (
-    RunOutcomeStatus,
-    wait_for_context_completion,
-)
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_contextdir_file
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
-    SCRIPTED_MODEL_ID,
     SCRIPTED_PROVIDER_API_KEY,
-    ExecutePythonTurn,
     ProviderRefusal,
     ProviderRequest,
     QueuedInferenceServer,
     ScriptedModel,
     ScriptedTurn,
     code_tool_turn,
-    execute_python_turn,
-    return_expression,
     scripted_inference,
     write_scripted_models,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
+from perdura.kernel.context.context_sections import BUDGET_REASON_PREFIX
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
-from perdura.sdk import ContextId as SdkContextId
-from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -52,107 +41,65 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = pytest.mark.contract_family("runtime.context")
 
-_GOAL = "Print the page snapshots one per Step, then return 'done'."
-# The window for the tests that only need compaction to be reachable. The
-# budget test below does not use it: that bound is measured from the first
-# request, because a fixed total silently assumes how long the prompt is.
-_CONTEXT_WINDOW = 16_000
-# The provider counts one token per four characters of the JSON request.
-_CHARACTERS_PER_TOKEN = 4
-# Prints an 8,000-character page. Two of those pages are the growth a small
-# window still compacts, and the request that crosses the budget can carry
-# one page more than the last request that was under it.
+_MAINTENANCE_MARKER = "This inference is Maintenance"
+# One page is one code entry of the tail: the code assigns this many characters.
 _PAGE_CHARACTERS = 8_000
+_PAGES = 8
+# The smallest budget factor and characters per token the Host applies to a window.
+_BUDGET_FACTOR = 0.92
+_CHARACTERS_PER_TOKEN = 3
 
 
-# Prints an 8,000-character page that differs on every Step, so each Step
-# makes progress.
-_PAGE_CODE = (
-    "import time\n"
-    "stamp = time.time_ns()\n"
-    "page = ''.join(f'row {stamp}-{i}: price {i * 7 % 997} ' for i in range(2000))\n"
-    "print(page[:8000])\n"
+def _page_marker(index: int) -> str:
+    return f"page-{index}-"
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The page program only assigns one string literal.",
 )
-_SUMMARY_TEXT = "Snapshots printed so far; nothing else to keep."
-_SUMMARY_CODE = f"compressed_code_history = '{_SUMMARY_TEXT}'"
+def _page_code(index: int) -> str:
+    marker = _page_marker(index)
+    filler = "x" * (_PAGE_CHARACTERS - len(marker))
+    return f"page = {marker + filler!r}\nNone"
 
 
-def _page_turn(index: int) -> ScriptedTurn:
-    return execute_python_turn(f"Snapshot {index}.", _PAGE_CODE)
-
-
-def _window_above_baseline(baseline_tokens: int) -> int:
-    """The model window for one measured first request.
-
-    The room is the pages this script prints, counted the way the provider
-    counts the request, not a fixed total. A longer prompt raises the first
-    request and the window together.
-    """
-
-    page_tokens = _PAGE_CHARACTERS // _CHARACTERS_PER_TOKEN
-    # Two pages still fit in a small window. The crossing request can hold
-    # one further half page of turn framing around them.
-    return baseline_tokens + page_tokens * 2 + page_tokens // 2
-
-
-def _overflow_bounds(baseline_tokens: int) -> tuple[int, int]:
-    """The size above which the provider refuses once, and a window that the
-    script's own pages never fill, so only the refusal can start compaction."""
-
-    page_tokens = _PAGE_CHARACTERS // _CHARACTERS_PER_TOKEN
-    return (
-        baseline_tokens + page_tokens * 2 + page_tokens // 2,
-        baseline_tokens + page_tokens * 10,
+def _pages_script(pages: int) -> tuple[ScriptedTurn, ...]:
+    return tuple(
+        turn
+        for index in range(pages)
+        for turn in (
+            code_tool_turn(f"Keep page {index}.", _page_code(index)),
+            f"Page {index} kept.",
+        )
     )
 
 
-def _newest_message(payload: object) -> str:
-    assert isinstance(payload, dict)
-    messages = payload.get("messages")
-    if not isinstance(messages, list) or not messages:
-        return ""
-    return json.dumps(messages[-1])
+def _text(payload: object) -> str:
+    return json.dumps(payload, ensure_ascii=False)
 
 
-def _asks_for_compression(payload: object) -> bool:
-    """Whether this request's newest message is a compaction request."""
+class _BudgetInference(QueuedInferenceServer):
+    """Answers Maintenance with no edit and refuses one prompt for its size."""
 
-    return "source_step_range" in _newest_message(payload)
-
-
-def _asks_for_maintenance(payload: object) -> bool:
-    """Whether this request's newest message is a maintenance request."""
-
-    return "run.maintenance_requested" in _newest_message(payload)
-
-
-class _SummarizingInference(QueuedInferenceServer):
-    """Answers every Compression Step with one short summary."""
-
-    def __init__(self, responses: Sequence[ScriptedTurn]) -> None:
-        super().__init__(responses, measures_request_size=True)
-        self.compression_requests: list[int] = []
-        self.overflow_refusals: list[int] = []
-        self.refuse_once_above: int | None = None
+    def __init__(self, responses: tuple[ScriptedTurn, ...]) -> None:
+        super().__init__(responses)
+        self.refuse_once_with: str | None = None
+        self.refused: list[int] = []
 
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
-        index = len(self.received_payloads) - 1
-        if _asks_for_compression(request.payload):
-            self.compression_requests.append(index)
-            # A Compression Step answers with the call alone.
-            return ExecutePythonTurn(summary="", code=_SUMMARY_CODE)
-        if _asks_for_maintenance(request.payload):
-            # The maintenance cadence depends on the prompt's size; its Step
-            # is not part of what this test scripts.
-            return ExecutePythonTurn(summary="", code="pass")
+        text = _text(request.payload)
+        if _MAINTENANCE_MARKER in text:
+            # The Context stays as it is: only the request is observed here.
+            return "Nothing to change."
         if (
-            self.refuse_once_above is not None
-            and not self.overflow_refusals
-            and self.input_tokens(request.payload) > self.refuse_once_above
+            self.refuse_once_with is not None
+            and not self.refused
+            and self.refuse_once_with in text
         ):
-            self.overflow_refusals.append(index)
+            self.refused.append(len(self.received_payloads) - 1)
             return ProviderRefusal(
                 status=400,
                 body={
@@ -166,141 +113,136 @@ class _SummarizingInference(QueuedInferenceServer):
         return super()._answer_outside_the_script(request)
 
 
-async def _narrow_observation_window(root: Path) -> None:
-    """Keep so few turns in view that a short script has a prefix to compact."""
+def _maintenance_reasons(inference: QueuedInferenceServer) -> list[str]:
+    return [
+        text
+        for payload in inference.received_payloads
+        if _MAINTENANCE_MARKER in (text := _text(payload))
+    ]
 
-    await set_instance_settings(
-        root, ("--observation-window", "2", "--observation-window-ceiling", "4")
+
+def _settled_pages(state: ContextState, pages: int) -> bool:
+    return (
+        sum(
+            item.outcome is CodeRunOutcome.SUCCEEDED for item in state.code_runs.settled
+        )
+        == pages
+        and not state.code_runs.pending
+        and not state.code_runs.running
     )
 
 
-async def _run_to_return(
+async def _keep_pages(
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
-    inference: _SummarizingInference,
+    inference: _BudgetInference,
     *,
-    key: str,
-    context_window: int = _CONTEXT_WINDOW,
-    narrow_observation_window: bool = False,
-) -> dict[str, object]:
+    pages: int,
+    context_window: int | None,
+) -> ContextState:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
-    if narrow_observation_window:
-        await _narrow_observation_window(root)
     await write_scripted_models(
-        root,
-        inference.port,
-        (ScriptedModel(context_window=context_window),),
+        root, inference.port, (ScriptedModel(context_window=context_window),)
     )
     async with open_lane_host(root) as host:
-        created = await host.sdk.contexts.create(
-            ContextCreateRequest(
-                instructions=_GOAL,
-                spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
-            ),
-            idempotency_key=IdempotencyKey(key),
+        context = await personal_context_id(host)
+        for index in range(pages):
+            await converse(host, context, f"Keep page {index}.")
+        return await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context,
+            predicate=lambda state: _settled_pages(state, pages),
+            what=f"{pages} kept pages",
         )
-        assert isinstance(created, Success), created
-        context_id = str(created.unwrap().context_id)
-        response = await wait_for_context_completion(host.sdk, SdkContextId(context_id))
-        assert isinstance(response, Success), response
-        return response.unwrap()
 
 
-def _instance(tmp_path: Path) -> Path:
-    root = tmp_path / "instance"
-    root.mkdir(parents=True)
-    return root
-
-
-def _script(pages: int) -> tuple[ScriptedTurn, ...]:
-    return (
-        *(_page_turn(index) for index in range(pages)),
-        execute_python_turn("Returning.", return_expression('"done"')),
-    )
-
-
-async def _measured_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> int:
-    """Tokens in the first request. The context window is not part of that request."""
-
-    with _SummarizingInference(_script(0)) as inference:
-        report = await _run_to_return(
-            _instance(tmp_path / "baseline"),
-            monkeypatch,
-            inference,
-            key="baseline",
-        )
-    assert report.status is RunOutcomeStatus.RETURNED, report
-    assert inference.received_payloads
-    return inference.input_tokens(inference.received_payloads[0])
+async def _first_prompt_characters(root: Path, monkeypatch: pytest.MonkeyPatch) -> int:
+    with _BudgetInference(_pages_script(1)) as inference:
+        await _keep_pages(root, monkeypatch, inference, pages=1, context_window=None)
+        return len(_text(inference.received_payloads[0]))
 
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed provider programs only build and print a string, assign a literal and return a literal.",
+    reason="The fixed programs only assign a string literal.",
 )
 @pytest.mark.anyio
-async def test_a_window_compacts_and_falls_back_within_budget(
+async def test_a_tail_over_the_window_leaves_the_prompt_and_asks_for_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    baseline = await _measured_baseline(tmp_path, monkeypatch)
-    window = _window_above_baseline(baseline)
-    with _SummarizingInference(_script(10)) as inference:
-        report = await _run_to_return(
-            _instance(tmp_path / "run"),
+    (tmp_path / "first").mkdir()
+    (tmp_path / "run").mkdir()
+    first = await _first_prompt_characters(tmp_path / "first", monkeypatch)
+    # Room for the first prompt and about one and a half pages: eight pages
+    # cannot all stay in the prompt.
+    window = math.ceil(
+        (first + _PAGE_CHARACTERS * 3 // 2) / (_BUDGET_FACTOR * _CHARACTERS_PER_TOKEN)
+    )
+    with _BudgetInference(_pages_script(_PAGES)) as inference:
+        state = await _keep_pages(
+            tmp_path / "run",
             monkeypatch,
             inference,
-            key="compacts",
+            pages=_PAGES,
             context_window=window,
         )
-        sizes = [
-            inference.input_tokens(payload) for payload in inference.received_payloads
-        ]
+        payloads = [_text(payload) for payload in inference.received_payloads]
+        reasons = _maintenance_reasons(inference)
+        assert inference.exhausted_requests == 0
 
-    assert report.status is RunOutcomeStatus.RETURNED, report
-    assert inference.exhausted_requests == 0
-    assert sizes[0] == baseline, sizes
-    assert inference.compression_requests, sizes
-    first = inference.compression_requests[0]
-    after = sizes[first + 1 :]
-    assert after and max(after) <= window, (
-        sizes,
-        inference.compression_requests,
-        window,
-    )
-    assert max(sizes) <= window * 1.2, (sizes, window)
+    last = next(text for text in reversed(payloads) if _MAINTENANCE_MARKER not in text)
+    shape = [
+        (
+            _MAINTENANCE_MARKER in text,
+            [index for index in range(_PAGES) if _page_marker(index) in text],
+            "omitted to fit" in text,
+            len(text),
+        )
+        for text in payloads
+    ]
+    # The oldest page left the prompt; the Context still holds it.
+    assert "earlier tail entries omitted to fit the context budget" in last, str(shape)
+    assert _page_marker(0) not in last, str(shape)
+    # A later page took its place.
+    assert any(_page_marker(index) in last for index in range(1, _PAGES)), str(shape)
+    assert any(_page_marker(0) in entry.text for entry in state.context_sections.tail)
+    assert any(
+        f"{BUDGET_REASON_PREFIX}: " in text and "tail entries did not fit" in text
+        for text in reasons
+    ), reasons
 
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed provider programs only build and print a string, assign a literal and return a literal.",
+    reason="The fixed programs only assign a string literal.",
 )
 @pytest.mark.anyio
-async def test_a_provider_overflow_shrinks_the_next_prompt(
+async def test_a_provider_refusal_for_size_asks_for_maintenance_and_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    baseline = await _measured_baseline(tmp_path, monkeypatch)
-    refuse_above, window = _overflow_bounds(baseline)
-    with _SummarizingInference(_script(4)) as inference:
-        # Refuse the first prompt that holds more than two printed pages as too
-        # long, well before the runtime's own budget would cross.
-        inference.refuse_once_above = refuse_above
-        report = await _run_to_return(
-            _instance(tmp_path / "run"),
-            monkeypatch,
-            inference,
-            key="overflow-compacts",
-            context_window=window,
-            narrow_observation_window=True,
+    with _BudgetInference(_pages_script(2)) as inference:
+        # The prompt that first carries the second request is refused as too long.
+        inference.refuse_once_with = "Keep page 1."
+        await _keep_pages(
+            tmp_path, monkeypatch, inference, pages=2, context_window=None
         )
-        sizes = [
-            inference.input_tokens(payload) for payload in inference.received_payloads
-        ]
+        payloads = [_text(payload) for payload in inference.received_payloads]
+        reasons = _maintenance_reasons(inference)
+        assert inference.exhausted_requests == 0
 
-    assert report.status is RunOutcomeStatus.RETURNED, report
-    assert inference.exhausted_requests == 0
-    assert inference.overflow_refusals
-    refused = inference.overflow_refusals[0]
-    assert sizes[refused + 1] < sizes[refused], sizes
+    assert inference.refused, payloads
+    refused = inference.refused[0]
+    assert any(
+        f"{BUDGET_REASON_PREFIX}: the model provider refused the request for its size"
+        in text
+        for text in reasons
+    ), reasons
+    # After its Maintenance the same work is asked again and answered.
+    assert any(
+        "Keep page 1." in text and _MAINTENANCE_MARKER not in text
+        for text in payloads[refused + 1 :]
+    ), payloads
 
 
 _HELD_FILE = "held-token.txt"

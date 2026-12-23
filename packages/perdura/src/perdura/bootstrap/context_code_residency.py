@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from secrets import token_hex
 from typing import Protocol
@@ -47,6 +48,7 @@ from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import SubscriptionId
+from perdura.abi.plugin.filesystem import ArtifactCopyScope
 from perdura.abi.plugin.interaction_protocol import (
     INTERACTION_REQUEST_HANDLE_TYPES,
 )
@@ -122,6 +124,11 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.instance.store_layout import (
     instance_shared_blob_owners_root,
+)
+from perdura.infra.plugin.artifact_materializer import (
+    PinnedPluginArtifactBinding,
+    ResolvedPluginPackage,
+    materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.runtime.context_agent_creation import (
     ContextAgentCreation,
@@ -1590,6 +1597,53 @@ class _ResidentCodeRuns:
                 await self._reconcile_committed_sessions()
 
 
+def _materialize_plugin_files(
+    runtime: ContextPythonRuntimeFactory,
+    configuration: ResolvedContext,
+    *,
+    target_root: Path,
+    marker_root: Path,
+) -> None:
+    """Copy the packaged files of each selected Plugin where its code reads them.
+
+    A Skill's references, scripts and assets land at
+    ``me.agentdir/skills/<plugin>/<skill>/``. The copy is converged against
+    its marker, so a Plugin already in place is not copied again.
+    """
+
+    def storage_guard() -> None:
+        if not runtime.storage_available():
+            raise OSError("Instance storage is unavailable")
+
+    for selected in configuration.plugins:
+        binding = selected.binding
+        if binding is None:
+            continue
+        source = runtime.plugins.exact_pinned_package(runtime.catalog, binding)
+        package = ResolvedPluginPackage(
+            name=binding.name,
+            version=binding.version,
+            content=source.content,
+            content_digest=binding.content_digest,
+            manifest=source.manifest,
+        )
+        pin = PinnedPluginArtifactBinding(
+            name=binding.name,
+            version=binding.version,
+            content_digest=binding.content_digest,
+            manifest=source.manifest,
+        )
+        for scope in (ArtifactCopyScope.CONTEXT, ArtifactCopyScope.RUN):
+            materialize_pinned_plugin_artifacts(
+                binding=pin,
+                package=package,
+                scope=scope,
+                target_root=target_root,
+                marker_root=marker_root,
+                storage_guard=storage_guard,
+            )
+
+
 def _started_with(
     configuration: ResolvedContext, registry: PluginRegistry
 ) -> tuple[object, ...]:
@@ -1828,6 +1882,15 @@ class ContextCodeRuntimeFactory:
             runtime_root=environment,
             shared_dir=filesystem.shared_root,
             context_id=owner,
+        )
+        await to_thread.run_sync(
+            partial(
+                _materialize_plugin_files,
+                runtime,
+                configuration,
+                target_root=filesystem.shared_root,
+                marker_root=context_store_root(root, owner) / "runtime-state",
+            )
         )
         process = SandboxProcess(
             SandboxLaunchConfig(

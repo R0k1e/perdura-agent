@@ -784,7 +784,6 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 verification_run = run_outcome(verification_state)
                 assert verification_state.record.parent_context_id == started.context_id
                 verification_inference = inference_read_facts(verification_state)[-1]
-                verification_inference_id = str(verification_inference.inference_id)
                 verification_admission = (
                     verification_state.code_runs.inference_for_public_id(
                         verification_inference.inference_id
@@ -877,10 +876,15 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     },
                     "frames": 1,
                 }
+                # The verifier inherited the app and is reclaimed once it settles;
+                # a closed Context runs no App command. The creator owns the app
+                # and stays open, so its page is the one the operator uses.
+                app_context_id = started.context_id
+                app_inference_id = str(creator_facts[-1].inference_id)
                 applications = await _context_applications_for_run(
                     raw,
-                    context_id=verification_context_id,
-                    inference_id=verification_inference_id,
+                    context_id=app_context_id,
+                    inference_id=app_inference_id,
                 )
                 descriptor = next(
                     item
@@ -896,8 +900,8 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     descriptor["plugin_name"],
                     descriptor["plugin_version"],
                 ) == (
-                    verification_context_id,
-                    verification_inference_id,
+                    app_context_id,
+                    app_inference_id,
                     _PLUGIN_NAME,
                     _PLUGIN_VERSION,
                 )
@@ -919,8 +923,8 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     assert unauthenticated.status_code == 401
                 ui_report = await _verify_operator_plugin_ui(
                     base_url=base_url,
-                    context_id=verification_context_id,
-                    inference_id=verification_inference_id,
+                    context_id=app_context_id,
+                    inference_id=app_inference_id,
                     application_id=application_id,
                     credential=InstanceApiToken(store_root).read(),
                 )
@@ -934,7 +938,7 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 asset_url = urlsplit(src)
                 asset_prefix = (
                     f"/bridge/v1/contexts/{bridge['token']}/"
-                    f"{verification_context_id}/plugins/{_PLUGIN_NAME}/"
+                    f"{app_context_id}/plugins/{_PLUGIN_NAME}/"
                 )
                 assert asset_url.path == f"{asset_prefix}dashboard/index.html"
                 declared = await raw.get(src)
