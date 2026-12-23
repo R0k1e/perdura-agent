@@ -47,7 +47,6 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateDigest,
     ActorStatePayload,
     ActorStateStoredRecord,
-    actor_state_record_key,
 )
 from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
 from perdura.kernel.run.commands import (
@@ -420,7 +419,7 @@ def test_assertion_evidence_decodes_from_the_materialized_step_record(
     payload = ActorStatePayload(json.dumps(raw))
     stored = ActorStateStoredRecord(
         partition=CONTEXT_STEP.partition,
-        record_key=actor_state_record_key(str(written.step_id)),
+        record_key=CONTEXT_STEP.key(str(written.step_id)),
         ordinal=0,
         payload_json=payload,
         payload_sha256=ActorStateDigest(sha256(payload.encode()).hexdigest()),

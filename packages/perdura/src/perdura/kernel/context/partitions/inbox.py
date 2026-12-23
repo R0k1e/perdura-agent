@@ -7,6 +7,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStatePartitionDeclaration,
+    KindedPartitionDeclaration,
     keyed_partition_contract,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
@@ -17,30 +18,41 @@ from perdura.kernel.run.inbox_models import (
 )
 
 CONTEXT_CONVERSATION_INPUT = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_CONVERSATION_INPUT,
+    ActorStatePartition.CONTEXT_INBOX,
     ContextConversationInput,
     lambda item: actor_state_record_key(str(item.message_id)),
+    kind="input",
+    retired="context.conversation_input",
 )
 
 CONTEXT_RUN_INBOX_FRAME = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_RUN_INBOX_FRAME,
+    ActorStatePartition.CONTEXT_INBOX,
     RunInboxFrame,
     lambda item: actor_state_record_key(str(item.message_id)),
+    kind="frame",
+    retired="context.run_inbox_frame",
 )
 
 CONTEXT_RUN_INBOX_DELIVERY = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_RUN_INBOX_DELIVERY,
+    ActorStatePartition.CONTEXT_INBOX,
     RunInboxDelivery,
     lambda item: actor_state_record_key(str(item.run_id), str(item.message_id)),
+    kind="delivery",
+    retired="context.run_inbox_delivery",
 )
 
 
 CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (
-    CONTEXT_CONVERSATION_INPUT,
-    CONTEXT_RUN_INBOX_FRAME,
-    CONTEXT_RUN_INBOX_DELIVERY,
+    KindedPartitionDeclaration(
+        ActorStatePartition.CONTEXT_INBOX,
+        (
+            CONTEXT_CONVERSATION_INPUT,
+            CONTEXT_RUN_INBOX_FRAME,
+            CONTEXT_RUN_INBOX_DELIVERY,
+        ),
+    ),
 )
-PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
+_KIND_PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
     ActorStatePartitionProjection[ContextState](
         partition=CONTEXT_CONVERSATION_INPUT.partition,
         read_segments=lambda state: (
@@ -57,6 +69,16 @@ PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
         partition=CONTEXT_RUN_INBOX_DELIVERY.partition,
         read_segments=lambda state: (
             CONTEXT_RUN_INBOX_DELIVERY.segment(state.inbox.deliveries),
+        ),
+    ),
+)
+PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
+    ActorStatePartitionProjection[ContextState](
+        partition=ActorStatePartition.CONTEXT_INBOX,
+        read_segments=lambda state: tuple(
+            segment
+            for projection in _KIND_PROJECTIONS
+            for segment in projection.read_segments(state)
         ),
     ),
 )

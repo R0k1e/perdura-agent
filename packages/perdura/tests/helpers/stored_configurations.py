@@ -10,8 +10,8 @@ from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.context.partitions.configuration import CONTEXT_RUN_CONFIGURATION
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.json import canonical_json
@@ -37,13 +37,13 @@ async def admit_later_runs_under_another_configuration(host: LaneHost) -> None:
 def forget_request_flags(instance_root: Path, run: RunRecord) -> None:
     """Store one Run as before Runs recorded their flags. No Host may be running."""
 
-    key = str(actor_state_record_key(str(run.invocation.run_id)))
+    key = str(CONTEXT_RUN.key(str(run.invocation.run_id)))
     store = context_store_path(instance_root, run.invocation.context_id)
     with closing(sqlite3.connect(store)) as connection, connection:
         (stored,) = connection.execute(
             "SELECT payload_json FROM actor_state_record "
             "WHERE partition = ? AND record_key = ?",
-            (ActorStatePartition.CONTEXT_RUN, key),
+            (CONTEXT_RUN.partition.value, key),
         ).fetchone()
         record = json.loads(unpack_record_payload(stored))
         del record["request_flags"]
@@ -54,7 +54,7 @@ def forget_request_flags(instance_root: Path, run: RunRecord) -> None:
             (
                 payload,
                 sha256(payload.encode()).hexdigest(),
-                ActorStatePartition.CONTEXT_RUN,
+                CONTEXT_RUN.partition.value,
                 key,
             ),
         )
@@ -67,9 +67,12 @@ def damage_run_configuration(instance_root: Path, run: RunRecord) -> None:
     store = context_store_path(instance_root, run.invocation.context_id)
     with closing(sqlite3.connect(store)) as connection, connection:
         damaged = connection.execute(
-            "UPDATE actor_state_record SET payload_json = '{}' WHERE partition = "
-            "'context.run_configuration' AND record_key = ?",
-            (str(actor_state_record_key(digest)),),
+            "UPDATE actor_state_record SET payload_json = '{}' "
+            "WHERE partition = ? AND record_key = ?",
+            (
+                CONTEXT_RUN_CONFIGURATION.partition.value,
+                str(CONTEXT_RUN_CONFIGURATION.key(digest)),
+            ),
         )
         assert damaged.rowcount == 1
 

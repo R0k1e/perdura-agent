@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..message_index import MESSAGE_PARTITION_NAME, rebuild_message_index_on
+from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
+
+from ..message_index import rebuild_message_index_on
 from ..record_payload import pack_record_payload, unpack_record_payload
 
+# The Message records keep this name until the object merge renames them,
+# keeping their keys and ordinals, so the index stays valid across it.
+_STORED_UNDER = str(CONTEXT_COMMUNICATION_MESSAGE.retired_partition)
 # The expression index earlier revision 6 builds kept on the Message bodies.
 _RETIRED_CHANNEL_INDEX = "idx_actor_state_message_channel"
 
@@ -26,10 +31,10 @@ def index_context_messages(connection: sqlite3.Connection) -> None:
     connection.execute(f"DROP INDEX IF EXISTS {_RETIRED_CHANNEL_INDEX}")
     rows = connection.execute(
         "SELECT record_key, payload_json FROM actor_state_record WHERE partition = ?",
-        (MESSAGE_PARTITION_NAME,),
+        (_STORED_UNDER,),
     ).fetchall()
     repacked = [
-        (packed, MESSAGE_PARTITION_NAME, key)
+        (packed, _STORED_UNDER, key)
         for key, payload in rows
         if (packed := pack_record_payload(unpack_record_payload(payload))) != payload
     ]
@@ -38,7 +43,7 @@ def index_context_messages(connection: sqlite3.Connection) -> None:
         "WHERE partition = ? AND record_key = ?",
         repacked,
     )
-    rebuild_message_index_on(connection)
+    rebuild_message_index_on(connection, _STORED_UNDER)
 
 
 __all__ = ["index_context_messages"]

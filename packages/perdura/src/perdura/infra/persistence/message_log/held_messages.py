@@ -42,42 +42,43 @@ from perdura.primitive.identities import (
     RunId,
 )
 
-from .message_index import MESSAGE_PARTITION_NAME
+from .message_index import MESSAGE_PARTITION_NAME, channel_number
 from .record_payload import unpack_record_payload
 
-MESSAGE_PARTITION = ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE
+MESSAGE_PARTITION = ActorStatePartition.CONTEXT_MESSAGE
 _PARTITION = MESSAGE_PARTITION.value
 if _PARTITION != MESSAGE_PARTITION_NAME:
     raise RuntimeError("The Message index names another partition")
 _RECENT_QUERY = (
-    "SELECT ordinal, record_key FROM message_index WHERE channel_id = ? "
+    "SELECT ordinal, message_id FROM message_index WHERE channel = (SELECT number FROM message_channel WHERE channel_id = ?) "
     "ORDER BY ordinal DESC LIMIT ?"
 )
 _UNREAD_QUERY = (
-    "SELECT ordinal, record_key FROM message_index "
-    "WHERE channel_id = ? AND ordinal > ? AND sender_endpoint_id != ? "
+    "SELECT ordinal, message_id FROM message_index "
+    "WHERE channel = (SELECT number FROM message_channel WHERE channel_id = ?) AND ordinal > ? AND sender_endpoint_id != ? "
     "ORDER BY ordinal"
 )
 _RESPONSES_QUERY = (
-    "SELECT ordinal, record_key FROM message_index "
-    "WHERE reply_to = ? AND ordinal > ? AND channel_id = ? AND kind = ? "
+    "SELECT ordinal, message_id FROM message_index "
+    "WHERE reply_to = ? AND ordinal > ? AND channel = (SELECT number FROM message_channel WHERE channel_id = ?) AND kind = ? "
     "ORDER BY ordinal"
 )
 # Every reply to one Message: a reply is in its parent's Channel, after it.
 _REPLIES_QUERY = (
-    "SELECT ordinal, record_key FROM message_index "
-    "WHERE reply_to = ? AND ordinal > ? AND channel_id = ? ORDER BY ordinal"
+    "SELECT ordinal, message_id FROM message_index "
+    "WHERE reply_to = ? AND ordinal > ? AND channel = (SELECT number FROM message_channel WHERE channel_id = ?) ORDER BY ordinal"
 )
 # The interaction requests of the given Channels that no response answers.
 _OPEN_REQUESTS_QUERY = (
-    "SELECT ordinal, record_key FROM message_index "
-    "WHERE channel_id = ? AND kind = 'interaction_request' "
+    "SELECT ordinal, message_id FROM message_index "
+    "WHERE channel = (SELECT number FROM message_channel WHERE channel_id = ?) AND kind = 'interaction_request' "
     "AND answered_by_ordinal IS NULL ORDER BY ordinal"
 )
 # A Channel's approval cards of one permission goal epoch, answered or not.
 _APPROVAL_CARDS_QUERY = (
-    "SELECT ordinal, record_key FROM message_index "
-    "WHERE channel_id = ? AND kind = 'interaction_request' AND intent = ? "
+    "SELECT ordinal, message_id FROM message_index "
+    "WHERE channel = (SELECT number FROM message_channel WHERE channel_id = ?) "
+    "AND kind = 'interaction_request' AND intent = ? "
     "AND goal_epoch = ? ORDER BY ordinal"
 )
 _RECORD_QUERY = (
@@ -120,8 +121,9 @@ class StoreMessageCatalog:
 
     def order_of(self, message_id: MessageId) -> int | None:
         row = self._connection.execute(
-            "SELECT ordinal, record_key FROM message_index WHERE message_id = ?",
-            (str(message_id),),
+            "SELECT ordinal, record_key FROM actor_state_record "
+            "WHERE partition = ? AND record_key = ?",
+            (_PARTITION, str(message_id)),
         ).fetchone()
         if row is None:
             return None
@@ -172,7 +174,7 @@ class StoreMessageCatalog:
         for batch in _batches(wanted):
             orders.extend(
                 self._orders(
-                    _OPEN_REQUESTS_QUERY + f"({_marks(len(batch))})", tuple(batch)
+                    _OPEN_REQUESTS_QUERY + channel_number(len(batch)), tuple(batch)
                 )
             )
         return sorted(orders)
@@ -184,13 +186,19 @@ class StoreMessageCatalog:
 _FROM = " FROM message_index AS m WHERE m.ordinal < ?"
 _JOINED = (
     " FROM message_index AS m JOIN actor_state_record AS r"
-    " ON r.partition = 'context.communication_message'"
-    " AND r.record_key = m.record_key WHERE m.ordinal < ?"
+    " ON r.partition = 'context.message'"
+    " AND r.record_key = m.message_id WHERE m.ordinal < ?"
 )
-_IN_CHANNEL = " AND m.channel_id = ?"
+_IN_CHANNEL = (
+    " AND m.channel = (SELECT number FROM message_channel WHERE channel_id = ?)"
+)
 _BODY = (
     "SELECT r.partition, r.record_key, r.ordinal, r.payload_json, "
     "r.payload_sha256, r.last_changed_position"
+)
+_BY_KEY = (
+    " AND m.ordinal IN (SELECT ordinal FROM actor_state_record"
+    " WHERE partition = ? AND record_key IN "
 )
 _REQUEST = MessageContentKind.INTERACTION_REQUEST.value
 _RESPONSE = MessageContentKind.INTERACTION_RESPONSE.value
@@ -203,9 +211,9 @@ _BATCH = 400
 
 
 _OPEN_REQUESTS_QUERY = (
-    "SELECT ordinal, record_key FROM message_index"
+    "SELECT ordinal, message_id FROM message_index"
     " WHERE kind = 'interaction_request' AND answered_by_ordinal IS NULL"
-    " AND channel_id IN "
+    " AND channel IN "
 )
 
 
@@ -254,7 +262,8 @@ class StoredMessageQueries:
         found: dict[MessageId, StoredMessage] = {}
         for batch in _batches(wanted):
             for stored in self._messages(
-                f" AND m.message_id IN ({_marks(len(batch))})", tuple(batch)
+                _BY_KEY + "(" + _marks(len(batch)) + "))",
+                (_PARTITION, *batch),
             ):
                 found[stored.message.message_id] = stored
         return found
@@ -397,7 +406,7 @@ class StoredMessageQueries:
         sending = sorted(str(item) for item in senders)
         kinds_named = sorted(kind.value for kind in kinds)
         return self._messages(
-            f" AND m.channel_id IN ({_marks(len(channels))})"
+            f" AND m.channel IN {channel_number(len(channels))}"
             f" AND m.sender_endpoint_id IN ({_marks(len(sending))})"
             f" AND m.kind IN ({_marks(len(kinds_named))})",
             (*channels, *sending, *kinds_named, limit),
@@ -418,8 +427,8 @@ class StoredMessageQueries:
         answered: list[OccurredAt] = []
         for at, kind, sender, by_policy in self._connection.execute(
             "SELECT m.occurred_at, m.kind, m.sender_endpoint_id, "
-            f"m.answered_by_policy{_FROM} AND m.channel_id IN "
-            f"({_marks(len(channels))}) ORDER BY m.ordinal",
+            f"m.answered_by_policy{_FROM} AND m.channel IN "
+            f"{channel_number(len(channels))} ORDER BY m.ordinal",
             (self._through, *channels),
         ):
             if kind in _DELIVERED_KINDS and EndpointId(str(sender)) in agents:
@@ -462,7 +471,7 @@ class StoredMessageQueries:
             if not channel_ids:
                 return ()
             channels = sorted(str(item) for item in channel_ids)
-            condition += f" AND m.channel_id IN ({_marks(len(channels))})"
+            condition += f" AND m.channel IN {channel_number(len(channels))}"
             parameters.extend(channels)
         if with_attachments:
             condition += " AND m.has_attachments = 1"

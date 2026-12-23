@@ -60,6 +60,7 @@ from perdura.kernel.context.change_views import (
     context_change_views,
 )
 from perdura.kernel.context.current_state import (
+    CONTEXT_HISTORY_LEGACY_KINDS,
     CONTEXT_HISTORY_PARTITIONS,
     assemble_context_state,
 )
@@ -71,6 +72,10 @@ from perdura.kernel.context.message_migrations import (
     context_message_version,
     is_retired_fact,
     may_be_retired_fact,
+)
+from perdura.kernel.context.partitions.legacy_execution import (
+    CONTEXT_STEP,
+    CONTEXT_STEP_PROMPT,
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
@@ -88,7 +93,6 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateInitialPlan,
     ActorStateOwnerId,
     ActorStatePartitionDescriptor,
-    actor_state_record_key,
     digest_partition_descriptors,
 )
 from perdura.kernel.messaging.actor_state_partitions import (
@@ -890,13 +894,19 @@ class SQLiteMessageLog:
                     return high_water, None, ReceiptBuckets()
                 step_position, buckets = read_receipt_buckets_on(connection)
                 count = connection.execute(
-                    "SELECT record_count FROM actor_state_partition WHERE partition = 'context.step'"
+                    "SELECT count(*), max(ordinal) FROM actor_state_record "
+                    "WHERE partition = ? AND record_key >= ? AND record_key < ?",
+                    (
+                        CONTEXT_STEP.partition.value,
+                        f"{CONTEXT_STEP.kind}\0",
+                        f"{CONTEXT_STEP.kind}\x01",
+                    ),
                 ).fetchone()
-                if count is not None and buckets.settled_count != count[0]:
+                if buckets.settled_count != count[0]:
                     live = connection.execute(
                         "SELECT payload_json FROM actor_state_record "
-                        "WHERE partition = 'context.step' AND ordinal = ?",
-                        (count[0] - 1,),
+                        "WHERE partition = ? AND ordinal = ?",
+                        (CONTEXT_STEP.partition.value, count[1]),
                     ).fetchone()
                     if live is not None and (
                         json.loads(unpack_record_payload(live[0])).get("terminal_at")
@@ -2002,11 +2012,12 @@ class SQLiteMessageLog:
         partition_rows: list[tuple[object, ...]] = []
         deleted_keys: list[list[str]] = []
         record_rows: list[tuple[object, ...]] = []
+        moved_rows: list[tuple[object, ...]] = []
         indexed_messages: list[tuple[object, ...]] = []
         unindexed_messages: list[str] = []
         for delta in state_plan.partition_deltas:
             partition = delta.partition.value
-            if delta.partition is ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE:
+            if delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
                 indexed_messages.extend(
                     message_index_row(
                         record.ordinal,
@@ -2019,6 +2030,11 @@ class SQLiteMessageLog:
             partition_rows.append((partition, delta.record_count, resulting_position))
             deleted_keys.extend(
                 [partition, str(record_key)] for record_key in delta.deletes
+            )
+            if delta.moves and delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
+                raise ValueError("A message record keeps its ordinal")
+            moved_rows.extend(
+                (move.ordinal, partition, str(move.record_key)) for move in delta.moves
             )
             for record in delta.upserts:
                 payload_json = str(record.payload_json)
@@ -2038,7 +2054,7 @@ class SQLiteMessageLog:
                         ).hexdigest()
                 request_position = (
                     prompt_requests.get(str(record.record_key))
-                    if delta.partition is ActorStatePartition.CONTEXT_STEP_PROMPT
+                    if delta.partition is CONTEXT_STEP_PROMPT.partition
                     else None
                 )
                 if request_position is not None:
@@ -2078,6 +2094,12 @@ class SQLiteMessageLog:
         if deleted_keys:
             connection.execute(_RECORD_DELETE_SQL, (json.dumps(deleted_keys),))
         _execute_rows_on(connection, _RECORD_UPSERT_SQL, record_rows)
+        if moved_rows:
+            connection.executemany(
+                "UPDATE actor_state_record SET ordinal = ? "
+                "WHERE partition = ? AND record_key = ?",
+                moved_rows,
+            )
         if indexed_messages or unindexed_messages:
             write_message_index_on(connection, indexed_messages, unindexed_messages)
 
@@ -2198,6 +2220,13 @@ class SQLiteMessageLog:
             omitted_partitions=CONTEXT_HISTORY_PARTITIONS
             if self._scope is MessageScope.CONTEXT
             else (),
+            unread_kinds={
+                ActorStatePartition.CONTEXT_LEGACY_EXECUTION: (
+                    CONTEXT_HISTORY_LEGACY_KINDS
+                )
+            }
+            if self._scope is MessageScope.CONTEXT
+            else None,
             held_messages=True,
         )
 
@@ -2818,7 +2847,7 @@ def _prompt_request_positions(
     """Where each Step's decision request, which carries its prompt, was logged."""
 
     return {
-        str(actor_state_record_key(str(prompt.step_id))): position
+        str(CONTEXT_STEP_PROMPT.key(str(prompt.step_id))): position
         for message, position in zip(messages, positions, strict=True)
         if (prompt := requested_step_prompt(message)) is not None
     }

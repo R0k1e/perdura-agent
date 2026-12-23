@@ -35,6 +35,10 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
 )
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
+from perdura.kernel.context.partitions.metadata import (
+    CONTEXT_CODE_GOAL_REVISION,
+    CONTEXT_METADATA,
+)
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
     ContextState,
@@ -43,7 +47,7 @@ from perdura.kernel.context.state import (
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
 )
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.primitive.identities import (
     CommandId,
@@ -184,9 +188,7 @@ def _reassigned(state: ContextState) -> ContextState:
 
 
 @pytest.mark.anyio
-async def test_selected_read_omits_only_partitions_present_in_an_older_root(
-    tmp_path: Path,
-) -> None:
+async def test_a_selected_read_omits_every_other_partition(tmp_path: Path) -> None:
     source = _aged()
     plan = plan_initial_context_state(
         ContextState(
@@ -195,8 +197,6 @@ async def test_selected_read_omits_only_partitions_present_in_an_older_root(
             )
         )
     )
-    absent = ActorStatePartition.CONTEXT_CODE_GOAL_REVISION
-    assert absent not in plan.required_partitions
     path = tmp_path / "older-domain.db"
     store = await SQLiteMessageLog.create_exclusive(
         path,
@@ -209,13 +209,16 @@ async def test_selected_read_omits_only_partitions_present_in_an_older_root(
     materialization = read_current_state_partitions(
         path,
         scope=MessageScope.CONTEXT,
-        partitions=(ActorStatePartition.CONTEXT_METADATA,),
+        partitions=(CONTEXT_METADATA.partition,),
     )
-    assert absent not in materialization.omitted_partitions
-    assert ActorStatePartition.CONTEXT_STEP in materialization.omitted_partitions
+    assert set(materialization.omitted_partitions) == (
+        set(CONTEXT_STATE_PARTITIONS) - {CONTEXT_METADATA.partition}
+    )
     assert {record.partition for record in materialization.records} == {
-        ActorStatePartition.CONTEXT_METADATA
+        CONTEXT_METADATA.partition
     }
+    # A Context whose goal never changed keeps no revision record.
+    assert not CONTEXT_CODE_GOAL_REVISION.holds_records(materialization)
 
 
 @pytest.mark.anyio

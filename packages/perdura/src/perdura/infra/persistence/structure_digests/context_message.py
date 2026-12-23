@@ -7,7 +7,7 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
-    ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE: PersistedStructure(
+    ActorStatePartition.CONTEXT_MESSAGE: PersistedStructure(
         digest="838ccb4488af0b592d5a05ac0213752cc58bfc6e72efaa2acb06a886f8497afb"  # pragma: allowlist secret
     ),
     MessageName("communication.message_posted"): PersistedStructure(

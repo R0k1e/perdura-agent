@@ -11,21 +11,31 @@ from perdura.kernel.context.models import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStatePartitionDeclaration,
+    KindedPartitionDeclaration,
     singleton_partition_contract,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.actor_state_planning import ActorStatePartitionProjection
 
 CONTEXT_METADATA = singleton_partition_contract(
-    ActorStatePartition.CONTEXT_METADATA, ContextMetadata
+    ActorStatePartition.CONTEXT_METADATA,
+    ContextMetadata,
+    kind="record",
+    retired="context.metadata",
 )
 
 CONTEXT_RECLAIM_ARCHIVE = singleton_partition_contract(
-    ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE, ContextReclaimArchive
+    ActorStatePartition.CONTEXT_METADATA,
+    ContextReclaimArchive,
+    kind="reclaim_archive",
+    retired="context.reclaim_archive",
 )
 
 CONTEXT_CODE_GOAL_REVISION = singleton_partition_contract(
-    ActorStatePartition.CONTEXT_CODE_GOAL_REVISION, CodeGoalRevision
+    ActorStatePartition.CONTEXT_METADATA,
+    CodeGoalRevision,
+    kind="goal_revision",
+    retired="context.code_goal_revision",
 )
 
 
@@ -36,11 +46,16 @@ def _metadata(record: ContextRecord) -> ContextMetadata:
 
 
 CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (
-    CONTEXT_METADATA,
-    CONTEXT_RECLAIM_ARCHIVE,
-    CONTEXT_CODE_GOAL_REVISION,
+    KindedPartitionDeclaration(
+        ActorStatePartition.CONTEXT_METADATA,
+        (
+            CONTEXT_METADATA,
+            CONTEXT_RECLAIM_ARCHIVE,
+            CONTEXT_CODE_GOAL_REVISION,
+        ),
+    ),
 )
-PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
+_KIND_PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
     ActorStatePartitionProjection[ContextState](
         partition=CONTEXT_METADATA.partition,
         read_segments=lambda state: (
@@ -63,6 +78,16 @@ PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
                 if state.code_runs.uses_stored_goal_revision
                 else (),
             ),
+        ),
+    ),
+)
+PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
+    ActorStatePartitionProjection[ContextState](
+        partition=ActorStatePartition.CONTEXT_METADATA,
+        read_segments=lambda state: tuple(
+            segment
+            for projection in _KIND_PROJECTIONS
+            for segment in projection.read_segments(state)
         ),
     ),
 )

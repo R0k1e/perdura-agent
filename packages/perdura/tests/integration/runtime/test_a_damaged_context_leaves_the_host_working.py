@@ -39,7 +39,7 @@ from perdura.infra.setup.runtime_checks import instance_store_check
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
+from perdura.kernel.context.partitions.configuration import CONTEXT_RUN_CONFIGURATION
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -86,9 +86,12 @@ def _configuration(root: Path, admission: InferenceAdmission) -> None:
     store = context_store_path(root, admission.context_id)
     with closing(sqlite3.connect(store)) as connection, connection:
         damaged = connection.execute(
-            "UPDATE actor_state_record SET payload_json = '{}' WHERE partition = "
-            "'context.run_configuration' AND record_key = ?",
-            (str(actor_state_record_key(admission.configuration_ref.sha256)),),
+            "UPDATE actor_state_record SET payload_json = '{}' "
+            "WHERE partition = ? AND record_key = ?",
+            (
+                CONTEXT_RUN_CONFIGURATION.partition.value,
+                str(CONTEXT_RUN_CONFIGURATION.key(admission.configuration_ref.sha256)),
+            ),
         )
         assert damaged.rowcount == 1
 
@@ -98,7 +101,8 @@ def _metadata(root: Path, admission: InferenceAdmission) -> None:
     with closing(sqlite3.connect(store)) as connection, connection:
         damaged = connection.execute(
             "UPDATE actor_state_record SET payload_json = '{}' "
-            "WHERE partition = 'context.metadata'"
+            "WHERE partition = 'context.metadata' AND record_key = ?",
+            ("record\0singleton",),
         )
         assert damaged.rowcount == 1
 

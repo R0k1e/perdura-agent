@@ -13,9 +13,10 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.actor_state_planning import ActorStatePartitionProjection
 
 CONTEXT_COMMUNICATION_MESSAGE = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE,
+    ActorStatePartition.CONTEXT_MESSAGE,
     PostedCommunicationMessage,
     lambda item: actor_state_record_key(str(item.message_id)),
+    retired="context.communication_message",
 )
 
 

@@ -9,36 +9,48 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStatePartitionDeclaration,
+    KindedPartitionDeclaration,
     keyed_partition_contract,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.actor_state_planning import ActorStatePartitionProjection
 
 CONTEXT_EVENT_SUBSCRIPTION = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION,
+    ActorStatePartition.CONTEXT_SUBSCRIPTION,
     EventSubscriptionRecord,
     lambda item: actor_state_record_key(str(item.subscription.subscription_id)),
+    kind="subscription",
+    retired="context.event_subscription",
 )
 
 CONTEXT_PENDING_EVENT_FIRING = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_PENDING_EVENT_FIRING,
+    ActorStatePartition.CONTEXT_SUBSCRIPTION,
     PendingEventFiring,
     lambda item: actor_state_record_key(str(item.message_id)),
+    kind="pending_firing",
+    retired="context.pending_event_firing",
 )
 
 CONTEXT_SCHEDULE = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_SCHEDULE,
+    ActorStatePartition.CONTEXT_SUBSCRIPTION,
     ScheduleRecord,
     lambda item: actor_state_record_key(str(item.schedule_id)),
+    kind="schedule",
+    retired="context.schedule",
 )
 
 
 CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (
-    CONTEXT_EVENT_SUBSCRIPTION,
-    CONTEXT_PENDING_EVENT_FIRING,
-    CONTEXT_SCHEDULE,
+    KindedPartitionDeclaration(
+        ActorStatePartition.CONTEXT_SUBSCRIPTION,
+        (
+            CONTEXT_EVENT_SUBSCRIPTION,
+            CONTEXT_PENDING_EVENT_FIRING,
+            CONTEXT_SCHEDULE,
+        ),
+    ),
 )
-PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
+_KIND_PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
     ActorStatePartitionProjection[ContextState](
         partition=CONTEXT_EVENT_SUBSCRIPTION.partition,
         read_segments=lambda state: (
@@ -55,6 +67,16 @@ PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
         partition=CONTEXT_SCHEDULE.partition,
         read_segments=lambda state: (
             CONTEXT_SCHEDULE.segment(state.schedules.schedules),
+        ),
+    ),
+)
+PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
+    ActorStatePartitionProjection[ContextState](
+        partition=ActorStatePartition.CONTEXT_SUBSCRIPTION,
+        read_segments=lambda state: tuple(
+            segment
+            for projection in _KIND_PROJECTIONS
+            for segment in projection.read_segments(state)
         ),
     ),
 )

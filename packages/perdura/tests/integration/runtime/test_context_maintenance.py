@@ -80,6 +80,10 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
+from perdura.kernel.context.partitions.metadata import (
+    CONTEXT_CODE_GOAL_REVISION,
+    CONTEXT_METADATA,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
@@ -95,7 +99,6 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import WorkCancellationReason
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -179,12 +182,11 @@ async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
     materialization = read_current_state_partitions(
         context_store_path(tmp_path, owner),
         scope=MessageScope.CONTEXT,
-        partitions=(ActorStatePartition.CONTEXT_METADATA,),
+        partitions=(CONTEXT_METADATA.partition,),
     )
     assert materialization.root is not None
-    assert ActorStatePartition.CONTEXT_CODE_GOAL_REVISION not in {
-        item.partition for item in materialization.root.partitions
-    }
+    # The revision follows from the log, so the metadata does not store it.
+    assert not CONTEXT_CODE_GOAL_REVISION.holds_records(materialization)
 
     async with open_lane_host(tmp_path) as host:
         runtime = host_server_state(host.app).services.runtime

@@ -8,10 +8,7 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_DELIVERY: PersistedStructure(
-        digest="e864b44cd87e91a618848d41cf51196dbc9808e4f5a51ca6d6f0eb9e3b33f4c1"
-    ),
-    ActorStatePartition.CONTEXT_DELIVERY_CIRCUIT: PersistedStructure(
-        digest="5857ef1142c9a725b2ae3b49e742dc5b801976e1542c2eb76d9d81405799df6d"
+        digest="0657468c7af4a21e378d4ebca53207375741107f91fa4057d375ff9625850b81"  # pragma: allowlist secret
     ),
     MessageName("communication.delivery_abandoned"): PersistedStructure(
         digest="8c87f1fe9b910fb063bd6d13562e9ce166594d10743604a396cc6c317d2fd069"

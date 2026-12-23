@@ -16,13 +16,6 @@ from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATIO
 from perdura.kernel.context.work.messages import WORK_CANCELLED, WORK_COMPLETED
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.terminal import WorkTerminal
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStateDigest,
-    ActorStatePayload,
-    ActorStateRecordKey,
-    ActorStateRecordValue,
-    ActorStateStoredRecord,
-)
 from perdura.kernel.syscall.messages import SYSCALL_REQUESTED, SyscallRequested
 from perdura.primitive.identities import (
     ContextId,
@@ -40,6 +33,7 @@ from ..work_terminal import (
     WORK_TERMINAL_TABLE_SQL,
     write_work_terminal_on,
 )
+from .retired import captured_payload, stored_under
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
@@ -81,20 +75,12 @@ def _materialize_wait_positions(
     connection: sqlite3.Connection, owner: ContextId, through: LogPosition
 ) -> None:
     for contract in (CONTEXT_OPERATION, CONTEXT_CURRENT_OPERATION):
-        for key, ordinal, payload, digest, last_changed in connection.execute(
-            "SELECT record_key, ordinal, payload_json, payload_sha256, last_changed_position "
+        for key, payload in connection.execute(
+            "SELECT record_key, payload_json "
             "FROM actor_state_record WHERE partition = ? ORDER BY ordinal",
-            (contract.partition.value,),
+            (stored_under(contract),),
         ):
-            record = ActorStateStoredRecord(
-                partition=contract.partition,
-                record_key=ActorStateRecordKey(key),
-                ordinal=ordinal,
-                payload_json=ActorStatePayload(unpack_record_payload(payload)),
-                payload_sha256=ActorStateDigest(digest),
-                last_changed_position=LogPosition(last_changed),
-            )
-            operation = contract.decode_record(record)
+            operation = contract.decode_payload(unpack_record_payload(payload))
             if operation.request.name != AWAIT_WORK_COMPLETION or not isinstance(
                 operation.origin, CodeRunOperationOrigin
             ):
@@ -128,20 +114,14 @@ def _materialize_wait_positions(
             updated = operation.model_copy(
                 update={"request_position": LogPosition(position)}
             )
-            _, value = contract.segment((updated,)).record_at(0)
-            captured = ActorStateRecordValue.capture(
-                partition=contract.partition,
-                record_key=record.record_key,
-                ordinal=record.ordinal,
-                payload=value,
-            )
+            payload_json, payload_sha256 = captured_payload(updated)
             connection.execute(
                 "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
                 "WHERE partition = ? AND record_key = ?",
                 (
-                    pack_record_payload(str(captured.payload_json)),
-                    str(captured.payload_sha256),
-                    contract.partition.value,
+                    pack_record_payload(payload_json),
+                    payload_sha256,
+                    stored_under(contract),
                     key,
                 ),
             )

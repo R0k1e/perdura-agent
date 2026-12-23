@@ -9,8 +9,6 @@ the kind each record key starts with.
 from __future__ import annotations
 
 from collections.abc import Callable
-from hashlib import sha256
-from typing import Protocol
 
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import (
@@ -65,7 +63,8 @@ from perdura.kernel.messaging.actor_current_state import (
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStatePartitionContract,
     ActorStatePartitionDeclaration,
-    ActorStateUpgradeFailed,
+    KindedPartitionDeclaration,
+    PartitionKindDeclaration,
     adapted_partition_contract,
     keyed_partition_contract,
 )
@@ -200,67 +199,9 @@ class InstanceStateKind[PayloadT: BaseModel]:
         )
 
 
-class InstanceKindDeclaration(Protocol):
-    """The payload-agnostic view of one kind of an Instance partition."""
-
-    @property
-    def kind(self) -> str: ...
-
-    @property
-    def partition(self) -> ActorStatePartition: ...
-
-    @property
-    def payload_annotation(self) -> object: ...
-
-    def current_structure_digest(self) -> str: ...
-
-    def owns_key(self, key: ActorStateRecordKey | str) -> bool: ...
-
-    def decode_record(self, record: ActorStateStoredRecord) -> BaseModel: ...
-
-
-class InstanceObjectPartition:
-    """The one partition of an Instance object and the kinds it holds, in order."""
-
-    def __init__(
-        self,
-        partition: ActorStatePartition,
-        kinds: tuple[InstanceKindDeclaration, ...],
-    ) -> None:
-        names = tuple(kind.kind for kind in kinds)
-        if (
-            not kinds
-            or len(set(names)) != len(names)
-            or any(kind.partition is not partition for kind in kinds)
-        ):
-            raise ValueError(
-                "InstanceObjectPartition: every kind is named once and belongs "
-                f"to the partition; partition={partition.value!r} kinds={names!r}"
-            )
-        self.partition = partition
-        self.kinds = kinds
-
-    @property
-    def payload_annotation(self) -> object:
-        return tuple((kind.kind, kind.payload_annotation) for kind in self.kinds)
-
-    def current_structure_digest(self) -> str:
-        material = "\n".join(
-            f"{kind.kind}={kind.current_structure_digest()}" for kind in self.kinds
-        )
-        return sha256(material.encode("utf-8")).hexdigest()
-
-    def kind_of(self, key: ActorStateRecordKey | str) -> InstanceKindDeclaration:
-        for kind in self.kinds:
-            if kind.owns_key(key):
-                return kind
-        raise ActorStateUpgradeFailed(
-            "InstanceObjectPartition: record key names no kind of its partition; "
-            f"partition={self.partition.value!r} record_key={key!r}"
-        )
-
-    def decode_record(self, record: ActorStateStoredRecord) -> BaseModel:
-        return self.kind_of(record.record_key).decode_record(record)
+# An Instance object's partition declares its kinds as a Context object's does.
+InstanceKindDeclaration = PartitionKindDeclaration
+InstanceObjectPartition = KindedPartitionDeclaration
 
 
 _SINGLETON = "singleton"

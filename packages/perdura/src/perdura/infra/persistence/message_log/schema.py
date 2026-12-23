@@ -28,6 +28,8 @@ from .history_check import (
     rows_checked_through_on,
 )
 from .message_index import (
+    MESSAGE_CHANNEL_TABLE,
+    MESSAGE_CHANNEL_TABLE_SQL,
     MESSAGE_INDEX_INDEX_SQL,
     MESSAGE_INDEX_TABLE,
     MESSAGE_INDEX_TABLE_SQL,
@@ -188,6 +190,7 @@ async def initialize_store(
             await connection.execute(PROMPT_SECTION_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_INDEX_SQL)
+            await connection.execute(MESSAGE_CHANNEL_TABLE_SQL)
             await connection.execute(MESSAGE_INDEX_TABLE_SQL)
             for statement in MESSAGE_INDEX_INDEX_SQL.values():
                 await connection.execute(statement)
@@ -360,7 +363,7 @@ async def _initialize_actor_state(
                     str(record.payload_sha256),
                 ),
             )
-        if delta.partition is ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE:
+        if delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
             await run_on_connection_thread(
                 connection,
                 partial(
@@ -496,6 +499,7 @@ def _validate_store_on_connection(
         WORK_TERMINAL_TABLE: (WORK_TERMINAL_TABLE_SQL, MessageScope.CONTEXT),
         # Derived from the Message records; written with them.
         MESSAGE_INDEX_TABLE: (MESSAGE_INDEX_TABLE_SQL, MessageScope.CONTEXT),
+        MESSAGE_CHANNEL_TABLE: (MESSAGE_CHANNEL_TABLE_SQL, MessageScope.CONTEXT),
         "receipt_step": (
             """
             CREATE TABLE receipt_step (

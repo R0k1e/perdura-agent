@@ -109,7 +109,11 @@ from perdura.kernel.context.partitions.declaration import (
     CONTEXT_PLUGIN_DISABLEMENT,
 )
 from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
-from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN, CONTEXT_STEP
+from perdura.kernel.context.partitions.legacy_execution import (
+    CONTEXT_RUN,
+    CONTEXT_STEP,
+    legacy_kinds_except,
+)
 from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
@@ -351,7 +355,10 @@ class ContextSupervisor:
         """The typed refusal for a quarantined owner, read from its first failure."""
 
         failure: BaseException | None = self._unavailable[context_id]
-        while failure is not None:
+        # A chain can lead back to an exception already read.
+        seen: set[int] = set()
+        while failure is not None and id(failure) not in seen:
+            seen.add(id(failure))
             if isinstance(failure, ContextDefinitionPinUnavailable):
                 return ContextRuntimeUnavailableError(
                     context_id,
@@ -583,7 +590,7 @@ class ContextSupervisor:
                 scope=MessageScope.CONTEXT,
                 owner_id=ActorStateOwnerId(str(context_id)),
                 partition=CONTEXT_STEP.partition,
-                record_key=actor_state_record_key(str(step_id)),
+                record_key=CONTEXT_STEP.key(str(step_id)),
             )
         )
         step = CONTEXT_STEP.decode_record(record)
@@ -724,6 +731,9 @@ class ContextSupervisor:
                     CONTEXT_RUN.partition,
                     CONTEXT_INFERENCE_ADMISSION.partition,
                 ),
+                unread_kinds={
+                    CONTEXT_RUN.partition: legacy_kinds_except(CONTEXT_RUN.kind)
+                },
             )
         )
         metadata = read_context_metadata(materialization)
@@ -788,6 +798,9 @@ class ContextSupervisor:
                     CONTEXT_RUN_CONFIGURATION.partition,
                     CONTEXT_RUN_CONFIGURATION_PART.partition,
                 ),
+                unread_kinds={
+                    CONTEXT_RUN.partition: legacy_kinds_except(CONTEXT_RUN.kind)
+                },
             )
         )
         return restored_configurations(

@@ -15,10 +15,11 @@ from pydantic import TypeAdapter
 # Stored in the partition that held result bodies alone until the Context
 # partitions are merged.
 CONTEXT_VALUE = adapted_partition_contract(
-    ActorStatePartition.CONTEXT_HISTORY_BLOB,
+    ActorStatePartition.CONTEXT_VALUE,
     ContextValue,
     TypeAdapter(ContextValue),
     value_record_key,
+    retired="context.history_blob",
 )
 
 

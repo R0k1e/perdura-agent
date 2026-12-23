@@ -12,6 +12,9 @@ from perdura.app.receipt_buckets import (
 )
 from perdura.app.receipt_code_run_facts import ReceiptCodeRunFact
 from perdura.app.receipt_work_history import ReceiptWorkHistory
+from perdura.kernel.context.partitions.code_run import CONTEXT_CODE_RUN_RECORD
+from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_TURN
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_STEP
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.messaging.actor_current_state import (
@@ -109,23 +112,33 @@ def changed_receipt_buckets(
     """
 
     recorded: list[ReceiptCodeRunFact] = []
+    code_runs = state.code_runs
     for delta in plan.partition_deltas:
-        if delta.partition is ActorStatePartition.CONTEXT_STEP and delta.upserts:
+        if delta.partition is CONTEXT_STEP.partition and any(
+            CONTEXT_STEP.owns_key(record.record_key) for record in delta.upserts
+        ):
             return rebuild_receipt_buckets(state)
-        if delta.partition is ActorStatePartition.CONTEXT_CODE_RUN_RECORD:
+        if delta.partition is CONTEXT_CODE_RUN_RECORD.partition:
+            first = (
+                len(code_runs.pending) + len(code_runs.running) + len(code_runs.settled)
+            )
             recorded.extend(
                 ReceiptCodeRunFact.from_record(state, code_run)
                 for record in delta.upserts
-                if (code_run := state.code_runs.records[record.ordinal]).settled_at
+                if CONTEXT_CODE_RUN_RECORD.owns_key(record.record_key)
+                and (code_run := code_runs.records[record.ordinal - first]).settled_at
                 is not None
             )
-        elif delta.partition is ActorStatePartition.CONTEXT_INFERENCE_TURN:
+        elif delta.partition is CONTEXT_INFERENCE_TURN.partition:
+            first = len(code_runs.admissions) + len(code_runs.notes)
             recorded.extend(
                 ReceiptCodeRunFact.from_turn(turn)
                 for record in delta.upserts
-                if (turn := state.code_runs.turns[record.ordinal]).code_run_id is None
+                if CONTEXT_INFERENCE_TURN.owns_key(record.record_key)
+                and (turn := code_runs.turns[record.ordinal - first]).code_run_id
+                is None
             )
-        elif delta.partition is ActorStatePartition.CONTEXT_OPERATION and any(
+        elif delta.partition is ActorStatePartition.CONTEXT_OPERATION_HISTORY and any(
             _settles_step_model_call(state, state.operations.operations[record.ordinal])
             for record in delta.upserts
         ):

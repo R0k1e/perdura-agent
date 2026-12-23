@@ -27,7 +27,7 @@ from .schema import readonly_uri
 RESULT_BODY_PARTITIONS = frozenset(
     (
         ActorStatePartition.CONTEXT_OPERATION,
-        ActorStatePartition.CONTEXT_CURRENT_OPERATION,
+        ActorStatePartition.CONTEXT_OPERATION_HISTORY,
     )
 )
 

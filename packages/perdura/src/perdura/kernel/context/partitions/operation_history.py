@@ -13,9 +13,10 @@ from perdura.kernel.messaging.actor_state_planning import ActorStatePartitionPro
 from perdura.kernel.operation.records import NativeOperationRecord
 
 CONTEXT_OPERATION = keyed_partition_contract(
-    ActorStatePartition.CONTEXT_OPERATION,
+    ActorStatePartition.CONTEXT_OPERATION_HISTORY,
     NativeOperationRecord,
     lambda item: actor_state_record_key(str(item.operation_id)),
+    retired="context.operation",
 )
 
 

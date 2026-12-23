@@ -16,6 +16,7 @@ from helpers.long_context_history import LongContext
 from helpers.long_context_reads import LongContextStepReads, call_context
 from helpers.native_aging_context import native_code_wake
 from helpers.queued_inference import scripted_inference
+from helpers.revision5_partitions import kind_rows
 from helpers.stored_configurations import (
     admit_later_runs_under_another_configuration,
 )
@@ -24,12 +25,12 @@ from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.partitions.configuration import CONTEXT_RUN_CONFIGURATION
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import CurrentContextState
 from perdura.kernel.context.unread_configuration import (
     StoredRunConfigurationInvalid,
 )
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.run.configuration_parts import StoredRunConfiguration
 from perdura.primitive.identities import (
     ContextId,
@@ -176,9 +177,9 @@ async def test_a_query_reads_the_configuration_of_the_one_inference_it_asks_for(
     "damage",
     [
         "DELETE FROM actor_state_record WHERE partition = "
-        "'context.run_configuration' AND record_key = ?",
+        "'context.configuration' AND record_key = ?",
         "UPDATE actor_state_record SET payload_json = '{}' WHERE partition = "
-        "'context.run_configuration' AND record_key = ?",
+        "'context.configuration' AND record_key = ?",
     ],
     ids=("missing", "corrupt"),
 )
@@ -188,7 +189,7 @@ async def test_a_lost_configuration_of_an_ended_inference_fails_only_its_own_rea
     ended = await _ended_inferences(tmp_path, 4, code=code_history)
     async with open_aging_context(tmp_path, reopen=True) as context:
         digest = _digest(context, ended[lost])
-    _on_store(tmp_path, damage, str(actor_state_record_key(digest)))
+    _on_store(tmp_path, damage, str(CONTEXT_RUN_CONFIGURATION.key(digest)))
     # Other definitions than those it was checked under: the whole log is checked.
     _on_store(tmp_path, "UPDATE history_check SET definitions_sha256 = ?", "f" * 64)
 
@@ -246,11 +247,7 @@ async def test_work_after_a_restart_keeps_every_stored_configuration(
         )
     with closing(sqlite3.connect(tmp_path / "domain.db")) as store:
         ordinals = [
-            row[0]
-            for row in store.execute(
-                "SELECT ordinal FROM actor_state_record WHERE partition = "
-                "'context.run_configuration' ORDER BY ordinal"
-            )
+            row[0] for row in kind_rows(store, CONTEXT_RUN_CONFIGURATION, "ordinal")
         ]
     assert ordinals == list(range(6))
     async with open_aging_context(tmp_path, reopen=True) as context:
@@ -308,8 +305,8 @@ async def test_a_context_answers_after_the_configuration_of_its_latest_inference
         with closing(sqlite3.connect(store)) as connection, connection:
             damaged = connection.execute(
                 "UPDATE actor_state_record SET payload_json = '{}' WHERE partition = "
-                "'context.run_configuration' AND record_key = ?",
-                (str(actor_state_record_key(lost.configuration_ref.sha256)),),
+                "'context.configuration' AND record_key = ?",
+                (str(CONTEXT_RUN_CONFIGURATION.key(lost.configuration_ref.sha256)),),
             )
             assert damaged.rowcount == 1
         async with open_lane_host(root) as host:

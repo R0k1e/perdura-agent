@@ -14,10 +14,10 @@ import sqlite3
 
 from perdura.kernel.context.partitions.value import CONTEXT_VALUE
 from perdura.kernel.context.value_index import ResultBodyValue, value_record_key
-from perdura.kernel.messaging.actor_current_state import ActorStateRecordValue
 from perdura.kernel.operation.result_storage import HistoryBlob
 
 from ..record_payload import pack_record_payload, unpack_record_payload
+from .retired import captured_payload, stored_under
 
 
 def index_values(connection: sqlite3.Connection) -> None:
@@ -26,33 +26,28 @@ def index_values(connection: sqlite3.Connection) -> None:
     ).fetchone()
     if root is None or root[0] != "context":
         return
-    partition = CONTEXT_VALUE.partition
+    partition = stored_under(CONTEXT_VALUE)
     stored = connection.execute(
-        "SELECT record_key, ordinal, payload_json FROM actor_state_record "
+        "SELECT record_key, payload_json FROM actor_state_record "
         "WHERE partition = ? ORDER BY ordinal",
-        (partition.value,),
+        (partition,),
     ).fetchall()
-    for key, ordinal, payload in stored:
+    for key, payload in stored:
         document = json.loads(unpack_record_payload(payload))
         if "kind" in document:
             # Already an index entry: a store that holds the current shape
             # under an older revision number passes through unchanged.
             continue
         entry = ResultBodyValue.of(HistoryBlob.model_validate(document))
-        record = ActorStateRecordValue.capture(
-            partition=partition,
-            record_key=value_record_key(entry),
-            ordinal=ordinal,
-            payload=entry,
-        )
+        payload_json, payload_sha256 = captured_payload(entry)
         connection.execute(
             "UPDATE actor_state_record SET record_key = ?, payload_json = ?, "
             "payload_sha256 = ? WHERE partition = ? AND record_key = ?",
             (
-                str(record.record_key),
-                pack_record_payload(str(record.payload_json)),
-                str(record.payload_sha256),
-                partition.value,
+                str(value_record_key(entry)),
+                pack_record_payload(payload_json),
+                payload_sha256,
+                partition,
                 key,
             ),
         )

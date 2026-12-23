@@ -10,6 +10,7 @@ from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
 )
+from perdura.infra.persistence.message_log.revision6.retired import stored_under
 from perdura.infra.persistence.message_log.revision6.value_index import index_values
 from perdura.kernel.context.partitions.value import CONTEXT_VALUE
 from perdura.kernel.context.value_index import ResultBodyValue, value_record_key
@@ -32,7 +33,7 @@ def _store(path: Path, scope: str) -> sqlite3.Connection:
         "INSERT INTO actor_state_record VALUES (?, ?, ?, ?, ?)",
         [
             (
-                CONTEXT_VALUE.partition.value,
+                stored_under(CONTEXT_VALUE),
                 str(actor_state_record_key(_DIGEST)),
                 3,
                 pack_record_payload(payload),
