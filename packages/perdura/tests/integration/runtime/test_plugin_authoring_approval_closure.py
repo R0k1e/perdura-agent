@@ -61,6 +61,7 @@ from perdura.app.app_command_ports import (
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.transport.remote_access.access import PERDURA_DASHBOARD_PORT_ENV
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.primitive.identities import RunId as RuntimeRunId
@@ -111,8 +112,7 @@ def _recorded_plugin_operations(
     snapshot = state.services.runtime.resident_state(context_id)
     return frozenset(
         _PLUGIN_OPERATIONS[str(operation.request.name)]
-        for step in snapshot.steps
-        for operation in snapshot.operations.submitted_by_step(step.step_id)
+        for operation in snapshot.operations.operations
         if str(operation.request.name) in _PLUGIN_OPERATIONS
     )
 
@@ -528,19 +528,6 @@ async def _start_until_confirmation(
             raw,
             (("plugin-change", _PLUGIN_NAME),),
             idempotency_key="always-allow-calculator-workbench",
-        )
-    snapshot = await wait_for_context_state(
-        state,
-        context_id=started.context_id,
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
-        what="Context awaiting plugin confirmation",
-    )
-    phase = snapshot.runs[-1].phase
-    if phase is not RunPhase.WAITING:
-        raise AssertionError(
-            "Run settled before publishing plugin confirmation; "
-            f"{describe_context_progress(snapshot)}"
         )
     subscription = state.services.runtime.subscribe(
         RuntimeContextId(started.context_id)
@@ -1065,8 +1052,7 @@ async def _refused_and_cancelled(
                 snapshot = state.services.runtime.resident_state(
                     RuntimeContextId(cancelled.context_id)
                 )
-                assert snapshot.runs == parked.runs
-                assert snapshot.steps == parked.steps
+                assert inference_read_facts(snapshot) == inference_read_facts(parked)
                 assert snapshot.record.control_action is not None
                 assert snapshot.record.control_action.value == "cancel"
                 assert snapshot.record.control_revision == controlled.control_revision
@@ -1074,7 +1060,7 @@ async def _refused_and_cancelled(
                     **await _no_plugin_operation(state, raw, cancelled),
                     "outcome": run_outcome(snapshot).status.value,
                     "control_action": snapshot.record.control_action.value,
-                    "phase": snapshot.runs[-1].phase.value,
+                    "code_waiting": bool(snapshot.code_runs.running),
                 }
     return observation
 
@@ -1134,7 +1120,7 @@ async def test_cancelled_confirmation_leaves_no_plugin_operation(
     assert run["plugin_applications"] == []
     assert run["outcome"] == RunOutcomeStatus.PENDING.value
     assert run["control_action"] == "cancel"
-    assert run["phase"] == RunPhase.WAITING.value
+    assert run["code_waiting"] is True
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

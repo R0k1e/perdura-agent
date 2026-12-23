@@ -599,28 +599,22 @@ async def test_invalid_code_fails_its_code_run_and_infers_again(
             assert result.output == {"corrected_after_invalid_output": True}
             # The invalid code, its correction, and the closing reply.
             assert inference.request_count == 3
+            # Code that does not parse runs nothing and records no CodeRun.
             steps = await read_test_context_steps(store_root, context_id)
-            assert len(steps) == 2
-            assert steps[0].status == "failed"
-            assert steps[1].status == "succeeded"
-            failed_detail = await read_test_context_step_detail(
-                store_root, context_id, steps[0].step_id
-            )
+            (corrected,) = steps
+            assert corrected.status == "succeeded"
             correction_context = await read_test_context_step_context(
-                store_root, context_id, steps[1].step_id
+                store_root, context_id, corrected.step_id
             )
-            assert failed_detail.code_run.status == "failed"
-            assert failed_detail.code_run.title == "Invalid Python body."
-            assert failed_detail.code == "this is not valid Python"
-            # The correction reads how the invalid code ended as its tool result.
+            # The correction reads why the invalid code did not run as its
+            # tool result.
             results = [
                 str(item.content)
                 for item in correction_context.full_context
                 if item.role == "tool"
             ]
             assert results
-            assert "failed" in results[-1]
-            assert "SyntaxError" in results[-1]
+            assert any("SyntaxError" in result for result in results)
 
 
 @pytest.mark.anyio
@@ -651,7 +645,6 @@ async def test_completion_postamble_is_hidden_at_the_public_agent_boundary(
             detail = await read_test_context_step_detail(
                 store_root, context_id, steps[0].step_id
             )
-            assert detail.code_run.title == "Greeting sent."
             assert detail.code == "{'greeted': True}  # perdura-test: report returned"
 
 

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     scripted_agent_host,
@@ -24,7 +24,9 @@ async def test_a_verification_mismatch_is_caught_by_its_documented_type(
             "except verify.CheckFailed as error:\n"
             '    report = {"passed": error.report.passed, "difference": bool(error.report.difference)}\n',
         ),
-        execute_python_turn("Return the mismatch evidence.", "return report"),
+        execute_python_turn(
+            "Return the mismatch evidence.", return_expression("report")
+        ),
     )
     async with scripted_agent_host(
         store_root=tmp_path / "instance", monkeypatch=monkeypatch, responses=turns
@@ -51,7 +53,7 @@ async def test_a_default_wiki_write_and_explicit_directory_read(
             'report = {"written": written, "content": note["content"], '
             '"ambiguous": ambiguous, "empty": empty["content"]}\n',
         ),
-        execute_python_turn("Return the memory evidence.", "return report"),
+        execute_python_turn("Return the memory evidence.", return_expression("report")),
     )
     async with scripted_agent_host(
         store_root=tmp_path / "instance", monkeypatch=monkeypatch, responses=turns

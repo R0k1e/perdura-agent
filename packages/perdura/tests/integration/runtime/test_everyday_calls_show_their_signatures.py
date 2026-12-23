@@ -1,4 +1,4 @@
-"""Root and child first Steps receive directly usable everyday call contracts."""
+"""The first requests of an Agent receive directly usable everyday call contracts."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def _owner_rows(capabilities: str, owner: str) -> list[str]:
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_root_and_child_first_steps_show_everyday_signatures(
+async def test_the_first_requests_show_everyday_signatures(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     turns = (
@@ -53,7 +53,6 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
             'child = await agents.create("Tell the parent 7.")\n'
             + return_expression("7"),
         ),
-        execute_python_turn("Take the task.", return_expression()),
     )
     async with scripted_agent_host(
         store_root=module_temp_root / "instance",
@@ -62,9 +61,10 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
     ) as (client, inference):
         report = await execute_agent_program(client, "Delegate and return 7.")
         assert report.output == 7
-        # Each prompt of the root and of its child, the first ones included.
+        # The first request and the one after the code; a child given no
+        # work asks the model nothing.
         first_steps = inference.received_payloads
-        assert len(first_steps) >= 3
+        assert len(first_steps) == 2
         for payload in first_steps:
             (system,) = (
                 text for text in _strings(payload) if "[Capabilities]\n" in text

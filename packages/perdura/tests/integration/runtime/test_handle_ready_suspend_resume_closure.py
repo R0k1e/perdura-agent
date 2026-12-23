@@ -224,7 +224,7 @@ pending = session.spawn(
     timeout=None)
 pending_work = await work.create(
     goal="wait for the pending command",
-    refs=[me.mailbox[0][0]],
+    refs=[],
     done_when=["the command finished"])
 await pending_work.start()
 None""",

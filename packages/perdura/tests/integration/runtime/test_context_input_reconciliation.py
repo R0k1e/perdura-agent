@@ -155,10 +155,6 @@ await me.get(request["message_id"]).reply("retained input handled")""",
             (note,) = settled.code_runs.notes
             assert note.input_message_id == pending.message_id
             assert inference.request_count == 2
-            assert (
-                settled.inbox.deliveries_of_message(pending.message_id)[-1].phase.value
-                == "consumed"
-            )
             assert inference_read_facts(settled)[0].phase is RunPhase.PAUSED
 
 

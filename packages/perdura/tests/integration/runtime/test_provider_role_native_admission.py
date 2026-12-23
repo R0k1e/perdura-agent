@@ -8,17 +8,19 @@ from helpers.conversation_runs import (
     permitted_personal_context,
     permitted_workspace_context,
 )
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
-from perdura.abi.execution.run_phase import RunPhase
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.execution.models import StepTerminalKind
 from perdura.primitive.identities import RunId
 from playwright.async_api import Playwright
 from playwright.async_api._context_manager import PlaywrightContextManager
@@ -79,7 +81,7 @@ async def test_provider_native_role_precedes_effect_and_all_object_grants(
         f"    resource = await native.sys_call({operation!r}, {arguments})\n"
         "except OperationFailure as failure:\n"
         "    assert failure.error.code == 'kernel_operation_refused'\n"
-        "return\n"
+        + return_expression()
     )
     async with scripted_inference(
         tmp_path,
@@ -113,8 +115,7 @@ async def test_provider_native_role_precedes_effect_and_all_object_grants(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda snapshot: any(
-                    record.run_id == run_id
-                    and str(record.request.name) == operation
+                    str(record.request.name) == operation
                     and record.phase is OperationPhase.SETTLED
                     for record in snapshot.operations.operations
                 ),
@@ -124,7 +125,7 @@ async def test_provider_native_role_precedes_effect_and_all_object_grants(
             calls = tuple(
                 record
                 for record in state.operations.operations
-                if record.run_id == run_id and str(record.request.name) == operation
+                if str(record.request.name) == operation
             )
             assert len(calls) == 1
             assert not any(
@@ -136,8 +137,7 @@ async def test_provider_native_role_precedes_effect_and_all_object_grants(
             owned_subscriptions = tuple(
                 item.subscription
                 for item in state.events.subscriptions
-                if item.subscription.registered_by_run_id == run_id
-                and item.subscription.origin is EventSubscriptionOrigin.AGENT
+                if item.subscription.origin is EventSubscriptionOrigin.AGENT
             )
             if role == "personal":
                 assert record.outcome is OperationOutcome.FAILED
@@ -182,7 +182,7 @@ try:
 except OperationFailure:
     pass
 del native
-await suspend()"""
+""" + return_expression()
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -196,22 +196,19 @@ await suspend()"""
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: snapshot.run(run_id).phase
-                is RunPhase.WAITING
+                predicate=lambda snapshot: parked(snapshot)
                 and any(
-                    step.run_id == run_id
-                    and step.terminal is not None
-                    and step.terminal.kind is StepTerminalKind.COMPLETED
-                    for step in snapshot.steps
+                    str(record.request.name) == "unknown.handle_source"
+                    and record.phase is OperationPhase.SETTLED
+                    for record in snapshot.operations.operations
                 ),
-                what="the original Agent request completed its Step and parked",
+                what="the original Agent request ended its code and parked",
                 run_id=run_id,
             )
             targets = tuple(
                 record
                 for record in state.operations.operations
-                if record.run_id == run_id
-                and str(record.request.name) == "unknown.handle_source"
+                if str(record.request.name) == "unknown.handle_source"
             )
             assert len(targets) == 1
             target = targets[0]
@@ -226,7 +223,7 @@ await suspend()"""
                 "    assert failure.error.code == 'kernel_operation_refused'\n"
                 "else:\n"
                 "    raise AssertionError('Agent identity data acquired a Host Handle origin')\n"
-                "return\n"
+                + return_expression()
             )
             inference.enqueue_response(
                 execute_python_turn(
@@ -240,8 +237,7 @@ await suspend()"""
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda snapshot: any(
-                    record.run_id == reader_run_id
-                    and str(record.request.name) == "operation.result.read"
+                    str(record.request.name) == "operation.result.read"
                     and record.phase is OperationPhase.SETTLED
                     for record in snapshot.operations.operations
                 ),
@@ -251,8 +247,7 @@ await suspend()"""
             reads = tuple(
                 record
                 for record in state.operations.operations
-                if record.run_id == reader_run_id
-                and str(record.request.name) == "operation.result.read"
+                if str(record.request.name) == "operation.result.read"
             )
             assert len(reads) == 1
             assert reads[0].outcome is OperationOutcome.FAILED
@@ -282,7 +277,7 @@ except OperationFailure as failure:
 else:
     raise AssertionError('A Work submission omitted its actual receiver')
 await item.cancel()
-return"""
+""" + return_expression()
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -297,8 +292,7 @@ return"""
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda snapshot: any(
-                    record.run_id == run_id
-                    and str(record.request.name) == "work.complete"
+                    str(record.request.name) == "work.complete"
                     and record.phase is OperationPhase.SETTLED
                     for record in snapshot.operations.operations
                 ),
@@ -308,8 +302,7 @@ return"""
             calls = tuple(
                 record
                 for record in state.operations.operations
-                if record.run_id == run_id
-                and str(record.request.name) == "work.complete"
+                if str(record.request.name) == "work.complete"
             )
             assert len(calls) == 1
             assert calls[0].outcome is OperationOutcome.FAILED

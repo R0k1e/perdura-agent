@@ -95,9 +95,10 @@ report = {
     prompt = "\n".join(
         row.content for row in context.full_context if isinstance(row.content, str)
     )
-    # The code's result reaches the next request as its JSON tool result.
-    assert _shown(rendered, prompt)
-    assert _shown(provider_rendered, prompt)
+    # The code's result reaches the next request as its JSON tool result,
+    # a long page folded after its head.
+    assert _shown(rendered.splitlines()[0], prompt)
+    assert _shown(provider_rendered.splitlines()[0], prompt)
 
 
 def _shown(text: str, prompt: str) -> bool:

@@ -20,6 +20,7 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -92,12 +93,12 @@ while not Path({str(release)!r}).exists():
             opened = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase
+                predicate=lambda state: bool(inference_read_facts(state))
+                and inference_read_facts(state)[-1].phase
                 in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
                 what="Personal's initial inference to finish before the delegated result arrives",
             )
-            assert opened.runs[-1].phase is RunPhase.SUCCEEDED
+            assert inference_read_facts(opened)[-1].phase is RunPhase.SUCCEEDED
             (opening_code,) = opened.code_runs.settled
             assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
                 opening_code.traceback
@@ -114,7 +115,10 @@ while not Path({str(release)!r}).exists():
                     note.text == "Ready for another request."
                     for note in state.code_runs.notes
                 )
-                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
+                and all(
+                    run.phase is RunPhase.SUCCEEDED
+                    for run in inference_read_facts(state)
+                ),
                 what="Personal to finish once the delivery is announced",
             )
             server = host_server_state(host.app)
