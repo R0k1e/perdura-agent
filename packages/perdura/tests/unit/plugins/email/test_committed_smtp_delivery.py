@@ -90,6 +90,7 @@ from perdura.contracts.dashboard.context_plugins import (
     ContextPluginBindingRequest,
     ContextPluginConfigPatchRequest,
 )
+from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailAdapterFactory,
     StandardEmailOperationPort,
@@ -744,7 +745,7 @@ async def test_committed_smtp_delivery_sends_attachment_and_records_receipt(
         transport = ContextTransportPreparation(
             instance_state=lambda: host.state,
             instance_policies=lambda provider: policy,
-            contexts=runtime,
+            targets=ContextDeliveryTargets(runtime),
             configurations=host.queries,
             coordinator=host.coordinator,
         )
@@ -854,7 +855,7 @@ async def test_smtp_refusal_controls_delivery_retry_and_agent_notice(
         transport = ContextTransportPreparation(
             instance_state=lambda: host.state,
             instance_policies=lambda provider: policy,
-            contexts=runtime,
+            targets=ContextDeliveryTargets(runtime),
             configurations=host.queries,
             coordinator=host.coordinator,
         )
@@ -1154,7 +1155,7 @@ async def test_the_same_queued_smtp_effect_survives_revised_instructions_but_obe
         transport = ContextTransportPreparation(
             instance_state=lambda: host.state,
             instance_policies=lambda provider: policy,
-            contexts=runtime,
+            targets=ContextDeliveryTargets(runtime),
             configurations=host.queries,
             coordinator=host.coordinator,
         )

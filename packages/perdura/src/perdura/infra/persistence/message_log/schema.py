@@ -16,16 +16,23 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStatePartitionDescriptor,
     digest_partition_descriptors,
 )
+from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.primitive.identities import LogPosition
 
 from .format_identity import PERSISTENCE_FORMAT_ID, PERSISTENCE_FORMAT_REVISION
-from .held_messages import MESSAGE_CHANNEL_INDEX, MESSAGE_CHANNEL_INDEX_SQL
 from .history_check import (
     HISTORY_CHECK_TABLE,
     HISTORY_CHECK_TABLE_SQL,
     record_rows_checked_on,
     rows_checked_through_on,
+)
+from .message_index import (
+    MESSAGE_INDEX_INDEX_SQL,
+    MESSAGE_INDEX_TABLE,
+    MESSAGE_INDEX_TABLE_SQL,
+    message_index_row,
+    write_message_index_on,
 )
 from .operation import run_on_connection_thread, shielded_rollback_after_failure
 from .prompt_sections import PROMPT_SECTION_TABLE, PROMPT_SECTION_TABLE_SQL
@@ -181,7 +188,9 @@ async def initialize_store(
             await connection.execute(PROMPT_SECTION_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_TABLE_SQL)
             await connection.execute(WORK_TERMINAL_INDEX_SQL)
-            await connection.execute(MESSAGE_CHANNEL_INDEX_SQL)
+            await connection.execute(MESSAGE_INDEX_TABLE_SQL)
+            for statement in MESSAGE_INDEX_INDEX_SQL.values():
+                await connection.execute(statement)
         await connection.execute(HISTORY_CHECK_TABLE_SQL)
         for statement in (*INDEX_SQL.values(), *AUXILIARY_INDEX_SQL.values()):
             await connection.execute(statement)
@@ -347,10 +356,23 @@ async def _initialize_actor_state(
                     delta.partition.value,
                     str(record.record_key),
                     record.ordinal,
-                    pack_record_payload(
-                        str(record.payload_json), partition=delta.partition
-                    ),
+                    pack_record_payload(str(record.payload_json)),
                     str(record.payload_sha256),
+                ),
+            )
+        if delta.partition is ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE:
+            await run_on_connection_thread(
+                connection,
+                partial(
+                    write_message_index_on,
+                    rows=tuple(
+                        message_index_row(
+                            record.ordinal,
+                            str(record.record_key),
+                            str(record.payload_json),
+                        )
+                        for record in delta.upserts
+                    ),
                 ),
             )
     descriptor_tuple = tuple(descriptors)
@@ -472,6 +494,8 @@ def _validate_store_on_connection(
         # What recorded requests said; unlike the rows above, nothing rebuilds it.
         PROMPT_SECTION_TABLE: (PROMPT_SECTION_TABLE_SQL, MessageScope.CONTEXT),
         WORK_TERMINAL_TABLE: (WORK_TERMINAL_TABLE_SQL, MessageScope.CONTEXT),
+        # Derived from the Message records; written with them.
+        MESSAGE_INDEX_TABLE: (MESSAGE_INDEX_TABLE_SQL, MessageScope.CONTEXT),
         "receipt_step": (
             """
             CREATE TABLE receipt_step (
@@ -541,18 +565,22 @@ def _validate_store_on_connection(
                     actual_generation=actual_generation,
                     reason="work_terminal_projection_schema_mismatch",
                 )
-            message_index = connection.execute(
-                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
-                (MESSAGE_CHANNEL_INDEX,),
-            ).fetchone()
-            if message_index is None or _normalize_sql(
-                message_index[0]
-            ) != _normalize_sql(MESSAGE_CHANNEL_INDEX_SQL):
+            message_indexes = connection.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
+                "AND tbl_name = ? AND sql IS NOT NULL ORDER BY name",
+                (MESSAGE_INDEX_TABLE,),
+            ).fetchall()
+            if MESSAGE_INDEX_TABLE not in tables or {
+                str(name): _normalize_sql(sql) for name, sql in message_indexes
+            } != {
+                name: _normalize_sql(sql)
+                for name, sql in MESSAGE_INDEX_INDEX_SQL.items()
+            }:
                 _raise_legacy(
                     path=path,
                     tables=tables,
                     actual_generation=actual_generation,
-                    reason="message_channel_index_mismatch",
+                    reason="message_index_schema_mismatch",
                 )
     _validate_message_log_schema(
         connection,

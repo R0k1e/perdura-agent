@@ -165,6 +165,7 @@ from .current_state_record import (
     read_current_state_on,
 )
 from .history_check import record_typed_checked_on, typed_checked_through_on
+from .message_index import message_index_row, write_message_index_on
 from .operation import (
     run_on_connection_thread,
     shielded_close_after_failure,
@@ -2001,8 +2002,20 @@ class SQLiteMessageLog:
         partition_rows: list[tuple[object, ...]] = []
         deleted_keys: list[list[str]] = []
         record_rows: list[tuple[object, ...]] = []
+        indexed_messages: list[tuple[object, ...]] = []
+        unindexed_messages: list[str] = []
         for delta in state_plan.partition_deltas:
             partition = delta.partition.value
+            if delta.partition is ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE:
+                indexed_messages.extend(
+                    message_index_row(
+                        record.ordinal,
+                        str(record.record_key),
+                        str(record.payload_json),
+                    )
+                    for record in delta.upserts
+                )
+                unindexed_messages.extend(str(key) for key in delta.deletes)
             partition_rows.append((partition, delta.record_count, resulting_position))
             deleted_keys.extend(
                 [partition, str(record_key)] for record_key in delta.deletes
@@ -2055,7 +2068,6 @@ class SQLiteMessageLog:
                                     f"record_key={record.record_key!r}"
                                 ),
                             ),
-                            partition=delta.partition,
                         ),
                         payload_digest,
                         resulting_position,
@@ -2066,6 +2078,8 @@ class SQLiteMessageLog:
         if deleted_keys:
             connection.execute(_RECORD_DELETE_SQL, (json.dumps(deleted_keys),))
         _execute_rows_on(connection, _RECORD_UPSERT_SQL, record_rows)
+        if indexed_messages or unindexed_messages:
+            write_message_index_on(connection, indexed_messages, unindexed_messages)
 
         # What this delta's own writes did to the partition, not a recount
         # of it: the stored descriptor count, plus the upserted keys that were

@@ -56,6 +56,7 @@ from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.actor_state_recovery import recover_instance_state
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
+from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.infra.runtime.context_external_creation import LocalExternalContextCreation
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
@@ -377,7 +378,7 @@ async def native_external_runs(
                     transports = ContextTransportPreparation(
                         instance_state=lambda: actor.state,
                         instance_policies=registry.resolve_delivery_policy,
-                        contexts=contexts,
+                        targets=ContextDeliveryTargets(contexts),
                         configurations=configurations,
                         coordinator=coordinator,
                     )
