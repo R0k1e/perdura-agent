@@ -14,11 +14,9 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
 )
 from perdura.kernel.context.file_permissions import SANDBOX_ORDER, CurrentFilePolicy
-from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
-from perdura.kernel.execution.directives import RunRebindAuthority
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import OperationId, RunId, SubscriptionId
@@ -338,33 +336,4 @@ def with_run_security(
         return policy
     return policy.model_copy(
         update={"lineage": policy.lineage.model_copy(update=flags.model_dump())}
-    )
-
-
-def run_rebind_authority(
-    state: ContextState,
-    run: RunRecord,
-    *,
-    file_policy: CurrentFilePolicy,
-) -> RunRebindAuthority:
-    """Prove the current exact owner before projecting frozen ordinary inputs."""
-    if run.invocation.context_id != state.record.context_id:
-        raise ValueError("Runtime Run belongs to another Context")
-    if run_by_id(state, run.invocation.run_id) != run:
-        raise ValueError("Runtime binding requires the current canonical Run record")
-    if run.attempt is None:
-        raise ValueError("Runtime binding requires an actual Run attempt")
-    if file_policy.lineage.nodes[-1] != state.record:
-        raise ValueError("Runtime File permissions require the current exact leaf")
-    require_open_lineage(file_policy.lineage.nodes)
-    # Explicit operator flags stay frozen; Instance policy and grants stay live.
-    file_policy = with_run_security(
-        file_policy, explicit_run_security(run.configuration)
-    )
-    return RunRebindAuthority(
-        run=run,
-        attempt=run.attempt,
-        settings=run.configuration.settings,
-        sandbox=file_policy.lineage.sandbox,
-        file_policy=file_policy,
     )

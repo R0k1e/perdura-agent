@@ -17,6 +17,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationStore,
     NamespaceLineageEntry,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.primitive.identities import ContextId, RunId
 
 if TYPE_CHECKING:
@@ -120,7 +121,9 @@ def namespace_lineage(
     current = head
     while len(lineage) < keep:
         if current.step_id is not None:
-            predecessor = state.step(current.step_id).namespace_predecessor
+            predecessor = legacy_steps.step_by_id(
+                state, current.step_id
+            ).namespace_predecessor
         else:
             committed = next(
                 (
@@ -155,7 +158,7 @@ def retained_generation_references(
 def _newest_terminal_generation(
     state: ContextState, run_id: RunId
 ) -> NamespaceGenerationRef | None:
-    for step in reversed(state.steps_of(run_id)):
+    for step in reversed(legacy_steps.steps_of(state, run_id)):
         terminal = step.terminal
         if terminal is None or terminal.namespace_manifest_sha256 is None:
             continue

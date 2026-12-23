@@ -118,6 +118,13 @@ from perdura.kernel.instance.run_manifest import (
     RUN_MANIFEST_RECORDED_NAME,
     RunManifestRecorded,
 )
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.step_prompt import (
+    RecordedHistoryStep,
+    recorded_run_history,
+)
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
@@ -127,11 +134,6 @@ from perdura.kernel.operation.file_paths import (
 )
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.recorded_prompt import (
-    RecordedHistoryStep,
-    recorded_run_history,
-)
 from perdura.kernel.vfs.policy.access_policy import FileOperationDirection
 from perdura.primitive.identities import (
     ContextId,
@@ -314,17 +316,19 @@ def _prompt_members(
     lines: list[dict[str, object]] = []
     fronts: dict[str, object] = {}
     history = (
-        () if not state.steps else recorded_run_history(state.steps[-1].run_id, state)
+        ()
+        if not legacy_steps.retained_steps(state)
+        else recorded_run_history(legacy_steps.retained_steps(state)[-1].run_id, state)
     )
     for entry in history:
         step = entry.step
-        record = state.step_prompts.get(step.step_id)
+        record = legacy_steps.step_prompt(state, step.step_id)
         decision = state.operations.decision_of(step.step_id)
         definition_digest = None if record is None else record.definition_digest
         definition = (
             None
             if definition_digest is None
-            else state.prompt_definitions.get(definition_digest)
+            else legacy_steps.prompt_definition(state, definition_digest)
         )
         front = (
             None
@@ -667,7 +671,7 @@ def _run_manifests_in_effect(
         float(instant)
         for instant in (
             state.record.creation_occurred_at,
-            *(step.started_at for step in state.steps),
+            *(step.started_at for step in legacy_steps.retained_steps(state)),
             *(
                 turn.requested_at or turn.completed_at
                 for turn in state.code_runs.turns
@@ -774,7 +778,7 @@ async def _load_context_current_state(
 
 def _recorded_files(state: ContextState) -> list[dict[str, object]]:
     events: list[dict[str, object]] = []
-    for step in state.steps:
+    for step in legacy_steps.retained_steps(state):
         for operation, path, direction in recorded_file_operations(
             state.operations.submitted_by_step(step.step_id)
         ):
@@ -869,7 +873,7 @@ def _is_complete(state: ContextState) -> bool:
     """Whether nothing this Context started still runs, waits or is paused."""
 
     return (
-        all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
+        all(run.phase in SETTLED_RUN_PHASES for run in legacy_runs.retained_runs(state))
         and not state.code_runs.pending
         and context_execution_status(state)
         in {ContextExecutionStatus.IDLE, ContextExecutionStatus.FAILED}
@@ -891,7 +895,7 @@ def build_trajectory_files(
     """
     if state.record.context_id != context_id:
         raise ValueError("Trajectory Context identity differs from the recovered store")
-    steps = state.steps
+    steps = legacy_steps.retained_steps(state)
     operations = list(state.operations.operations)
     operations.sort(
         key=lambda operation: (
@@ -1006,7 +1010,9 @@ def build_trajectory_files(
         "canonical/context_budget_crossings.jsonl": _jsonl(
             [
                 crossing.model_dump(mode="json")
-                for crossing in state.conversation.context_budget_crossings
+                for crossing in legacy_steps.conversation_lineage(
+                    state
+                ).context_budget_crossings
             ]
         ),
         "canonical/context.json": _json_line(context_projection),

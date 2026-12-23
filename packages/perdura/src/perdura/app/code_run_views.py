@@ -39,6 +39,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
 from perdura.kernel.execution.usage import turn_duration_ms
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.primitive.identities import InferenceAddress, OccurredAt, StepId
 
 _TRANSITIONS = {
@@ -220,7 +221,11 @@ def _step_writers(
     }
     writers: _Writers = {}
     for identity in identities:
-        step = None if identity is None else state.find_step(StepId(identity))
+        step = (
+            None
+            if identity is None
+            else legacy_steps.find_step(state, StepId(identity))
+        )
         if step is not None:
             writers[str(identity)] = (
                 DashboardCodeRunRef(

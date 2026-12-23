@@ -123,6 +123,7 @@ from perdura.kernel.inbox.entries import (
     inbox_entry_named,
 )
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
@@ -288,8 +289,8 @@ def idle_work_reminder(state: ContextState) -> Command | None:
         after_id = after_inference_id
         settled_at = lifecycle.settled_at
         woken_by = last_admission.request_message_id
-    elif state.runs:
-        last = state.runs[-1]
+    elif legacy_runs.retained_runs(state):
+        last = legacy_runs.retained_runs(state)[-1]
         if (
             last.phase not in SETTLED_RUN_PHASES
             or last.step_ids

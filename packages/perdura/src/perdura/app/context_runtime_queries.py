@@ -40,6 +40,7 @@ from perdura.kernel.context.unread_configuration import (
 )
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import (
@@ -490,7 +491,7 @@ class ContextRuntimeQueries:
             run = next(
                 (
                     item
-                    for item in current.runs
+                    for item in legacy_runs.retained_runs(current)
                     if item.invocation.run_id == RunId(str(run_id))
                 ),
                 None,
@@ -576,6 +577,23 @@ class ContextRuntimeQueries:
         ):
             return run
         return await self._read_run(run.invocation.context_id, run.invocation.run_id)
+
+    async def with_request_configuration(
+        self, state: ContextState, run_id: RunId | None
+    ) -> ContextState:
+        """The state with what states the flags of a retired Run's request.
+
+        Only a Run admitted before Runs recorded their flags needs a read. One
+        whose record is lost raises `StoredRunConfigurationInvalid`.
+        """
+
+        if run_id is None or (
+            state.code_runs.admission_for_legacy_run(run_id) is not None
+            or run_by_id(state, run_id).request_flags is not None
+        ):
+            return state
+        read = await self.run_with_configuration(run_by_id(state, run_id))
+        return state.with_read_configuration(read.configuration)
 
     async def with_flags_of(
         self, state: ContextState, run_id: RunId | None

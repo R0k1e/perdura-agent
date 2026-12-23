@@ -183,6 +183,7 @@ from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBin
 from perdura.kernel.execution.python_value import PythonValueRepository
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -1439,7 +1440,7 @@ class RecordedSandboxSyscallDispatcher:
         if step_id is None:
             return True
         try:
-            step = state.step(step_id)
+            step = legacy_steps.step_by_id(state, step_id)
         except (LookupError, ValueError):
             return True
         return step.terminal is not None
@@ -2141,14 +2142,14 @@ class RecordedSandboxSyscallDispatcher:
                 raise ValueError("Run syscall Code operation has no originating Step")
         else:
             raise ValueError("Run syscall requires a Step or its actual Code operation")
-        step = state.step(step_id)
+        step = legacy_steps.step_by_id(state, step_id)
         if (step.context_id, step.run_id) != (self._context_id, self._run_id):
             raise ValueError("Syscall Step belongs to another Context/Run")
         return step_id
 
     def _step_index(self, request: SandboxSyscallRequest) -> int:
         state = self._access.resident_state(self._context_id)
-        return int(state.step(self._originating_step(request)).seq)
+        return int(legacy_steps.step_by_id(state, self._originating_step(request)).seq)
 
     async def _run_hook(
         self,

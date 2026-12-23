@@ -30,8 +30,9 @@ from perdura.kernel.context.code_run_state import (
     code_run_public_execution_id,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import InferenceAddress, RunId, WorkItemId
 
@@ -45,8 +46,8 @@ def code_run_sources(state: ContextState) -> Sequence[CodeRunSource]:
 
     records = state.code_runs.records
     if not records:
-        return state.steps
-    steps = state.steps
+        return legacy_steps.retained_steps(state)
+    steps = legacy_steps.retained_steps(state)
     if not steps:
         return records
 
@@ -80,7 +81,7 @@ def code_run_facts(state: ContextState) -> tuple[CodeRunFact, ...]:
 
 
 def code_run_count(state: ContextState) -> int:
-    return int(state.next_step_seq()) + len(state.code_runs.records)
+    return int(legacy_steps.next_step_seq(state)) + len(state.code_runs.records)
 
 
 def find_code_run(state: ContextState, code_run_id: str) -> CodeRunFact | None:
@@ -111,7 +112,8 @@ def inference_code_runs(
         run = None
     if run is not None and run.step_ids:
         return tuple(
-            step_fact(state, step) for step in state.steps_of(RunId(str(inference_id)))
+            step_fact(state, step)
+            for step in legacy_steps.steps_of(state, RunId(str(inference_id)))
         )
     records = (
         state.code_runs.records_of(inference_id)
@@ -129,7 +131,7 @@ def current_code_runs(state: ContextState) -> tuple[CodeRunFact, ...]:
     """
 
     facts = [
-        *(step_fact(state, step) for step in state.current_steps),
+        *(step_fact(state, step) for step in legacy_steps.current_steps(state)),
         *(_recorded_fact(state, record) for record in state.code_runs.records),
     ]
     return tuple(sorted(facts, key=lambda fact: fact.number))
@@ -139,7 +141,7 @@ def latest_code_run(state: ContextState) -> CodeRunFact | None:
     """The newest execution, read from current state alone."""
 
     newest = [
-        *(step_fact(state, step) for step in state.current_steps[-1:]),
+        *(step_fact(state, step) for step in legacy_steps.current_steps(state)[-1:]),
         *(_recorded_fact(state, record) for record in state.code_runs.records[-1:]),
     ]
     return max(newest, key=lambda fact: fact.number) if newest else None

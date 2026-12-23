@@ -53,6 +53,7 @@ from perdura.kernel.context.operation_source import (
 from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -68,7 +69,7 @@ from perdura.primitive.identities import (
 )
 
 if TYPE_CHECKING:
-    from perdura.infra.runtime.execution.run_owned_operation_executor import (
+    from perdura.infra.runtime.execution.operation_executor import (
         RunOperationCommands,
     )
 
@@ -176,7 +177,7 @@ class RunNetworkAdmission:
             ) != (invocation.context_id, invocation.run_id):
                 raise ContextCommandRefused("Network Operation belongs to another Run")
             return self._operation_source(current, run)
-        step = current.active_step(invocation.run_id)
+        step = legacy_steps.active_step(current, invocation.run_id)
         if run.phase in SETTLED_RUN_PHASES or step is None or step.terminal is not None:
             raise ContextCommandRefused("Raw network access has no active source Step")
         return CommunicationOrigin(
@@ -228,7 +229,7 @@ class RunNetworkAdmission:
         ):
             return None
         invocation = self.activation.run.invocation
-        step = current.active_step(invocation.run_id)
+        step = legacy_steps.active_step(current, invocation.run_id)
         if (
             step is not None
             and step.terminal is None

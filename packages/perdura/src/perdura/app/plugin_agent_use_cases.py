@@ -78,6 +78,7 @@ from perdura.kernel.context.skill.commands import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.skill import SkillState
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -889,7 +890,12 @@ def _caller_run(state: ContextState, caller: ContextCaller) -> RunRecord:
     if state.record.context_id != caller.context_id:
         raise ValueError("Plugin operation resolved a different Context")
     run = next(
-        (item for item in state.runs if item.invocation.run_id == caller.run_id), None
+        (
+            item
+            for item in legacy_runs.retained_runs(state)
+            if item.invocation.run_id == caller.run_id
+        ),
+        None,
     )
     if run is None or run.phase in (
         RunPhase.SUCCEEDED,

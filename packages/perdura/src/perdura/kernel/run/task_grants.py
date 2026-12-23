@@ -13,6 +13,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferencePhase,
 )
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.run.final_failure import run_finally_failed
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunRecord
@@ -62,7 +63,7 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
             run.invocation.run_id == record.run_id
             or (run.admitted_at is not None and run.admitted_at >= settled_at)
         )
-        for run in state.runs
+        for run in legacy_runs.retained_runs(state)
     ) and not any(
         _inference_ends_refusals(admission)
         and admission.lifecycle is not None

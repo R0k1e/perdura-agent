@@ -319,8 +319,6 @@ class SandboxSubprocessResources:
     namespace_ref: ITaskExecutionNamespace | None = None
     _grounded_write_grants: dict[str, set[str]] = field(default_factory=dict)
     _grounded_write_authority_configured: bool = False
-    _active_work_item_ids: set[str] = field(default_factory=set)
-    _active_work_item_ids_configured: bool = False
     _previous_workdir_snapshot: WorkdirSnapshot | None = None
     """The workdir as the previous Step's own closing traversal left it.
 
@@ -569,24 +567,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         """Clear Task-step write grants for a non-Task code runtime."""
         self._grounded_write_grants = {}
         self._grounded_write_authority_configured = False
-        self._active_work_item_ids.clear()
-        self._active_work_item_ids_configured = False
-
-    def mark_work_item_started(self, item_id: str) -> None:
-        if not item_id:
-            raise ValueError(
-                "SandboxProcessContext.mark_work_item_started: item_id is required"
-            )
-        if self._active_work_item_ids_configured:
-            self._active_work_item_ids.add(item_id)
-
-    def mark_work_item_terminal(self, item_id: str) -> None:
-        if not item_id:
-            raise ValueError(
-                "SandboxProcessContext.mark_work_item_terminal: item_id is required"
-            )
-        if self._active_work_item_ids_configured:
-            self._active_work_item_ids.discard(item_id)
 
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         """Add one observed or written canonical byte version."""

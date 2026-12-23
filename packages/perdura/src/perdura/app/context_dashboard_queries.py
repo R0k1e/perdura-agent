@@ -228,12 +228,16 @@ from perdura.kernel.execution.usage import (
     summarize_spend,
 )
 from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.inbox.retained import retained_deliveries_of_run
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
 from perdura.kernel.instance.dashboard_seen import InstanceDashboardSeenState
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id, run_position
+from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.display_name import (
@@ -244,7 +248,6 @@ from perdura.kernel.run.display_name import (
 )
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunNameRecord, RunRecord
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.identities import (
     ChannelId,
@@ -401,7 +404,11 @@ def _union_length(spans: list[tuple[float, float]]) -> float:
 def _work_ended_at(state: ContextState, now: OccurredAt) -> OccurredAt:
     """When the Context's work ended: its last Run's end, or now while one is open."""
 
-    settled = [run.settled_at for run in state.runs if run.settled_at is not None]
+    settled = [
+        run.settled_at
+        for run in legacy_runs.retained_runs(state)
+        if run.settled_at is not None
+    ]
     settled.extend(
         item.lifecycle.settled_at
         for item in state.code_runs.admissions
@@ -502,7 +509,7 @@ def _latest_served(state: ContextState, item: WorkItemRecord) -> CodeRunFact | N
     )
     if record is not None:
         return find_code_run(state, str(record.code_run_id))
-    recent = state.current_steps[-1] if state.current_steps else None
+    recent = legacy_steps.latest_current_step(state)
     if recent is not None and owner in recent.work_item_ids:
         return find_code_run(state, str(recent.step_id))
     if not item.activity_step_ids:
@@ -528,7 +535,7 @@ def _progress_inference_ids(state: ContextState) -> set[InferenceAddress]:
     # latest settlement time. Keep the last committed admission for streams.
     newest_by_phase: dict[RunPhase, RunRecord] = {}
     latest_settlement: RunRecord | None = None
-    for run in reversed(state.runs):
+    for run in reversed(legacy_runs.retained_runs(state)):
         current = newest_by_phase.get(run.phase)
         if current is None or (
             run.admitted_at is not None
@@ -544,8 +551,12 @@ def _progress_inference_ids(state: ContextState) -> set[InferenceAddress]:
     selected = {
         InferenceAddress(str(run.invocation.run_id)) for run in newest_by_phase.values()
     }
-    if state.runs:
-        selected.add(InferenceAddress(str(state.runs[-1].invocation.run_id)))
+    if legacy_runs.retained_runs(state):
+        selected.add(
+            InferenceAddress(
+                str(legacy_runs.retained_runs(state)[-1].invocation.run_id)
+            )
+        )
     if latest_settlement is not None:
         selected.add(InferenceAddress(str(latest_settlement.invocation.run_id)))
     return selected
@@ -1300,7 +1311,8 @@ class ContextDashboardQueries:
         pending_requests = self._project_pending_requests(state, requests)
         latest_native = latest_inference(state)
         latest_ids = {
-            InferenceAddress(str(run.invocation.run_id)) for run in state.runs[-1:]
+            InferenceAddress(str(run.invocation.run_id))
+            for run in legacy_runs.retained_runs(state)[-1:]
         }
         if latest_native is not None:
             latest_ids.add(inference_public_id(latest_native.origin))
@@ -2768,7 +2780,7 @@ class ContextDashboardQueries:
             if source_run_id is None
             else tuple(
                 delivery.message_id
-                for delivery in personal.inbox.deliveries_of_run(source_run_id)
+                for delivery in retained_deliveries_of_run(personal, source_run_id)
             )
         )
         if native is not None and native.lifecycle is not None:
@@ -2783,7 +2795,7 @@ class ContextDashboardQueries:
         if run is not None and run.step_ids:
             step_id = run.step_ids[0]
             first_step = (
-                personal.step(step_id)
+                legacy_steps.step_by_id(personal, step_id)
                 if self._read_step is None
                 else await self._read_step(call, source_context_id, step_id)
             )
@@ -3327,7 +3339,7 @@ class ContextDashboardQueries:
             raise ValueError("Navigation read returned another Context")
         # A current view that holds only some Messages pages the rest from the
         # store; a port that pages none loads the complete state.
-        if not state.has_active_step() and (
+        if not legacy_steps.has_active_step(state) and (
             state.communication.is_complete
             or stored_messages_source(self._port) is not None
         ):
@@ -3439,7 +3451,7 @@ class ContextDashboardQueries:
             if admission.origin.run_id is None
             else run_position(state, admission.origin.run_id)
         )
-        prior = None if historical is None else state.runs[historical]
+        prior = None if historical is None else legacy_runs.run_at(state, historical)
         cause = _failure_cause(
             failure,
             None

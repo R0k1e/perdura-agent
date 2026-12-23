@@ -252,17 +252,18 @@ cause. Its reference reads as unknown only when no cause is recorded, because
 then the owner may serve again. Personal's Workspace directory lists such a
 Workspace as unavailable with the same sentence instead of dropping it.
 
-`ContextExecutionSupervisor` separately owns each Context's execution subsystem and
-replaceable resident processes. It settles interrupted CodeRuns before
-ordinary reconciliation. It consumes canonical snapshots and log
+`ContextScheduler` separately owns each Context's execution subsystem and
+replaceable resident processes. At a Context's open it closes what retired
+Runs left open, once, and settles interrupted CodeRuns before ordinary
+reconciliation. It consumes canonical snapshots and log
 advance notifications, and submits commands to the owning Context Actor;
 it owns no durable writer or replay database.
 
 Owner failure is local. `ContextSupervisor` retains the failed Context in its
 process-local unavailable map, closes its log and notification resources, and
 refuses subsequent access through `ContextRuntimeUnavailableError`. It does
-not reopen that owner in a retry loop. `ContextExecutionSupervisor` similarly
-retains a failed loop's fault. Neither fault is a second persisted lifecycle
+not reopen that owner in a retry loop. `ContextScheduler` similarly
+retains a failed Context task's fault. Neither fault is a second persisted lifecycle
 or permission declaration.
 
 Opaque secret revisions reconcile against their actual owner's structural
@@ -368,6 +369,13 @@ its last recovery is not replaced. A pausing Run ends paused and a cancelling
 one cancelled, without an inference. Each part repeats after another stop
 until the Run has ended. A decision of a Step is found under the id the store's
 own release gave it, the whole digest or the short one.
+
+Runs, Steps, Run names, Step prompts and their prompt fronts are retired
+records. Readers outside the retired Run package and the execution scheduler
+read them through `kernel/legacy` (`runs.py`, `steps.py`, and `step_prompt.py`
+for a recorded Step prompt), and an import contract lets only those owners and
+the storage that decodes them name the decoded Step types. A recorded Step
+prompt still renders for the Dashboard and trajectory export as it was sent.
 
 A non-open Context or a cancelling CodeRun settles as `cancelled` with the
 recorded cancellation facts and Host-derived Operation evidence. No progress
@@ -611,7 +619,7 @@ There is no Home dispatch partition or relay. See
   atomically commits history and current-state deltas and loads current state.
 - [`perdura.infra.runtime.actor_state_recovery`](../../packages/perdura/src/perdura/infra/runtime/actor_state_recovery.py)
   validates and assembles current state.
-- [`perdura.bootstrap.context_code_residency`](../../packages/perdura/src/perdura/bootstrap/context_code_residency.py)
+- [`perdura.infra.coderun.code_residency`](../../packages/perdura/src/perdura/infra/coderun/code_residency.py)
   restores referenced generations and the Context environment.
 - [`perdura.infra.runtime.sandbox.namespace_generation_store`](../../packages/perdura/src/perdura/infra/runtime/sandbox/namespace_generation_store.py)
   owns immutable lane storage and orphan removal.

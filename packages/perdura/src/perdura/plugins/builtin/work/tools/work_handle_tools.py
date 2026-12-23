@@ -112,11 +112,6 @@ def _finalize(handle: _WorkHandle, result: object, *, operation: str) -> JsonObj
             f"handle_type={type(handle).__name__!r}"
         )
     handle._apply_work_item(result, operation=operation)
-    ctx = get_sandbox_ctx()
-    if operation == "work.start":
-        ctx.mark_work_item_started(handle.work_item_id)
-    elif operation in {"work.complete", "work.cancel"}:
-        ctx.mark_work_item_terminal(handle.work_item_id)
     if operation in {"work.complete", "work.cancel"}:
         rows = _SUBSCRIPTIONS.validate_python(
             _validated_result(result, operation=operation)["active_subscriptions"]

@@ -40,6 +40,7 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
 )
 from perdura.kernel.inbox.entries import inbox_entry, said_input
 from perdura.kernel.inbox.retained import retained_run_consumed
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import open_runs
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -153,7 +154,9 @@ def _workspace_status(state: ContextState) -> WorkspaceStatus:
         return WorkspaceStatus.WAITING_FOR_USER
     if state.code_runs.running:
         return WorkspaceStatus.RUNNING_CODE
-    if any(run.phase in _WORKING_RUN_PHASES for run in state.runs):
+    if any(
+        run.phase in _WORKING_RUN_PHASES for run in legacy_runs.retained_runs(state)
+    ):
         return WorkspaceStatus.INFERRING
     return WorkspaceStatus.IDLE
 
@@ -503,7 +506,7 @@ def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     previous = next(
         (
             run.transitioned_at
-            for run in reversed(state.runs)
+            for run in reversed(legacy_runs.retained_runs(state))
             if run.invocation.run_id != reading.current_run
             and run.phase in SETTLED_RUN_PHASES
             and not is_idle_maintenance(run.invocation)

@@ -144,7 +144,7 @@ names = [
   "packages/perdura/src/perdura/app/provider_configuration_service.py:list_configuration",
   "packages/perdura/src/perdura/infra/process/managed_process.py:live_identities",
   "packages/perdura/src/perdura/infra/process/process_broker.py:kill_for_test",
-  "packages/perdura/src/perdura/infra/runtime/execution/run_owned_operation_executor.py:read_web_search_service",
+  "packages/perdura/src/perdura/infra/runtime/execution/operation_executor.py:read_web_search_service",
   "packages/perdura/src/perdura/infra/setup/gateway_sessions.py:session_ids",
   "packages/perdura/src/perdura/kernel/messaging/actor_state_contracts.py:contextual_segment",
   "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py:put_bytes",

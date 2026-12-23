@@ -10,6 +10,7 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import recorded_name, run_by_id
 from perdura.kernel.run.models import RunNameEntry, RunNameRecord
 from perdura.primitive.identities import (
@@ -44,7 +45,11 @@ def _apply(state: ContextState, fact: RunNamed) -> ContextState:
     return state.model_copy(
         update={
             "run_names": (
-                *(entry for entry in state.run_names if entry.run_id != fact.run_id),
+                *(
+                    entry
+                    for entry in legacy_runs.run_names(state)
+                    if entry.run_id != fact.run_id
+                ),
                 RunNameEntry(run_id=fact.run_id, record=fact.record),
             )
         }

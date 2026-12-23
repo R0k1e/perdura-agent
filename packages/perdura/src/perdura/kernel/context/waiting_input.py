@@ -8,6 +8,7 @@ from perdura.kernel.context.conversation_projection import (
     conversation_origin_can_be_admitted,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.primitive.identities import MessageId, OccurredAt
 
 
@@ -29,7 +30,7 @@ def messages_waiting_for_inference(
 
     taken: set[MessageId] = {
         run.invocation.wake_message_id
-        for run in state.runs
+        for run in legacy_runs.retained_runs(state)
         if run.invocation.wake_message_id is not None
     }
     for admission in state.code_runs.admissions:

@@ -21,8 +21,8 @@ from perdura.app.context_history_records import (
 from perdura.kernel.context.code_run_state import CodeRunRecord
 from perdura.kernel.context.context_tail import message_entry, settlement_text
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.step_prompt_record import StepPromptRecord
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.steps import StepProjection, StepPromptRecord
 from perdura.primitive.identities import ContextId
 from pydantic import TypeAdapter
 
@@ -61,11 +61,13 @@ class ContextHistorySearch:
         needle = query.casefold()
         items: list[JsonValue] = []
         sources = (
-            state.steps if plane is SearchPlane.MAILBOX else code_run_sources(state)
+            legacy_steps.retained_steps(state)
+            if plane is SearchPlane.MAILBOX
+            else code_run_sources(state)
         )
         for source in sources:
             if isinstance(source, StepProjection):
-                prompt = state.step_prompts.get(source.step_id)
+                prompt = legacy_steps.step_prompt(state, source.step_id)
                 record = _step_record(source, prompt)
                 if plane is SearchPlane.OBSERVATION:
                     item = _observation_item(record, prompt, needle=needle)

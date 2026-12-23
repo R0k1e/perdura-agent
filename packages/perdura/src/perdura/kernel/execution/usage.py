@@ -38,8 +38,10 @@ from perdura.kernel.execution.step_decision import (
     StepCompletionShape,
     classify_step_completion,
 )
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_position
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
 
 type ModelPriceLookup = Callable[[str], ProviderModelMetadata | None]
@@ -315,7 +317,7 @@ def run_inference_totals(
     """Read one Task's usage, provider calls, and settled Steps."""
     return _inference_totals(
         tuple(iter_inference_usage(state, context_id, run_id=run_id)),
-        state.steps_of(run_id),
+        legacy_steps.steps_of(state, run_id),
     )
 
 
@@ -329,10 +331,10 @@ def context_inference_totals(
     """
     return _inference_totals(
         tuple(iter_inference_usage(state, context_id)),
-        state.steps,
+        legacy_steps.retained_steps(state),
         (
             *(usage for turn in state.code_runs.turns for usage in turn.usages),
-            *(entry.record.usage for entry in state.run_names),
+            *(entry.record.usage for entry in legacy_runs.run_names(state)),
         ),
     )
 
@@ -415,7 +417,7 @@ def run_naming_uses_subscription(
         entry.record.usage is not None
         and entry.record.model_id in subscriptions
         and (run_id is None or entry.run_id == run_id)
-        for entry in state.run_names
+        for entry in legacy_runs.run_names(state)
     )
 
 
@@ -427,7 +429,7 @@ def run_naming_spend_usages(
 ) -> tuple[UsageMetrics, ...]:
     return tuple(
         price_recorded_usage(entry.record.usage, entry.record.model_id, resolve_price)
-        for entry in state.run_names
+        for entry in legacy_runs.run_names(state)
         if entry.record.usage is not None and (run_id is None or entry.run_id == run_id)
     )
 
@@ -534,7 +536,7 @@ def run_compute_ms(state: ContextState, run_id: InferenceAddress | RunId) -> int
         ()
         if historical_run_id is None
         or (admission is not None and run_position(state, historical_run_id) is None)
-        else state.steps_of(historical_run_id)
+        else legacy_steps.steps_of(state, historical_run_id)
     )
     measured = tuple(duration for duration in native if duration is not None) + tuple(
         duration

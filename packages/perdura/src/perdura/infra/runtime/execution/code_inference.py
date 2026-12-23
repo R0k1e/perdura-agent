@@ -143,7 +143,7 @@ class RegistryCodeInference:
     # Reads the CodeRun queue for the tool window; absent, a code call ends
     # the inference.
     state_access: CodeRunStateAccess | None = None
-    # Shared with the CodeRun loop that settles this Context's code, which
+    # Shared with the code lane that settles this Context's code, which
     # asks whether the inference still waits for it.
     code_windows: CodeWindows = field(default_factory=CodeWindows)
     max_turns: int = CODE_TOOL_MAX_TURNS

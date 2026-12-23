@@ -88,7 +88,7 @@ from perdura.abi.tool.handle_ready import (
     HandleOperationSubmission,
 )
 from perdura.app.plugin_host.deferred_bindings import DeferredRegistrar, DeferredRuntime
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.sandbox.network_egress import (

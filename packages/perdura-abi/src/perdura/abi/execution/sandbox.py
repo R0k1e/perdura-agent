@@ -784,14 +784,6 @@ class ISandboxCtx(Protocol):
         """Materialize one Host-projected runtime value graph."""
         ...
 
-    def mark_work_item_started(self, item_id: str) -> None:
-        """Record a successful ``work.start`` for this live Step."""
-        ...
-
-    def mark_work_item_terminal(self, item_id: str) -> None:
-        """Record a successful terminal WorkItem transition for this Step."""
-        ...
-
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         """Seed this-Task create grounding for a Host kernel write.
 

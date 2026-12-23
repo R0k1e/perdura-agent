@@ -1,8 +1,8 @@
 """Record the exit of a Step that runtime loss interrupted.
 
 No Host runs Steps any more. The only Step exit still decided is the one
-upgrade recovery closes an interrupted Step with: it fails or cancels the
-Step and states what is durably known about how far its code got.
+recovery closes an interrupted Step with: it fails or cancels the Step and
+states what is durably known about how far its code got.
 """
 
 from __future__ import annotations
@@ -13,18 +13,9 @@ from perdura.abi.notice.message import (
     require_closed_frozen_model_instance,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
-from perdura.kernel.execution.step_check_receipt_assembly import (
-    step_check_receipt_messages,
-)
 from perdura.kernel.execution.step_report import build_step_report
-from perdura.kernel.execution.step_write_receipt_assembly import (
-    build_step_write_receipt,
-)
-from perdura.kernel.execution.step_write_receipt_budget import (
-    CheckableWorkItemCandidate,
-)
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import RecordStepExit
 from perdura.kernel.run.decision_support import (
@@ -53,7 +44,8 @@ def decide_record_step_exit(
             (
                 (step.terminal_message_id, step.execution)
                 for step_id in reversed(recent_prior_ids)
-                if (step := context.step(step_id)).execution is not None
+                if (step := legacy_steps.step_by_id(context, step_id)).execution
+                is not None
                 and step.terminal_message_id is not None
             ),
             None,
@@ -72,7 +64,7 @@ def decide_record_step_exit(
         first_reachable=(),
         phase=project_step_exit_phase(
             run_by_id(context, data.run_id),
-            context.step(data.step_id).mode,
+            legacy_steps.step_by_id(context, data.step_id).mode,
             data.terminal,
             data.transition,
         ),
@@ -112,24 +104,11 @@ def step_exit_messages(
         if continues_context
         else None
     )
-    receipt = build_step_write_receipt(
-        data,
-        context.operations,
-        checkable_work_item_candidates=tuple(
-            CheckableWorkItemCandidate(
-                goal=item.goal,
-                done_when_source="\n".join(item.done_when),
-            )
-            for item in context.work.open_items(data.context_id)
-            if item.phase is WorkPhase.ACTIVE and item.done_when
-        ),
-    )
-    exit_facts = exited.model_copy(update={"report": report, "write_receipt": receipt})
+    # Recovery knows nothing of what the lost code wrote or checked, so the
+    # exit carries no write or check receipt.
+    exit_facts = exited.model_copy(update={"report": report})
     anchor = message.model_copy(update={"data": exit_facts})
-    timed = (
-        anchor,
-        *(step_check_receipt_messages(data) if continues_context else ()),
-    )
+    timed = (anchor,)
     if exited.phase not in {RunPhase.WAITING, RunPhase.SUCCEEDED, RunPhase.PAUSED}:
         return timed
     idle = step_idle_reason(context, data, timed, message_definitions)

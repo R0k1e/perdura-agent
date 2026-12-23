@@ -25,6 +25,7 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.context.work.records import WorkResultHead
 from perdura.kernel.context.work.state import replace_item
+from perdura.kernel.legacy import steps as legacy_steps
 from pydantic import BaseModel
 
 
@@ -79,7 +80,7 @@ def reduce_context_work(state: BaseModel, message: Message) -> BaseModel:
     else:
         step_id = None
 
-    step = None if step_id is None else context.find_step(step_id)
+    step = None if step_id is None else legacy_steps.find_step(context, step_id)
     if step_id is not None and (step is None or step.run_id != run_id):
         if not isinstance(trace, WorkCreated):
             raise ValueError("Work mutation must name its exact Run and Step")

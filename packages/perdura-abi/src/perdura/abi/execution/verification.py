@@ -28,9 +28,6 @@ ITEM_EXCERPT_CHARACTERS = 160
 # already-bounded value back.
 CHECK_LABEL_CHARACTERS = 48
 
-# The audit row a passing call leaves. The registered root tool composes this
-# name from ``module=""`` and ``name="verify"``.
-VERIFY_TOOL_NAME = "verify"
 RERUN_REMEDY = (
     "Change the procedure or the expectation that produced this, then rerun it "
     "on the same items."
@@ -298,7 +295,6 @@ __all__ = [
     "RERUN_REMEDY",
     "VERIFY_DOC",
     "VERIFY_SIGNATURE",
-    "VERIFY_TOOL_NAME",
     "VERIFY_WORK_ITEM_SENTENCE",
     "CheckFailed",
     "VerifyCaseReport",

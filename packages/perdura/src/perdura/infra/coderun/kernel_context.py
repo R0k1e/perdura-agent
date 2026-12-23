@@ -22,7 +22,7 @@ from perdura.app.plugin_host.code_run_tool_surface import code_run_tool_docs
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
-from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
+from perdura.infra.coderun.host_services import CodeHostServices
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_media_inputs_root,
@@ -30,11 +30,11 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
+from perdura.infra.runtime.execution.operation_executor import (
+    RunOwnedOperationExecutor,
+)
 from perdura.infra.runtime.execution.provider_session_ownership import (
     RuntimeProviderSessionOwnership,
-)
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
@@ -65,7 +65,7 @@ class _NoMemory:
 
 
 async def _memory(
-    runtime: ContextPythonRuntimeFactory,
+    runtime: CodeHostServices,
     request: SyscallRequest,
     operations: RunOwnedOperationExecutor,
     configuration: ResolvedContext,
@@ -109,7 +109,7 @@ async def _memory(
 
 
 async def code_run_kernel_context(
-    runtime: ContextPythonRuntimeFactory,
+    runtime: CodeHostServices,
     *,
     request: SyscallRequest,
     operations: RunOwnedOperationExecutor,

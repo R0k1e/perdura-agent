@@ -50,14 +50,14 @@ from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.inbox.scheduler import ExecuteCodeRun
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
 )
 from perdura.infra.persistence.message_log.schema import read_store_generation
-from perdura.infra.runtime.context_execution import ExecuteCodeRun
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.context_opening import (

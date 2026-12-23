@@ -61,7 +61,7 @@ from perdura.app.delivery_executor import (
 )
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.native_delivery_reference import NativeDeliveryReference
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.provider_delivery import (

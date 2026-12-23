@@ -109,6 +109,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import PositionedMessage
@@ -706,7 +707,7 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
     related: dict[InferenceAddress, dict[WorkItemId, None]] = {}
     for item in state.work.items:
         for step_id in item.activity_step_ids:
-            if (step := state.find_step(step_id)) is not None:
+            if (step := legacy_steps.find_step(state, step_id)) is not None:
                 related.setdefault(InferenceAddress(str(step.run_id)), {})[
                     item.work_item_id
                 ] = None

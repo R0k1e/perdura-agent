@@ -183,7 +183,10 @@ from perdura.kernel.inbox.retained import (
     retained_deliveries_of_run,
 )
 from perdura.kernel.instance.context_provisioning import ContextDirectory
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -206,7 +209,6 @@ from perdura.kernel.run.messages import (
     StepStarted,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.kernel.syscall.messages import (
     SyscallRequested,
     SyscallSettledInError,
@@ -679,7 +681,7 @@ def channel_message_view(
         run = next(
             (
                 item
-                for item in state.runs
+                for item in legacy_runs.retained_runs(state)
                 if item.invocation.context_id == content.context_id
                 and item.invocation.run_id == content.run_id
             ),
@@ -1523,7 +1525,7 @@ class ChannelUseCases:
         if not isinstance(payload, StepExitRecorded):
             return None
         try:
-            return state.find_step(payload.step_id)
+            return legacy_steps.find_step(state, payload.step_id)
         except ContextHistoryNotLoaded:
             return await self._runtime.read_replay_step(
                 call, state.record.context_id, payload.step_id

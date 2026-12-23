@@ -2427,7 +2427,7 @@ class SandboxProcess:
         Shielded from cancellation so that proc.kill() always executes even
         when the caller is cancelled (e.g. asyncio.wait_for timeout). The shield
         is why the scope carries its own deadline: a caller cannot supply one
-        through it, and its immediate caller (PythonRuntimeActor teardown) is
+        through it, and its immediate caller (the resident code host's teardown) is
         shielded too.
         """
         logger.debug(

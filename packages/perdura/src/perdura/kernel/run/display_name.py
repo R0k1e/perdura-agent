@@ -28,6 +28,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.inbox.entries import inbox_entry
 from perdura.kernel.inbox.inputs import inbox_id
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import recorded_name, run_position
 from perdura.kernel.run.models import RunNameRecord, RunRecord
 from perdura.primitive.identities import MessageId
@@ -127,14 +128,15 @@ def _request(
         return state.record.instructions or None, None
     run_id = run.invocation.run_id
     position = (
-        len(state.runs) - 1
-        if state.runs and state.runs[-1].invocation.run_id == run_id
+        len(legacy_runs.retained_runs(state)) - 1
+        if legacy_runs.retained_runs(state)
+        and legacy_runs.retained_runs(state)[-1].invocation.run_id == run_id
         else run_position(state, run_id)
     )
     if position is None:
         raise ValueError(f"Run is absent: {run_id}")
     for index in range(position - 1, -1, -1):
-        candidate = state.runs[index]
+        candidate = legacy_runs.run_at(state, index)
         if (text := _own_text(state, candidate)) is not None:
             return text, candidate
     return None, None
@@ -186,9 +188,11 @@ def run_display(state: ContextState, run: RunRecord) -> RunDisplay:
 def run_displays(state: ContextState) -> Iterator[tuple[RunRecord, RunDisplay]]:
     """Read Run displays in admission order, sharing the preceding request."""
 
-    recorded_names = {entry.run_id: entry.record for entry in state.run_names}
+    recorded_names = {
+        entry.run_id: entry.record for entry in legacy_runs.run_names(state)
+    }
     earlier: RunDisplay | None = None
-    for run in state.runs:
+    for run in legacy_runs.retained_runs(state):
         run_id = run.invocation.run_id
         own = _own_text(state, run)
         follows = _follows_earlier_run(state, run, own)

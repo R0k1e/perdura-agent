@@ -1,4 +1,4 @@
-"""Deterministic identities for one PythonRuntimeActor Step-exit batch."""
+"""Deterministic identities of one retired Step-exit batch and its runtime."""
 
 from __future__ import annotations
 

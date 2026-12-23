@@ -1,22 +1,13 @@
 """One Step's receipt: what it did, minted once at its exit.
 
 The pipeline is one canonical Message to zero or one mailbox item and there is
-no grouping stage, so a Step's receipt can
-only become one item by being minted as one fact. `decide_record_step_exit`
-already mints this Step's terminal fact, its execution record and its newly
-reachable Handle types from one already-committed state, so it is where the
-merge belongs.
+no grouping stage, so a Step's receipt can only become one item by being minted
+as one fact. `decide_record_step_exit` mints this Step's terminal fact from one
+already-committed state, so it is where the merge belongs.
 
-What this Step wrote is deliberately not merged here. It is its own
-item, `step.write_receipt`, minted by
-`perdura.kernel.execution.step_write_receipt_budget` in this same batch: the
-receipt superseded the per-write `step.write_diff_projected` this report used
-to read, and it carries a bounded, budgeted observation of every changed path
--- created files and shell writes included -- which is a whole rendering of
-its own rather than a field
-(a-written-effect-comes-back-as-a-receipt, RECEIPT-001/002). Restating it here
-would state the same consequence twice and put a budgeted rendering inside an
-unbudgeted one.
+What a Step wrote or checked is not merged here. A Step-era store keeps those
+as their own recorded items, `step.write_receipt` and `step.check_receipt`; no
+exit decided now mints either.
 
 A tool outcome is deliberately not one of the facts merged here. Every
 `SyscallResult.value` has a shape of its own -- its "keys vary by syscall", as
@@ -70,6 +61,7 @@ from perdura.kernel.execution.step_report_body import (
     StepReportBody,
     StepReportOutcome,
 )
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.run.commands import (
     RecordStepExit,
     RunContinue,
@@ -167,7 +159,7 @@ def build_step_report(
     """Mint a bounded report from the actual Step and its execution evidence."""
     if isinstance(command.transition, (RunFail, RunReturn)):
         return None
-    step = state.step(command.step_id)
+    step = legacy_steps.step_by_id(state, command.step_id)
     operations = state.operations
     unshown_structured_inputs = _unshown_structured_inputs(command, operations)
     outcome = (

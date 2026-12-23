@@ -9,6 +9,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import open_runs
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import RunRecord
@@ -44,7 +45,7 @@ def historical_runs(state: ContextState) -> tuple[RunRecord, ...]:
     """Old Run rows whose lifecycle has no proven native Inference authority."""
     return tuple(
         run
-        for run in state.runs
+        for run in legacy_runs.retained_runs(state)
         if (
             admission := state.code_runs.admission_for_legacy_run(run.invocation.run_id)
         )

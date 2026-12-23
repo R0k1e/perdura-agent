@@ -14,7 +14,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     InferenceTurnRecord,
 )
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.legacy.steps import StepProjection
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,

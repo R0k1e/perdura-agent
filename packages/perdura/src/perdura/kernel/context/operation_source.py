@@ -24,6 +24,7 @@ from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunOutcome
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import run_interaction_mode
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId, EndpointId, MessageId, OperationId
@@ -311,7 +312,7 @@ def _require_live_step(
             "Permission request has no exact live originating operation"
         )
     run = run_by_id(current, source.run_id)
-    step = current.step(source.step_id)
+    step = legacy_steps.step_by_id(current, source.step_id)
     if (
         (step.context_id, step.run_id) != (source.context_id, source.run_id)
         or run.permission_goal_epoch != source.goal_epoch

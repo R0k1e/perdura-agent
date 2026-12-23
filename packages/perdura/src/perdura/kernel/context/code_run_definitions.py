@@ -121,6 +121,8 @@ from perdura.kernel.inbox.retained import (
     retained_delivery_position,
 )
 from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import original_invocation, run_by_id, run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -638,7 +640,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         )
         # Only existing historical Run records have a legacy projection to
         # advance. Newly admitted native Inferences never create one.
-        historical = None if position is None else state.runs[position]
+        historical = None if position is None else legacy_runs.run_at(state, position)
     else:
         historical = run
     if historical is not None:
@@ -857,7 +859,7 @@ def _with_records(
                 "records": (
                     *queue.records,
                     CodeRunRecord(
-                        seq=int(state.next_step_seq()) + len(queue.records),
+                        seq=int(legacy_steps.next_step_seq(state)) + len(queue.records),
                         code_run_id=data.code_run_id,
                         submitted_message_id=message.meta.id,
                         submitted_at=message.meta.at,

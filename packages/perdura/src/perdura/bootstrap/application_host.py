@@ -134,12 +134,10 @@ from perdura.bootstrap.context_background_services import (
     compose_context_lifecycle_services,
     compose_context_observers,
 )
-from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.bootstrap.context_execution_composition import (
-    compose_context_execution_supervisor,
     compose_context_python_runtime,
+    compose_context_scheduler,
 )
-from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
 from perdura.bootstrap.context_services import (
     ContextServices,
     compose_context_execution_services,
@@ -165,6 +163,8 @@ from perdura.bootstrap.settings_command import (
     open_settings_command,
     provider_app_config_registry,
 )
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.coderun.execution_authorities import ContextExecutionAuthorities
 from perdura.infra.config.bootstrap_reader import (
     project_runtime_host_config,
     resolve_final_bootstrap_config,
@@ -1825,7 +1825,7 @@ async def _open_instance_runtime_capabilities(
                     clock=SystemScheduleClock().now,
                     idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
                 )
-                execution = compose_context_execution_supervisor(
+                execution = compose_context_scheduler(
                     context_actors=context.actors,
                     admission=context.runtime.conversations,
                     context_configurations=context.configurations,
