@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Protocol
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime
+from time import time
+from typing import TYPE_CHECKING, Annotated, Protocol
 from uuid import uuid4
 
 import anyio
@@ -16,15 +20,21 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     InternalBoundaryError,
 )
-from perdura.cli.compositions import OPEN_RECORDED_DIAGNOSTICS
+from perdura.cli.compositions import (
+    OPEN_RECORDED_DIAGNOSTICS,
+    READ_FROM_RUNNING_HOST,
+    READ_RECORDED_DIAGNOSTIC_RECORDS,
+)
 from perdura.cli.context import CliDependencies
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     PrincipalId,
     RequestId,
 )
-from returns.result import Failure
+from pydantic import RootModel
+from returns.result import Failure, Result
 
 if TYPE_CHECKING:
     from perdura.app.diagnostics_queries import DiagnosticsApplicationService
@@ -43,6 +53,30 @@ CONTEXT_ID_OPTION = typer.Option(
     ..., "--context-id", help="Context owning the queried evidence."
 )
 TRACE_ID_OPTION = typer.Option(..., "--trace-id", help="Trace id to query spans for.")
+
+
+OPTIONAL_CONTEXT_ID_OPTION = typer.Option(
+    None, "--context-id", help="Only this Context."
+)
+SINCE_OPTION = typer.Option(
+    "--since",
+    help="Start time: an age such as 30m, 24h or 7d, or an ISO 8601 time.",
+)
+_AGE_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def _since(value: str | None) -> float | None:
+    if value is None:
+        return None
+    age = re.fullmatch(r"(\d+)([smhd])", value)
+    if age is not None:
+        return max(0.0, time() - int(age[1]) * _AGE_UNITS[age[2]])
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        raise typer.BadParameter(
+            f"--since takes an age such as 24h or an ISO 8601 time, not {value!r}."
+        ) from None
 
 
 def _dependencies(context: typer.Context) -> CliDependencies:
@@ -186,6 +220,47 @@ def _run_observability_query(
     return 0
 
 
+def _read_observation(
+    dependencies: CliDependencies,
+    path: str,
+    params: Mapping[str, str | float],
+    *,
+    offline: Callable[[], int],
+) -> int:
+    try:
+        answered = dependencies.compositions.resolve(READ_FROM_RUNNING_HOST)(
+            dependencies.store_root, path, params
+        )
+    except ValueError as error:
+        return _print_error("host_unavailable", str(error))
+    if answered is None:
+        return offline()
+    typer.echo(json.dumps(answered, ensure_ascii=False), file=protocol_stdout())
+    return 0
+
+
+def _run_recorded_report[View: RootModel](
+    dependencies: CliDependencies,
+    read: Callable[
+        [DiagnosticsApplicationService], Awaitable[Result[View, BoundaryError]]
+    ],
+) -> int:
+    async def run() -> int:
+        async with dependencies.compositions.resolve(OPEN_RECORDED_DIAGNOSTICS)(
+            dependencies.store_root
+        ) as services:
+            result = await read(services.diagnostics)
+        if isinstance(result, Failure):
+            return _print_boundary_error(result.failure())
+        typer.echo(
+            json.dumps(result.unwrap().model_dump(mode="json"), ensure_ascii=False),
+            file=protocol_stdout(),
+        )
+        return 0
+
+    return anyio.run(run)
+
+
 @observe_app.command("context")
 def context_command(
     context: typer.Context,
@@ -206,18 +281,91 @@ def context_command(
 @observe_app.command("usage")
 def usage_command(
     context: typer.Context,
-    context_id: str = CONTEXT_ID_OPTION,
+    context_id: str | None = OPTIONAL_CONTEXT_ID_OPTION,
+    since: Annotated[str | None, SINCE_OPTION] = None,
 ) -> int:
-    """Print one Context's usage (tokens, cost, cache effectiveness)."""
-    return _run_observability_query(
-        _dependencies(context),
-        {
-            "kind": "usage",
-            "context_id": context_id,
-        },
-        result_field="usage",
-        context_id=ContextId(context_id),
+    """Print usage: one Context's, or the Instance's by workspace.
+
+    The Instance report and a time window come from a running Host, with what
+    it has not written yet, and otherwise from the recorded stores and files.
+    """
+    dependencies = _dependencies(context)
+    started = _since(since)
+    if context_id is not None and started is None:
+        return _run_observability_query(
+            dependencies,
+            {"kind": "usage", "context_id": context_id},
+            result_field="usage",
+            context_id=ContextId(context_id),
+        )
+    params: dict[str, str | float] = {}
+    if context_id is not None:
+        params["context_id"] = context_id
+    if started is not None:
+        params["since"] = started
+    selected = None if context_id is None else ContextId(context_id)
+    return _read_observation(
+        dependencies,
+        "/ui-api/v1/observability/usage",
+        params,
+        offline=lambda: _run_recorded_report(
+            dependencies,
+            lambda diagnostics: diagnostics.instance_usage(
+                _query_call_context(), selected, started
+            ),
+        ),
     )
+
+
+@observe_app.command("resources")
+def resources_command(
+    context: typer.Context,
+    since: Annotated[str | None, SINCE_OPTION] = None,
+) -> int:
+    """Print the first value, last value and slope of each sampled resource."""
+    dependencies = _dependencies(context)
+    started = _since(since)
+    return _read_observation(
+        dependencies,
+        "/ui-api/v1/observability/resources",
+        {} if started is None else {"since": started},
+        offline=lambda: _run_recorded_report(
+            dependencies,
+            lambda diagnostics: diagnostics.resources(_query_call_context(), started),
+        ),
+    )
+
+
+@observe_app.command("diagnostics")
+def diagnostics_command(
+    context: typer.Context,
+    context_id: str | None = OPTIONAL_CONTEXT_ID_OPTION,
+    inference_id: str | None = typer.Option(
+        None, "--inference-id", help="One inference; needs --context-id."
+    ),
+    code_run_id: str | None = typer.Option(None, "--code-run-id", help="One CodeRun."),
+    since: Annotated[str | None, SINCE_OPTION] = None,
+    limit: int = typer.Option(100, "--limit", min=1, max=10_000),
+) -> int:
+    """Print recorded diagnostics, newest first, whether or not a Host runs."""
+    dependencies = _dependencies(context)
+    if inference_id is not None and context_id is None:
+        raise typer.BadParameter("--inference-id needs --context-id.")
+    records = dependencies.compositions.resolve(READ_RECORDED_DIAGNOSTIC_RECORDS)(
+        dependencies.store_root,
+        context_id=None if context_id is None else ContextId(context_id),
+        inference_id=None if inference_id is None else InferenceAddress(inference_id),
+        code_run_id=code_run_id,
+        since=_since(since),
+        limit=limit,
+    )
+    typer.echo(
+        json.dumps(
+            [record.model_dump(mode="json") for record in records], ensure_ascii=False
+        ),
+        file=protocol_stdout(),
+    )
+    return 0
 
 
 @observe_app.command("trace")

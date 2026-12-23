@@ -9884,6 +9884,11 @@
         "title": "DashboardInferenceTurnView",
         "type": "object"
       },
+      "DashboardInstanceUsageView": {
+        "$ref": "#/components/schemas/InstanceUsageReportView",
+        "description": "Instance usage with its per-workspace breakdown.",
+        "title": "DashboardInstanceUsageView"
+      },
       "DashboardInteractionReply": {
         "additionalProperties": false,
         "description": "One exact reply to a canonical interaction request Message.",
@@ -12813,6 +12818,11 @@
         ],
         "title": "DashboardReplayedCallView",
         "type": "object"
+      },
+      "DashboardResourceReportView": {
+        "$ref": "#/components/schemas/ResourceReportView",
+        "description": "First value, last value and slope of each sampled quantity.",
+        "title": "DashboardResourceReportView"
       },
       "DashboardResourceUploadView": {
         "additionalProperties": false,
@@ -18249,6 +18259,127 @@
         "title": "InputField",
         "type": "object"
       },
+      "InstanceUsageHourView": {
+        "additionalProperties": false,
+        "properties": {
+          "hour_start": {
+            "title": "Hour Start",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/InstanceUsageTotalsView"
+          }
+        },
+        "required": [
+          "hour_start",
+          "usage"
+        ],
+        "title": "InstanceUsageHourView",
+        "type": "object"
+      },
+      "InstanceUsageReportView": {
+        "additionalProperties": false,
+        "description": "Usage of the Instance: all time, or the hours from `since` on.",
+        "properties": {
+          "hours": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/InstanceUsageHourView"
+            },
+            "title": "Hours",
+            "type": "array"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "total": {
+            "$ref": "#/components/schemas/InstanceUsageTotalsView"
+          },
+          "unavailable_context_ids": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Unavailable Context Ids",
+            "type": "array"
+          },
+          "workspaces": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceUsageView"
+            },
+            "title": "Workspaces",
+            "type": "array"
+          }
+        },
+        "required": [
+          "total"
+        ],
+        "title": "InstanceUsageReportView",
+        "type": "object"
+      },
+      "InstanceUsageTotalsView": {
+        "additionalProperties": false,
+        "description": "Model calls and what they spent; the cost is absent when not all priced.",
+        "properties": {
+          "cache_write_input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cache Write Input Tokens",
+            "type": "integer"
+          },
+          "cached_input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cached Input Tokens",
+            "type": "integer"
+          },
+          "cost_basis": {
+            "$ref": "#/components/schemas/CostBasis",
+            "default": "none"
+          },
+          "input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "model_call_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Model Call Count",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "total_cost": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cost"
+          }
+        },
+        "title": "InstanceUsageTotalsView",
+        "type": "object"
+      },
       "InteractionDeliveryErrorView": {
         "properties": {
           "category": {
@@ -22874,6 +23005,105 @@
         "title": "ResourceAudience",
         "type": "string"
       },
+      "ResourceReportView": {
+        "additionalProperties": false,
+        "properties": {
+          "first_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First At"
+          },
+          "last_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last At"
+          },
+          "sample_count": {
+            "minimum": 0.0,
+            "title": "Sample Count",
+            "type": "integer"
+          },
+          "series": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ResourceSeriesView"
+            },
+            "title": "Series",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sample_count"
+        ],
+        "title": "ResourceReportView",
+        "type": "object"
+      },
+      "ResourceSeriesView": {
+        "additionalProperties": false,
+        "description": "One measured quantity over the retained samples.",
+        "properties": {
+          "context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Id"
+          },
+          "first": {
+            "title": "First",
+            "type": "integer"
+          },
+          "last": {
+            "title": "Last",
+            "type": "integer"
+          },
+          "metric": {
+            "title": "Metric",
+            "type": "string"
+          },
+          "sample_count": {
+            "minimum": 1.0,
+            "title": "Sample Count",
+            "type": "integer"
+          },
+          "slope_per_hour": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slope Per Hour"
+          }
+        },
+        "required": [
+          "metric",
+          "sample_count",
+          "first",
+          "last"
+        ],
+        "title": "ResourceSeriesView",
+        "type": "object"
+      },
       "RetryConfig": {
         "description": "Inference retry and back-off configuration.",
         "properties": {
@@ -25179,6 +25409,43 @@
           "occurred_at"
         ],
         "title": "WorkItemEventValue",
+        "type": "object"
+      },
+      "WorkspaceUsageView": {
+        "additionalProperties": false,
+        "description": "One workspace, or Personal, with the Contexts below it.",
+        "properties": {
+          "context_count": {
+            "minimum": 1.0,
+            "title": "Context Count",
+            "type": "integer"
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/InstanceUsageTotalsView"
+          }
+        },
+        "required": [
+          "context_id",
+          "context_count",
+          "usage"
+        ],
+        "title": "WorkspaceUsageView",
         "type": "object"
       },
       "WriteContentCaptureStatus": {
@@ -41672,6 +41939,296 @@
         "tags": [
           "mcp-oauth"
         ]
+      }
+    },
+    "/ui-api/v1/observability/resources": {
+      "get": {
+        "operationId": "dashboard.observability_resources",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardResourceReportView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Resources"
+      }
+    },
+    "/ui-api/v1/observability/usage": {
+      "get": {
+        "operationId": "dashboard.observability_usage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "context_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Context Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardInstanceUsageView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Instance Usage"
       }
     },
     "/ui-api/v1/personal-context": {

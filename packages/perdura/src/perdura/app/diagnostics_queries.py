@@ -8,6 +8,8 @@ from perdura.abi.observability import (
     AttentionGroupView,
     ContextObservabilityView,
     InferenceObservabilityView,
+    InstanceUsageReportView,
+    ResourceReportView,
     RuntimeStatsView,
     SpanRecord,
     TraceSummary,
@@ -31,6 +33,8 @@ from perdura.contracts.dashboard.diagnostics import (
     DashboardUsageView,
 )
 from perdura.contracts.dashboard.observability import (
+    DashboardInstanceUsageView,
+    DashboardResourceReportView,
     DashboardTraceSpanListResponse,
     DashboardTraceSummaryListResponse,
 )
@@ -64,6 +68,13 @@ class DiagnosticsReadPort(Protocol):
     async def inference_series(
         self, context_id: ContextId, inference_id: InferenceAddress
     ) -> InferenceObservabilityView: ...
+
+
+class InstanceReportPort(Protocol):
+    async def instance_usage(
+        self, *, context_id: ContextId | None, since: float | None
+    ) -> InstanceUsageReportView: ...
+    async def resources(self, *, since: float | None) -> ResourceReportView: ...
 
 
 class DiagnosticsApplicationService(Protocol):
@@ -111,19 +122,37 @@ class DiagnosticsApplicationService(Protocol):
         output: Path,
     ) -> Result[None, BoundaryError]: ...
 
+    async def instance_usage(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId | None,
+        since: float | None,
+    ) -> Result[DashboardInstanceUsageView, BoundaryError]: ...
+
+    async def resources(
+        self, call: BoundaryCallContext, since: float | None
+    ) -> Result[DashboardResourceReportView, BoundaryError]: ...
+
 
 class DiagnosticsQueries:
     def __init__(
         self,
         reads: DiagnosticsReadPort,
         *,
+        instance_reports: InstanceReportPort | None = None,
         write_inference_archive: Callable[
             [ContextId, InferenceAddress, Path], Awaitable[None]
         ]
         | None = None,
     ) -> None:
         self._reads = reads
+        self._instance_reports = instance_reports
         self._write_inference_archive = write_inference_archive
+
+    def _reports(self) -> InstanceReportPort:
+        if self._instance_reports is None:
+            raise ContextAccessDenied("This ingress reads no Instance reports")
+        return self._instance_reports
 
     async def _read[T](
         self, call: BoundaryCallContext, operation: Callable[[], Awaitable[T]]
@@ -267,3 +296,28 @@ class DiagnosticsQueries:
             await self._write_inference_archive(context_id, inference_id, output)
 
         return await self._read(call, write)
+
+    async def instance_usage(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId | None,
+        since: float | None,
+    ) -> Result[DashboardInstanceUsageView, BoundaryError]:
+        async def read():
+            return DashboardInstanceUsageView(
+                root=await self._reports().instance_usage(
+                    context_id=context_id, since=since
+                )
+            )
+
+        return await self._read(call, read)
+
+    async def resources(
+        self, call: BoundaryCallContext, since: float | None
+    ) -> Result[DashboardResourceReportView, BoundaryError]:
+        async def read():
+            return DashboardResourceReportView(
+                root=await self._reports().resources(since=since)
+            )
+
+        return await self._read(call, read)

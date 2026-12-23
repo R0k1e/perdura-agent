@@ -185,7 +185,11 @@ from perdura.infra.diagnostics.bundle import write_inference_diagnostic_bundle
 from perdura.infra.diagnostics.native_diagnostics_adapter import (
     LocalObservabilityReadAdapter,
 )
-from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
+from perdura.infra.diagnostics.observability_query import (
+    InstanceReports,
+    ObservabilityQueryProvider,
+)
+from perdura.infra.diagnostics.runtime_stats import read_process_memory
 from perdura.infra.diagnostics.service import HealthService
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import (
@@ -246,7 +250,10 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     open_builtin_plugin_package_snapshot,
     shipped_builtin_plugin_packages,
 )
-from perdura.infra.runtime.config.model_price import read_model_price_off_loop
+from perdura.infra.runtime.config.model_price import (
+    read_configured_model_prices,
+    read_model_price_off_loop,
+)
 from perdura.infra.runtime.config.runtime_queries import (
     LocalRuntimeQueryAdapter,
     build_local_backend_application_service,
@@ -339,6 +346,12 @@ from perdura.infra.setup.playwright_runtime_probe import (
 )
 from perdura.infra.telemetry.capture import open_trace_capture
 from perdura.infra.telemetry.otel import BindableLocalTraceCapture
+from perdura.infra.telemetry.resource_sampler import (
+    HostObservation,
+    ResourceSampleFile,
+    ResourceSampler,
+    resolve_resource_file_path,
+)
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
     RuntimeDiagnosticFileStore,
@@ -352,6 +365,7 @@ from perdura.infra.telemetry.startup import (
 from perdura.infra.telemetry.startup import (
     startup_session,
 )
+from perdura.infra.telemetry.usage_file import UsageLedger, resolve_usage_file_path
 from perdura.infra.transport.gateway.webhook.ingress import (
     ConfiguredWebhookIngressAuthenticator,
 )
@@ -1119,6 +1133,14 @@ async def _open_validated_application_services_with_process_broker(
             runtime_diagnostic_sink.bind(
                 runtime_diagnostic_store, latest=runtime_diagnostic_store
             )
+            observation = _build_host_observation(
+                instance_root=paths.instance_dir,
+                lifecycle=lifecycle,
+                contexts=opened.capabilities.context_runtime.contexts,
+                registry=plugin_registry,
+                max_records=tracing_config.retention_max_diagnostics * 20,
+                storage_guard=root_lease.require,
+            )
             async with open_trace_capture(
                 otel=otel,
                 tracing=tracing_config,
@@ -1148,9 +1170,11 @@ async def _open_validated_application_services_with_process_broker(
                     ),
                     capabilities=opened.capabilities,
                     app_commands=app_commands,
+                    observation=observation,
                 )
                 async with create_task_group() as root_tasks:
                     root_tasks.start_soon(release_on_root_loss)
+                    root_tasks.start_soon(observation.run)
                     try:
                         yield OpenedHttpApplication(
                             services=services,
@@ -1991,6 +2015,40 @@ class _ContextPluginPortRuntime:
         return self.configurations.runtime_for(configuration)
 
 
+def _build_host_observation(
+    *,
+    instance_root: Path,
+    lifecycle: InstanceLifecycle,
+    contexts: ContextSupervisor,
+    registry: PluginRegistry,
+    max_records: int,
+    storage_guard: Callable[[], object],
+) -> HostObservation:
+    samples_path = resolve_resource_file_path(instance_root)
+    return HostObservation(
+        ledger=UsageLedger(
+            resolve_usage_file_path(instance_root),
+            max_buckets=max_records,
+            started_at=time(),
+        ),
+        sampler=ResourceSampler(
+            instance_root=instance_root,
+            contexts=contexts,
+            directory=lambda: lifecycle.state.contexts,
+            process_rss=read_process_memory,
+            clock=time,
+        ),
+        samples=ResourceSampleFile(samples_path, max_samples=max_records),
+        samples_path=samples_path,
+        storage_guard=storage_guard,
+        contexts=contexts,
+        directory=lambda: lifecycle.state.contexts,
+        prices=lambda: read_configured_model_prices(
+            lifecycle.state.settings, registry.resolve_provider_capability
+        ),
+    )
+
+
 async def _build_application_services(
     *,
     host_runtime_id: str,
@@ -2011,6 +2069,7 @@ async def _build_application_services(
     context_port_runtime: PluginPortRuntime,
     package_mcp_oauth_port: PackageMcpOAuthServerPort | None = None,
     capabilities: _LiveInstanceRuntimeCapabilities,
+    observation: HostObservation,
 ) -> ApplicationServices:
     runtime_queries = LocalRuntimeQueryAdapter(
         config=config,
@@ -2018,25 +2077,32 @@ async def _build_application_services(
         settings=capabilities.settings,
         process_boundary=process_boundary,
     )
-    observability_query_provider = ObservabilityQueryProvider(
-        LocalObservabilityReadAdapter(
-            runtime=capabilities.context_runtime,
-            settings=capabilities.settings,
-            process_boundary=process_boundary,
-            span_reader=span_reader,
-            runtime_diagnostic_store=runtime_diagnostic_store,
-            store_usage=StoreUsageReader(
-                instance_root=config.instance_dir,
-                directory=lambda: lifecycle.state.contexts,
-                shared_task_environment_root=shared_task_environment_cache(
-                    config.instance_dir
-                ).root,
-            ),
-            startup=active_startup(),
-            resolve_capability=plugin_registry.resolve_provider_capability,
-            host_runtime_id=host_runtime_id,
-            context_opened_at=capabilities.context_observers.opened_at,
+    observability_reads = LocalObservabilityReadAdapter(
+        runtime=capabilities.context_runtime,
+        settings=capabilities.settings,
+        process_boundary=process_boundary,
+        span_reader=span_reader,
+        runtime_diagnostic_store=runtime_diagnostic_store,
+        store_usage=StoreUsageReader(
+            instance_root=config.instance_dir,
+            directory=lambda: lifecycle.state.contexts,
+            shared_task_environment_root=shared_task_environment_cache(
+                config.instance_dir
+            ).root,
         ),
+        startup=active_startup(),
+        resolve_capability=plugin_registry.resolve_provider_capability,
+        host_runtime_id=host_runtime_id,
+        context_opened_at=capabilities.context_observers.opened_at,
+    )
+    observability_query_provider = ObservabilityQueryProvider(observability_reads)
+    instance_reports = InstanceReports(
+        usage=lambda context_id: observability_reads.usage(
+            context_id=context_id, inference_id=None
+        ),
+        directory=lambda: lifecycle.state.contexts,
+        buckets=observation.usage_buckets,
+        samples=observation.resource_samples,
     )
     mcp_oauth = McpOAuthApplicationService(
         state_store=JsonFileMcpOAuthStateStore(mcp_oauth_state_path, clock=time),
@@ -2119,6 +2185,7 @@ async def _build_application_services(
         ),
         diagnostics=DiagnosticsQueries(
             observability_query_provider,
+            instance_reports=instance_reports,
             write_inference_archive=write_inference_archive,
         ),
         contexts=capabilities.contexts,
