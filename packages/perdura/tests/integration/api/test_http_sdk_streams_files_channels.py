@@ -35,6 +35,7 @@ from perdura.sdk import (
     IdempotencyKey,
     MessageLogCursor,
     MessageRequest,
+    PublicContextControlRequest,
 )
 from returns.result import Failure, Success
 
@@ -63,6 +64,16 @@ async def test_context_channel_messages_replay_from_a_cursor_and_keep_receipts(
     settled = await wait_for_store_completion(host.store_root, context_id)
     assert isinstance(settled, Success), settled
     channel_id = ChannelId(str(operator_channel_id(RuntimeContextId(context_id.root))))
+    # A paused Context queues the messages below instead of waking an
+    # inference the script does not answer.
+    state = await host.sdk.contexts.state(context_id)
+    assert isinstance(state, Success), state
+    paused = await host.sdk.contexts.pause(
+        context_id,
+        PublicContextControlRequest(expected_revision=state.unwrap().control_revision),
+        idempotency_key=IdempotencyKey("pause:context-channel"),
+    )
+    assert isinstance(paused, Success), paused
 
     first = await host.sdk.channels.send_message(
         context_id,

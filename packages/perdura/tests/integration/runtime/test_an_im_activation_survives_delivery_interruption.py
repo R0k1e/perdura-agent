@@ -53,7 +53,6 @@ from perdura.abi.plugin.permission import (
     MessagingCounterpartPermissionObject,
 )
 from perdura.abi.tool.handle_ready import IMActivationIdentity
-from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.im_discovery_source import IMDiscoverySource
 from perdura.app.plugin_host.implementation import PluginImplementations
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -62,7 +61,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.infra.runtime.context_host import ContextHostRuntime
-from perdura.kernel.communication.models import ImEndpointDescriptor, TextMessageContent
+from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.commands import (
     AcknowledgedDeliveryOutcome,
@@ -733,9 +732,8 @@ async def test_discovery_admission_observes_its_pending_activation(
     root = tmp_path / "cancel-preserved-discovery"
     gate = _SendGate(tmp_path / "cancel-discovery-send-count", hold=True)
     _install_provider(monkeypatch, gate)
-    entered = asyncio.Event()
     release = asyncio.Event()
-    original = CommunicationIngressService.catch_up
+    original_replay = IMDiscoverySource.replay_available
     turns = (
         _SETUP,
         _STAGE,
@@ -747,23 +745,15 @@ async def test_discovery_admission_observes_its_pending_activation(
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
 
-            async def catch_up_after_cancel(service, context_id):
-                state = await runtime.snapshot(context_id)
-                if (
-                    not release.is_set()
-                    and any(
-                        isinstance(row.endpoint.descriptor, ImEndpointDescriptor)
-                        and row.endpoint.descriptor.session == _CHAT
-                        for row in state.communication.endpoints
-                    )
-                    and runtime.state.gateways.im_discoveries
-                ):
-                    entered.set()
-                    await release.wait()
-                await original(service, context_id)
+            # Every admission reads replay availability before it routes, so
+            # holding it here holds every admission, whenever the attach lands.
+            async def replay_after_release(source, record):
+                if not release.is_set():
+                    return False
+                return await original_replay(source, record)
 
             monkeypatch.setattr(
-                CommunicationIngressService, "catch_up", catch_up_after_cancel
+                IMDiscoverySource, "replay_available", replay_after_release
             )
             try:
                 context_id = await _start_parked_activation(
@@ -771,8 +761,6 @@ async def test_discovery_admission_observes_its_pending_activation(
                 )
                 retained_before = runtime.state.gateways.im_discoveries
                 assert len(retained_before) == 1
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    await entered.wait()
                 if cancel_before_admission:
                     await post_directed_message(
                         host, context_id, "Cancel the pending connection."
