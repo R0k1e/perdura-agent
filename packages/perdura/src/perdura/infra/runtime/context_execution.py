@@ -1435,6 +1435,13 @@ class ContextRunLoop:
             ),
             required_message_id=message_id,
         )
+        if settlement.outcome is CodeRunOutcome.FAILED:
+            logger.warning(
+                "CodeRun failed; context_id={} code_run_id={} cause={}",
+                self.context_id,
+                settlement.claim.code_run_id,
+                " ".join(settlement.detail.split()) or "unstated",
+            )
 
     async def _claim_code_run(
         self, submission: CodeRunSubmission, limit: CodeRunLimit | None
