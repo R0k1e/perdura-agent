@@ -239,11 +239,16 @@ async def test_six_dashboard_tabs_complete_send_read_and_request_choice(
                         ContextId(context_id)
                     )
                     print(describe_context_progress(before))
+                    # An Inference before the action already returned None;
+                    # only the one reading the action finishes with True.
                     completed = await wait_for_context_state(
                         state,
                         context_id=context_id,
-                        predicate=lambda snapshot: run_outcome(snapshot).status
-                        in {RunOutcomeStatus.RETURNED, RunOutcomeStatus.FAILED}
+                        predicate=lambda snapshot: (
+                            (outcome := run_outcome(snapshot)).status
+                            is RunOutcomeStatus.RETURNED
+                            and outcome.output is True
+                        )
                         or _failed(snapshot),
                         what="the actual browser action's inference to settle",
                     )

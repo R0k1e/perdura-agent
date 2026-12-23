@@ -70,10 +70,13 @@ _PLAINTEXT_CREDENTIAL = "core-dump-plaintext-credential"  # pragma: allowlist se
 # it would have handed back is written as a bare display rather than a return:
 # a return is its own block, and a body that both spins
 # and returns fails at its return, which would kill the death this test
-# is about.
+# is about. The spin yields to the event loop now and then: code that holds
+# the loop is told to the model, which ends the waiting call early, and this
+# test is about the ceiling alone.
 _BURN_CPU_CODE = execute_python_turn(
     "Burning CPU past the ceiling.",
-    f"""import time
+    f"""import asyncio
+import time
 await man()
 api_key = "{_PLAINTEXT_CREDENTIAL}"
 survey_marker = "cpu-ceiling-marker"
@@ -81,6 +84,8 @@ wall_deadline = time.time() + 120.0
 spins = 0
 while time.time() < wall_deadline:
     spins += 1
+    if spins % 100_000 == 0:
+        await asyncio.sleep(0)
 {{"spins": spins}}""",
 )
 
