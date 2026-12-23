@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-bounded-message-snapshot"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Keep only cursors, unread and recent messages in the communication snapshot."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "165e0c2984d9ab7ee9f3574a3c3881d73992d116" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Runtime snapshot of communication holds cursors, unread and recent messages only, with older messages read from the log on demand, and keeps every current reader correct."
+acceptance = ["Unit and real-Host tests show a bounded snapshot and unchanged reads of older messages."]
+
+[change.contract.autonomy]
+allowed = ["Change product code, docs and tests needed for this outcome"]
+requires_confirmation = ["Changing a decision listed in decision-constraints"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove the unbounded list, then bound it per plan section 1.1."
