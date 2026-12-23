@@ -13,10 +13,14 @@ from helpers.computing_step import COMPUTE_UNTIL_RELEASED, release_computing_ste
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.context import ContextExecutionStatus
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_store_path,
@@ -25,7 +29,8 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.runtime import context_deletion as deletion_runtime
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
 from perdura.infra.runtime.context_execution import ContextRunLoop
-from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
@@ -397,10 +402,10 @@ async def test_a_primary_writer_fault_with_released_execution_can_be_deleted(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Compose only a fixed durable Work create/start marker and the existing marker-controlled computing Step; no caller-supplied source or launch environment is accepted.",
+    reason="Compose only a fixed durable Work create/start marker and the existing marker-controlled computing loop; no caller-supplied source or launch environment is accepted.",
 )
 def _computing_child_turn():
-    return execute_python_turn(
+    return code_tool_turn(
         "Keep the child computing until deletion stops it",
         """active_work = await work.create(
     goal="Remain active until the damaged subtree is removed",
@@ -409,28 +414,43 @@ def _computing_child_turn():
 )
 await active_work.start()
 """
-        + COMPUTE_UNTIL_RELEASED
-        + "\nawait suspend()",
+        + COMPUTE_UNTIL_RELEASED,
+        background=True,
     )
 
 
 def _child_is_computing(snapshot: ContextState) -> bool:
-    for step in snapshot.steps:
-        if step.terminal is not None and step.terminal.error is not None:
+    for fact in inference_read_facts(snapshot):
+        if fact.error is not None:
             raise AssertionError(
-                f"Child Step failed before deletion: {step.terminal.error}"
+                f"Child inference failed before deletion: {fact.error}"
             )
-    for run in snapshot.runs:
-        if run.error is not None:
-            raise AssertionError(f"Child Run failed before deletion: {run.error}")
-    return snapshot.has_active_step() and any(
-        item.phase is WorkPhase.ACTIVE
-        and any(
-            step.step_id == item.created_from_step_id and step.terminal is None
-            for step in snapshot.steps
-        )
-        for item in snapshot.work.items
+    for settled in snapshot.code_runs.settled:
+        if settled.outcome is not CodeRunOutcome.SUCCEEDED:
+            raise AssertionError(
+                f"Child code ended before deletion: {settled.traceback}"
+            )
+    return bool(snapshot.code_runs.running) and any(
+        item.phase is WorkPhase.ACTIVE for item in snapshot.work.items
     )
+
+
+class _Subscription:
+    """A Context log subscription whose close fails once deletion began."""
+
+    def __init__(self, inner, fails: Callable[[], bool], reached: anyio.Event):
+        self._inner = inner
+        self._fails = fails
+        self._reached = reached
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+        if self._fails():
+            self._reached.set()
+            raise OSError("Injected resource cleanup failure")
 
 
 @pytest.mark.anyio
@@ -441,39 +461,36 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
     cleanup_fails: bool,
 ) -> None:
     cleanup_failure_reached = anyio.Event()
+    deleting = False
     owner: ContextId | None = None
     initialize = ContextRunLoop.__init__
 
-    def initialize_loop(loop, *, context_id, residency_capacity, **arguments):
-        class Capacity:
-            async def reserve(self, key):
-                return await residency_capacity.reserve(key)
+    def initialize_loop(loop, *, context_id, contexts, **arguments):
+        class Contexts:
+            def __getattr__(self, name: str):
+                return getattr(contexts, name)
 
-            async def release(self, key):
-                await residency_capacity.release(key)
+            def subscribe(self, subscribed: ContextId):
+                return _Subscription(
+                    contexts.subscribe(subscribed),
+                    lambda: cleanup_fails and deleting and context_id == owner,
+                    cleanup_failure_reached,
+                )
 
-            def subscribe(self, listener):
-                unsubscribe = residency_capacity.subscribe(listener)
-
-                def release_subscription():
-                    unsubscribe()
-                    if cleanup_fails and context_id == owner:
-                        cleanup_failure_reached.set()
-                        raise OSError("Injected resource cleanup failure")
-
-                return release_subscription
-
-        initialize(
-            loop, context_id=context_id, residency_capacity=Capacity(), **arguments
-        )
+        initialize(loop, context_id=context_id, contexts=Contexts(), **arguments)
 
     monkeypatch.setattr(ContextRunLoop, "__init__", initialize_loop)
     parent_turn = execute_python_turn(
         "Create a continuing child",
-        'await agents.create("Remain active until stopped")\nawait suspend()',
+        'await agents.create("Remain active until stopped")\n' + return_expression(),
     )
-    child_turn = _computing_child_turn()
-    async with scripted_inference(tmp_path, monkeypatch, (parent_turn, child_turn)):
+    async with scripted_inference(tmp_path, monkeypatch, (parent_turn,)) as inference:
+        # The child asks while its parent's request may be open, so its turns
+        # are named by its instructions; the last one answers the end of its
+        # code when deletion left it running.
+        inference.answer_when("Remain active until stopped", _computing_child_turn())
+        inference.answer_when("Remain active until stopped", "The child computes.")
+        inference.answer_when("Remain active until stopped", "The child stopped.")
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
@@ -491,9 +508,12 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
             await wait_for_context_state(
                 state,
                 context_id=owner,
-                predicate=lambda snapshot: context_execution_status(snapshot)
-                is ContextExecutionStatus.WAITING,
-                what="the parent to suspend after child creation",
+                predicate=lambda snapshot: bool(
+                    state.services.runtime.state.contexts.descendant_context_ids(
+                        snapshot.record.context_id
+                    )
+                ),
+                what="the parent to create its child",
             )
             children = state.services.runtime.state.contexts.descendant_context_ids(
                 owner
@@ -510,6 +530,7 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
             try:
                 with monkeypatch.context():
                     await _fault(host, tmp_path, owner, "active-subtree-parent")
+                    deleting = True
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         removed = await host.http.post(
                             f"/api/v1/workspaces/{owner}:delete-damaged",
@@ -529,11 +550,12 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
                     assert context_store_root(tmp_path, owner).exists() is cleanup_fails
                     assert context_store_root(tmp_path, child).exists() is cleanup_fails
             finally:
+                deleting = False
                 if child_shared.is_dir():
                     release_computing_step(child_shared)
                     await wait_for_context_state(
                         state,
                         context_id=child,
-                        predicate=lambda snapshot: not snapshot.has_active_step(),
-                        what="the released child Step to settle before Host teardown",
+                        predicate=lambda snapshot: not snapshot.code_runs.running,
+                        what="the released child code to end before Host teardown",
                     )

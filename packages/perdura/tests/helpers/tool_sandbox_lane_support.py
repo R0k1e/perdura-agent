@@ -346,9 +346,21 @@ async def read_written_json_object(
     try:
         content = await read_test_contextdir_file(store_root, context_id, name)
     except httpx.HTTPStatusError as error:
+        try:
+            state = await read_test_context_state(store_root, context_id)
+        except LookupError:
+            how = "its CodeRuns are not readable here"
+        else:
+            how = (
+                "; ".join(
+                    f"a CodeRun ended {ended.outcome.value}: {ended.traceback}"
+                    for ended in state.code_runs.settled
+                )
+                or "no CodeRun ended"
+            )
         raise AssertionError(
             f"{context}: {report} "
-            f"wrote no report file {name!r}; "
+            f"wrote no report file {name!r}; {how}; "
             f"status={error.response.status_code} response={error.response.text}"
         ) from error
     try:

@@ -9,7 +9,11 @@ from helpers.http_app import (
     read_test_context_step_context,
     read_test_context_steps,
 )
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.app.config.host_environment_defaults import HostEnvironmentDefaults
 from perdura.sdk import (
     ContextCreateRequest,
@@ -22,7 +26,7 @@ from returns.result import Success
 
 _RETURN_CODE = execute_python_turn(
     "Return the requested value.",
-    """return {"ok": True}""",
+    return_expression('{"ok": True}'),
 )
 
 

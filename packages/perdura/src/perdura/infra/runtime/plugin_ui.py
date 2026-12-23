@@ -215,7 +215,7 @@ class DashboardPluginUi:
                 {
                     "id": f"context:{context_id}:plugin:{name}",
                     "context_id": context_id,
-                    "run_id": run_id,
+                    "inference_id": run_id,
                     "plugin_name": name,
                     "content_revision": int(str(target.digest)[:12], 16),
                     "src": f"/_app/assets/{quote(view.path, safe='/')}",

@@ -3857,6 +3857,39 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             ),
         )
 
+    def acquired_execution_registrars(
+        self, operation_name: str
+    ) -> tuple[PluginKernelOpRegistrar, ...]:
+        """Every registrar this Context's materialized views already acquired.
+
+        A CodeRun's call reads the configuration current when it is made, so
+        an effect an earlier call started may be owned by an earlier view. The
+        Context's lineage selects the same nearest owner in each view. This
+        read does not construct a provider.
+        """
+
+        configurations = self.services.configurations
+        if configurations is None:
+            return ()
+        chain = contribution_owner_chain(
+            context_lineage=tuple(
+                revision.context_id
+                for revision in configurations.resident_configuration(
+                    self.context_id
+                ).lineage
+            )
+        )
+        acquired: list[PluginKernelOpRegistrar] = []
+        for view in configurations.materialized_runtimes(self.context_id):
+            registrar = _acquired_execution_registrar(
+                view.driver_registry, operation_name, chain
+            )
+            if registrar is not None and all(
+                registrar is not seen for seen in acquired
+            ):
+                acquired.append(registrar)
+        return tuple(acquired)
+
 
 @runtime_checkable
 class _ChainExecutionIndex(Protocol):

@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -19,7 +19,6 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import json_object, read_written_json_object
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import (
     ChannelId,
@@ -164,9 +163,8 @@ async def test_a_persisted_active_skill_reactivated_after_reopen_succeeds(
                 await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the Run parked with its Skill active",
+                    predicate=parked,
+                    what="the Context parked with its Skill active",
                 )
 
         app = create_test_http_app(store_root)
@@ -245,7 +243,8 @@ async def test_activating_a_skill_then_suspending_wakes_the_task_at_once(
                     store_root, ContextId(context_id), context="wake report"
                 )
                 assert report["states"] == ["active"]
-                assert inference.request_count == 2
+                # Two code turns, then the reply that ends the reporting inference.
+                assert inference.request_count == 3
 
 
 @pytest.mark.anyio

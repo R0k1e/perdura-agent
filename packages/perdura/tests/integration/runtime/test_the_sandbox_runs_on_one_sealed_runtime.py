@@ -27,14 +27,11 @@ from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     owned_context_permissions,
 )
-from perdura.abi.context import ContextExecutionStatus
 from perdura.infra.runtime.execution.python_runtime_source import (
     PythonRuntimeSource,
 )
 from perdura.infra.runtime.execution.task_environment import SealedRuntime
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -166,7 +163,7 @@ with zipfile.ZipFile("pydantic-0.0.1-py3-none-any.whl", "w") as wheel:
 
 
 @pytest.mark.anyio
-async def test_a_runtime_that_cannot_import_its_bootstrap_fails_before_any_step(
+async def test_a_runtime_that_cannot_import_its_bootstrap_interrupts_its_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     unimportable = tmp_path / "no-runtime-here"
@@ -182,12 +179,18 @@ async def test_a_runtime_that_cannot_import_its_bootstrap_fails_before_any_step(
         SealedRuntime, "require_python_runtime_source", unimportable_source
     )
     store_root = tmp_path / "instance"
-    async with scripted_inference(store_root, monkeypatch, ()) as inference:
+    # The model is asked first; the sandbox starts when its code runs. The
+    # model then reads that its code was interrupted and ends the inference.
+    async with scripted_inference(
+        store_root,
+        monkeypatch,
+        (execute_python_turn("Run code.", "None"), "The code could not run."),
+    ) as inference:
         async with open_test_http_client(store_root) as client:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 created_result = await client.contexts.create(
                     ContextCreateRequest(
-                        instructions="never reaches a Step",
+                        instructions="never runs its code",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -198,12 +201,13 @@ async def test_a_runtime_that_cannot_import_its_bootstrap_fails_before_any_step(
                 result = await wait_for_context_completion(
                     client, SDKContextId(created_result.unwrap().context_id)
                 )
-        assert inference.request_count == 0
+        assert inference.request_count == 2
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert context_execution_status(run.state) is ContextExecutionStatus.FAILED
-    assert run.error is not None
-    assert run.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
+    (settlement,) = run.state.code_runs.settled
+    assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+    assert settlement.detail == "The CodeRun process could not start"
+    assert settlement.value_excerpt is None
 
 
 pytestmark = pytest.mark.contract_family("runtime.namespace")

@@ -657,6 +657,9 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
                 item.assigned_run_id == RunId("conversation-run")
                 for item in assigned.conversation_inputs
             )
+    # Only a seed Host knows the retired Run and Step start writers; the
+    # native lifetimes before and after it never register them.
+    async with supervisor(historical=True).running() as recovered:
         source = RuntimeMessageSource(
             kind=MessageSourceKind.RUNTIME,
             content_authority=MessageAuthority.RUNTIME,

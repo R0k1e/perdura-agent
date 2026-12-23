@@ -11,19 +11,16 @@ import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import wait_for_context_state, wait_for_parked
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
+    NATIVE_REPORT_FILE_NAME,
     SCRIPTED_MODEL_ID,
-    STEP_REPORT_FILE_PREFIX,
     configure_local_provider,
     execute_python_turn,
-    written_report_return,
-    written_report_turn,
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -72,10 +69,10 @@ modules = sorted(str(name) for name in tools["module_nodes"])
 enabled = (await workspace.settings.read())["subagents_enabled"]
 """
 _CHILD_INSTRUCTIONS = "Tell the parent the ready token."
-# The rendered binding, as it appears inside a JSON inference payload. The
-# parent's own code does not contain this line, so the child's turn stays on
-# the child.
-_CHILD_MARKER = json.dumps(f'me.instructions = "{_CHILD_INSTRUCTIONS}"')[1:-1]
+# The child's instructions section, as it appears inside a JSON inference
+# payload. The parent's own code does not contain this heading, so the child's
+# turns stay on the child.
+_CHILD_MARKER = json.dumps(f"instructions]\n{_CHILD_INSTRUCTIONS}")[1:-1]
 _REPORT = """
 report = {
     "tool_names": tool_names,
@@ -90,37 +87,34 @@ report = {
     "outcome": outcome,
 }
 """
-# man() writes the page as this Step's output, so the report file belongs to
-# the following Step. A returned Run lets Perdura close the workspace, and a
-# settings patch requires it to stay open, so the runs we still patch park.
-_PARK = execute_python_turn(
-    "Recording the report and parking.",
+# man() writes the page as this CodeRun's output, so a following CodeRun of
+# the same inference writes the report. The inference then ends with a reply
+# that calls no tool, so the Context parks and stays open for the settings
+# patches below.
+_WRITE = execute_python_turn(
+    "Recording the report.",
     "import json\n"
     "from pathlib import Path\n"
-    f'(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json")'
-    '.write_text(json.dumps(report), encoding="utf-8")\n'
-    "await suspend()\n",
+    f'(Path(me.agentdir) / "{NATIVE_REPORT_FILE_NAME}")'
+    '.write_text(json.dumps(report), encoding="utf-8")\n',
 )
+_WRITTEN = "The report is written."
 # The child needs its own sandbox and a model turn, so how long it takes is the
-# machine's, not the Step's. Wait for it the documented way: register the wait
-# and park, then read the child in the Run its message wakes. That wake is the
-# one admission the turns below reserve for it.
+# machine's. The parent's code ends after creating it, and the test reads the
+# child through a later inference once the child's own inference returned.
 _START = execute_python_turn(
-    "Starting one child and waiting for its message.",
+    "Starting one child.",
     f"""
 child = await agents.create({_CHILD_INSTRUCTIONS!r})
 child_id = str(child.context_id)
-item = await work.create("Read the child message", done_when="the child message was read")
-await item.start()
-await suspend()
 """,
 )
+_STARTED = "The child is starting."
 _BEFORE = execute_python_turn(
     "Reading the settled child and recording the creation entrance.",
     """
 entrance = None
 outcome = (await child.state())["instructions"]
-await item.cancel()
 """
     + _COLLECT
     + _REPORT,
@@ -159,25 +153,23 @@ outcome = None
     + _COLLECT
     + _REPORT,
 )
-_CHILD = execute_python_turn(
-    "Telling the parent the ready token.",
-    'await me.parent.send("ready")\nreturn "ready"',
-)
-# Personal's report Step ends with a bare return.
-_PERSONAL_REPORT = execute_python_turn(
-    "Recording the report and returning.",
-    written_report_return("report", return_value=None),
-)
+_CHILD = execute_python_turn("Recording the ready token.", '"ready"')
+_CHILD_DONE = "The ready token is recorded."
 _PARENT_TURNS = (
     _START,
+    _STARTED,
     _BEFORE,
-    _PARK,
+    _WRITE,
+    _WRITTEN,
     _HIDDEN,
-    _PARK,
+    _WRITE,
+    _WRITTEN,
     _RESTORED,
-    written_report_turn(),
+    _WRITE,
+    _WRITTEN,
     _PERSONAL,
-    _PERSONAL_REPORT,
+    _WRITE,
+    _WRITTEN,
 )
 
 
@@ -265,6 +257,7 @@ async def test_hiding_the_creation_entrance_keeps_existing_child_management(
     store_root.mkdir(parents=True, exist_ok=True)
     with GoalRoutedInferenceServer(_PARENT_TURNS) as inference:
         inference.enqueue_for(_CHILD_MARKER, _CHILD)
+        inference.enqueue_for(_CHILD_MARKER, _CHILD_DONE)
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
@@ -276,30 +269,29 @@ async def test_hiding_the_creation_entrance_keeps_existing_child_management(
             )
             assert isinstance(created, Success), created
             parent_id = str(created.unwrap().context_id)
-            # The first Run parks waiting for the child. Its message wakes the
-            # second Run, which records the report and parks again.
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=parent_id,
-                predicate=lambda snapshot: len(snapshot.runs) >= 2
-                and snapshot.runs[-1].phase is RunPhase.WAITING,
-                what="the Run the child's message wakes to park",
+            # The parent's opening inference creates the child and parks.
+            await wait_for_parked(host_server_state(host.app), context_id=parent_id)
+            (child_id,) = host_server_state(
+                host.app
+            ).services.runtime.state.contexts.descendant_context_ids(
+                ContextId(parent_id)
             )
+            child = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(child_id),
+                predicate=lambda snapshot: run_outcome(snapshot).status
+                is not RunOutcomeStatus.PENDING,
+                what="the child's inference",
+            )
+            assert run_outcome(child).status is RunOutcomeStatus.RETURNED
+            assert run_outcome(child).output == "ready"
+            await converse(host, parent_id, "Read the settled child.")
             before = await host.read(
                 read_written_json_object,
                 ContextId(parent_id),
                 context="creation entrance before",
             )
-            child_id = str(before["child_id"])
-            child = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=child_id,
-                predicate=lambda snapshot: run_outcome(snapshot).status
-                is not RunOutcomeStatus.PENDING,
-                what="the child's Run",
-            )
-            assert run_outcome(child).status is RunOutcomeStatus.RETURNED
-            assert run_outcome(child).output == "ready"
+            assert before["child_id"] == str(child_id)
 
             default_document = await host.http.get(
                 "/ui-api/v1/settings/instance",

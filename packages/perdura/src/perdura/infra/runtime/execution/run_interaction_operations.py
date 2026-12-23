@@ -402,14 +402,10 @@ class RunInteractionOperations:
             delivery_targets=prepared.targets,
             expected_members=prepared.members,
         )
-        if self.communication.from_code:
-            return result
-        settings = (
-            self.context.snapshot().run(self.context.run_id).configuration.settings
-        )
-        if (
-            settings.interaction_mode is RunInteractionMode.NON_INTERACTIVE
-            and isinstance(prepared.request, ConfirmationRequest)
+        if self._interaction_mode(
+            self.context.snapshot()
+        ) is RunInteractionMode.NON_INTERACTIVE and isinstance(
+            prepared.request, ConfirmationRequest
         ):
             await self.answer_by_policy(
                 prepared.channel_id,
@@ -597,17 +593,18 @@ class RunInteractionOperations:
                 "Policy response requires the exact retained request"
             )
         content = posted.content
+        # Code asks under no Run; its request names none.
+        asking_run_id = self.communication.asking_run_id
         if (content.context_id, content.run_id) != (
             self.context.context_id,
-            self.context.run_id,
+            asking_run_id,
         ):
             raise InteractionHandleError("Policy response targets another Run")
         if (
             not isinstance(response, ConfirmationResponse)
             or not isinstance(content.request, ConfirmationRequest)
             or not response.confirmed
-            or state.run(self.context.run_id).configuration.settings.interaction_mode
-            is not RunInteractionMode.NON_INTERACTIVE
+            or self._interaction_mode(state) is not RunInteractionMode.NON_INTERACTIVE
             or count != 0
         ):
             raise PermissionError(
@@ -627,7 +624,7 @@ class RunInteractionOperations:
                 name=RESOLVE_INTERACTION,
                 data=ResolveInteraction(
                     context_id=self.context.context_id,
-                    run_id=self.context.run_id,
+                    run_id=asking_run_id,
                     channel_id=channel_id,
                     sender_endpoint_id=sender,
                     request_message_id=message_id,
@@ -1022,6 +1019,33 @@ class RunInteractionOperations:
                 f"{permission_object_label(requirement.object)}."
             )
         return ""
+
+    def _interaction_mode(self, state: ContextState) -> RunInteractionMode | None:
+        """The interaction mode the work that made this call runs under.
+
+        Code runs under the mode of the Inference that submitted it; None when
+        that Inference is no longer known.
+        """
+
+        if not self.communication.from_code:
+            return state.run(
+                self.context.run_id
+            ).configuration.settings.interaction_mode
+        origin = self.communication.operation_origin
+        if not isinstance(origin, CodeRunOperationSource):
+            return None
+        submission = state.code_runs.running_submission(origin.claim_message_id)
+        request = None if submission is None else submission.inference_origin
+        admission = (
+            None
+            if request is None
+            else state.code_runs.inference_admission(request.operation_id)
+        )
+        if admission is None:
+            return None
+        return state.inference_configuration(
+            admission.configuration_ref.sha256
+        ).settings.interaction_mode
 
     def _own_cards(self, state: ContextState) -> tuple[MessageId, ...] | None:
         """The cards this call of code waits on; None for a Run, which shares."""

@@ -230,7 +230,6 @@ async def test_show_alias_retarget_does_not_transfer_a_canonical_byte_observatio
             store_root,
             ContextId(completed.context_id),
             context="show alias byte identity",
-            step_index=1,
         )
     assert report["refusal"] == "PermissionError"
     assert report["unobserved"] == b"identical bytes".hex()

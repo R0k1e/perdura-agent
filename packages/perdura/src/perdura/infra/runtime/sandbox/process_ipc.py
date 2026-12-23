@@ -1014,7 +1014,9 @@ async def exit_watcher(
         returncode = None
         crash = crash_type(f"Sandbox process broker stopped: {error}")
     else:
-        crash = crash_type("Sandbox subprocess stopped", returncode=returncode)
+        crash = proc.cpu_ceiling_crash(returncode) or crash_type(
+            "Sandbox subprocess stopped", returncode=returncode
+        )
     if proc._exit_watcher_task is None:
         return
     expected_reason = proc._expected_process_exit_reason

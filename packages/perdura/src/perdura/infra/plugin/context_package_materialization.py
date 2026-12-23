@@ -307,6 +307,23 @@ class ContextPluginRuntime:
             return None
         return self._views.get(_construction_key(configuration))
 
+    def materialized_runtimes(
+        self, context_id: ContextId
+    ) -> tuple[ContextPluginRuntimeView, ...]:
+        """Every view already built for `context_id`, oldest first.
+
+        An inactive runtime holds none. This read does not materialize one.
+        """
+
+        if not self._active:
+            return ()
+        return tuple(
+            view
+            for key, view in self._views.items()
+            if (held := self._view_resources.get(key)) is not None
+            and held[0] == context_id
+        )
+
     async def release_run(
         self, configuration: ResolvedContext, context_id: ContextId, run_id: RunId
     ) -> None:

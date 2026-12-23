@@ -57,6 +57,7 @@ from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId, RunId
 
@@ -90,13 +91,13 @@ async def _mcp_operations(
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             while True:
                 state = await runtime.contexts.snapshot(context_id)
-                if state.runs:
-                    run = state.runs[-1]
+                if facts := inference_read_facts(state):
+                    inference_id = facts[-1].inference_id
                     break
                 await subscription.receive()
     finally:
         await subscription.aclose()
-    run_id = run.invocation.run_id
+    run_id = RunId(str(inference_id))
     configuration = await runtime.configurations.plugin_configuration(
         context_id, run_id
     )

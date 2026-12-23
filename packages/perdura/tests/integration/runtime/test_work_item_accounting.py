@@ -13,7 +13,6 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
-    opening_work_reference,
     return_expression,
     scripted_inference,
 )
@@ -91,7 +90,9 @@ async def test_work_item_usage_reconciles_two_items_and_unassigned_steps(
             )
             assert len(state.work.items) == 2
             first, second = (item.work_item_id for item in state.work.items)
-            opening = opening_work_reference(state)
+            # The opening citation is the first inference's own input.
+            opening = state.code_runs.admissions[0].origin.input_message_id
+            assert state.is_opening_input(opening)
             assert all(
                 tuple(ref.message_id for ref in item.refs) == (opening,)
                 for item in state.work.items

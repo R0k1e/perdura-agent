@@ -24,6 +24,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardNamespaceView,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -112,7 +113,7 @@ async def test_expressions_are_evaluated_once_and_only_the_last_value_is_recorde
             context = await personal_context_id(host)
             await converse(host, context, "Evaluate, print and observe expressions")
             state = await _state(host, context)
-        (run,) = state.runs
+        (run,) = inference_read_facts(state)
         assert run.phase is RunPhase.SUCCEEDED
         assert len(inference.received_payloads) == len(script)
         binding, reading, printing, observed, failed, checked = state.code_runs.settled
@@ -165,7 +166,7 @@ async def test_a_value_and_its_printed_and_shown_output_reach_the_next_request(
             context = await personal_context_id(host)
             await converse(host, context, "Show the note and evaluate the finding")
             state = await _state(host, context)
-        (run,) = state.runs
+        (run,) = inference_read_facts(state)
         (settled,) = state.code_runs.settled
         assert run.phase is RunPhase.SUCCEEDED
         assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
@@ -221,7 +222,9 @@ async def test_namespace_writers_follow_real_changes_beyond_the_excerpt(
             final = await _variables(host, context)
             state = await _state(host, context)
         assert len(inference.received_payloads) == len(script)
-        assert all(run.phase is RunPhase.SUCCEEDED for run in state.runs)
+        assert all(
+            run.phase is RunPhase.SUCCEEDED for run in inference_read_facts(state)
+        )
         built, changed, _, _ = state.code_runs.settled
         assert all(
             item.outcome is CodeRunOutcome.SUCCEEDED for item in state.code_runs.settled

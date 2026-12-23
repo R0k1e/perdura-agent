@@ -16,7 +16,7 @@ from zipfile import ZipFile
 import httpx
 import pytest
 from helpers.codex_marketplace import _codex_repository, codex_marketplace_transport
-from helpers.context_completion import RunOutcome, wait_for_context_completion
+from helpers.context_completion import RunOutcome
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import PARK_PROGRAM, wait_for_context_state
 from helpers.host_context_observation import parked as _parked
@@ -24,7 +24,6 @@ from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_context_steps,
     read_test_contextdir_file,
 )
 from helpers.http_sdk_lane_app import open_lane_host
@@ -72,8 +71,6 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
     FilesystemPermissionObject,
     IdempotencyKey,
     MessageRequest,
@@ -639,25 +636,6 @@ import json
 True  # perdura-test: report returned""",
 )
 
-_SUSPEND_PROGRAM = execute_python_turn(
-    "No work remains until another message arrives.",
-    """await suspend()
-raise RuntimeError("code after suspend must not execute")""",
-)
-
-_SWALLOWED_SUSPEND_PROGRAM = execute_python_turn(
-    "No work remains until another message arrives.",
-    """try:
-    await suspend()
-except BaseException as exc:
-    swallowed = type(exc).__name__""",
-)
-
-_RESUME_PROGRAM = execute_python_turn(
-    "The external wake-up is now actionable.",
-    """{"resumed_after_suspend": True}  # perdura-test: report returned""",
-)
-
 _MOVED_MODULES_PROGRAM = execute_python_turn(
     "Calling the Plugin tools where the workspace binds them.",
     """tool_names = (
@@ -1216,7 +1194,7 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                 )
                 owner = ContextId(completed.context_id)
                 before = state.services.runtime.resident_state(owner)
-                first_execution = before.runs[-1].invocation.run_id
+                first_execution = inference_read_facts(before)[-1].inference_id
                 listed = await client.channels.list_channels(SdkContextId(str(owner)))
                 assert isinstance(listed, Success), listed
                 channel = next(item for item in listed.unwrap().root if item.is_default)
@@ -1232,13 +1210,15 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                 after = await wait_for_context_state(
                     state,
                     context_id=owner,
-                    predicate=lambda current: len(current.runs) == 2
-                    and current.runs[-1].phase is RunPhase.SUCCEEDED,
+                    predicate=lambda current: len(inference_read_facts(current)) == 2
+                    and inference_read_facts(current)[-1].phase is RunPhase.SUCCEEDED,
                     what="the next execution to use the newly effective Skill",
                 )
-                assert after.runs[-1].invocation.run_id != first_execution
-                steps = await read_test_context_steps(store_root, owner)
-                assert len({step.run_id for step in steps}) == 2
+                assert inference_read_facts(after)[-1].inference_id != first_execution
+                assert (
+                    len({record.inference_id for record in after.code_runs.records})
+                    == 2
+                )
                 package = json_field(
                     installed, "installed", context="bare Skill installation"
                 )
@@ -1266,81 +1246,6 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                     "skill_state": "active",
                     "activation_state": "active",
                 }
-
-
-async def _suspend_then_message(
-    root: Path, monkeypatch: pytest.MonkeyPatch, program: str
-) -> None:
-    async with scripted_inference(
-        root, monkeypatch, (program, _RESUME_PROGRAM)
-    ) as inference:
-        app = create_test_http_app(root)
-        async with app.router.lifespan_context(app):
-            state = host_server_state(app)
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                result = await client.contexts.create(
-                    ContextCreateRequest(
-                        instructions="wait for the external Context wake-up",
-                        spec=ContextCreateSpec(
-                            model_id="fake-model",
-                            mcp_servers=[],
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("context:suspend-public-lifecycle"),
-                )
-                assert isinstance(result, Success), result
-                created = result.unwrap()
-                owner = ContextId(created.context_id)
-                parked = await wait_for_context_state(
-                    state,
-                    context_id=owner,
-                    predicate=lambda current: bool(current.runs)
-                    and current.runs[-1].phase is RunPhase.WAITING,
-                    what="the Context's first execution to suspend",
-                )
-                assert inference.request_count == 1
-                first_execution = parked.runs[-1].invocation.run_id
-                sent = await client.channels.send_message(
-                    SdkContextId(str(owner)),
-                    ChannelId(created.channel_id),
-                    MessageRequest(message="resume now"),
-                    idempotency_key=IdempotencyKey("message:resume-suspended-context"),
-                )
-                assert isinstance(sent, Success), sent
-                completed = await wait_for_context_completion(
-                    client, SdkContextId(str(owner))
-                )
-                assert isinstance(completed, Success), completed
-                report = completed.unwrap()
-                assert report.status.value == "returned", report
-                assert report.error is None
-                assert report.output == {"resumed_after_suspend": True}
-                settled = state.services.runtime.resident_state(owner)
-                assert len(settled.runs) == 2
-                assert settled.run(first_execution).phase is RunPhase.WAITING
-                assert settled.runs[-1].invocation.run_id != first_execution
-                assert settled.runs[-1].phase is RunPhase.SUCCEEDED
-    assert inference.request_count == 2
-
-
-@pytest.mark.anyio
-async def test_suspend_retains_context_work_until_an_external_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _suspend_then_message(tmp_path / "instance", monkeypatch, _SUSPEND_PROGRAM)
-
-
-@pytest.mark.anyio
-async def test_an_agent_cannot_swallow_its_own_suspend(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _suspend_then_message(
-        tmp_path / "instance", monkeypatch, _SWALLOWED_SUSPEND_PROGRAM
-    )
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

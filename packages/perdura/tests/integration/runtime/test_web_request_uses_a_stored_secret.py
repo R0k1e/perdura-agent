@@ -48,9 +48,10 @@ from perdura.abi.plugin.security import (
 from perdura.api.http.deps import HostServerState
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.plugins.builtin.web.http_request import INLINE_BODY_BYTES
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     ChannelId,
     Client,
@@ -392,26 +393,20 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
                     admitted = await wait_for_context_state(
                         state,
                         context_id=context_id,
-                        predicate=lambda snapshot: any(
-                            run.invocation.communication_origin is not None
-                            and str(run.invocation.communication_origin.message_id)
-                            == query_message_id
-                            for run in snapshot.runs
+                        predicate=lambda snapshot: bool(
+                            snapshot.code_runs.admissions_reading(
+                                MessageId(query_message_id)
+                            )
                         ),
-                        what="the stored-secret Conversation Run to be admitted",
+                        what="the stored-secret inference to be admitted",
                     )
-                    (admitted_run,) = (
-                        run
-                        for run in admitted.runs
-                        if run.invocation.communication_origin is not None
-                        and str(run.invocation.communication_origin.message_id)
-                        == query_message_id
+                    (admitted_inference,) = admitted.code_runs.admissions_reading(
+                        MessageId(query_message_id)
                     )
-                    run_id = admitted_run.invocation.run_id
                     await wait_for_run_phase(
                         state,
                         context_id=context_id,
-                        run_id=run_id,
+                        run_id=str(inference_public_id(admitted_inference.origin)),
                         phase=RunPhase.SUCCEEDED,
                     )
                     result = await wait_for_context_completion(

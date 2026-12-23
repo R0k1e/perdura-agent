@@ -28,10 +28,11 @@ from perdura.kernel.context.code_run_definitions import continuation_progress_li
 from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
     CodeRunOutcome,
+    InferenceAdmission,
     InferenceContextFull,
 )
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -67,8 +68,21 @@ def _progress_streaks(state: ContextState) -> list[int]:
     return [turn.progress.streak for turn in state.code_runs.turns if turn.progress]
 
 
+def _admitted(state: ContextState) -> tuple[InferenceAdmission, ...]:
+    return tuple(
+        admission
+        for admission in state.code_runs.admissions
+        if admission.lifecycle is not None
+    )
+
+
+def _phase(admission: InferenceAdmission) -> RunPhase:
+    assert admission.lifecycle is not None
+    return RunPhase(admission.lifecycle.phase.value)
+
+
 def _assert_only_correction_ran(state: ContextState) -> None:
-    (run,) = state.runs
+    (run,) = inference_read_facts(state)
     assert run.phase is RunPhase.SUCCEEDED
     (settled,) = state.code_runs.settled
     assert settled.outcome is CodeRunOutcome.SUCCEEDED
@@ -206,7 +220,7 @@ async def test_repeated_empty_cut_answers_respect_the_configured_progress_limit(
                 predicate=lambda _: True,
                 what="the settled inference",
             )
-        (run,) = state.runs
+        (run,) = inference_read_facts(state)
         assert not state.code_runs.settled
         assert [_offers_code(payload) for payload in inference.received_payloads] == [
             True,
@@ -252,20 +266,23 @@ async def test_maintenance_preserves_rejected_answer_progress(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.runs) == 3
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+                predicate=lambda snapshot: len(_admitted(snapshot)) == 3
+                and all(
+                    _phase(admission) in SETTLED_RUN_PHASES
+                    for admission in _admitted(snapshot)
+                ),
                 what="Maintenance and the continuing inference to settle",
             )
         (maintained,) = tuple(
-            run for run in state.runs if is_idle_maintenance(run.invocation)
+            admission for admission in _admitted(state) if admission.maintenance
         )
-        assert maintained.phase is (
+        assert _phase(maintained) is (
             RunPhase.FAILED if maintenance_fails else RunPhase.SUCCEEDED
         )
         assert all(
-            run.phase is RunPhase.SUCCEEDED
-            for run in state.runs
-            if run is not maintained
+            _phase(admission) is RunPhase.SUCCEEDED
+            for admission in _admitted(state)
+            if admission is not maintained
         )
         assert not state.code_runs.settled
         assert _progress_streaks(state) == [1, 2, 3]

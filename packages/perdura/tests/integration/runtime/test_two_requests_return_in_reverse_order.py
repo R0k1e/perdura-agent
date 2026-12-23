@@ -16,6 +16,8 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
@@ -42,7 +44,15 @@ def _hand_over(instructions: str, task: tuple[str, str]) -> str:
 
 def _quiet(state: ContextState) -> bool:
     return not state.code_runs.pending and all(
-        run.phase in SETTLED_RUN_PHASES for run in state.runs
+        fact.phase in SETTLED_RUN_PHASES for fact in inference_read_facts(state)
+    )
+
+
+def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
+    """The Context's native inferences, in admission order."""
+
+    return tuple(
+        item for item in state.code_runs.admissions if item.lifecycle is not None
     )
 
 
@@ -58,7 +68,7 @@ def _receipts(state: ContextState, request: str) -> list[str]:
 def _settlement_turns(state: ContextState) -> int:
     """The turns of Personal no message of the person started."""
 
-    return sum(run.invocation.communication_origin is None for run in state.runs)
+    return sum(item.communication_origin is None for item in _inferences(state))
 
 
 async def _personal_when(
@@ -115,12 +125,13 @@ async def test_each_result_reaches_its_own_request_once_across_a_restart(
             personal = await _personal_when(host, personal_id, 1)
             assert _receipts(personal, first) == []
             assert _receipts(personal, second) == ["chart.txt"]
-            turns = len(personal.runs)
+            turns = len(_inferences(personal))
             (open_task,) = (row for row in personal.delegations if row.outcome is None)
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(open_task.receiver_context_id),
-                predicate=lambda state: len(state.runs) > 1 and _quiet(state),
+                predicate=lambda state: len(inference_read_facts(state)) > 1
+                and _quiet(state),
                 what="the invoice workspace to be reminded of its open task",
             )
 
@@ -144,8 +155,8 @@ async def test_each_result_reaches_its_own_request_once_across_a_restart(
             assert _receipts(personal, first) == ["invoice.txt"]
             assert _receipts(personal, second) == ["chart.txt"]
             # One turn takes the settled task; the person's answer took none.
-            assert len(personal.runs) == turns + 1
-            assert personal.runs[-1].invocation.communication_origin is None
+            assert len(_inferences(personal)) == turns + 1
+            assert _inferences(personal)[-1].communication_origin is None
 
 
 __all__: list[str] = []

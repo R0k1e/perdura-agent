@@ -38,6 +38,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueSlot,
 )
 from perdura.kernel.execution.sandbox_errors import (
+    SandboxComputeCeilingExceeded,
     SandboxCrashError,
     sandbox_process_ending,
 )
@@ -51,6 +52,8 @@ def code_run_interruption_detail(error: SandboxCrashError) -> str:
     The crash's own message and the sandbox's stderr name Host internals.
     """
 
+    if isinstance(error, SandboxComputeCeilingExceeded):
+        return f"{error} ({sandbox_process_ending(error)})"
     return code_run_peer_loss_detail(error) or (
         "The sandbox process stopped while this CodeRun ran: "
         f"{sandbox_process_ending(error)}"

@@ -38,6 +38,7 @@ from perdura.infra.runtime.native_notification import (
 )
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId as RuntimeContextId
@@ -296,23 +297,20 @@ def _committed_source_facts(instance_root: Path, context_id: str) -> tuple[str, 
 
 
 def _admitted_wakes(instance_root: Path, context_id: str) -> tuple[str, ...]:
-    """The wake Message of each execution admitted for one Context, in order."""
+    """The input Message of each Inference admitted for one Context, in order."""
 
     connection = sqlite3.connect(
         str(context_store_path(instance_root, RuntimeContextId(context_id)))
     )
     try:
         rows = connection.execute(
-            "SELECT data_json FROM message_log WHERE name = 'run.admitted' ORDER BY seq"
+            "SELECT data_json FROM message_log WHERE name = 'inference.admitted' "
+            "ORDER BY seq"
         ).fetchall()
     finally:
         connection.close()
     return tuple(
-        str(
-            json.loads(decode_payload_bytes(data))["run"]["invocation"][
-                "wake_message_id"
-            ]
-        )
+        str(json.loads(decode_payload_bytes(data))["origin"]["input_message_id"])
         for (data,) in rows
     )
 
@@ -621,11 +619,11 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
             first = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[0].phase is RunPhase.SUCCEEDED,
+                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
+                and inference_read_facts(snapshot)[0].phase is RunPhase.SUCCEEDED,
                 what="the inference that registered the timer to end",
             )
-            assert first.runs[0].error is None
+            assert inference_read_facts(first)[0].error is None
             state = await host.http.get(f"/api/v1/contexts/{context_id.root}/state")
             assert state.status_code == 200, state.text
             observed = state.json()["control_revision"]
@@ -649,7 +647,7 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
                 host_server_state(host.app),
                 context_id=context_id.root,
                 predicate=lambda snapshot: inference.request_count == 3
-                and tuple(run.phase.value for run in snapshot.runs)
+                and tuple(fact.phase.value for fact in inference_read_facts(snapshot))
                 == ("succeeded", "succeeded")
                 and _last_fire_was_answered(snapshot, "race fire"),
                 what="the turn the timer fire delivered to settle",
@@ -1041,12 +1039,13 @@ async def _wait_for_idle_work(
     idle = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id.root,
-        predicate=lambda state: len(state.runs) >= minimum_runs
-        and state.runs[-1].phase in {RunPhase.SUCCEEDED, RunPhase.FAILED},
+        predicate=lambda state: len(inference_read_facts(state)) >= minimum_runs
+        and inference_read_facts(state)[-1].phase
+        in {RunPhase.SUCCEEDED, RunPhase.FAILED},
         what="the inference to settle after observing its source state",
     )
-    assert idle.runs[-1].phase is RunPhase.SUCCEEDED, idle
-    assert idle.runs[-1].error is None
+    assert inference_read_facts(idle)[-1].phase is RunPhase.SUCCEEDED, idle
+    assert inference_read_facts(idle)[-1].error is None
 
 
 async def _dashboard_source_runtime(host: LaneHost, context_id: ContextId) -> str:

@@ -37,6 +37,7 @@ from perdura.contracts.public.context_creation import (
     ContextCreateSpec,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.sdk import IdempotencyKey
@@ -111,7 +112,9 @@ async def _settled(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda current: len(current.code_runs.settled) >= count
-        and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+        and all(
+            fact.phase in SETTLED_RUN_PHASES for fact in inference_read_facts(current)
+        ),
         what=f"CodeRun {count} and its request to end",
     )
     return state.code_runs.settled
@@ -211,8 +214,8 @@ await asyncio.sleep(3600)""",
         await wait_for_context_state(
             host_server_state(host.app),
             context_id=context_id,
-            predicate=lambda current: len(current.runs) == 1
-            and current.runs[0].phase in SETTLED_RUN_PHASES,
+            predicate=lambda current: len(inference_read_facts(current)) == 1
+            and inference_read_facts(current)[0].phase in SETTLED_RUN_PHASES,
             what="the background code to be left running",
         )
         await post_directed_message(host, context_id, "Set a timer")
