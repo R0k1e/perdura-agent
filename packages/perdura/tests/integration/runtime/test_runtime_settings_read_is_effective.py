@@ -20,7 +20,12 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    describe_context_progress,
+    latest_inference_phase,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -177,16 +182,13 @@ async def _run_and_read_report(
     execution_state = await wait_for_context_state(
         host_server_state(app),
         context_id=str(started.context_id),
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and (
-            snapshot.runs[-1].phase is RunPhase.SUCCEEDED
-            or snapshot.runs[-1].phase in {RunPhase.FAILED, RunPhase.CANCELLED}
-        ),
-        what="Context execution to reach SUCCEEDED",
+        predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+        and parked(snapshot),
+        what="the Context's inference to end",
     )
-    assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, execution_state.runs[
-        -1
-    ]
+    assert latest_inference_phase(execution_state) is RunPhase.SUCCEEDED, (
+        describe_context_progress(execution_state)
+    )
     result = await wait_for_context_completion(client, ContextId(started.context_id))
     assert isinstance(result, Success), result
     run = result.unwrap()

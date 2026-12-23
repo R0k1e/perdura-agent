@@ -150,6 +150,15 @@ class MaterializedPluginRuntime(Protocol):
     ) -> ContextRuntimeView | None: ...
 
 
+@runtime_checkable
+class MaterializedContextRuntimes(Protocol):
+    """A materializer that can list the views one Context already holds."""
+
+    def materialized_runtimes(
+        self, context_id: ContextId
+    ) -> tuple[ContextRuntimeView, ...]: ...
+
+
 class ContextRuntimeQueries:
     def __init__(
         self,
@@ -233,6 +242,15 @@ class ContextRuntimeQueries:
         if isinstance(materializer, MaterializedPluginRuntime):
             return materializer.materialized_runtime(configuration)
         return None
+
+    def materialized_runtimes(
+        self, context_id: ContextId
+    ) -> tuple[ContextRuntimeView, ...]:
+        """Every view the materializer already holds for the Context."""
+        materializer = self._materializer
+        if isinstance(materializer, MaterializedContextRuntimes):
+            return materializer.materialized_runtimes(context_id)
+        return ()
 
     async def release_views(self, context_id: ContextId) -> None:
         """Release every materialized Plugin view the Context holds."""

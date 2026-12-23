@@ -7,8 +7,10 @@ cancellation and Context release are the shared async Handle mechanisms; this
 driver adds only the session bookkeeping.
 
 Cancellation stops the driver that owns the session. A later Run reaches that
-driver through the source Run's frozen contribution chain. When the chain
-identifies no acquired owner, a still-pending Handle stays pending.
+driver through the source Run's frozen contribution chain; a CodeRun's call,
+which reads the Context's current configuration, reaches it among the drivers
+the Context's views already acquired. When neither identifies an acquired
+owner, a still-pending Handle stays pending.
 
 A "round" is one wait with one clock. The challenge round -- submitted by
 ``begin`` and ``refresh`` -- completes when the session first needs a person
@@ -71,6 +73,7 @@ from perdura.abi.plugin.gateway_setup_rounds import (
 )
 from perdura.abi.plugin.gateway_setup_state import im_setup_state_output
 from perdura.abi.plugin.host_ports import (
+    ContextExecutionRegistrarSource,
     FrozenExecutionRegistrarSource,
     KernelOperationRegistration,
     KernelPreparationBinding,
@@ -697,10 +700,25 @@ class IMSetupDriver:
     ) -> "IMSetupDriver | None":
         if _context_session(self, session_id, ctx.context_id) is not None:
             return self
+        operations = require_run_owned_operations(ctx)
         source_run_id = record.run_id
         if source_run_id is None:
-            return None
-        operations = require_run_owned_operations(ctx)
+            # A CodeRun's call reads the configuration current when it is
+            # made, so the session may be held by an earlier view's driver.
+            if not isinstance(operations, ContextExecutionRegistrarSource):
+                return None
+            return next(
+                (
+                    registrar
+                    for registrar in operations.acquired_execution_registrars(
+                        IMOperation.SETUP_CANCEL.value
+                    )
+                    if isinstance(registrar, IMSetupDriver)
+                    and _context_session(registrar, session_id, ctx.context_id)
+                    is not None
+                ),
+                None,
+            )
         if not isinstance(operations, FrozenExecutionRegistrarSource):
             return None
         registrar = operations.resolve_frozen_execution_registrar(

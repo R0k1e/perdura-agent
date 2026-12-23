@@ -22,6 +22,8 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateSpec
 
@@ -40,6 +42,18 @@ _PARENT_GOAL = "Wait for a child text reply"
 _CHILD_GOAL = "Reply to the parent message with pong."
 _PARENT_ROUTE = f"instructions]\\n{_PARENT_GOAL}"
 _CHILD_ROUTE = f"instructions]\\n{_CHILD_GOAL}"
+
+
+def _ended(state: ContextState, count: int | None = None) -> bool:
+    """Whether `count` inferences (any, if None) ran and the latest succeeded."""
+    facts = inference_read_facts(state)
+    return (
+        bool(facts)
+        and (count is None or len(facts) == count)
+        and facts[-1].phase is RunPhase.SUCCEEDED
+        and state.code_runs.active_inference() is None
+    )
+
 
 _CHILD_REPLY = code_tool_turn(
     "Reply on the received Message's canonical Channel.",
@@ -150,16 +164,14 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             opened = await wait_for_context_state(
                 server,
                 context_id=str(owner),
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=_ended,
                 what="the parent's child creation to settle",
             )
             (child_id,) = runtime.state.contexts.descendant_context_ids(owner)
             created_child = await wait_for_context_state(
                 server,
                 context_id=str(child_id),
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=_ended,
                 what="the child opening observation to settle without assigned work",
             )
             assert not created_child.work.items
@@ -184,8 +196,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                 waiting = await wait_for_context_state(
                     server,
                     context_id=str(owner),
-                    predicate=lambda state: len(state.runs) == 2
-                    and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                    predicate=lambda state: _ended(state, 2),
                     what="the parent idle with the WorkItem still open",
                 )
                 assert waiting.work.items[0].phase.value == "active"
@@ -210,7 +221,9 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                 )
                 if pause_before_reply:
                     assert retained.record.paused
-                    assert len(retained.runs) == len(waiting.runs)
+                    assert len(inference_read_facts(retained)) == len(
+                        inference_read_facts(waiting)
+                    )
                     assert retained.code_runs.records == waiting.code_runs.records
                     configuration = await host.http.get(
                         f"/ui-api/v1/contexts/{owner}/settings"
@@ -234,8 +247,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                 settled = await wait_for_context_state(
                     server,
                     context_id=str(owner),
-                    predicate=lambda state: len(state.runs) == 3
-                    and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                    predicate=lambda state: _ended(state, 3),
                     what="the parent inference reading its child's ordinary reply",
                 )
             finally:
@@ -245,8 +257,11 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                 for code in settled.code_runs.settled
             ), settled.code_runs.settled
             if pause_before_reply:
+                latest = settled.code_runs.admissions[-1]
                 assert (
-                    settled.runs[-1].configuration.settings.user_timezone
+                    settled.inference_configuration(
+                        latest.configuration_ref.sha256
+                    ).settings.user_timezone
                     == "Asia/Tokyo"
                 )
             (work,) = settled.work.items
@@ -259,9 +274,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             child = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(child_id),
-                predicate=lambda state: (
-                    len(state.runs) == 3 and state.runs[-1].phase is RunPhase.SUCCEEDED
-                ),
+                predicate=lambda state: _ended(state, 3),
                 what="the child reading the parent's anchored file reply",
             )
             assert all(
@@ -272,9 +285,9 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             assert not child.steps
             assert inference.request_count == 11
             execution_ids = {
-                str(run.invocation.run_id)
+                str(fact.inference_id)
                 for state in (settled, child)
-                for run in state.runs
+                for fact in inference_read_facts(state)
             }
             leaks = []
             for request_index, payload in enumerate(inference.received_payloads):
@@ -332,11 +345,16 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                     == "context.message_received"
                 )
                 assert not settled.inbox.has_frame(item.source_message_id)
+                # The child's own post joins its tail without an Inbox frame.
+                if item.source_message_id == response.message_id:
+                    assert not child.inbox.has_frame(item.source_message_id)
+                    continue
                 assert (
                     str(child.inbox.frame(item.source_message_id).meta.name)
                     == "communication.message_posted"
                 )
-            parent_runs, child_runs = len(settled.runs), len(child.runs)
+            parent_runs = len(inference_read_facts(settled))
+            child_runs = len(inference_read_facts(child))
         async with open_lane_host(root) as restarted:
             recovered_parent = await host_server_state(
                 restarted.app
@@ -344,8 +362,8 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             recovered_child = await host_server_state(
                 restarted.app
             ).services.runtime.context_snapshot(child_id)
-            assert len(recovered_parent.runs) == parent_runs
-            assert len(recovered_child.runs) == child_runs
+            assert len(inference_read_facts(recovered_parent)) == parent_runs
+            assert len(inference_read_facts(recovered_child)) == child_runs
             assert (
                 len(
                     [

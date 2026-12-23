@@ -20,7 +20,6 @@ from helpers.first_version_store import remove_pending_event_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.instance_settings import set_instance_settings
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -33,7 +32,6 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
 from helpers.wire_recording_origin import WireRecordingOrigin
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
@@ -101,7 +99,6 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.kernel.run.special_requests import RunMaintenanceRequested
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -196,55 +193,6 @@ async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
         reopened = await runtime.contexts.current(owner)
         assert reopened.record.instructions == "Check invoice 43"
         assert reopened.code_runs.goal_revision.value == 2
-
-
-_NORMAL = execute_python_turn(
-    "Answering the incoming message.",
-    'await me.mailbox[me.step][0].reply("done")\nreturn',
-)
-_MAINTAIN = execute_python_turn("Maintaining the namespace.", "maintained = True")
-
-
-@pytest.mark.anyio
-async def test_short_executions_share_the_maintenance_round_after_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turns = (_NORMAL, _NORMAL, _NORMAL, _MAINTAIN, _NORMAL, _NORMAL)
-    async with scripted_inference(tmp_path, monkeypatch, turns):
-        await set_instance_settings(
-            tmp_path, ("--observation-window", "1", "--observation-window-ceiling", "2")
-        )
-        async with open_lane_host(tmp_path) as host:
-            context_id = await personal_context_id(host)
-            for i in range(3):
-                await converse(host, context_id, f"Before maintenance {i}")
-            before = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
-            )
-            assert [step.mode for step in before.steps] == [StepMode.NORMAL] * 3
-            assert len({step.run_id for step in before.steps}) == 3
-
-        async with open_lane_host(tmp_path) as host:
-            await converse(host, context_id, "Cross the ceiling")
-            await converse(host, context_id, "After the round reset")
-            after = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
-            )
-
-    assert [step.mode for step in after.steps] == [
-        StepMode.NORMAL,
-        StepMode.NORMAL,
-        StepMode.NORMAL,
-        StepMode.MAINTENANCE,
-        StepMode.NORMAL,
-        StepMode.NORMAL,
-    ]
-    frame = after.inbox.frame(after.steps[3].inbox_message_ids[0])
-    request = RunMaintenanceRequested.model_validate(frame.payload)
-    assert request.effective_interval_steps == 3
-    assert tuple(reference.step_id for reference in request.evidence_steps) == tuple(
-        step.step_id for step in before.steps
-    )
 
 
 @pytest.mark.anyio

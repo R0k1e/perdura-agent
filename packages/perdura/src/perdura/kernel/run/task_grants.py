@@ -54,18 +54,7 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
     settled_at = record.settled_at
     if settled_at is None:
         return True
-    native = any(
-        _inference_ends_refusals(inference)
-        and inference.lifecycle is not None
-        and inference.lifecycle.settled_at is not None
-        and inference.lifecycle.settled_at >= settled_at
-        and (
-            inference.origin.operation_id == record.inference_id
-            or inference.admitted_at >= settled_at
-        )
-        for inference in state.code_runs.admissions
-    )
-    return not native and not any(
+    return not any(
         ends_refusals(run)
         and run.settled_at is not None
         and run.settled_at >= settled_at
@@ -74,21 +63,31 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
             or (run.admitted_at is not None and run.admitted_at >= settled_at)
         )
         for run in state.runs
+    ) and not any(
+        _inference_ends_refusals(admission)
+        and admission.lifecycle is not None
+        and admission.lifecycle.settled_at is not None
+        and admission.lifecycle.settled_at >= settled_at
+        and (
+            admission.origin.operation_id == record.inference_id
+            or admission.admitted_at >= settled_at
+        )
+        for admission in state.code_runs.admissions
     )
 
 
-def _inference_ends_refusals(inference: InferenceAdmission) -> bool:
+def _inference_ends_refusals(admission: InferenceAdmission) -> bool:
     """Whether this Inference's end also ends the refusals its work received.
 
-    As for a Run: one that succeeded or failed ends them, a cancelled or paused
-    one and a Maintenance round end nothing.
+    Like a Run, an Inference that succeeded or failed ends them; a cancelled
+    one and a maintenance round end nothing.
     """
 
+    lifecycle = admission.lifecycle
     return (
-        not inference.maintenance
-        and inference.lifecycle is not None
-        and inference.lifecycle.phase
-        in {InferencePhase.SUCCEEDED, InferencePhase.FAILED}
+        not admission.maintenance
+        and lifecycle is not None
+        and lifecycle.phase in (InferencePhase.SUCCEEDED, InferencePhase.FAILED)
     )
 
 

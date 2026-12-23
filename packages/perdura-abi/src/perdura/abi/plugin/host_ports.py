@@ -296,6 +296,21 @@ class FrozenExecutionRegistrarSource(Protocol):
 
 
 @runtime_checkable
+class ContextExecutionRegistrarSource(Protocol):
+    """Every registrar the calling Context's Plugin views already acquired.
+
+    A CodeRun's call runs on the Context's configuration as it is when the
+    call is made, so work a call started may be owned by a view of an earlier
+    configuration. The owner of a still-pending effect is one of these; none
+    is constructed by this read.
+    """
+
+    def acquired_execution_registrars(
+        self, operation_name: str
+    ) -> tuple[PluginKernelOpRegistrar, ...]: ...
+
+
+@runtime_checkable
 class PluginKernelOpShutdown(Protocol):
     """Optional owner-shutdown capability for stateful execution providers."""
 
@@ -388,6 +403,7 @@ class PluginKernelOpProcessScope(Protocol):
 
 
 __all__ = [
+    "ContextExecutionRegistrarSource",
     "ContextReleaseIntent",
     "EffectPreparation",
     "KernelMethodBinding",

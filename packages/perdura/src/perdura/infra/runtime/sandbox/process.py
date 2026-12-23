@@ -159,6 +159,7 @@ from perdura.infra.runtime.sandbox.network_egress import (
 )
 from perdura.infra.runtime.sandbox.network_egress_transport import UnixEgressServer
 from perdura.infra.runtime.sandbox.patches import (
+    CPU_CEILING_TERMINATION_RETURNCODES,
     SandboxComputeCeilings,
     resolve_compute_ceilings,
 )
@@ -225,6 +226,7 @@ from perdura.kernel.execution.python_value import (
     ReturnedHandleTransfer,
 )
 from perdura.kernel.execution.sandbox_errors import (
+    SandboxComputeCeilingExceeded,
     SandboxCrashError,
     TaskEnvironmentUnavailable,
 )
@@ -2774,7 +2776,7 @@ class SandboxProcess:
             abort = self._code_run_aborts.get(token)
             if abort is not None:
                 return replace(result, exit=CodeRunExit.FAILED, detail=str(abort))
-            return result
+            return self._attribute_address_space_ceiling(result)
         finally:
             self._code_run_aborts.pop(token, None)
             self._code_run_submissions.pop(token, None)
@@ -2782,6 +2784,49 @@ class SandboxProcess:
             self._code_run_syscalls.pop(token, None)
             self._code_run_ends.pop(token, None)
             self._namespace_ipc_store.delete(preparation_uid)
+
+    def _attribute_address_space_ceiling(
+        self, result: SandboxCodeRunResult
+    ) -> SandboxCodeRunResult:
+        """Name the address-space ceiling on code whose allocation exceeded it.
+
+        The ceiling surfaces inside the process as an ordinary `MemoryError`,
+        so the failure says which configured ceiling the allocation met.
+        """
+
+        configured = self._compute_ceilings.rlimit_as_mb
+        if (
+            not configured
+            or result.exit is not CodeRunExit.FAILED
+            or result.exception_type != MemoryError.__name__
+        ):
+            return result
+        attribution = (
+            "The allocation exceeded the address-space ceiling; "
+            f"ceiling={_ADDRESS_SPACE_CEILING_KEY} "
+            f"configured_value={configured} unit=MiB"
+        )
+        detail = f"{result.detail}\n{attribution}" if result.detail else attribution
+        return replace(result, detail=detail)
+
+    def cpu_ceiling_crash(
+        self, returncode: int | None
+    ) -> SandboxComputeCeilingExceeded | None:
+        """Name the CPU ceiling when the kernel ended the process on it.
+
+        The process dies on SIGXCPU only when a CPU ceiling is installed, so
+        that exit status alone attributes the death to the ceiling.
+        """
+
+        configured = self._compute_ceilings.rlimit_cpu_seconds
+        if not configured or returncode not in CPU_CEILING_TERMINATION_RETURNCODES:
+            return None
+        return SandboxComputeCeilingExceeded(
+            "The code used up its CPU ceiling and the sandbox process was "
+            f"stopped; ceiling={_CPU_CEILING_KEY} configured_value={configured} "
+            "unit=seconds",
+            returncode=returncode,
+        )
 
     async def abort_code(self, token: str, error: SyscallHandlerStepAbort) -> None:
         """End the CodeRun whose call ended it, as a failure of that code alone."""
