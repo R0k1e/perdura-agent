@@ -6,15 +6,13 @@ import sqlite3
 
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.json import JsonObject
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_CURRENT_OPERATION,
-    CONTEXT_OPERATION,
-)
 from perdura.kernel.context.delegation import AWAIT_WORK_COMPLETION
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
     context_message_version,
 )
+from perdura.kernel.context.partitions.operation import CONTEXT_CURRENT_OPERATION
+from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.work.messages import WORK_CANCELLED, WORK_COMPLETED
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.terminal import WorkTerminal
@@ -35,9 +33,9 @@ from perdura.primitive.identities import (
 )
 from pydantic import TypeAdapter
 
-from .payload_bytes import decode_payload_bytes
-from .record_payload import pack_record_payload, unpack_record_payload
-from .work_terminal import (
+from ..payload_bytes import decode_payload_bytes
+from ..record_payload import pack_record_payload, unpack_record_payload
+from ..work_terminal import (
     WORK_TERMINAL_INDEX_SQL,
     WORK_TERMINAL_TABLE_SQL,
     write_work_terminal_on,

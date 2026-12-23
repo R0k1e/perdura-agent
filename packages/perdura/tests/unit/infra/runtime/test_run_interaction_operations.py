@@ -42,6 +42,7 @@ from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -85,7 +86,7 @@ async def test_confirmation_is_posted_with_exact_owner_and_answered_at_mint(
     tmp_path,
 ) -> None:
     context, _, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     settings = run.configuration.settings.model_copy(
         update={"interaction_mode": RunInteractionMode.NON_INTERACTIVE}
     )
@@ -173,7 +174,7 @@ async def test_unanswered_interaction_remains_pending_when_requesting_run_settle
         }
     )
     context.state = context.state.with_execution(
-        context.state.run(context.run_id).model_copy(update={"phase": phase}),
+        run_by_id(context.state, context.run_id).model_copy(update={"phase": phase}),
         step=current_step,
     )
     lifecycle = await prepared_interaction(
@@ -184,7 +185,7 @@ async def test_unanswered_interaction_remains_pending_when_requesting_run_settle
 
 async def test_noninteractive_choice_still_requires_an_actual_user_answer(tmp_path):
     context, _, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={
@@ -566,7 +567,7 @@ async def test_overlapping_vectors_reuse_pending_pairs_without_duplicate_cards(
 
 async def test_never_refuses_without_a_pending_approval(tmp_path):
     context, _, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={
@@ -666,7 +667,7 @@ async def test_noninteractive_account_use_still_needs_the_real_operator_answer(
     tmp_path,
 ):
     context, _, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={

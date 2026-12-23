@@ -66,6 +66,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
@@ -150,7 +151,7 @@ def running_memory_state(record: ContextRecord, source: ContextRecord) -> Contex
                 run_id=MEMORY_RUN,
                 step_id=MEMORY_STEP,
                 seq=StepSeq(0),
-                attempt=state.run(MEMORY_RUN).attempt,
+                attempt=run_by_id(state, MEMORY_RUN).attempt,
                 inbox_message_ids=(),
                 message_id=MessageId("step-started"),
                 occurred_at=OccurredAt(2),
@@ -360,7 +361,9 @@ async def bound_memory(
         instance_root=root, directory=lambda: snapshots.instance.contexts
     )
     async with manager:
-        bound = await manager.binding(snapshots.states[MEMORY_OWNER].run(MEMORY_RUN))
+        bound = await manager.binding(
+            run_by_id(snapshots.states[MEMORY_OWNER], MEMORY_RUN)
+        )
         if bound is None:
             raise RuntimeError("Memory provider did not bind")
         yield bound.runtimes[store], snapshots, directories, host_security

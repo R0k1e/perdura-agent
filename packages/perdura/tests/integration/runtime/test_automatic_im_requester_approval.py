@@ -41,6 +41,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -364,8 +365,8 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     else:
                         assert (
                             request.channel_id
-                            == before.run(
-                                request.content.run_id
+                            == run_by_id(
+                                before, request.content.run_id
                             ).invocation.communication_origin.channel_id
                         )
                     pending = tuple(

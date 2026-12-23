@@ -46,6 +46,7 @@ from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
 from perdura.kernel.execution.step_report import STEP_REPORT, StepReport
 from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
@@ -269,7 +270,7 @@ def test_a_failed_special_step_leaves_nothing_pending_in_its_lane(
     assert (
         pending_inbox_ids_for_mode(
             job,
-            job.run(RUN_ID),
+            run_by_id(job, RUN_ID),
             mode,
             pending_lane_from(context_message_registry()),
         )
@@ -293,7 +294,7 @@ def test_a_normal_steps_report_still_waits_for_the_next_normal_step() -> None:
 
     assert report_id in pending_inbox_ids_for_mode(
         job,
-        job.run(RUN_ID),
+        run_by_id(job, RUN_ID),
         StepMode.NORMAL,
         pending_lane_from(context_message_registry()),
     )

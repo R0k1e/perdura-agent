@@ -49,6 +49,8 @@ from perdura.kernel.context.work.messages import WORK_CANCELLED, WORK_UPDATED
 from perdura.kernel.context.work.runtime_message import WORK_COMPLETED
 from perdura.kernel.delivery.messages import DeliveryAbandoned, DeliverySucceeded
 from perdura.kernel.delivery.transform import native_delivery_projection
+from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import MessageId, OperationId, RunId
@@ -392,7 +394,7 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
         if posted is not None:
             sections = sections.appended(message_entry(state, posted))
     elif isinstance(data, DeliverySucceeded | DeliveryAbandoned) and (
-        state.conversation_input(message.meta.id) is not None
+        conversation_input(state, message.meta.id) is not None
     ):
         sections = sections.appended(
             ContextEntry(
@@ -466,7 +468,7 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
                 sections = discard_maintenance(sections)
         else:
             position = (
-                None if staged.run_id is None else state.run_position(staged.run_id)
+                None if staged.run_id is None else run_position(state, staged.run_id)
             )
             if position is not None:
                 phase = state.runs[position].phase

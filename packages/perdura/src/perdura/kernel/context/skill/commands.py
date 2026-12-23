@@ -24,6 +24,7 @@ from perdura.kernel.execution.skill import (
     SkillState,
     SkillTransitionError,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -140,7 +141,7 @@ def _apply(
 ) -> ContextState:
     if change.context_id != state.record.context_id:
         raise ValueError("Skill mutation targets another Context")
-    run = state.run(change.run_id)
+    run = run_by_id(state, change.run_id)
     pins = _changed_pins(run.execution_skills, change, message_id)
     changed = revalidate_replaced_nodes(
         run.model_copy(update={"execution_skills": pins}),
@@ -257,7 +258,9 @@ class _SkillMutation:
         )
         context = _state(state)
         if isinstance(request, ActivateRunSkill) and not self.skill_is_effective(
-            context.run(request.run_id).configuration, request.plugin_name, request.name
+            run_by_id(context, request.run_id).configuration,
+            request.plugin_name,
+            request.name,
         ):
             raise RunSkillRefused(RunSkillRefusalReason.NOT_EFFECTIVE, request.name)
         payload = self.payload_model.model_validate(

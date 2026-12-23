@@ -34,6 +34,7 @@ from perdura.kernel.context.inference_prompt_record import (
     InferencePromptRecorded,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.primitive.identities import LogPosition, MessageId, OperationId
 from pydantic import JsonValue
@@ -242,7 +243,7 @@ def _maintenance(state: ContextState, turn: InferenceTurnRecord) -> bool:
     if admission is not None:
         return admission.maintenance
     return turn.run_id is not None and is_idle_maintenance(
-        state.run(turn.run_id).invocation
+        run_by_id(state, turn.run_id).invocation
     )
 
 

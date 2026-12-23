@@ -298,6 +298,7 @@ from perdura.kernel.execution.observation_shown_messages import (
     SHOW_OBSERVATION,
     PublishObservationShown,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -609,7 +610,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         """The goal this call was admitted under."""
 
         if self.origin_run_id is not None:
-            return state.run(self.origin_run_id).permission_goal_epoch
+            return run_by_id(state, self.origin_run_id).permission_goal_epoch
         authorization = self._source(state).authorization
         return (
             state.record.permission_goal_epoch
@@ -629,7 +630,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return await queries.configuration_for_held(state)
 
     async def _read_run(self, state: ContextState, run_id: RunId) -> RunRecord:
-        run = state.run(run_id)
+        run = run_by_id(state, run_id)
         queries = self.services.configurations
         return run if queries is None else await queries.run_with_configuration(run)
 
@@ -637,7 +638,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         self, configurations: ContextRuntimeQueries
     ) -> ResolvedContext:
         if self.origin_run_id is not None:
-            return self.snapshot().run(self.origin_run_id).configuration
+            return run_by_id(self.snapshot(), self.origin_run_id).configuration
         return configurations.resident_configuration(self.context_id)
 
     @property
@@ -1114,7 +1115,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         ):
             require_held_user_reply(
                 owner=self.context_id,
-                sender_endpoint_id=state.run(self.run_id).responsible_endpoint_id,
+                sender_endpoint_id=run_by_id(
+                    state, self.run_id
+                ).responsible_endpoint_id,
                 arguments=arguments,
                 bindings=self.mailbox_handle_bindings,
                 communication=state.communication,
@@ -1908,7 +1911,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         if self.origin_run_id is None:
             model_id = configuration.settings.default_model_id
         else:
-            run = self.snapshot().run(self.origin_run_id)
+            run = run_by_id(self.snapshot(), self.origin_run_id)
             model_id = (
                 run.driver.model_id or run.configuration.settings.default_model_id
             )
@@ -3708,7 +3711,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             # A setup code started outlives that code; only its Context ends it.
             owner_stopped = state.record.lifecycle is not ContextLifecycle.OPEN or (
                 self.origin_run_id is not None
-                and state.run(self.origin_run_id).phase
+                and run_by_id(state, self.origin_run_id).phase
                 not in {RunPhase.RUNNING, RunPhase.WAITING}
             )
             if outcome is OperationOutcome.CANCELLED or owner_stopped:

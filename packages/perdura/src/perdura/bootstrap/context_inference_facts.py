@@ -73,6 +73,7 @@ from perdura.kernel.execution.agent_prompt_instruction_entries import (
 )
 from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.run.runtime_projection import (
     instance_flags,
@@ -400,7 +401,7 @@ def _input_text(
     ]
     if said:
         return said[0]
-    if state.is_opening_input(input_message_id):
+    if is_opening_input(state, input_message_id):
         return state.record.instructions
     if not state.inbox.has_frame(input_message_id):
         return ""

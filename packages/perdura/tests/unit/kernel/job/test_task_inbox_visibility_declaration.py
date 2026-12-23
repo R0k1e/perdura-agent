@@ -47,6 +47,7 @@ from perdura.kernel.context.change import (
     WorkChangeTransition,
 )
 from perdura.kernel.context.work.messages import WORK_CREATED
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryError,
     MessageDefinitionRegistry,
@@ -174,7 +175,7 @@ def test_a_context_change_is_visible_to_the_context_run() -> None:
 
     eligible = message_is_inbox_eligible(
         started,
-        started.run(RUN_ID),
+        run_by_id(started, RUN_ID),
         SchemaVersion(1),
         message,
         definitions,
@@ -206,7 +207,7 @@ def test_a_work_item_lifecycle_fact_is_not_eligible_for_another_context() -> Non
 
     eligible = message_is_inbox_eligible(
         state,
-        state.run(RUN_ID),
+        run_by_id(state, RUN_ID),
         SchemaVersion(1),
         message,
         definitions,

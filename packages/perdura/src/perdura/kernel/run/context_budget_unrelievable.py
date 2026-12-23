@@ -11,6 +11,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -56,7 +57,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="run.budget.state"
     )
-    run = context.run(command.run_id)
+    run = run_by_id(context, command.run_id)
     if (
         run.phase is not RunPhase.RUNNING
         or context.active_step(command.run_id) is not None
@@ -99,7 +100,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     )
     if fact.context_id != context.record.context_id:
         raise ValueError("Budget crossing belongs to another Context")
-    context.run(fact.run_id)
+    run_by_id(context, fact.run_id)
     crossing = ContextBudgetCrossing(
         step_index=fact.step_index,
         projected_tokens=fact.projected_tokens,

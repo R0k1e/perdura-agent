@@ -69,6 +69,7 @@ from perdura.kernel.context.inference_admission import (
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import RunReturn
 from perdura.kernel.run.inbox_models import RunInboxFrame, RunInboxState
 from perdura.kernel.run.messages import RUN_FAILED, RunChanged
@@ -118,7 +119,7 @@ def test_an_answer_cannot_automatically_admit_another_run_for_the_same_origin(
     assert not is_completed_blocking_approval_reply(state, reply)
 
     def fail_receiver(current: ContextState, run_id: RunId) -> ContextState:
-        failed = current.run(run_id).model_copy(
+        failed = run_by_id(current, run_id).model_copy(
             update={
                 "phase": RunPhase.FAILED,
             }

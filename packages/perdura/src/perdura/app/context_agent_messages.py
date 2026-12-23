@@ -45,6 +45,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.run.runtime_projection import code_call_security, run_flags
@@ -477,7 +478,7 @@ class ContextAgentMessages:
             origin = CommunicationOrigin(
                 context_id=caller.context_id, run_id=caller.run_id, step_id=step_id
             )
-            flags = run_flags(source.run(caller.run_id))
+            flags = run_flags(run_by_id(source, caller.run_id))
         occurred_at = self._clock()
         attachments = []
         seen = set()

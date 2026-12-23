@@ -27,6 +27,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceLineageEntry,
 )
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
+from perdura.kernel.legacy.runs import open_runs, run_by_id
 from perdura.kernel.run.commands import (
     RunContinue,
     RunFail,
@@ -67,16 +68,16 @@ def _reduce_run_started(context: ContextState, message: Message) -> ContextState
     started = require_closed_frozen_model_instance(
         message.data, model_type=RunStarted, location="run.reducer.start"
     )
-    run = context.run(started.run_id)
+    run = run_by_id(context, started.run_id)
     if (
         context.record.lifecycle is not ContextLifecycle.OPEN
         or run.phase is not RunPhase.QUEUED
     ):
         raise ValueError("Only a queued Run in an open Context can start")
-    if any(other.phase in MUTATING_RUN_PHASES for other in context.open_runs()):
+    if any(other.phase in MUTATING_RUN_PHASES for other in open_runs(context)):
         raise ValueError("Context already has a mutating Run")
     queued = tuple(
-        other for other in context.open_runs() if other.phase is RunPhase.QUEUED
+        other for other in open_runs(context) if other.phase is RunPhase.QUEUED
     )
     if len(queued) != 1:
         raise ValueError("Execution start requires the sole queued execution")
@@ -98,7 +99,7 @@ def _reduce_run_changed(context: ContextState, message: Message) -> ContextState
     payload = require_closed_frozen_model_instance(
         message.data, model_type=RunChanged, location="run.reducer.transition"
     )
-    existing = context.run(payload.run.invocation.run_id)
+    existing = run_by_id(context, payload.run.invocation.run_id)
     if (
         existing.invocation != payload.run.invocation
         or existing.configuration != payload.run.configuration
@@ -159,7 +160,7 @@ def _reduce_step_started(context: ContextState, message: Message) -> ContextStat
         message.data, model_type=StepStarted, location="run.reducer.step_started"
     )
     step = started.step
-    run = context.run(step.run_id)
+    run = run_by_id(context, step.run_id)
     if context.has_active_step():
         raise ValueError("The conversation already has an active Step")
     if context.find_step(step.step_id) is not None:
@@ -213,7 +214,7 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
         message.data, model_type=StepExitRecorded, location="run.reducer.step_exit"
     )
     step = context.step(exited.step_id)
-    run = context.run(exited.run_id)
+    run = run_by_id(context, exited.run_id)
     if (
         step.context_id != exited.context_id
         or step.run_id != exited.run_id

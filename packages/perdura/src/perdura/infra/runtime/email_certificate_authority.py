@@ -24,6 +24,7 @@ from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.host_file_read import authorized_host_file
 from perdura.kernel.execution.directives import RunActivation
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.runtime_projection import run_rebind_authority
 
 
@@ -66,7 +67,7 @@ class EmailCertificateAuthority:
                 )
             else:
                 run = await self.configurations.run_with_configuration(
-                    state.run(execution.run_id)
+                    run_by_id(state, execution.run_id)
                 )
                 projection = await self.filesystems.projection_held(run)
                 authority = run_rebind_authority(state, run, file_policy=policy)

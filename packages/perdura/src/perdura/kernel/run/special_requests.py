@@ -12,6 +12,7 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history_compaction import CodeHistoryCompactionPlan
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -80,7 +81,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
     if not isinstance(data, RequestRunCompression | RequestRunMaintenance):
         raise TypeError("Expected a native Run special request")
-    run = context.run(data.run_id)
+    run = run_by_id(context, data.run_id)
     if (
         run.phase is not RunPhase.RUNNING
         or context.active_step(data.run_id) is not None
@@ -134,7 +135,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         raise TypeError("Expected a native special request fact")
     if message.data.context_id != context.record.context_id:
         raise ValueError("Special request belongs to another Context")
-    context.run(message.data.run_id)
+    run_by_id(context, message.data.run_id)
     return context
 
 

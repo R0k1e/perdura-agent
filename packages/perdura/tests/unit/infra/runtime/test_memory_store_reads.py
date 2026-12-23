@@ -27,6 +27,7 @@ from perdura.infra.runtime.execution.memory_runtimes import (
     AuthorizedMemoryRuntime,
     SerializedMemoryRuntime,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.llm_wiki.format import (
     first_list_item_destination,
     serialize_document,
@@ -97,7 +98,7 @@ async def test_two_running_contexts_share_the_granted_store_without_lost_writes(
     async with memory:
         reached = []
         for owner in (_OWNER, _OTHER):
-            bound = await memory.binding(snapshots.states[owner].run(_RUN))
+            bound = await memory.binding(run_by_id(snapshots.states[owner], _RUN))
             assert bound is not None
             reached.append(bound.runtimes[_SHARED])
         first, second = reached

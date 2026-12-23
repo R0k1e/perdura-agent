@@ -10,6 +10,8 @@ from perdura.kernel.context.wake_decision import (
     context_input_wakes,
 )
 from perdura.kernel.execution.step_report_body import STEP_REPORT
+from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -169,7 +171,7 @@ def pending_context_deliveries(
             id(item)
             for item in deliverable_among(
                 state,
-                state.run(run_id),
+                run_by_id(state, run_id),
                 tuple(item for _, item in positioned),
                 readiness_operations=None
                 if readiness is None
@@ -205,7 +207,7 @@ def carry_pending_input(state: ContextState, execution_id: RunId) -> ContextStat
     pending = {
         item.message_id: item
         for item in pending_context_deliveries(state)
-        if (origin := state.conversation_input(item.message_id)) is None
+        if (origin := conversation_input(state, item.message_id)) is None
         or (origin.channel_id is None and not origin.claimed)
     }
     for item in state.conversation_inputs:
@@ -253,7 +255,7 @@ def release_ended_run_carries(state: ContextState, run_id: RunId) -> ContextStat
     delivery of a Message a Channel shows.
     """
 
-    if state.run(run_id).phase not in SETTLED_RUN_PHASES:
+    if run_by_id(state, run_id).phase not in SETTLED_RUN_PHASES:
         return state
     inbox = state.inbox
     released: set[int] = set()
@@ -263,7 +265,7 @@ def release_ended_run_carries(state: ContextState, run_id: RunId) -> ContextStat
         at = inbox.delivery_position(run_id, delivery.message_id)
         if at is None or positions[0][0] == at:
             continue
-        origin = state.conversation_input(delivery.message_id)
+        origin = conversation_input(state, delivery.message_id)
         if origin is not None and origin.channel_id is not None:
             continue
         if listed is None:

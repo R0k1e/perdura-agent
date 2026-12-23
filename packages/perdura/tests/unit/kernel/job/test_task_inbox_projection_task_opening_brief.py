@@ -17,6 +17,7 @@ from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.inbox_projection import (
     project_run_inbox,
     resolve_run_delivery,
@@ -48,7 +49,7 @@ def test_the_run_being_admitted_is_eligible() -> None:
 
     assert message_is_inbox_eligible(
         state,
-        state.run(RUN_ID),
+        run_by_id(state, RUN_ID),
         SchemaVersion(1),
         _brief_message(RUN_ID),
         context_message_registry(),
@@ -61,7 +62,7 @@ def test_another_run_in_the_same_context_is_not_eligible() -> None:
 
     assert not message_is_inbox_eligible(
         state,
-        state.run(OTHER_RUN_ID),
+        run_by_id(state, OTHER_RUN_ID),
         SchemaVersion(1),
         _brief_message(RUN_ID),
         context_message_registry(),
@@ -72,7 +73,7 @@ def test_the_brief_is_delivered_without_being_a_wake() -> None:
     state = state_with_active_step()
     admission = resolve_run_delivery(
         state,
-        state.run(RUN_ID),
+        run_by_id(state, RUN_ID),
         SchemaVersion(1),
         _brief_message(RUN_ID),
         context_message_registry(),

@@ -30,7 +30,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import Message
-from perdura.kernel.context.current_state_contracts import CONTEXT_STEP
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_STEP
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepTextOutput,
@@ -42,6 +42,7 @@ from perdura.kernel.execution.step_report import (
     StepReportOutcome,
     step_report_wakes_its_run,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateDigest,
     ActorStatePayload,
@@ -163,8 +164,11 @@ def test_a_step_settling_on_a_cancelling_task_mints_no_report() -> None:
     )
 
     assert _reports(batch) == ()
-    assert state.run(RUN_ID).phase is RunPhase.CANCELLING
-    assert project_context_batch(state, batch).run(RUN_ID).phase is RunPhase.CANCELLED
+    assert run_by_id(state, RUN_ID).phase is RunPhase.CANCELLING
+    assert (
+        run_by_id(project_context_batch(state, batch), RUN_ID).phase
+        is RunPhase.CANCELLED
+    )
 
 
 def test_the_canonical_facts_a_skipped_report_would_have_summarised_remain() -> None:

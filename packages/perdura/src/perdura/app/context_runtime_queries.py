@@ -40,6 +40,7 @@ from perdura.kernel.context.unread_configuration import (
 )
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import (
     ContextId,
@@ -547,8 +548,9 @@ class ContextRuntimeQueries:
         """
 
         if isinstance(run.configuration, UnreadRunConfiguration):
-            run = self._port.resident_state(run.invocation.context_id).run(
-                run.invocation.run_id
+            run = run_by_id(
+                self._port.resident_state(run.invocation.context_id),
+                run.invocation.run_id,
             )
         return self._in_effect(run)
 
@@ -586,10 +588,10 @@ class ContextRuntimeQueries:
 
         if run_id is None or (
             state.code_runs.admission_for_legacy_run(run_id) is not None
-            or state.run(run_id).request_flags is not None
+            or run_by_id(state, run_id).request_flags is not None
         ):
             return state
-        run = state.run(run_id)
+        run = run_by_id(state, run_id)
         try:
             read = await self.run_with_configuration(run)
         except StoredRunConfigurationInvalid:

@@ -13,6 +13,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DeliveryAbandoned
 from perdura.kernel.delivery.models import DeliveryRecord
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import OccurredAt
 
@@ -36,8 +37,8 @@ def unread_failed_sends(
         if not deliveries or any(
             item.phase is RunInboxDeliveryPhase.CONSUMED
             or (
-                state.run_position(item.run_id) is not None
-                and state.run(item.run_id).phase not in SETTLED_RUN_PHASES
+                run_position(state, item.run_id) is not None
+                and run_by_id(state, item.run_id).phase not in SETTLED_RUN_PHASES
             )
             for item in deliveries
         ):

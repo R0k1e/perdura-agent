@@ -37,6 +37,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     inference_public_id,
 )
+from perdura.kernel.inbox.inputs import conversation_input
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     Client,
@@ -246,7 +247,7 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
         answering = child.state.code_runs.inference_admission(executed.inference_id)
         assert answering is not None
         assert answering.request_message_id == MessageId(activation_id)
-        incoming = child.state.conversation_input(MessageId(activation_id))
+        incoming = conversation_input(child.state, MessageId(activation_id))
         assert incoming is not None
         assert incoming.source_context_id == child_context_id
         assert incoming.source_message_id == MessageId(activation_id)

@@ -82,6 +82,7 @@ from perdura.kernel.context.inference_prompt_record import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import turn_duration_ms
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.message_log import MessageTimeKey, PositionedMessage
 from perdura.primitive.identities import (
     ContextId,
@@ -290,7 +291,7 @@ class CodeRunQueries:
                 admitted_at = admission.admitted_at
                 settled_at = admission.lifecycle.settled_at
             else:
-                run = state.run(RunId(str(address)))
+                run = run_by_id(state, RunId(str(address)))
                 admitted_at = run.admitted_at
                 settled_at = run.settled_at
             key = None
@@ -401,8 +402,8 @@ class CodeRunQueries:
                 if admission is None
                 else state.code_runs.turns_for_inference(admission.origin.operation_id)
             )
-            if (admission is None or admission.lifecycle is None) and state.run(
-                RunId(str(address))
+            if (admission is None or admission.lifecycle is None) and run_by_id(
+                state, RunId(str(address))
             ).step_ids:
                 turns = step_turns(state, RunId(str(address)))
             else:

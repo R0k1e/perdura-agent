@@ -35,6 +35,7 @@ from perdura.infra.runtime.sandbox.network_egress import (
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import OperationId
 
 _API = NetworkDestinationRequirement(host="api.example.test", port=443)
@@ -102,7 +103,7 @@ def _authority(root):
 def _set_run_policy(boundary, *, network: bool, approval: ApprovalPolicy) -> None:
     """Copy sandbox network and approval onto the run the lineage resolver reads."""
 
-    run = boundary.state.run(boundary.template.run_id)
+    run = run_by_id(boundary.state, boundary.template.run_id)
     settings = run.configuration.settings.model_copy(
         update={"network": network, "approval": approval}
     )

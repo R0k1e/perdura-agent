@@ -139,8 +139,8 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.current_state_contracts import CONTEXT_OPERATION
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.plugin_commands import (
     BindContextPlugin,
     ConfigureContextPlugin,
@@ -149,6 +149,7 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -274,7 +275,7 @@ async def _fixture(
             )
             family.state = family.state.model_copy(update={"record": child})
             family.state = family.state.with_execution(
-                family.state.run(family.run_id).model_copy(
+                run_by_id(family.state, family.run_id).model_copy(
                     update={
                         "configuration": resolve_context(
                             ContextLineage(nodes=(parent, child))
@@ -447,7 +448,7 @@ async def _fixture(
             environment_root=root / "environment",
             media_inputs_root=root / "media",
             shared_dir=root / "shared",
-            settings=family.state.run(caller.run_id).configuration.settings,
+            settings=run_by_id(family.state, caller.run_id).configuration.settings,
             effective_sandbox_profile=profile,
             process_boundary=SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
@@ -2095,9 +2096,9 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             target = selected.target
             binding = selected.credential
         else:
-            model_id = (
-                runtime.states[caller.context_id].run(caller.run_id).driver.model_id
-            )
+            model_id = run_by_id(
+                runtime.states[caller.context_id], caller.run_id
+            ).driver.model_id
             assert model_id is not None
             model = selected_provider_model_metadata(runtime.state.settings, model_id)
             assert model is not None and model.api_key_binding is not None

@@ -129,6 +129,7 @@ from perdura.kernel.context.operation_source import (
     calling_code,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.email_identity import canonical_email_mailbox
@@ -244,7 +245,9 @@ class RunCommunicationOperations:
     def sender_endpoint_id(self) -> EndpointId:
         if isinstance(self.operation_origin, CodeRunOperationSource):
             return context_endpoint_id(self.context.context_id)
-        return self.context.snapshot().run(self.context.run_id).responsible_endpoint_id
+        return run_by_id(
+            self.context.snapshot(), self.context.run_id
+        ).responsible_endpoint_id
 
     @property
     def origin(self) -> CommunicationSource | None:

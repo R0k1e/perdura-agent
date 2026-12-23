@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from perdura.kernel.context.current_state_contracts import (
+from perdura.kernel.context.partitions.configuration import (
     CONTEXT_RUN_CONFIGURATION,
     CONTEXT_RUN_CONFIGURATION_PART,
 )

@@ -30,6 +30,7 @@ from perdura.kernel.context.code_run_state import (
     code_run_public_execution_id,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import InferenceAddress, RunId, WorkItemId
@@ -105,7 +106,7 @@ def inference_code_runs(
 
     admission = state.code_runs.inference_for_public_id(inference_id)
     if admission is None or admission.lifecycle is None:
-        run = state.run(RunId(str(inference_id)))
+        run = run_by_id(state, RunId(str(inference_id)))
     else:
         run = None
     if run is not None and run.step_ids:

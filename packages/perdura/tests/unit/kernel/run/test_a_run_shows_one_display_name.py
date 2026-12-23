@@ -11,6 +11,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.execution.agent_projection import message_preview_text
+from perdura.kernel.legacy.runs import recorded_name
 from perdura.kernel.run.display_name import (
     run_display,
     run_displays,
@@ -26,7 +27,7 @@ def test_an_unnamed_workspace_execution_shows_the_immutable_workspace_goal() -> 
     )
     run = state.runs[0]
 
-    assert state.recorded_name(run.invocation.run_id) is None
+    assert recorded_name(state, run.invocation.run_id) is None
     assert run_display(state, run).name == state.record.instructions
 
 

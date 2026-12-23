@@ -17,6 +17,7 @@ from perdura.kernel.context.scheduling.messages import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
+from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -63,7 +64,7 @@ def _authorize(data: BaseModel, state: BaseModel) -> bool:
         return False
     return (
         data.context_id == state.record.context_id
-        and state.run_position(data.run_id) is not None
+        and run_position(state, data.run_id) is not None
     )
 
 

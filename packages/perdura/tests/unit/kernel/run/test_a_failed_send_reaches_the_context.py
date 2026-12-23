@@ -52,6 +52,7 @@ from perdura.kernel.delivery.models import (
     DeliveryState,
 )
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import (
     ChannelId,
@@ -199,7 +200,7 @@ async def test_a_failed_send_of_an_ended_execution_reaches_and_wakes_the_current
 @pytest.mark.anyio
 async def test_a_failed_send_no_live_run_will_read_is_shown_to_the_person() -> None:
     delivered = _abandon(_sent_by_ended_execution())
-    current = delivered.run(RUN_ID)
+    current = run_by_id(delivered, RUN_ID)
     failed = delivered.with_execution(
         current.model_copy(
             update={"phase": RunPhase.SUCCEEDED, "settled_at": OccurredAt(8)}

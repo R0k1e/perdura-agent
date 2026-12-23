@@ -26,6 +26,7 @@ from perdura.kernel.context.skill.commands import (
     skill_message_definitions,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     ContextId,
@@ -126,11 +127,11 @@ def test_activate_and_deactivate_change_only_the_target_runs_skills() -> None:
     )
     active = _apply(live_binding_removed, activation)
 
-    first_skills = active.run(RunId("first")).execution_skills
+    first_skills = run_by_id(active, RunId("first")).execution_skills
     assert len(first_skills) == 1
     assert first_skills[0].plugin_name == _PLUGIN
     assert first_skills[0].name == "review"
-    assert active.run(RunId("second")).execution_skills == ()
+    assert run_by_id(active, RunId("second")).execution_skills == ()
 
     with pytest.raises(RunSkillRefused):
         _apply(active, activation)
@@ -146,7 +147,7 @@ def test_activate_and_deactivate_change_only_the_target_runs_skills() -> None:
             source=_SOURCE,
         ),
     )
-    assert inactive.run(RunId("first")).execution_skills == ()
+    assert run_by_id(inactive, RunId("first")).execution_skills == ()
 
 
 def test_activate_rejects_unavailable_skill_and_deactivate_rejects_inactive_skill() -> (

@@ -32,6 +32,8 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.inputs import conversation_input, inbox_id
+from perdura.kernel.legacy.runs import open_runs
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -100,7 +102,7 @@ def _quiet(state: ContextState) -> bool:
 
 
 def _answer_input(state: ContextState, answer: str) -> ContextConversationInput:
-    item = state.conversation_input(MessageId(answer))
+    item = conversation_input(state, MessageId(answer))
     assert item is not None
     return item
 
@@ -118,7 +120,7 @@ def _read_by_its_own_inference(state: ContextState, answer: str) -> bool:
         and reader.lifecycle.phase is InferencePhase.SUCCEEDED
         and answer
         in {
-            str(state.inbox_id(reader.origin.input_message_id)),
+            str(inbox_id(state, reader.origin.input_message_id)),
             *map(str, reader.additional_input_ids),
         }
     )
@@ -199,7 +201,7 @@ async def test_an_answer_taken_by_code_starts_no_model_call(
                     if waits_first
                     else _question(state) is not None
                 )
-                and (in_flight or not state.open_runs()),
+                and (in_flight or not open_runs(state)),
                 "the code to ask and wait",
             )
             (card,) = _cards(asked)
@@ -238,7 +240,7 @@ async def test_two_waiting_codes_each_take_their_own_card(
             await _until(
                 host,
                 context,
-                lambda state: _awaited_cards(state) == 1 and not state.open_runs(),
+                lambda state: _awaited_cards(state) == 1 and not open_runs(state),
                 "the first code to wait",
             )
             await post_directed_message(host, context, "Ask the second")
@@ -301,7 +303,7 @@ async def test_an_answer_lost_with_its_code_is_read_with_the_interruption(
                 asked = await _until(
                     host,
                     context,
-                    lambda state: _awaited_cards(state) == 1 and not state.open_runs(),
+                    lambda state: _awaited_cards(state) == 1 and not open_runs(state),
                     "the code to wait alone",
                 )
                 (card,) = _cards(asked)
@@ -309,7 +311,7 @@ async def test_an_answer_lost_with_its_code_is_read_with_the_interruption(
                 stored = await _until(
                     host,
                     context,
-                    lambda state: state.conversation_input(MessageId(answer))
+                    lambda state: conversation_input(state, MessageId(answer))
                     is not None,
                     "the answer to be stored",
                 )
@@ -357,7 +359,7 @@ async def test_an_answer_no_code_takes_wakes_the_model_once(
                 context,
                 lambda state: _question(state) is not None
                 and not state.code_runs.pending
-                and (in_flight or not state.open_runs()),
+                and (in_flight or not open_runs(state)),
                 "the code to ask and end",
             )
             (card,) = _cards(asked)
@@ -366,7 +368,7 @@ async def test_an_answer_no_code_takes_wakes_the_model_once(
             quiet = await _until(
                 host,
                 context,
-                lambda state: state.conversation_input(MessageId(answer)) is not None
+                lambda state: conversation_input(state, MessageId(answer)) is not None
                 and _quiet(state),
                 "the answer to be read",
             )

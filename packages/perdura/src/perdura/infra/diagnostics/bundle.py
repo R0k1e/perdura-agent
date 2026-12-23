@@ -93,6 +93,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
 )
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.resource.models import (
     ResourceStoreLocator,
     validate_resource_locator,
@@ -830,8 +831,8 @@ def _context_evidence(
             context_id=context_id,
             run_id=run_id,
             attempt=None
-            if state.run_position(RunId(run_id)) is None
-            else state.run(RunId(run_id)).attempt,
+            if run_position(state, RunId(run_id)) is None
+            else run_by_id(state, RunId(run_id)).attempt,
         )
         boot_state: object = {"exists": False}
         for payload in sandbox.files:

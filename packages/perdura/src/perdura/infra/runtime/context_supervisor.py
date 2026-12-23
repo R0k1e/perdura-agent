@@ -89,26 +89,27 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
     read_context_metadata,
 )
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_DEFINITION_PIN,
-    CONTEXT_INFERENCE_ADMISSION,
-    CONTEXT_METADATA,
-    CONTEXT_OPERATION,
-    CONTEXT_PERMISSION_RULE,
-    CONTEXT_PLUGIN_BINDING,
-    CONTEXT_PLUGIN_CONFIGURATION,
-    CONTEXT_PLUGIN_DISABLEMENT,
-    CONTEXT_RUN,
-    CONTEXT_RUN_CONFIGURATION,
-    CONTEXT_RUN_CONFIGURATION_PART,
-    CONTEXT_STEP,
-)
 from perdura.kernel.context.definitions import OPEN_CONTEXT
 from perdura.kernel.context.models import (
     ContextMetadata,
     ContextRecord,
     retain_definition_pins,
 )
+from perdura.kernel.context.partitions.configuration import (
+    CONTEXT_RUN_CONFIGURATION,
+    CONTEXT_RUN_CONFIGURATION_PART,
+)
+from perdura.kernel.context.partitions.declaration import (
+    CONTEXT_DEFINITION_PIN,
+    CONTEXT_PERMISSION_RULE,
+    CONTEXT_PLUGIN_BINDING,
+    CONTEXT_PLUGIN_CONFIGURATION,
+    CONTEXT_PLUGIN_DISABLEMENT,
+)
+from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN, CONTEXT_STEP
+from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
+from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ResolvedContext

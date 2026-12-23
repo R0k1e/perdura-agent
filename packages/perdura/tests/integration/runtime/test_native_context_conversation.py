@@ -120,6 +120,7 @@ from perdura.kernel.instance.context_provisioning import (
     acknowledge_context_ready,
     admit_context_intent,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.definitions import (
@@ -683,7 +684,7 @@ async def test_native_http_send_reply_seen_rename_resume_and_restart(tmp_path: P
             deadline=create_local_deadline(5),
         )
         executing = await recovered.snapshot(context_id)
-        executing_run = executing.run(RunId("conversation-run"))
+        executing_run = run_by_id(executing, RunId("conversation-run"))
         definitions = (await _Artifacts(tmp_path).build()).message_definitions
         lane = pending_lane_from(definitions)
         await recovered.submit(
@@ -1178,7 +1179,7 @@ async def test_parent_channel_multiple_candidates_leave_input_unassigned_after_r
             deadline=create_local_deadline(5),
         )
         parent_state = await contexts.snapshot(parent)
-        parent_run = parent_state.run(RunId("parent-run"))
+        parent_run = run_by_id(parent_state, RunId("parent-run"))
         lane = pending_lane_from(contexts.artifacts_for(parent).message_definitions)
         await contexts.submit(
             parent,
@@ -1252,5 +1253,7 @@ async def test_parent_channel_multiple_candidates_leave_input_unassigned_after_r
     async with supervisor().running() as recovered:
         assert await recovered.snapshot(child) == committed
         parent_state = await recovered.snapshot(parent)
-        assert parent_state.run(RunId("parent-run")).invocation.context_id == parent
+        assert (
+            run_by_id(parent_state, RunId("parent-run")).invocation.context_id == parent
+        )
     await activity.aclose()

@@ -41,6 +41,7 @@ from perdura.kernel.execution.opening_brief import (
 from perdura.kernel.execution.opening_statement import RunOpeningBriefStatement
 from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
 from perdura.kernel.execution.step_report import STEP_REPORT
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -133,7 +134,7 @@ def recorded_empty_opening(run_id: RunId) -> RunOpeningBrief:
 
 
 def _opening_messages(command: StartRun, state: ContextState) -> tuple[Message, ...]:
-    run = state.run(command.run_id)
+    run = run_by_id(state, command.run_id)
     if run.phase is not RunPhase.QUEUED or run.attempt is not None:
         if (
             command.opening_facts is not None
@@ -189,7 +190,7 @@ def _step_work_scope(
 ) -> tuple[WorkItemId, ...]:
     if step.mode is not StepMode.NORMAL:
         return ()
-    step_ids = context.run(step.run_id).step_ids
+    step_ids = run_by_id(context, step.run_id).step_ids
     latest = context.step(step_ids[-1]) if step_ids else None
     for identity in step.wake_message_ids:
         frame = context.inbox.frame(identity)
@@ -230,7 +231,7 @@ def _decide_start(
                 trailing_messages=_opening_messages(data, context),
             )
         elif isinstance(data, StartStep):
-            run = context.run(data.run_id)
+            run = run_by_id(context, data.run_id)
             lane = pending_lane_from(message_definitions)
             expected = pending_inbox_ids_for_mode(context, run, data.mode, lane)
             expected_wake = next_step_wake_message_ids(
@@ -301,7 +302,7 @@ def _authorize(data: BaseModel, state: BaseModel) -> bool:
         isinstance(data, (StartRun, StartStep))
         and isinstance(state, ContextState)
         and data.context_id == state.record.context_id
-        and state.run_position(data.run_id) is not None
+        and run_position(state, data.run_id) is not None
     )
 
 
@@ -330,7 +331,7 @@ def _authorize_step_exit(data: BaseModel, state: BaseModel) -> bool:
         isinstance(data, RecordStepExit)
         and isinstance(state, ContextState)
         and data.context_id == state.record.context_id
-        and state.run_position(data.run_id) is not None
+        and run_position(state, data.run_id) is not None
     )
 
 

@@ -117,6 +117,7 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.security_commands import ContextSecretChanged
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -989,7 +990,7 @@ class ContextPluginUseCases:
                 endpoint_id = (
                     context_endpoint_id(context_id)
                     if lifecycle.run_id is None
-                    else state.run(lifecycle.run_id).responsible_endpoint_id
+                    else run_by_id(state, lifecycle.run_id).responsible_endpoint_id
                 )
                 request = ContextPluginConfigPatchRequest(
                     expected_revision=state.record.revision,

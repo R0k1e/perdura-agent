@@ -39,6 +39,8 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_handles_section,
     render_variables_section,
 )
+from perdura.kernel.inbox.inputs import conversation_input, inbox_id
+from perdura.kernel.legacy.runs import open_runs
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
@@ -214,7 +216,7 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     state = reading.state
     entries: list[ContextEntry] = []
     seen: set[str] = set()
-    for run in state.open_runs():
+    for run in open_runs(state):
         if (
             run.phase is not RunPhase.QUEUED
             or run.invocation.run_id == reading.current_run
@@ -228,7 +230,7 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         if input_id is None or str(input_id) in seen:
             continue
         seen.add(str(input_id))
-        if state.inbox.has_frame(state.inbox_id(input_id)):
+        if state.inbox.has_frame(inbox_id(state, input_id)):
             frame = input_frame(state, input_id)
             body = json.dumps(frame.payload, ensure_ascii=False, default=str)
             text = f"{frame.meta.name} {input_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
@@ -266,7 +268,7 @@ def needs_decision_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         )
         if not state.inbox.has_frame(frame_id) or state.inbox.has_consumed(frame_id):
             continue
-        input_record = state.conversation_input(frame_id)
+        input_record = conversation_input(state, frame_id)
         if input_record is not None and input_record.claimed:
             continue
         if state.inbox.frame(frame_id).meta.name != CODE_RUN_SETTLED:

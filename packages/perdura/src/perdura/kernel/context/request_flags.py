@@ -64,6 +64,8 @@ from perdura.kernel.delivery.messages import (
     DeliverySucceeded,
 )
 from perdura.kernel.execution.step_report_body import STEP_REPORT, StepReport
+from perdura.kernel.inbox.inputs import conversation_input, is_opening_input
+from perdura.kernel.legacy.runs import open_runs, run_by_id, run_position
 from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
 from perdura.kernel.run.inbox_models import RunInboxFrame
 from perdura.kernel.run.runtime_projection import (
@@ -125,7 +127,7 @@ def configurations_read_for_flags(
             for item in _sources(state, input_message_id, recovery_of)
             if not isinstance(item, (RequestFlags, InferenceAdmission))
             and state.code_runs.admission_for_legacy_run(item) is None
-            and state.run(item).request_flags is None
+            and run_by_id(state, item).request_flags is None
         )
     )
 
@@ -160,7 +162,7 @@ def _sources(
         not state.runs
         and not state.code_runs.admissions
         and state.record.layer is not AgentRole.CHILD
-    ) or (input_message_id is not None and state.is_opening_input(input_message_id)):
+    ) or (input_message_id is not None and is_opening_input(state, input_message_id)):
         return (_opening_flags(state),)
     if input_message_id is None:
         return (_OWN,)
@@ -177,7 +179,7 @@ def _unnamed_sources(state: ContextState) -> _Sources:
     sources: _Sources = (
         _OWN,
         *(run.invocation.run_id for run in state.runs[-1:]),
-        *(run.invocation.run_id for run in state.open_runs()),
+        *(run.invocation.run_id for run in open_runs(state)),
         *state.code_runs.admissions[-1:],
         *(() if active is None else (active,)),
         *(
@@ -220,7 +222,7 @@ def _opening_flags(state: ContextState) -> RequestFlags:
 def _run_epoch(state: ContextState, run_id: RunId) -> int:
     admission = state.code_runs.admission_for_legacy_run(run_id)
     return (
-        state.run(run_id).permission_goal_epoch
+        run_by_id(state, run_id).permission_goal_epoch
         if admission is None
         else admission.permission_goal_epoch
     )
@@ -250,7 +252,7 @@ def _known(state: ContextState, run_id: RunId | None) -> _Sources:
     admission = state.code_runs.admission_for_legacy_run(run_id)
     if admission is not None:
         return (admission,)
-    return () if state.run_position(run_id) is None else (run_id,)
+    return () if run_position(state, run_id) is None else (run_id,)
 
 
 def _inference_source(
@@ -282,7 +284,7 @@ def _idle_source(state: ContextState, frame: RunInboxFrame) -> _Sources:
 
 
 def _input_sources(state: ContextState, input_id: MessageId) -> _Sources:
-    received = state.conversation_input(input_id)
+    received = conversation_input(state, input_id)
     posted = message_by_id(
         state.communication,
         input_id if received is None else received.source_message_id,

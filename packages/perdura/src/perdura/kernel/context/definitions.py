@@ -231,6 +231,8 @@ from perdura.kernel.execution.step_report import step_report_message_definition
 from perdura.kernel.execution.step_write_receipt import (
     step_write_receipt_message_definition,
 )
+from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.legacy.runs import run_by_id, run_for_operation, run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -743,12 +745,12 @@ def _decide_conversation(
     ):
         raise ContextCommandRefused("Conversation configuration is stale")
     if (
-        context.run_for_operation(request.invocation.operation_id) is not None
+        run_for_operation(context, request.invocation.operation_id) is not None
         or context.code_runs.inference_admission(request.invocation.operation_id)
         is not None
         or (
             isinstance(request, AdmitConversationRun)
-            and context.run_position(request.invocation.run_id) is not None
+            and run_position(context, request.invocation.run_id) is not None
         )
     ):
         raise ContextCommandRefused(
@@ -763,7 +765,7 @@ def _decide_conversation(
             input_id == pending.message_id
             or not context.inbox.has_frame(input_id)
             or context.inbox.has_consumed(input_id)
-            or (entry := context.conversation_input(input_id)) is None
+            or (entry := conversation_input(context, input_id)) is None
             or not entry.unowned
             for input_id in claimed
         ):
@@ -825,7 +827,7 @@ def _decide_conversation(
     append(
         admitted_inference_fact(
             admitted,
-            admitted.run(request.invocation.run_id),
+            run_by_id(admitted, request.invocation.run_id),
             run_admission_id=request.message_id,
             occurred_at=request.occurred_at,
             source=request.source,
@@ -841,7 +843,7 @@ def _decide_conversation(
             current, model_type=ContextState, location="conversation.skills"
         )
         if not request.initial_skills and not skill_is_effective(
-            admitted_state.run(request.invocation.run_id).configuration,
+            run_by_id(admitted_state, request.invocation.run_id).configuration,
             selection.plugin_name,
             selection.name,
         ):
@@ -915,7 +917,7 @@ def validate_context_post_source(
     ):
         raise ContextCommandRefused("Context does not admit new communication")
     if command.receiving_run_id is not None:
-        current.run(command.receiving_run_id)
+        run_by_id(current, command.receiving_run_id)
     sender = current.communication.endpoint(
         command.sender_endpoint_id
     ).endpoint.descriptor
@@ -961,7 +963,7 @@ def validate_context_post_source(
                             "Communication requires its exact granted executing operation"
                         )
             else:
-                run = current.run(origin.run_id)
+                run = run_by_id(current, origin.run_id)
                 step = current.step(origin.step_id)
                 if (
                     (step.context_id, step.run_id) != (origin.context_id, origin.run_id)
@@ -1015,7 +1017,7 @@ def validate_context_post_source(
             or content.context_id != current.record.context_id
             or (
                 not isinstance(origin, OperationCommunicationOrigin)
-                and current.run(content.run_id).phase in SETTLED_RUN_PHASES
+                and run_by_id(current, content.run_id).phase in SETTLED_RUN_PHASES
             )
         ):
             raise ContextCommandRefused(

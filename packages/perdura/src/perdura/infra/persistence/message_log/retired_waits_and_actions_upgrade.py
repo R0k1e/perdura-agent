@@ -42,13 +42,13 @@ from perdura.kernel.context.message_migrations import (
     is_retired_fact,
     without_retired_boundary,
 )
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.primitive.identities import SchemaVersion
 from perdura.primitive.json import canonical_json
 
 from .generation_upgrade import register_generation_migrator
 from .partition_rewrite import reseal_partition_root
 from .record_payload import pack_record_payload, unpack_record_payload
+from .retired_partitions import RetiredPartition
 
 type _Payload = JsonObject
 # Returns the rewritten payload, the same object when nothing changed, or None
@@ -82,22 +82,22 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
         # Read before the rewrite takes the actions away.
         cancelled = _cancelled_subscriptions(connection)
         retired_frames, spawn_inputs = _retired_inputs(connection)
-        rewrites: tuple[tuple[ActorStatePartition, _Rewrite], ...] = (
-            (ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION, _subscription),
-            (ActorStatePartition.CONTEXT_WORK_ITEM, _work_item),
-            (ActorStatePartition.CONTEXT_RUN, _run),
-            (ActorStatePartition.CONTEXT_STEP, _step),
-            (ActorStatePartition.CONTEXT_CURRENT_STEP, _step),
-            (ActorStatePartition.CONTEXT_SCHEDULE, partial(_schedule, cancelled)),
-            (ActorStatePartition.CONTEXT_OPERATION, _operation),
-            (ActorStatePartition.CONTEXT_CURRENT_OPERATION, _operation),
-            (ActorStatePartition.CONTEXT_RUN_INBOX_FRAME, _inbox_frame),
+        rewrites: tuple[tuple[RetiredPartition, _Rewrite], ...] = (
+            (RetiredPartition.EVENT_SUBSCRIPTION, _subscription),
+            (RetiredPartition.WORK_ITEM, _work_item),
+            (RetiredPartition.RUN, _run),
+            (RetiredPartition.STEP, _step),
+            (RetiredPartition.CURRENT_STEP, _step),
+            (RetiredPartition.SCHEDULE, partial(_schedule, cancelled)),
+            (RetiredPartition.OPERATION, _operation),
+            (RetiredPartition.CURRENT_OPERATION, _operation),
+            (RetiredPartition.RUN_INBOX_FRAME, _inbox_frame),
             (
-                ActorStatePartition.CONTEXT_RUN_INBOX_DELIVERY,
+                RetiredPartition.RUN_INBOX_DELIVERY,
                 _without_messages(retired_frames),
             ),
             (
-                ActorStatePartition.CONTEXT_CONVERSATION_INPUT,
+                RetiredPartition.CONVERSATION_INPUT,
                 _without_messages(retired_frames | spawn_inputs),
             ),
         )
@@ -267,7 +267,7 @@ def _cancelled_subscriptions(connection: sqlite3.Connection) -> frozenset[str]:
     names: set[str] = set()
     for (payload_json,) in connection.execute(
         "SELECT payload_json FROM actor_state_record WHERE partition = ?",
-        (ActorStatePartition.CONTEXT_EVENT_SUBSCRIPTION.value,),
+        (RetiredPartition.EVENT_SUBSCRIPTION.value,),
     ):
         record = json.loads(unpack_record_payload(payload_json))
         if _loses_its_command(record):
@@ -304,7 +304,7 @@ def _retired_inputs(
     spawned: set[object] = set()
     for (payload_json,) in connection.execute(
         "SELECT payload_json FROM actor_state_record WHERE partition = ?",
-        (ActorStatePartition.CONTEXT_RUN_INBOX_FRAME.value,),
+        (RetiredPartition.RUN_INBOX_FRAME.value,),
     ):
         frame = json.loads(unpack_record_payload(payload_json))
         if is_retired_fact(frame["meta"]["name"], frame["payload"]):
@@ -347,7 +347,7 @@ def _inbox_frame(record: _Payload) -> _Payload | None:
 
 def _rewrite_partition(
     connection: sqlite3.Connection,
-    partition: ActorStatePartition,
+    partition: RetiredPartition,
     rewrite: _Rewrite,
 ) -> bool:
     """Rewrite one partition's records; report whether any record was removed."""

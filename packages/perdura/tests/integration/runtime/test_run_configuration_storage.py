@@ -64,6 +64,7 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
 )
@@ -624,9 +625,9 @@ async def test_run_configuration_and_start_survive_exactly_the_committed_prefix(
         if phase is None:
             assert not state.runs
         else:
-            assert state.run(RunId("run-0")).phase is phase
+            assert run_by_id(state, RunId("run-0")).phase is phase
             if phase is RunPhase.RUNNING:
-                assert state.run(RunId("run-0")).attempt == 1
+                assert run_by_id(state, RunId("run-0")).attempt == 1
         assert len(state.run_configurations()) == int(phase is not None)
     finally:
         await reopened.close()
@@ -682,7 +683,7 @@ async def test_step_exit_publishes_idle_and_reachability_at_one_crash_cut(
         state = assemble_context_state(await reopened.read_complete_state())
         expected = cut == "exit-after"
         assert (state.step(StepId("working-step")).terminal is not None) is expected
-        assert state.run(RunId("run-0")).observed_handle_types == (
+        assert run_by_id(state, RunId("run-0")).observed_handle_types == (
             ("NestedHandle",) if expected else ()
         )
         locator = derive_run_idle_message_id(MessageId("step-exit"))

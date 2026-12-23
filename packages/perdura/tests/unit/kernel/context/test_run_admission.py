@@ -53,6 +53,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, ErrorCategory
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
 from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.legacy.runs import original_invocation, run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.run.commands import CancelRun, FailRun
@@ -192,7 +193,7 @@ async def test_ordinary_admission_after_failure_keeps_the_source_and_uses_a_new_
             deadline=actor_test_deadline(),
         )
         failed = await opened.contexts.snapshot(OWNER)
-        source = failed.run(RunId("failed-source"))
+        source = run_by_id(failed, RunId("failed-source"))
         assert source.phase is RunPhase.FAILED
 
         await _admit_command(
@@ -200,8 +201,8 @@ async def test_ordinary_admission_after_failure_keeps_the_source_and_uses_a_new_
         )
         admitted = await opened.contexts.snapshot(OWNER)
 
-        assert admitted.run(RunId("failed-source")) == source
-        fresh = admitted.run(RunId("fresh-run"))
+        assert run_by_id(admitted, RunId("failed-source")) == source
+        fresh = run_by_id(admitted, RunId("fresh-run"))
         assert fresh.invocation.run_id != source.invocation.run_id
         assert fresh.phase is RunPhase.QUEUED
         assert fresh.step_ids == ()
@@ -337,7 +338,7 @@ async def test_cancel_of_queued_run_leaves_context_and_other_run_addressable(
         assert tuple(
             head for item in cancelled.work.items for head in item.results
         ) == tuple(item.results for item in state.work.items)
-        assert cancelled.run(RunId("first")) == state.run(RunId("first"))
+        assert run_by_id(cancelled, RunId("first")) == run_by_id(state, RunId("first"))
         assert await _cancel_command(opened, "second") == receipt
         assert await opened.contexts.snapshot(OWNER) == cancelled
 
@@ -350,7 +351,7 @@ async def test_running_cancel_waits_for_step_settlement_before_reporting_termina
         await _admit_command(opened, _owned_invocation("first"), identity="admit:first")
         await _start_command(opened, "first")
         started = await opened.contexts.snapshot(OWNER)
-        run = started.run(RunId("first"))
+        run = run_by_id(started, RunId("first"))
         pending_lane = pending_lane_from(context_message_registry())
         await opened.commands.submit(
             OWNER,
@@ -379,9 +380,9 @@ async def test_running_cancel_waits_for_step_settlement_before_reporting_termina
         running = await opened.contexts.snapshot(OWNER)
         await _cancel_command(opened, "first")
         cancelling = await opened.contexts.snapshot(OWNER)
-        assert cancelling.run(RunId("first")).phase is RunPhase.CANCELLING
+        assert run_by_id(cancelling, RunId("first")).phase is RunPhase.CANCELLING
         assert (
-            cancelling.run(RunId("first")).cancellation_mode
+            run_by_id(cancelling, RunId("first")).cancellation_mode
             is CancellationMode.GRACEFUL
         )
         assert cancelling.step(StepId("first:step")) == running.step(
@@ -415,8 +416,8 @@ async def test_empty_identity_refuses_before_commit_and_preserves_exact_opaque_o
             opened, _owned_invocation(identity), identity="exact:admit"
         )
         admitted = await opened.contexts.snapshot(OWNER)
-        assert admitted.run(RunId(identity)).invocation.context_id == OWNER
-        assert admitted.run(RunId(identity)).invocation.run_id == RunId(identity)
+        assert run_by_id(admitted, RunId(identity)).invocation.context_id == OWNER
+        assert run_by_id(admitted, RunId(identity)).invocation.run_id == RunId(identity)
 
 
 def test_admission_freezes_effective_settings_and_permission_input_evidence():
@@ -486,9 +487,11 @@ def test_admission_freezes_actual_host_defaults_instead_of_recomputing_empty_set
         responsible=read_responsible(state),
         system_recovery_ceiling=3,
     )
-    assert admitted.run(RunId("actual-defaults")).configuration == configuration
+    assert run_by_id(admitted, RunId("actual-defaults")).configuration == configuration
     assert (
-        admitted.run(RunId("actual-defaults")).configuration.origin_for("user_timezone")
+        run_by_id(admitted, RunId("actual-defaults")).configuration.origin_for(
+            "user_timezone"
+        )
         is None
     )
     forged = configuration.model_copy(update={"lineage": ()})
@@ -534,7 +537,7 @@ def test_admission_preserves_instance_default_and_context_override_origins() -> 
         system_recovery_ceiling=3,
     )
 
-    frozen = admitted.run(RunId("instance-defaults")).configuration
+    frozen = run_by_id(admitted, RunId("instance-defaults")).configuration
     assert frozen == configuration
     assert frozen.scope_for("default_model_id") is OwnerScopeKind.INSTANCE
     assert frozen.setting_origin_for("default_model_id").origin is None
@@ -655,5 +658,5 @@ def test_a_run_that_recovers_another_answers_the_input_of_the_first_one():
     )
     recovered_state = state.model_copy(update={"runs": runs})
     assert [
-        recovered_state.original_invocation(run).input_message_id for run in runs
+        original_invocation(recovered_state, run).input_message_id for run in runs
     ] == [MessageId("asked")] * 3

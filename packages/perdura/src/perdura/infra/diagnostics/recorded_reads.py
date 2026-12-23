@@ -41,6 +41,7 @@ from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.message_log import MessageLogError
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
@@ -101,7 +102,7 @@ class RecordedObservabilityReads:
         if context_id is not None and inference_id is not None:
             state = await self.snapshot(context_id)
             if state.code_runs.inference_for_public_id(inference_id) is None:
-                state.run(RunId(str(inference_id)))
+                run_by_id(state, RunId(str(inference_id)))
         return await build_usage_view(
             self,
             self.model_identity,

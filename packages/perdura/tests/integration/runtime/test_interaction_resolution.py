@@ -146,6 +146,7 @@ from perdura.kernel.context.permissions import (
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -387,7 +388,7 @@ class _ContextAccess:
             update={"opened_message_id": MessageId("context-opened")}
         )
         state = state.model_copy(update={"record": record})
-        run = state.run(_RUN).model_copy(
+        run = run_by_id(state, _RUN).model_copy(
             update={
                 "phase": run_phase,
                 "configuration": resolve_context(ContextLineage(nodes=(record,))),
@@ -945,7 +946,7 @@ async def test_recorded_request_remains_answerable_without_changing_its_run_phas
     assert retry == first
     assert len(_answers(access)) == 1
     assert _answers(access)[0].name == RESOLVE_INTERACTION
-    assert access.state.run(_RUN).phase is run_phase
+    assert run_by_id(access.state, _RUN).phase is run_phase
 
 
 @pytest.mark.parametrize(
@@ -969,7 +970,7 @@ async def test_an_approval_of_a_task_that_is_no_longer_current_conflicts(
     assert isinstance(result, Failure)
     assert isinstance(result.failure(), ConflictBoundaryError)
     assert access.commands == []
-    assert access.state.run(_RUN).phase is run_phase
+    assert run_by_id(access.state, _RUN).phase is run_phase
 
 
 async def test_repeated_submission_keeps_one_committed_response_identity() -> None:

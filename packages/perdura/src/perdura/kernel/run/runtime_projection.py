@@ -19,6 +19,7 @@ from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.execution.directives import RunRebindAuthority
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import OperationId, RunId, SubscriptionId
 
@@ -59,7 +60,9 @@ def admitted_request_flags(state: ContextState, run_id: RunId) -> RequestFlags:
 
     admission = state.code_runs.admission_for_legacy_run(run_id)
     return (
-        run_flags(state.run(run_id)) if admission is None else admission.request_flags
+        run_flags(run_by_id(state, run_id))
+        if admission is None
+        else admission.request_flags
     )
 
 
@@ -347,7 +350,7 @@ def run_rebind_authority(
     """Prove the current exact owner before projecting frozen ordinary inputs."""
     if run.invocation.context_id != state.record.context_id:
         raise ValueError("Runtime Run belongs to another Context")
-    if state.run(run.invocation.run_id) != run:
+    if run_by_id(state, run.invocation.run_id) != run:
         raise ValueError("Runtime binding requires the current canonical Run record")
     if run.attempt is None:
         raise ValueError("Runtime binding requires an actual Run attempt")

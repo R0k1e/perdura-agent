@@ -56,6 +56,7 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.kernel.instance.settings_models import InstanceSettingsState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.plugins.builtin.im.execution_provider import IMExecutionProvider
@@ -205,7 +206,7 @@ def _pending_activation(
         connection_name="main",
     )
     sessions = _RunSessions(profiles_by_id={profile.profile_id: profile})
-    run = boundary.state.run(executor.run_id)
+    run = run_by_id(boundary.state, executor.run_id)
     executor = replace(
         executor,
         services=replace(

@@ -27,6 +27,7 @@ from perdura.kernel.communication.reducer import (
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.inputs import inbox_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -105,7 +106,7 @@ def _state(state: BaseModel) -> ContextState:
 def input_frame(state: ContextState, input_message_id: MessageId) -> RunInboxFrame:
     """What the input of a Run says: a received message as its sender wrote it."""
 
-    frame = state.inbox.frame(state.inbox_id(input_message_id))
+    frame = state.inbox.frame(inbox_id(state, input_message_id))
     if frame.meta.name != CONTEXT_MESSAGE_RECEIVED:
         return frame
     return ContextMessageReceived.model_validate(frame.payload).source_frame

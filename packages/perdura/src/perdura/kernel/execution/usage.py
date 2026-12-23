@@ -38,6 +38,7 @@ from perdura.kernel.execution.step_decision import (
     StepCompletionShape,
     classify_step_completion,
 )
+from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
 
@@ -532,7 +533,7 @@ def run_compute_ms(state: ContextState, run_id: InferenceAddress | RunId) -> int
     historical_steps = (
         ()
         if historical_run_id is None
-        or (admission is not None and state.run_position(historical_run_id) is None)
+        or (admission is not None and run_position(state, historical_run_id) is None)
         else state.steps_of(historical_run_id)
     )
     measured = tuple(duration for duration in native if duration is not None) + tuple(

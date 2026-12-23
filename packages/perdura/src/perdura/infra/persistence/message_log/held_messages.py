@@ -26,10 +26,8 @@ from perdura.kernel.communication.stored_messages import (
     StoredMessage,
     UnreadTally,
 )
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_COMMUNICATION_MESSAGE,
-)
 from perdura.kernel.context.held_messages import held_with
+from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
     actor_state_record_key,
@@ -602,41 +600,12 @@ def _on_snapshot[ResultT](
         connection.close()
 
 
-def index_context_messages(connection: sqlite3.Connection) -> None:
-    """Rest a Context's Message records as text and index them, on an upgrade copy."""
-
-    root = connection.execute(
-        "SELECT scope FROM actor_state_root WHERE singleton = 1"
-    ).fetchone()
-    if root is None or root[0] != "context":
-        return
-    packed = connection.execute(
-        "SELECT record_key, payload_json FROM actor_state_record "
-        "WHERE partition = ? AND typeof(payload_json) = 'blob'",
-        (_PARTITION,),
-    ).fetchall()
-    connection.executemany(
-        "UPDATE actor_state_record SET payload_json = ? "
-        "WHERE partition = ? AND record_key = ?",
-        [(unpack_record_payload(payload), _PARTITION, key) for key, payload in packed],
-    )
-    if (
-        connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
-            (MESSAGE_CHANNEL_INDEX,),
-        ).fetchone()
-        is None
-    ):
-        connection.execute(MESSAGE_CHANNEL_INDEX_SQL)
-
-
 __all__ = [
     "MESSAGE_CHANNEL_INDEX",
     "MESSAGE_CHANNEL_INDEX_SQL",
     "MESSAGE_PARTITION",
     "StoreMessageCatalog",
     "StoredMessageQueries",
-    "index_context_messages",
     "read_held_message",
     "read_stored_messages",
 ]

@@ -41,6 +41,7 @@ from perdura.kernel.context.unread_configuration import (
     UnreadRunConfiguration,
     configuration_digest,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     Command,
@@ -202,12 +203,12 @@ class ContextActor:
         reads. Only this read fails then.
         """
 
-        run = self.state.run(run_id)
+        run = run_by_id(self.state, run_id)
         if not isinstance(run.configuration, UnreadRunConfiguration):
             return run
         async with self._writer:
             await self._read_configuration_locked(run.configuration.sha256)
-            return self.state.run(run_id)
+            return run_by_id(self.state, run_id)
 
     async def read_message(
         self, message_id: MessageId

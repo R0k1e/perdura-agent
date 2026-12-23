@@ -80,6 +80,7 @@ from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.runtime_projection import (
     requesting_run,
     subscription_flags,
@@ -1132,7 +1133,7 @@ class FileWatchAuthority:
                                 self.filesystems.context_projection_held(configuration)
                                 if run_id is None
                                 else await self.filesystems.projection_held(
-                                    current.run(run_id)
+                                    run_by_id(current, run_id)
                                 )
                             )
                         projection = projections[run_id]
@@ -1181,7 +1182,7 @@ class FileWatchAuthority:
 
         if run_id is None:
             return state
-        run = state.run(run_id)
+        run = run_by_id(state, run_id)
         if run.request_flags is not None or not isinstance(
             run.configuration, UnreadRunConfiguration
         ):

@@ -43,6 +43,7 @@ from perdura.kernel.context.security_commands import (
     apply_context_secret_declaration,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -430,7 +431,7 @@ def _with_run_builtins(
         return context
     by_run = {item.run_id: item for item in upgrades}
     if len(by_run) != len(upgrades) or any(
-        context.run(run_id).phase in SETTLED_RUN_PHASES for run_id in by_run
+        run_by_id(context, run_id).phase in SETTLED_RUN_PHASES for run_id in by_run
     ):
         raise ContextCommandRefused(
             "Builtin Plugin upgrade requires distinct unfinished Runs"
@@ -438,7 +439,7 @@ def _with_run_builtins(
     changed: dict[RunId, ResolvedContext] = {}
     for run_id, item in by_run.items():
         changed[run_id] = _replaced_builtins(
-            context.run(run_id).configuration,
+            run_by_id(context, run_id).configuration,
             item.upgrades,
             item.releases,
             message_id,
@@ -893,7 +894,7 @@ def _validate_im_setup_lifecycle_completion(
             require_interactive=False,
         )
         return
-    run = context.run(lifecycle.run_id)
+    run = run_by_id(context, lifecycle.run_id)
     step_id = context.operations.origin_step_id(source)
     step = None if step_id is None else context.find_step(step_id)
     if (

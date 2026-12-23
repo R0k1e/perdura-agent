@@ -120,6 +120,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.llm_wiki.memory_driver import MemoryDriver
@@ -265,7 +266,7 @@ class _Snapshots:
             run_id=RUN,
             step_id=STEP,
             seq=StepSeq(0),
-            attempt=state.run(RUN).attempt,
+            attempt=run_by_id(state, RUN).attempt,
             inbox_message_ids=(),
             message_id=MessageId("memory-step-started"),
             occurred_at=OccurredAt(2),
@@ -380,7 +381,7 @@ async def _binding(root: Path, *, enabled: bool):
         coordinator,
         directories=directories,
     )
-    run = snapshots.states[OWNER].run(RUN)
+    run = run_by_id(snapshots.states[OWNER], RUN)
     boundary.state = snapshots.states[OWNER]
     boundary.template = replace(
         boundary.template,

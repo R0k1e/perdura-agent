@@ -19,6 +19,7 @@ from perdura.app.secret_operations import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import ContextId, RunId, SecretRevision
 
@@ -106,7 +107,7 @@ class SameRunSecretWrites:
         if state.record.context_id != context_id:
             return None
         try:
-            run = state.run(run_id)
+            run = run_by_id(state, run_id)
         except ValueError:
             return None
         if (
@@ -204,7 +205,7 @@ class ConfiguredContextSecretResolvers:
                     "Context credential has no committed execution configuration"
                 )
             try:
-                execution = state.run(run_id)
+                execution = run_by_id(state, run_id)
             except ValueError as error:
                 raise ValueError(
                     "Context credential has no committed execution configuration"

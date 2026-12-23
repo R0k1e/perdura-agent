@@ -70,6 +70,7 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
@@ -280,7 +281,7 @@ async def test_queued_admission_recovers_with_all_initial_skills_and_exact_retry
         await _prepare(actor)
         command = _admission(actor.state)
         receipt = await actor.ref.ask(command, deadline=actor_test_deadline())
-        run = actor.state.run(RunId("conversation"))
+        run = run_by_id(actor.state, RunId("conversation"))
         assert run.phase is RunPhase.QUEUED
         assert tuple(pin.name for pin in run.execution_skills) == ("alpha", "zeta")
         records = (
@@ -318,9 +319,11 @@ async def test_queued_admission_recovers_with_all_initial_skills_and_exact_retry
     # Closing immediately after the one atomic admission models the crash cut:
     # no post-admit activation command is available to complete recovery.
     async with _actor(tmp_path) as (actor, log):
-        assert actor.state.run(RunId("conversation")) == run
+        assert run_by_id(actor.state, RunId("conversation")) == run
         assert (
-            actor.state.run(RunId("conversation")).configuration.plugins[0].binding
+            run_by_id(actor.state, RunId("conversation"))
+            .configuration.plugins[0]
+            .binding
             == BINDING
         )
         assert await actor.ref.ask(command, deadline=actor_test_deadline()) == receipt
@@ -355,7 +358,7 @@ async def test_empty_initial_selection_preserves_plain_conversation_admission(tm
         await _prepare(actor)
         command = _admission(actor.state, ())
         receipt = await actor.ref.ask(command, deadline=actor_test_deadline())
-        assert actor.state.run(RunId("conversation")).execution_skills == ()
+        assert run_by_id(actor.state, RunId("conversation")).execution_skills == ()
         records = (
             await log.read_history(
                 after=LogPosition(int(receipt.first_position) - 1), limit=10
@@ -557,7 +560,7 @@ async def test_external_bootstrap_is_one_batch_before_dispatch_or_start(tmp_path
         await _open(actor)
         command = _bootstrap(actor.state)
         receipt = await actor.ref.ask(command, deadline=actor_test_deadline())
-        run = actor.state.run(RunId("conversation"))
+        run = run_by_id(actor.state, RunId("conversation"))
         assert run.phase is RunPhase.QUEUED
         assert tuple(pin.name for pin in run.execution_skills) == ("alpha", "zeta")
         assert tuple(item.message_id for item in actor.state.conversation_inputs) == (

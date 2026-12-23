@@ -265,6 +265,7 @@ from perdura.kernel.execution.namespace_transport import (
     encode_namespace_restore,
 )
 from perdura.kernel.execution.unreferenced_resources import unreferenced_resources
+from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -1245,7 +1246,7 @@ class ContextCodeEffects:
             )
             if delegated is not None:
                 return await self._delegated_object(delegated)
-            if state.is_opening_input(MessageId(object_id)):
+            if is_opening_input(state, MessageId(object_id)):
                 # The opening is the input that made this Agent: its
                 # instructions are what the first inference answers.
                 object_id = str(self.context_id)

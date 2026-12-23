@@ -43,6 +43,7 @@ from perdura.kernel.execution.step_report import (
     StepReport,
     StepReportOutcome,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.run.inbox_projection import project_run_inbox, resolve_run_delivery
 from perdura.primitive.identities import (
@@ -79,7 +80,7 @@ def _message(name, data: BaseModel, *, message_id: str) -> Message:
 def _resolve(state, run_id, message: Message):
     return resolve_run_delivery(
         state,
-        state.run(run_id),
+        run_by_id(state, run_id),
         SchemaVersion(1),
         message,
         context_message_registry(),

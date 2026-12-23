@@ -84,6 +84,7 @@ from perdura.kernel.execution.step_prompt_record import (
 )
 from perdura.kernel.execution.usage import job_spend
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.run.commands import (
     RecordStepExit,
@@ -263,7 +264,7 @@ async def start_native_run(opened, context_id, run_id, *, started_at=4):
         deadline=actor_test_deadline(),
     )
     state = await opened.contexts.snapshot(context_id)
-    run = state.run(run_id)
+    run = run_by_id(state, run_id)
     lane = pending_lane_from(
         opened.contexts.artifacts_for(context_id).message_definitions
     )
@@ -300,7 +301,7 @@ async def start_native_run(opened, context_id, run_id, *, started_at=4):
 
 async def _next_step(opened: NativeExternalRuns, run: _Run) -> StepId:
     state = await opened.contexts.snapshot(run.context_id)
-    record = state.run(run.run_id)
+    record = run_by_id(state, run.run_id)
     assert record.attempt is not None
     index = state.next_step_seq()
     step_id = StepId(f"{run.context_id}:{run.run_id}:step:{index}")
@@ -664,9 +665,12 @@ async def test_each_context_counts_only_its_own_token_totals(
         assert (await _result(opened, second)).step_count == 2
         assert usages[0].total_cost == pytest.approx((13 * 2 + 3 * 4) / 1_000_000)
         assert usages[0].cost_basis is CostBasis.PRICE_TABLE
-        assert (await opened.contexts.snapshot(unrelated.context_id)).run(
-            unrelated.run_id
-        ).phase is RunPhase.SUCCEEDED
+        assert (
+            run_by_id(
+                await opened.contexts.snapshot(unrelated.context_id), unrelated.run_id
+            ).phase
+            is RunPhase.SUCCEEDED
+        )
 
 
 async def test_a_newly_created_task_does_not_inherit_another_tasks_transient_state(
@@ -689,7 +693,7 @@ async def test_a_newly_created_task_does_not_inherit_another_tasks_transient_sta
         )
         fresh = await _admit(opened, root.context_id, "fresh")
         state = await opened.contexts.snapshot(root.context_id)
-        failed, record = state.run(root.run_id), state.run(fresh.run_id)
+        failed, record = run_by_id(state, root.run_id), run_by_id(state, fresh.run_id)
         assert failed.phase is RunPhase.FAILED
         assert failed.error is not None
         assert record.phase is RunPhase.QUEUED
@@ -720,10 +724,10 @@ async def test_suspended_wait_state_remains_owned_by_its_own_task(
                 message_ids=(), reason=RunWaitReason(kind=RunWaitReasonKind.REQUESTED)
             ),
         )
-        waiting = (await opened.contexts.snapshot(sibling.context_id)).run(
-            sibling.run_id
+        waiting = run_by_id(
+            await opened.contexts.snapshot(sibling.context_id), sibling.run_id
         )
-        active = (await opened.contexts.snapshot(root.context_id)).run(root.run_id)
+        active = run_by_id(await opened.contexts.snapshot(root.context_id), root.run_id)
         assert waiting.phase is RunPhase.WAITING
         assert waiting.wait_reason is not None
         assert waiting.wait_reason.kind is RunWaitReasonKind.REQUESTED
@@ -743,7 +747,7 @@ async def test_a_task_without_children_or_work_reports_valid_zero_totals(
         assert state.next_step_seq() == StepSeq(0)
         assert state.steps_of(run.run_id) == ()
         assert state.active_step(run.run_id) is None
-        record = state.run(run.run_id)
+        record = run_by_id(state, run.run_id)
         assert record.phase is RunPhase.QUEUED
         assert record.error is None
         result = await _result(opened, run)
@@ -778,8 +782,8 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
         )
         chosen_at = OccurredAt(float(started_step.started_at) + 35)
         await _exit(opened, succeeded, step_id, _return(succeeded), at=float(chosen_at))
-        record = (await opened.contexts.snapshot(succeeded.context_id)).run(
-            succeeded.run_id
+        record = run_by_id(
+            await opened.contexts.snapshot(succeeded.context_id), succeeded.run_id
         )
         success = await _result(opened, succeeded)
         assert record.phase is RunPhase.SUCCEEDED
@@ -806,8 +810,8 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
             failed_step,
             RunFail(error=error, origin=RunFailureClaimOrigin.SYSTEM_TERMINAL),
         )
-        failure_record = (await opened.contexts.snapshot(failed.context_id)).run(
-            failed.run_id
+        failure_record = run_by_id(
+            await opened.contexts.snapshot(failed.context_id), failed.run_id
         )
         assert failure_record.phase is RunPhase.FAILED
         failure = await _result(opened, failed)

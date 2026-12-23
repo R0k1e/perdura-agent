@@ -21,6 +21,7 @@ from perdura.kernel.communication.models import InteractionResponseContent
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.security_commands import ContextPermissionsChanged
+from perdura.kernel.legacy.runs import run_by_id
 
 
 def _request(host: str = "api.example.com") -> PermissionRequest:
@@ -96,8 +97,10 @@ def test_native_approval_records_the_answer_without_granting_an_endpoint(
     assert isinstance(responses[0].content, InteractionResponseContent)
     assert isinstance(responses[0].content.response, ApprovalResponse)
     assert responses[0].content.response.decision is decision
-    assert result.after.run(RUN_ID) == result.before.run(RUN_ID)
-    assert result.after.run(OTHER_RUN_ID) == result.before.run(OTHER_RUN_ID)
+    assert run_by_id(result.after, RUN_ID) == run_by_id(result.before, RUN_ID)
+    assert run_by_id(result.after, OTHER_RUN_ID) == run_by_id(
+        result.before, OTHER_RUN_ID
+    )
     assert result.after.resources == result.before.resources
 
 

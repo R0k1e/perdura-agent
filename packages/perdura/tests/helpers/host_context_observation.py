@@ -13,6 +13,7 @@ from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_interruption import derive_step_execution_evidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, RunId
@@ -61,8 +62,8 @@ def _executing_step_limits(
         )
         if not evidence.code_began:
             continue
-        timeout = snapshot.run(
-            step.run_id
+        timeout = run_by_id(
+            snapshot, step.run_id
         ).configuration.settings.code_program_timeout_seconds
         if timeout is None or timeout <= 0:
             raise AssertionError(

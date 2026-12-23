@@ -49,6 +49,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.run.commands import CancelRun
@@ -158,7 +159,7 @@ class ContextRunClosing:
                     # Native Step settlement does not hold admission.
                     current = await self._contexts.snapshot(context_id)
                     if (
-                        current.run(run.invocation.run_id).phase
+                        run_by_id(current, run.invocation.run_id).phase
                         not in SETTLED_RUN_PHASES
                     ):
                         raise

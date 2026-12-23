@@ -16,6 +16,7 @@ from perdura.kernel.context.resolution import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import ResolvedSettings
+from perdura.kernel.legacy.runs import run_by_id, run_for_operation
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation, RunRecord
 from perdura.kernel.run.runtime_projection import explicit_run_security
 from perdura.primitive.identities import EndpointId, MessageId, RunId
@@ -110,7 +111,7 @@ def admit_run(
 ) -> ContextState:
     """Admit once by source Operation identity while freezing the policy lineage."""
 
-    existing = state.run_for_operation(invocation.operation_id)
+    existing = run_for_operation(state, invocation.operation_id)
     if existing is not None:
         if existing.invocation != invocation:
             raise ValueError(
@@ -122,7 +123,7 @@ def admit_run(
     )
     recovery_restarts = 0
     if invocation.recovery_of is not None:
-        previous = state.run(invocation.recovery_of)
+        previous = run_by_id(state, invocation.recovery_of)
         if (
             not state.runs
             or previous != state.runs[-1]

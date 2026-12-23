@@ -35,6 +35,7 @@ from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     LogPosition,
@@ -132,7 +133,7 @@ async def _read_case(
     arguments: JsonObject | None = None,
 ) -> tuple[NativeProviderContext, JsonValue]:
     if operation is RunOperation.CANONICAL_CODE:
-        step_id = boundary.state.run(boundary.template.run_id).step_ids[0]
+        step_id = run_by_id(boundary.state, boundary.template.run_id).step_ids[0]
         payload: JsonObject = {"step_id": str(step_id)}
         expected: JsonValue = {"step_id": str(step_id), "canonical_code": "pass"}
     else:

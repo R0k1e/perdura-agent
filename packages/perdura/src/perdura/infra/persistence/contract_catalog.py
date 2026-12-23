@@ -36,8 +36,8 @@ from perdura.infra.persistence.structure_digests import (
 from perdura.kernel.actor.instance_state_contracts import (
     INSTANCE_PARTITION_CONTRACTS,
 )
-from perdura.kernel.context.current_state_contracts import CONTEXT_PARTITION_CONTRACTS
 from perdura.kernel.context.definitions import context_message_definitions
+from perdura.kernel.context.partitions.catalog import CONTEXT_PARTITION_CONTRACTS
 from perdura.kernel.execution.namespace_generation import (
     NAMESPACE_GENERATION_FORMAT_ID,
     NAMESPACE_GENERATION_FORMAT_REVISION,
@@ -332,7 +332,6 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/commands.py",
     "packages/perdura/src/perdura/kernel/context/conversation.py",
     "packages/perdura/src/perdura/kernel/context/current_state.py",
-    "packages/perdura/src/perdura/kernel/context/current_state_contracts.py",
     "packages/perdura/src/perdura/kernel/context/current_state_records.py",
     "packages/perdura/src/perdura/kernel/context/definitions.py",
     "packages/perdura/src/perdura/kernel/context/events/messages.py",
@@ -344,6 +343,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/messages.py",
     "packages/perdura/src/perdura/kernel/context/metadata_commands.py",
     "packages/perdura/src/perdura/kernel/context/models.py",
+    "packages/perdura/src/perdura/kernel/context/partitions/**",
     "packages/perdura/src/perdura/kernel/context/goal.py",
     "packages/perdura/src/perdura/kernel/context/plugin_commands.py",
     "packages/perdura/src/perdura/kernel/context/references.py",
@@ -392,6 +392,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/instance/webhook_delivery_commands.py",
     "packages/perdura/src/perdura/kernel/instance/webhook_delivery_state.py",
     "packages/perdura/src/perdura/kernel/instance/webhooks.py",
+    "packages/perdura/src/perdura/kernel/legacy/stored_execution.py",
     "packages/perdura/src/perdura/kernel/messaging/actor_current_state.py",
     "packages/perdura/src/perdura/kernel/messaging/actor_state_contracts.py",
     "packages/perdura/src/perdura/kernel/messaging/actor_state_partitions.py",

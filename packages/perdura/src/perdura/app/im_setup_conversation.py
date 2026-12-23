@@ -14,6 +14,7 @@ from perdura.kernel.communication.messages import (
 from perdura.kernel.communication.models import ImEndpointDescriptor
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ChannelId, CommandId, ContextId, OccurredAt
@@ -83,6 +84,6 @@ async def bind_setup_conversation(
         member_endpoint_id=(
             context_endpoint_id(state.record.context_id)
             if operation.run_id is None
-            else state.run(operation.run_id).responsible_endpoint_id
+            else run_by_id(state, operation.run_id).responsible_endpoint_id
         ),
     )

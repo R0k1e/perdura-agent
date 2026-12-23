@@ -59,6 +59,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespacePayloadChecksum,
 )
 from perdura.kernel.execution.namespace_transport import decode_generation
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandDefinitionNotFoundError
 from perdura.kernel.run.inbox_lane import (
@@ -192,7 +193,7 @@ async def _start_command(
     window: int = 10,
 ) -> Command:
     state = await opened.contexts.snapshot(context_id)
-    run = state.run(run_id)
+    run = run_by_id(state, run_id)
     index = state.next_step_seq()
     lane = pending_lane_from(
         opened.contexts.artifacts_for(context_id).message_definitions

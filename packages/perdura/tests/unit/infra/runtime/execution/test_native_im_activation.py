@@ -37,6 +37,7 @@ from perdura.infra.runtime.execution.run_gateway_session_admission import (
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     RuntimeGatewaySessionProjection,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.im.execution_provider import (
     IMExecutionProvider,
 )
@@ -172,7 +173,7 @@ async def test_activation_uses_recorded_external_operation_before_internal_attac
         profiles_by_id={profile.profile_id: profile},
         sessions_by_id={session.session_id: session},
     )
-    run = boundary.state.run(executor.run_id)
+    run = run_by_id(boundary.state, executor.run_id)
     executor = replace(
         executor,
         services=replace(

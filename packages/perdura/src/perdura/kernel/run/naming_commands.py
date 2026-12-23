@@ -10,6 +10,7 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import recorded_name, run_by_id
 from perdura.kernel.run.models import RunNameEntry, RunNameRecord
 from perdura.primitive.identities import (
     ContextId,
@@ -37,8 +38,8 @@ def _state(value: BaseModel) -> ContextState:
 def _apply(state: ContextState, fact: RunNamed) -> ContextState:
     if fact.context_id != state.record.context_id:
         raise ContextCommandRefused("A Run name targets another Context")
-    state.run(fact.run_id)
-    if state.recorded_name(fact.run_id) is not None:
+    run_by_id(state, fact.run_id)
+    if recorded_name(state, fact.run_id) is not None:
         raise ContextCommandRefused("The Run already has a recorded name")
     return state.model_copy(
         update={

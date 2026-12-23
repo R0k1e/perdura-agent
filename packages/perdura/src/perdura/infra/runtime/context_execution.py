@@ -159,6 +159,7 @@ from perdura.kernel.execution.sandbox_errors import (
 from perdura.kernel.execution.step_interruption import (
     derive_step_execution_evidence,
 )
+from perdura.kernel.legacy.runs import open_runs, run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -564,7 +565,7 @@ class ContextRunLoop:
         if state.record.context_id != self.context_id:
             raise ValueError("Run execution snapshot belongs to another Context")
         if isinstance(state, CurrentContextState) and (
-            state.open_runs()
+            open_runs(state)
             or state.has_active_step()
             or state.code_runs.active_inference() is not None
         ):
@@ -706,7 +707,7 @@ class ContextRunLoop:
         refused: tuple[Command, int] | None = None,
     ) -> None:
         state = await self._snapshot()
-        current = state.run(run.invocation.run_id)
+        current = run_by_id(state, run.invocation.run_id)
         if current.phase in SETTLED_RUN_PHASES:
             return
         active = state.active_step(current.invocation.run_id)
@@ -901,10 +902,10 @@ class ContextRunLoop:
 
         if run_id is None or (
             state.code_runs.admission_for_legacy_run(run_id) is not None
-            or state.run(run_id).request_flags is not None
+            or run_by_id(state, run_id).request_flags is not None
         ):
             return state
-        return await self._with_configuration_of(state, state.run(run_id))
+        return await self._with_configuration_of(state, run_by_id(state, run_id))
 
     async def _with_carried_steps(self, state: ContextState) -> ContextState:
         """The state whose context holds the work its Agent did in Steps.
@@ -1009,7 +1010,7 @@ class ContextRunLoop:
                 return False
             if record.control_execution_id is None:
                 return False
-            controlled = state.run(record.control_execution_id)
+            controlled = run_by_id(state, record.control_execution_id)
             if controlled.phase in {
                 RunPhase.QUEUED,
                 RunPhase.RUNNING,

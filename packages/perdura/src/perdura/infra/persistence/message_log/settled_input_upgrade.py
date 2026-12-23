@@ -17,22 +17,24 @@ import json
 import sqlite3
 from hashlib import sha256
 
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
+from perdura.kernel.legacy.stored_execution import (
+    STORED_PENDING_DELIVERY_PHASE,
+    STORED_SETTLED_RUN_PHASES,
+)
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.json import canonical_json
 
 from .generation_upgrade import register_generation_migrator
 from .partition_rewrite import delete_partition_records
 from .payload_bytes import decode_payload_bytes
 from .prompt_reference import is_prompt_reference, prompt_reference_payload
+from .retired_partitions import RetiredPartition
 
-_DELIVERY = ActorStatePartition.CONTEXT_RUN_INBOX_DELIVERY.value
-_PROMPT = ActorStatePartition.CONTEXT_STEP_PROMPT.value
-_RUN = ActorStatePartition.CONTEXT_RUN.value
-_STEP = ActorStatePartition.CONTEXT_STEP.value
-_INPUT = ActorStatePartition.CONTEXT_CONVERSATION_INPUT.value
+_DELIVERY = RetiredPartition.RUN_INBOX_DELIVERY.value
+_PROMPT = RetiredPartition.STEP_PROMPT.value
+_RUN = RetiredPartition.RUN.value
+_STEP = RetiredPartition.STEP.value
+_INPUT = RetiredPartition.CONVERSATION_INPUT.value
 
 
 @register_generation_migrator(from_generation=1, to_generation=2)
@@ -85,7 +87,6 @@ def _reference_prompts(connection: sqlite3.Connection) -> None:
 
 
 def _release_ended_run_carries(connection: sqlite3.Connection) -> None:
-    settled_values = {phase.value for phase in SETTLED_RUN_PHASES}
     settled_runs = {
         run_id
         for run_id, phase in connection.execute(
@@ -94,7 +95,7 @@ def _release_ended_run_carries(connection: sqlite3.Connection) -> None:
             "FROM actor_state_record WHERE partition = ?",
             (_RUN,),
         )
-        if phase in settled_values
+        if phase in STORED_SETTLED_RUN_PHASES
     }
     channel_inputs = {
         message_id
@@ -129,8 +130,8 @@ def _release_ended_run_carries(connection: sqlite3.Connection) -> None:
         seen.add(message_id)
         if (
             not first
-            and delivery.get("phase", RunInboxDeliveryPhase.PENDING.value)
-            == RunInboxDeliveryPhase.PENDING.value
+            and delivery.get("phase", STORED_PENDING_DELIVERY_PHASE)
+            == STORED_PENDING_DELIVERY_PHASE
             and run_id in settled_runs
             and message_id not in channel_inputs
             and (run_id, message_id) not in listed

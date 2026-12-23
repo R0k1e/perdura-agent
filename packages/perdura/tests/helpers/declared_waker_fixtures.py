@@ -75,6 +75,7 @@ from perdura.kernel.execution.step_report import (
     StepReport,
     StepReportOutcome,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -565,7 +566,7 @@ def tool_operation(
 def state_with_prior_run(mode: StepMode = StepMode.NORMAL) -> ContextState:
     """A legal closed invocation beside the currently executing Run."""
     state = state_with_active_step(mode)
-    run = state.run(RUN_ID)
+    run = run_by_id(state, RUN_ID)
     prior_run = run.model_copy(
         update={
             "invocation": run.invocation.model_copy(

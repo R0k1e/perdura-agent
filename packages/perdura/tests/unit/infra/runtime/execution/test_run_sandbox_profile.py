@@ -46,6 +46,7 @@ from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.execution.termination import core_dump_path
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     ContextId,
@@ -105,7 +106,7 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,), sandbox=sandbox),
         ),
-        run=state.run(run_id),
+        run=run_by_id(state, run_id),
         attempt=AttemptOrdinal(1),
         settings=ExecutionSettings(sandbox=sandbox),
     )
@@ -293,7 +294,7 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         ),
-        run=state.run(run_id),
+        run=run_by_id(state, run_id),
         attempt=AttemptOrdinal(1),
         settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
     )
@@ -462,7 +463,7 @@ def test_runtime_staging_symlink_cannot_export_a_protected_write_grant(
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         ),
-        run=state.run(run_id),
+        run=run_by_id(state, run_id),
         attempt=AttemptOrdinal(1),
         settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
     )

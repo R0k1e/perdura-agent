@@ -25,6 +25,7 @@ from perdura.kernel.execution.step_write_receipt_assembly import (
 from perdura.kernel.execution.step_write_receipt_budget import (
     CheckableWorkItemCandidate,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.commands import RecordStepExit
 from perdura.kernel.run.decision_support import (
     PreparedRunDecision,
@@ -47,7 +48,7 @@ def decide_record_step_exit(
     name = STEP_EXIT_RECORDED
     execution = data.execution
     if execution is not None:
-        recent_prior_ids = context.run(data.run_id).step_ids[-33:-1]
+        recent_prior_ids = run_by_id(context, data.run_id).step_ids[-33:-1]
         previous = next(
             (
                 (step.terminal_message_id, step.execution)
@@ -70,7 +71,7 @@ def decide_record_step_exit(
         # Handle type became reachable through it.
         first_reachable=(),
         phase=project_step_exit_phase(
-            context.run(data.run_id),
+            run_by_id(context, data.run_id),
             context.step(data.step_id).mode,
             data.terminal,
             data.transition,
@@ -94,7 +95,7 @@ def step_exit_messages(
     services: RunDecisionServices,
 ) -> tuple[Message, ...]:
     message_definitions = services.message_definitions
-    continues_context = reduced.run(data.run_id).phase not in {
+    continues_context = run_by_id(reduced, data.run_id).phase not in {
         RunPhase.SUCCEEDED,
         RunPhase.FAILED,
         RunPhase.CANCELLED,

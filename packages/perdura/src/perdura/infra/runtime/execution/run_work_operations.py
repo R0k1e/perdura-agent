@@ -44,6 +44,7 @@ from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.context.work.records import WorkPhase, WorkReturn, WorkWait
 from perdura.kernel.context.work.waits import work_wait_ended, work_wait_for
 from perdura.kernel.context.work_ref_locations import work_ref_locations
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id, work_item_id_forms
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -351,7 +352,7 @@ class RunWorkOperations:
         item = state.work.require(work_item_id)
         if item.done_when is None:
             return
-        run_goal = state.run(self.context.origin_run_id).driver.description
+        run_goal = run_by_id(state, self.context.origin_run_id).driver.description
         dropped = dropped_required_goal_tokens(
             old_claim=_claim_text(item.done_when),
             new_claim=new_claim,

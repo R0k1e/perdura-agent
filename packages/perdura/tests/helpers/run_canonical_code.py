@@ -23,6 +23,7 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -166,4 +167,4 @@ def canonical_source_executor(
 def recorded_step(
     executor: RunOwnedOperationExecutor, ports: CanonicalSourcePorts, index: int = 0
 ) -> StepId:
-    return ports.state.run(executor.run_id).step_ids[index]
+    return run_by_id(ports.state, executor.run_id).step_ids[index]

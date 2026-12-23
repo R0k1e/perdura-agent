@@ -36,6 +36,7 @@ from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ContextId, OperationId
 
 _OWNER = ContextId("child")
@@ -283,7 +284,7 @@ async def test_removing_a_file_rule_keeps_a_sandbox_read_and_a_protected_read_as
 
 
 def _network_never(boundary: NativeRunOperationBoundary) -> None:
-    run = boundary.state.run(boundary.template.run_id)
+    run = run_by_id(boundary.state, boundary.template.run_id)
     settings = run.configuration.settings.model_copy(
         update={"network": False, "approval": ApprovalPolicy.NEVER}
     )

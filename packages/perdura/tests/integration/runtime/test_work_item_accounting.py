@@ -21,6 +21,7 @@ from perdura.app.application_boundary import (
     BoundarySourcePlane,
     BoundaryTraceContext,
 )
+from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -92,7 +93,7 @@ async def test_work_item_usage_reconciles_two_items_and_unassigned_steps(
             first, second = (item.work_item_id for item in state.work.items)
             # The opening citation is the first inference's own input.
             opening = state.code_runs.admissions[0].origin.input_message_id
-            assert state.is_opening_input(opening)
+            assert is_opening_input(state, opening)
             assert all(
                 tuple(ref.message_id for ref in item.refs) == (opening,)
                 for item in state.work.items

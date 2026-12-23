@@ -42,6 +42,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationOwner,
     NamespaceGenerationRef,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.run.commands import RecordStepExit
@@ -371,7 +372,7 @@ async def test_a_killed_namespace_writer_restores_only_committed_values(
                     snapshot = await wait_for_context_state(
                         host_server_state(app),
                         context_id=evidence.context_id,
-                        predicate=lambda state: state.run(old_run_id).phase
+                        predicate=lambda state: run_by_id(state, old_run_id).phase
                         in SETTLED_RUN_PHASES
                         and any(
                             run.invocation.run_id != evidence.seed_run_id

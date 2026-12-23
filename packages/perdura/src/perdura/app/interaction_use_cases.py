@@ -90,6 +90,7 @@ from perdura.kernel.context.permissions import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord, DeliveryState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -816,7 +817,7 @@ class SecretInteractionUseCases:
                 run_id = content.run_id
                 # A card a CodeRun asked belongs to its Context, not to a Run.
                 if run_id is not None:
-                    state.run(run_id)
+                    run_by_id(state, run_id)
                 if (
                     existing is None
                     and state.record.lifecycle is not ContextLifecycle.OPEN

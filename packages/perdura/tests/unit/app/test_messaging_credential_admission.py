@@ -33,6 +33,7 @@ from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, OperationId, PluginName, RunId
@@ -312,9 +313,9 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
         PluginName("sample"): IMPluginConfigProvider(materializer.registry)
     }
     context_id = ContextId("leaf")
-    original_configuration = (
-        runtime.states[context_id].run(RunId("agent")).configuration
-    )
+    original_configuration = run_by_id(
+        runtime.states[context_id], RunId("agent")
+    ).configuration
     values = {
         "profiles": [
             {

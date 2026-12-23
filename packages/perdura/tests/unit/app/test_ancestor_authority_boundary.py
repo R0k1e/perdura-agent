@@ -79,6 +79,7 @@ from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, CancellationReason
 from perdura.kernel.instance.gateways import GatewayProfile, GatewayProfileId
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandFingerprint
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -641,7 +642,7 @@ async def test_a_paused_context_writes_no_ancestor() -> None:
 async def test_a_cancelled_run_writes_no_ancestor() -> None:
     world = _world(_one())
     state = world.store.states[_REQUESTING]
-    run = state.run(world.run_id)
+    run = run_by_id(state, world.run_id)
     _replace_requesting(
         world,
         state.with_execution(
@@ -664,7 +665,7 @@ async def test_a_cancelled_run_writes_no_ancestor() -> None:
 async def test_a_run_from_another_goal_epoch_writes_no_ancestor() -> None:
     world = _world(_one())
     state = world.store.states[_REQUESTING]
-    run = state.run(world.run_id)
+    run = run_by_id(state, world.run_id)
     _replace_requesting(
         world,
         state.with_execution(
@@ -683,7 +684,7 @@ async def test_a_run_from_another_goal_epoch_writes_no_ancestor() -> None:
 async def test_a_returned_run_writes_no_ancestor() -> None:
     world = _world(_one())
     state = world.store.states[_REQUESTING]
-    run = state.run(world.run_id)
+    run = run_by_id(state, world.run_id)
     _replace_requesting(
         world,
         state.with_execution(run.model_copy(update={"phase": RunPhase.SUCCEEDED})),
@@ -756,7 +757,9 @@ async def test_an_applied_answer_retry_after_run_completion_writes_nothing():
     _replace_requesting(
         world,
         state.with_execution(
-            state.run(world.run_id).model_copy(update={"phase": RunPhase.SUCCEEDED})
+            run_by_id(state, world.run_id).model_copy(
+                update={"phase": RunPhase.SUCCEEDED}
+            )
         ),
     )
     repeated = await _respond(world, "answered-before-completion")
@@ -776,7 +779,9 @@ async def test_an_incomplete_answer_cannot_finish_after_its_run_stops():
     _replace_requesting(
         world,
         state.with_execution(
-            state.run(world.run_id).model_copy(update={"phase": RunPhase.SUCCEEDED})
+            run_by_id(state, world.run_id).model_copy(
+                update={"phase": RunPhase.SUCCEEDED}
+            )
         ),
     )
     repeated = await _respond(world, "incomplete-before-completion")

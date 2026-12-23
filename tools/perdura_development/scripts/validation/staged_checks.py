@@ -41,9 +41,7 @@ _TEST_GATE = "tools/perdura_development/scripts/validation/test_gate.py"
 _DOC_LINKS = ".github/ci/checks/check_doc_links.py"
 _DASHBOARD = "apps/dashboard-web"
 _PERSISTED_ROOT = "packages/"
-_STRUCTURE_DIGESTS = (
-    "packages/perdura/src/perdura/infra/persistence/structure_digests.py"
-)
+_STRUCTURE_DIGESTS = "packages/perdura/src/perdura/infra/persistence/structure_digests/"
 _FAILED_CHECK = re.compile(r"^check=(\S+) .*result=failed", re.MULTILINE)
 # How to clear a failure whose fix is mechanical; any other check names its
 # findings in the output printed above the refusal.

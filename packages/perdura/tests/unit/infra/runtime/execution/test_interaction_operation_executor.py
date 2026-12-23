@@ -102,6 +102,7 @@ from perdura.kernel.communication.queries import (
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
@@ -205,7 +206,7 @@ def configure(
     )
     context.state = context.state.model_copy(update={"record": record})
     context.state = context.state.with_execution(
-        context.state.run(context.run_id).model_copy(
+        run_by_id(context.state, context.run_id).model_copy(
             update={"configuration": resolved.model_copy(update={"settings": settings})}
         )
     )
@@ -1126,7 +1127,7 @@ async def test_recursive_continuing_authority_and_local_none_use_the_same_live_r
     nodes.append(current)
     context.state = context.state.model_copy(update={"record": current})
     context.state = context.state.with_execution(
-        context.state.run(context.run_id).model_copy(
+        run_by_id(context.state, context.run_id).model_copy(
             update={
                 "configuration": resolve_context(ContextLineage(nodes=tuple(nodes)))
             }
@@ -1175,7 +1176,9 @@ async def test_approval_uses_named_channel_and_requires_both_run_and_user_member
     )
     endpoints = []
     if run_is_member:
-        endpoints.append(context.state.run(context.run_id).responsible_endpoint_id)
+        endpoints.append(
+            run_by_id(context.state, context.run_id).responsible_endpoint_id
+        )
     if user_is_member:
         endpoints.append(dashboard_endpoint_id(context.context_id))
     for index, endpoint_id in enumerate(endpoints):
@@ -1257,7 +1260,7 @@ async def test_named_channel_approval_keeps_the_next_default_operator_interactio
         )
     )
     for index, endpoint in enumerate(
-        (context.state.run(context.run_id).responsible_endpoint_id, user)
+        (run_by_id(context.state, context.run_id).responsible_endpoint_id, user)
     ):
         member = CommandId(f"external-discussion-member-{index}")
         await context.submit(
@@ -1318,7 +1321,7 @@ async def test_operator_identity_requires_its_actual_channel_and_both_members(
         )
     else:
         endpoint = (
-            context.state.run(context.run_id).responsible_endpoint_id
+            run_by_id(context.state, context.run_id).responsible_endpoint_id
             if missing == "context"
             else dashboard_endpoint_id(context.context_id)
         )

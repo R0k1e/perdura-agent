@@ -69,6 +69,17 @@ from perdura.kernel.context.routing import INPUT_ROUTED, InputRouted
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
 from perdura.kernel.delivery.notice_ownership import native_delivery_notice
+from perdura.kernel.inbox.inputs import (
+    conversation_input,
+    inbox_id,
+    pending_assigned_inputs,
+)
+from perdura.kernel.legacy.runs import (
+    conversation_origin_run,
+    open_runs,
+    run_by_id,
+    run_position,
+)
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -107,7 +118,7 @@ def conversation_origin_was_admitted(
     admits a fresh Run for it.
     """
 
-    run = state.conversation_origin_run(origin)
+    run = conversation_origin_run(state, origin)
     return run is not None and run.phase is not RunPhase.PAUSED
 
 
@@ -125,11 +136,11 @@ def conversation_origin_can_be_admitted(
         or record.control_execution_id is None
         or wake_message_id is None
         or wake_message_id != record.control_message_id
-        or state.inbox.has_consumed(state.inbox_id(origin.message_id))
+        or state.inbox.has_consumed(inbox_id(state, origin.message_id))
         or any(run.invocation.wake_message_id == wake_message_id for run in state.runs)
     ):
         return False
-    paused = state.run(record.control_execution_id)
+    paused = run_by_id(state, record.control_execution_id)
     return (
         paused.phase is RunPhase.PAUSED
         and paused.invocation.communication_origin == origin
@@ -160,7 +171,7 @@ def _execution_succeeded(state: ContextState, identity: RunId) -> bool:
     admission = state.code_runs.admission_for_legacy_run(identity)
     if admission is not None and admission.lifecycle is not None:
         return admission.lifecycle.phase is InferencePhase.SUCCEEDED
-    position = state.run_position(identity)
+    position = run_position(state, identity)
     return position is not None and state.runs[position].phase is RunPhase.SUCCEEDED
 
 
@@ -339,7 +350,7 @@ def settle_awaited_inputs(state: ContextState, message: Message) -> ContextState
         )
         return state if taken is None else _with_claim(state, taken, wait)
     else:
-        arrived = state.conversation_input(message.meta.id)
+        arrived = conversation_input(state, message.meta.id)
         return state if arrived is None else _offer_to_code(state, arrived)
     if not released:
         return state
@@ -415,7 +426,7 @@ def conversation_candidate_runs(
             and isinstance(request.content, InteractionRequestContent)
             and request.content.run_id is not None
         ):
-            owner = state.run(request.content.run_id)
+            owner = run_by_id(state, request.content.run_id)
             if owner.phase in {
                 RunPhase.QUEUED,
                 RunPhase.RUNNING,
@@ -424,7 +435,7 @@ def conversation_candidate_runs(
                 return (owner,)
     return tuple(
         run
-        for run in state.open_runs()
+        for run in open_runs(state)
         if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
         and not is_idle_maintenance(run.invocation)
         and run.responsible_endpoint_id == state.record.responsible_endpoint_id
@@ -584,7 +595,8 @@ def project_conversation_input(
         # candidates in the Context's own inbox; wake readiness is decided at
         # the scheduling boundary as for every other input.
         if state.runs and not any(
-            item.origin.run_id is None or state.run_position(item.origin.run_id) is None
+            item.origin.run_id is None
+            or run_position(state, item.origin.run_id) is None
             for item in state.code_runs.admissions
         ):
             return state
@@ -607,7 +619,7 @@ def _own_input(
     owner = next(
         (
             run
-            for run in state.open_runs()
+            for run in open_runs(state)
             if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
             and state.code_runs.admission_for_legacy_run(run.invocation.run_id) is None
             and not is_idle_maintenance(run.invocation)
@@ -684,7 +696,7 @@ def assign_conversation_input(state: ContextState, message: Message) -> ContextS
             raise ValueError("Conversation assignment belongs to another Context")
         origin = assigned.origin
         run_id = assigned.run_id
-        state.run(run_id)
+        run_by_id(state, run_id)
     else:
         return state
     item = next(
@@ -736,7 +748,7 @@ def reconcile_settled_conversation_input(
     """
 
     replacements: dict[MessageId, ContextConversationInput] = {}
-    arrived = state.conversation_input(message.meta.id)
+    arrived = conversation_input(state, message.meta.id)
     if (
         arrived is not None
         and arrived.channel_id is None
@@ -747,8 +759,8 @@ def reconcile_settled_conversation_input(
         replacements[arrived.message_id] = arrived.model_copy(
             update={"assigned_run_id": None}
         )
-    for item, run_id in state.pending_assigned_inputs():
-        if state.run(run_id).phase not in SETTLED_RUN_PHASES:
+    for item, run_id in pending_assigned_inputs(state):
+        if run_by_id(state, run_id).phase not in SETTLED_RUN_PHASES:
             continue
         posted = (
             None

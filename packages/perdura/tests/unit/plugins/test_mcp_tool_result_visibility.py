@@ -41,6 +41,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.visibility_catalog import (
     install_context_message_visibility,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
@@ -151,7 +152,7 @@ def _eligible(message: Message) -> bool:
     state = _state(str(message.data.operation_id))
     return message_is_inbox_eligible(
         state,
-        state.run(RUN_ID),
+        run_by_id(state, RUN_ID),
         SchemaVersion(1),
         message,
         _definitions(),

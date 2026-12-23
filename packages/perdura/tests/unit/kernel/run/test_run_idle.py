@@ -65,6 +65,7 @@ from perdura.kernel.execution.step_interruption import (
     StepInterruptionEvidence,
 )
 from perdura.kernel.execution.step_report import STEP_REPORT, StepReport
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
@@ -198,10 +199,10 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
             seq=StepSeq(0),
             attempt=1,
             inbox_message_ids=pending_inbox_ids_for_mode(
-                state, state.run(R), mode, lane
+                state, run_by_id(state, R), mode, lane
             ),
             wake_message_ids=next_step_wake_message_ids(
-                state, state.run(R), lane, definitions
+                state, run_by_id(state, R), lane, definitions
             ),
             mode=mode,
             message_id=MessageId("step-start"),
@@ -245,7 +246,7 @@ def test_a_parking_step_idles_whatever_it_printed(text):
     settled, batch = apply(
         "run.record_step_exit", _exit(RunWait(message_ids=()), text=text), state
     )
-    assert settled.run(R).phase is RunPhase.WAITING
+    assert run_by_id(settled, R).phase is RunPhase.WAITING
     idle = tuple(
         view for message in batch if (view := run_idle_view(message)) is not None
     )
@@ -255,7 +256,7 @@ def test_a_parking_step_idles_whatever_it_printed(text):
     )
     wake_ids = next_step_wake_message_ids(
         settled,
-        settled.run(R),
+        run_by_id(settled, R),
         pending_lane_from(_message_definitions()),
         _message_definitions(),
     )
@@ -283,7 +284,7 @@ def test_succeeded_idle_remains_completed_even_when_return_has_stdout():
         _exit(RunReturn(value=python_value_ref("result")), text="result printed"),
         state,
     )
-    assert settled.run(R).phase is RunPhase.SUCCEEDED
+    assert run_by_id(settled, R).phase is RunPhase.SUCCEEDED
     idle = tuple(
         view.data for message in batch if (view := run_idle_view(message)) is not None
     )
@@ -295,7 +296,7 @@ def test_succeeded_idle_remains_completed_even_when_return_has_stdout():
 def test_continuation_is_not_idle_between_steps():
     state, apply = _boundary()
     settled, batch = apply("run.record_step_exit", _exit(RunContinue()), state)
-    assert settled.run(R).phase is RunPhase.RUNNING
+    assert run_by_id(settled, R).phase is RunPhase.RUNNING
     assert (
         tuple(view for message in batch if (view := run_idle_view(message)) is not None)
         == ()
@@ -322,8 +323,8 @@ def test_a_return_committed_while_cancelling_settles_the_goal_and_the_run():
         _exit(RunReturn(value=python_value_ref("result"))),
         cancelling,
     )
-    assert settled.run(R).phase is RunPhase.SUCCEEDED
-    assert settled.run(R).step_ids[-1] == settled.steps[-1].step_id
+    assert run_by_id(settled, R).phase is RunPhase.SUCCEEDED
+    assert run_by_id(settled, R).step_ids[-1] == settled.steps[-1].step_id
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
@@ -410,7 +411,7 @@ def test_next_step_receipts_follow_the_committed_run_phase(cancelled):
         assert operation.origin.step_id == S
         assert operation.phase is OperationPhase.SETTLED
         assert operation.outcome is OperationOutcome.SUCCEEDED
-    assert settled.run(R).phase is (
+    assert run_by_id(settled, R).phase is (
         RunPhase.CANCELLED if cancelled else RunPhase.RUNNING
     )
     assert settled.step(S).execution == command.execution
@@ -438,7 +439,7 @@ def test_failure_is_not_completed_or_waiting_idle(kind):
         }
     )
     settled, batch = apply("run.record_step_exit", command, state)
-    assert settled.run(R).phase is (
+    assert run_by_id(settled, R).phase is (
         RunPhase.FAILED if kind is StepTerminalKind.ERROR else RunPhase.RUNNING
     )
     assert (
@@ -460,12 +461,12 @@ def test_pause_waits_for_active_step_then_ends_execution():
         ),
         state,
     )
-    assert pausing.run(R).phase is RunPhase.PAUSING
+    assert run_by_id(pausing, R).phase is RunPhase.PAUSING
     assert pausing.active_step(R) is not None
 
     paused, _ = apply("run.record_step_exit", _exit(RunContinue()), pausing)
-    assert paused.run(R).phase is RunPhase.PAUSED
-    assert not paused.run(R).pause_requested
+    assert run_by_id(paused, R).phase is RunPhase.PAUSED
+    assert not run_by_id(paused, R).pause_requested
     assert paused.active_step(R) is None
 
 
@@ -487,7 +488,7 @@ def test_terminal_step_wins_a_pause_race():
         _exit(RunReturn(value=python_value_ref("done"))),
         pausing,
     )
-    assert succeeded.run(R).phase is RunPhase.SUCCEEDED
+    assert run_by_id(succeeded, R).phase is RunPhase.SUCCEEDED
 
 
 @pytest.mark.parametrize(
@@ -533,8 +534,8 @@ def test_pause_honors_interrupted_step_recovery_before_pausing(mode):
         }
     )
     recovered, _ = apply("run.record_step_exit", interrupted_exit, pausing)
-    assert recovered.run(R).phase is RunPhase.PAUSING
-    assert recovered.run(R).pause_requested
+    assert run_by_id(recovered, R).phase is RunPhase.PAUSING
+    assert run_by_id(recovered, R).pause_requested
     assert (
         recovered.step(S).terminal.failure_origin
         is StepFailureOrigin.RUNTIME_INTERRUPTED
@@ -577,7 +578,7 @@ def test_cancellation_wins_a_pause_race_and_duplicate_pause_refuses():
         ),
         pausing,
     )
-    assert cancelling.run(R).phase is RunPhase.CANCELLING
-    assert not cancelling.run(R).pause_requested
+    assert run_by_id(cancelling, R).phase is RunPhase.CANCELLING
+    assert not run_by_id(cancelling, R).pause_requested
     settled, _ = apply("run.record_step_exit", _exit(RunContinue()), cancelling)
-    assert settled.run(R).phase is RunPhase.CANCELLED
+    assert run_by_id(settled, R).phase is RunPhase.CANCELLED

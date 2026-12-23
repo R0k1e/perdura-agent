@@ -59,6 +59,7 @@ from perdura.kernel.context.filesystem import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
 from perdura.primitive.identities import (
     CommandId,
@@ -386,7 +387,7 @@ class FileUseCases:
         if inference_id is not None:
             admission = state.code_runs.inference_for_public_id(inference_id)
             legacy_run_id = (
-                state.run(RunId(str(inference_id))).invocation.run_id
+                run_by_id(state, RunId(str(inference_id))).invocation.run_id
                 if admission is None
                 else admission.origin.run_id
             )

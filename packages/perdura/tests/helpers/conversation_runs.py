@@ -19,6 +19,7 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import original_invocation
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
 
@@ -91,7 +92,7 @@ def _originated(snapshot: ContextState, message_id: str) -> InferenceAddress | N
         ):
             return inference_public_id(admission.origin)
     for run in snapshot.runs:
-        invocation = snapshot.original_invocation(run)
+        invocation = original_invocation(snapshot, run)
         origin = invocation.communication_origin
         if str(invocation.input_message_id) == message_id or (
             origin is not None and str(origin.message_id) == message_id

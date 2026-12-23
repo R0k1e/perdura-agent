@@ -56,6 +56,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueProducerKind,
     PythonValueSlot,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
@@ -136,7 +137,7 @@ async def _seed_legacy_step(
         responsible=responsible,
         system_recovery_ceiling=3,
     )
-    run = admitted.run(run_id).model_copy(
+    run = run_by_id(admitted, run_id).model_copy(
         update={
             "admitted_message_id": MessageId("archived-search-admitted"),
             "admitted_at": OccurredAt(now),

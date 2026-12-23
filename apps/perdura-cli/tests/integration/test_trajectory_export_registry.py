@@ -97,6 +97,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueSlot,
 )
 from perdura.kernel.instance.definitions import build_instance_message_definitions
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
@@ -203,7 +204,7 @@ async def _persist_context_with_file_shown(
         responsible=descriptor,
         system_recovery_ceiling=3,
     )
-    run = admitted.run(RUN).model_copy(
+    run = run_by_id(admitted, RUN).model_copy(
         update={
             "phase": phase,
             "attempt": 1,

@@ -27,6 +27,7 @@ from perdura.kernel.communication.read_index import communication_index
 from perdura.kernel.communication.stored_messages import ExchangeTimes
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import JobSpend, ModelPrices, summarize_spend
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunNameRecord
 from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
 
@@ -360,7 +361,7 @@ class ReceiptPeriodFacts:
             if native is not None and native.lifecycle is not None:
                 at = native.lifecycle.settled_at or native.admitted_at
             else:
-                run = state.run(entry.run_id)
+                run = run_by_id(state, entry.run_id)
                 at = run.settled_at or run.admitted_at
             if at is not None:
                 named_runs.append(

@@ -122,6 +122,7 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
 )
 from perdura.kernel.instance.run_manifest import RunContextBounds, project_run_manifest
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
 from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
@@ -182,7 +183,7 @@ def _state(run_id: str) -> ContextState:
         responsible=descriptor,
         system_recovery_ceiling=3,
     )
-    run = state.run(RunId(run_id)).model_copy(
+    run = run_by_id(state, RunId(run_id)).model_copy(
         update={
             "phase": RunPhase.SUCCEEDED,
             "attempt": 1,
@@ -502,7 +503,7 @@ def _state_with_channel_history(run_id: str) -> ContextState:
         communication = reduce_communication(communication, fact)
 
     state = _state(run_id)
-    run = state.run(typed_run_id).model_copy(
+    run = run_by_id(state, typed_run_id).model_copy(
         update={"phase": RunPhase.RUNNING, "settled_at": None}
     )
     return state.model_copy(update={"communication": communication, "runs": (run,)})
@@ -592,7 +593,7 @@ def _state_with_operations_and_no_channel(
     steps: tuple[StepProjection, ...] = (),
 ) -> ContextState:
     state = _state(run_id)
-    run = state.run(RunId(run_id))
+    run = run_by_id(state, RunId(run_id))
     run = run.model_copy(update={"step_ids": tuple(step.step_id for step in steps)})
     return state.model_copy(
         update={
