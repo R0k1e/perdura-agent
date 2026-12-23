@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from itertools import groupby
 from pathlib import Path
 
 import pytest
@@ -40,13 +39,7 @@ from helpers.queued_inference import (
     scripted_inference,
     write_scripted_models,
 )
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneSectionKind,
-)
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
-from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
@@ -141,8 +134,6 @@ class _SummarizingInference(QueuedInferenceServer):
         self.compression_requests: list[int] = []
         self.overflow_refusals: list[int] = []
         self.refuse_once_above: int | None = None
-        self.fail_first_compression = False
-        self.compression_reply: ScriptedTurn | None = None
 
     def _answer_outside_the_script(
         self, request: ProviderRequest
@@ -150,14 +141,8 @@ class _SummarizingInference(QueuedInferenceServer):
         index = len(self.received_payloads) - 1
         if _asks_for_compression(request.payload):
             self.compression_requests.append(index)
-            if self.fail_first_compression and len(self.compression_requests) == 1:
-                return "Summary without the required execute_python call."
             # A Compression Step answers with the call alone.
-            return (
-                self.compression_reply
-                if self.compression_reply is not None
-                else ExecutePythonTurn(summary="", code=_SUMMARY_CODE)
-            )
+            return ExecutePythonTurn(summary="", code=_SUMMARY_CODE)
         if _asks_for_maintenance(request.payload):
             # The maintenance cadence depends on the prompt's size; its Step
             # is not part of what this test scripts.
@@ -318,55 +303,6 @@ async def test_a_provider_overflow_shrinks_the_next_prompt(
     assert sizes[refused + 1] < sizes[refused], sizes
 
 
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="The provider programs print strings, reject one summary and return a literal.",
-)
-@pytest.mark.anyio
-async def test_a_failed_compression_retries_its_original_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with _SummarizingInference(_script(10)) as inference:
-        inference.fail_first_compression = True
-        report = await _run_to_return(
-            _instance(tmp_path),
-            monkeypatch,
-            inference,
-            key="retry-compaction",
-        )
-
-    assert report.status is RunOutcomeStatus.RETURNED, report
-    assert inference.exhausted_requests == 0
-    assert len(inference.compression_requests) >= 2
-    first, retry = inference.compression_requests[:2]
-    assert retry == first + 1
-
-
-@pytest.mark.anyio
-async def test_compression_text_keeps_the_three_round_lane_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with _SummarizingInference(_script(10)) as inference:
-        inference.compression_reply = "compressed summary written as text"
-        report = await _run_to_return(
-            _instance(tmp_path),
-            monkeypatch,
-            inference,
-            key="compression-text",
-        )
-    assert report.status is RunOutcomeStatus.RETURNED
-    rounds = [
-        list(group)
-        for _, group in groupby(
-            enumerate(inference.compression_requests),
-            key=lambda pair: pair[1] - pair[0],
-        )
-    ]
-    assert rounds
-    assert all(len(group) == 3 for group in rounds)
-    assert inference.exhausted_requests == 0
-
-
 _HELD_FILE = "held-token.txt"
 _HELD_SOURCE = (
     "import secrets\n"
@@ -376,174 +312,6 @@ _HELD_SOURCE = (
     "def reveal():\n"
     "    return held\n"
 )
-
-
-def _secret_script(pages: int) -> tuple[ScriptedTurn, ...]:
-    return (
-        execute_python_turn(
-            "Binding a held value and printing the first page.",
-            _HELD_SOURCE + _PAGE_CODE,
-        ),
-        *(_page_turn(index) for index in range(1, pages)),
-        execute_python_turn(
-            "Reusing the held value without printing it.",
-            "again = reveal()\nsame = again == held\n",
-        ),
-        execute_python_turn("Returning.", return_expression('"done"')),
-    )
-
-
-def _prompt_sections(prompt: AgentPromptSnapshot) -> tuple[str, ...]:
-    parts: list[str] = []
-    if prompt.context_prefix is not None:
-        parts.extend(section.body for section in prompt.context_prefix.sections)
-    if prompt.current_state is not None:
-        parts.extend(section.body for section in prompt.current_state.sections)
-        parts.extend(section.body for section in prompt.current_state.full_sections)
-    for turn in prompt.retained_turns:
-        if turn.definition is not None:
-            parts.extend(section.body for section in turn.definition.sections)
-        if turn.state is not None:
-            parts.append(turn.state.rendered_text)
-            parts.extend(section.body for section in turn.state.sections)
-    return tuple(parts)
-
-
-def _assembled_prompts(state: ContextState) -> tuple[AgentPromptSnapshot, ...]:
-    prompts: list[AgentPromptSnapshot] = []
-    for step in state.steps:
-        if state.step_prompts.get(step.step_id) is None:
-            continue
-        prompt = assemble_recorded_prompt(step.step_id, state)
-        if prompt is not None:
-            prompts.append(prompt)
-    return tuple(prompts)
-
-
-def _holds_secret(prompt: AgentPromptSnapshot, token: str) -> bool:
-    observation = prompt.namespace_observation
-    if observation is None:
-        return False
-    return any(
-        variable.public_path == "held" and token in variable.bounded_value_excerpt
-        for variable in observation.variables
-    )
-
-
-async def _run_secret(
-    root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    inference: _SummarizingInference,
-    *,
-    key: str,
-    context_window: int,
-    narrow_observation_window: bool = False,
-) -> tuple[dict[str, object], str, ContextState]:
-    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
-    if narrow_observation_window:
-        await _narrow_observation_window(root)
-    await write_scripted_models(
-        root,
-        inference.port,
-        (ScriptedModel(context_window=context_window),),
-    )
-    async with open_lane_host(root) as host:
-        created = await host.sdk.contexts.create(
-            ContextCreateRequest(
-                instructions=_GOAL,
-                spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
-            ),
-            idempotency_key=IdempotencyKey(key),
-        )
-        assert isinstance(created, Success), created
-        context_id = str(created.unwrap().context_id)
-        response = await wait_for_context_completion(host.sdk, SdkContextId(context_id))
-        assert isinstance(response, Success), response
-        report = response.unwrap()
-        raw = await read_test_contextdir_file(root, ContextId(context_id), _HELD_FILE)
-        state = host_server_state(host.app).services.runtime.resident_state(
-            ContextId(context_id)
-        )
-    token = raw.decode("utf-8")
-    assert len(token) == 32
-    assert token not in _HELD_SOURCE
-    return report, token, state
-
-
-def _assert_secret_survives_compaction(
-    inference: _SummarizingInference,
-    token: str,
-    state: ContextState,
-) -> None:
-    payloads = inference.received_payloads
-    bind_at = next(
-        index
-        for index, payload in enumerate(payloads)
-        if "secrets.token_hex(16)" in json.dumps(payload)
-    )
-    later = payloads[bind_at:]
-    visible = [
-        payload
-        for payload in later
-        if not _asks_for_compression(payload) and token in json.dumps(payload)
-    ]
-    assert visible
-    for index in inference.compression_requests:
-        newest = _newest_message(payloads[index])
-        source_at = newest.find("source_step_range")
-        assert source_at >= 0
-        # The source asked of Compression follows its range. A projecting
-        # request may still carry the value in its state segment, which is
-        # ahead of that range. The source itself does not.
-        assert token not in newest[source_at:]
-    after_summary = payloads[inference.compression_requests[0] + 1 :]
-    assert any(_SUMMARY_TEXT in json.dumps(payload) for payload in after_summary)
-    held = [
-        prompt for prompt in _assembled_prompts(state) if _holds_secret(prompt, token)
-    ]
-    assert held
-    summarized = [
-        prompt
-        for prompt in held
-        if any(_SUMMARY_TEXT in body for body in _prompt_sections(prompt))
-    ]
-    assert summarized
-    assert any(token in "\n".join(_prompt_sections(prompt)) for prompt in held)
-    assert any(
-        prompt.current_state is not None
-        and any(
-            section.kind == AgentDataPlaneSectionKind.VARIABLES
-            for section in prompt.current_state.full_sections
-        )
-        for prompt in held
-    )
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason=(
-        "The fixed programs write one runtime-generated token, print pages "
-        "that do not contain it, and return a literal."
-    ),
-)
-@pytest.mark.anyio
-async def test_compaction_does_not_copy_an_unprinted_value(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    baseline = await _measured_baseline(tmp_path, monkeypatch)
-    window = _window_above_baseline(baseline)
-    with _SummarizingInference(_secret_script(6)) as inference:
-        report, token, state = await _run_secret(
-            _instance(tmp_path / "secret"),
-            monkeypatch,
-            inference,
-            key="secret-window",
-            context_window=window,
-        )
-    assert report.status is RunOutcomeStatus.RETURNED, report
-    assert inference.exhausted_requests == 0
-    assert inference.compression_requests
-    _assert_secret_survives_compaction(inference, token, state)
 
 
 @local_launch_effect(

@@ -34,7 +34,6 @@
 "packages/perdura/tests/integration/runtime/test_plugin_authoring_approval_closure.py::test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port[asyncio]" = 31
 "a-park-needs-a-waker-or-finished-work" = 30
 "packages/perdura/tests/integration/runtime/test_browser_close_is_bounded.py::test_an_expired_close_still_releases_the_session_once" = 30
-"packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_a_failed_compression_retries_its_original_source[asyncio-minus_n]" = 30
 "apps/perdura-cli/tests/integration/test_a_host_that_cannot_work_restarts_itself.py::test_a_host_that_loses_its_broker_restarts_and_finishes_the_run[asyncio]" = 29
 "packages/perdura/tests/integration/runtime/test_a_file_watch_names_a_user_directory.py::test_a_watched_user_directory_wakes_its_agent_across_a_host_restart[asyncio]" = 29
 "packages/perdura/tests/integration/runtime/test_subagent_creation_entrance.py::test_hiding_the_creation_entrance_keeps_existing_child_management[asyncio-full]" = 29
@@ -144,7 +143,6 @@
 "packages/perdura/tests/integration/runtime/test_a_worker_lane_runs_agent_tests.py::test_agent_tests_share_one_lane_host_until_one_leaves_its_turns" = 17
 "packages/perdura/tests/integration/runtime/test_a_workspace_can_be_an_existing_folder.py::test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it[asyncio]" = 17
 "packages/perdura/tests/integration/runtime/test_context_receipt_recovery.py::test_crash_cannot_publish_a_work_fact_without_its_receipt[asyncio]" = 17
-"packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_compaction_does_not_copy_an_unprinted_value[asyncio-minus_pi]" = 17
 "packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_a_scanned_profile_greets_its_person_and_advances_without_a_dashboard_reply[asyncio-True]" = 17
 "packages/perdura/tests/integration/test_im_no_profile_onboarding.py::test_microsoft_mailbox_setup_uses_a_browser_challenge[asyncio-explicit-microsoft-imap-host]" = 17
 "packages/perdura/tests/integration/test_im_no_profile_onboarding.py::test_microsoft_mailbox_setup_uses_a_browser_challenge[asyncio-imap-no]" = 17
@@ -165,7 +163,6 @@
 "packages/perdura/tests/integration/runtime/test_background_mcp_traffic_follows_revocation.py::test_revoking_the_server_grant_stops_its_background_reconnects[asyncio]" = 16
 "packages/perdura/tests/integration/runtime/test_disk_use_stays_bounded.py::test_an_unreferenced_value_is_pruned_and_referenced_ones_survive_restarts[asyncio]" = 16
 "packages/perdura/tests/integration/runtime/test_event_public_lifecycle.py::test_a_partial_timer_bound_survives_host_restart[asyncio]" = 16
-"packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_compaction_does_not_copy_an_unprinted_value[asyncio-full]" = 16
 "packages/perdura/tests/integration/runtime/test_every_handed_off_thing_is_a_workspace.py::test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it[asyncio-personal]" = 16
 "packages/perdura/tests/integration/runtime/test_every_handed_off_thing_is_a_workspace.py::test_failed_subscribed_and_app_workspaces_stay_open[asyncio]" = 16
 "packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_a_scanned_profile_greets_its_person_and_advances_without_a_dashboard_reply[asyncio-False]" = 16
@@ -194,7 +191,6 @@
 "packages/perdura/tests/integration/runtime/test_context_builtin_upgrade.py::test_a_builtin_source_change_repins_at_start_and_every_context_opens[asyncio]" = 15
 "packages/perdura/tests/integration/runtime/test_context_input_reconciliation.py::test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenance[asyncio]" = 15
 "packages/perdura/tests/integration/runtime/test_context_plugin_configuration_survives_host_reopen.py::test_context_plugin_credentials_persist_and_are_frozen_for_child_run[asyncio]" = 15
-"packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_a_failed_compression_retries_its_original_source[asyncio-minus_l]" = 15
 "packages/perdura/tests/integration/runtime/test_every_handed_off_thing_is_a_workspace.py::test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it[asyncio]" = 15
 "packages/perdura/tests/integration/runtime/test_messaging_objects_are_granted_at_the_call.py::test_an_all_object_grant_asks_for_the_account_and_allow_once_ends_with_its_goal[asyncio]" = 15
 "packages/perdura/tests/integration/runtime/test_network_invocation_grant_destination_reproduction.py::test_an_approved_network_grant_holds_its_destination_while_its_goal_lives[asyncio]" = 15
@@ -264,9 +260,6 @@
 "packages/perdura/tests/integration/runtime/test_email_connect_is_an_asynchronous_handle.py::test_a_real_run_reads_a_body_and_saves_one_attachment[asyncio]" = 13
 "packages/perdura/tests/integration/runtime/test_email_connect_is_an_asynchronous_handle.py::test_two_handles_for_one_name_make_one_connection_attempt[asyncio]" = 13
 "packages/perdura/tests/integration/runtime/test_event_driven_tool_execution.py::test_public_run_exercises_the_durable_memory_lifecycle[asyncio]" = 13
-"packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_a_failed_compression_retries_its_original_source[asyncio-full]" = 13
-"packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_a_failed_compression_retries_its_original_source[asyncio-minus_pi]" = 13
-"packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_a_failed_compression_retries_its_original_source[asyncio-minus_w]" = 13
 "packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_a_context_receipt_precedes_consuming_its_discovery_source[asyncio]" = 13
 "packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_a_discovery_source_is_delivered_once_across_binding[asyncio]" = 13
 "packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_explicit_discovered_conversation_retains_ingress_and_verification_receipt[asyncio]" = 13
@@ -357,7 +350,6 @@
 "packages/perdura/tests/integration/runtime/test_approvals_carry_and_cover_the_task.py::test_a_watch_allowed_for_its_task_reaches_its_host_on_every_tick[asyncio]" = 11
 "packages/perdura/tests/integration/runtime/test_background_mcp_traffic_follows_revocation.py::test_without_a_stored_rule_the_connection_keeps_its_traffic_unprompted[asyncio]" = 11
 "packages/perdura/tests/integration/runtime/test_context_input_reconciliation.py::test_a_read_handle_notification_does_not_wake_a_settled_context[asyncio]" = 11
-"packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_compression_text_keeps_the_three_round_lane_retry[asyncio]" = 11
 "packages/perdura/tests/integration/runtime/test_every_handed_off_thing_is_a_workspace.py::test_a_settled_workspace_is_reclaimed_at_host_start[asyncio]" = 11
 "packages/perdura/tests/integration/runtime/test_messaging_objects_are_granted_at_the_call.py::test_a_revoked_counterpart_refuses_send_and_reply_with_its_reason[asyncio]" = 11
 "packages/perdura/tests/integration/runtime/test_personal_agent_owned_authority.py::test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_stop_it[asyncio-workspace]" = 11

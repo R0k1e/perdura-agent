@@ -297,23 +297,20 @@ def _committed_source_facts(instance_root: Path, context_id: str) -> tuple[str, 
 
 
 def _admitted_wakes(instance_root: Path, context_id: str) -> tuple[str, ...]:
-    """The wake Message of each execution admitted for one Context, in order."""
+    """The input Message of each Inference admitted for one Context, in order."""
 
     connection = sqlite3.connect(
         str(context_store_path(instance_root, RuntimeContextId(context_id)))
     )
     try:
         rows = connection.execute(
-            "SELECT data_json FROM message_log WHERE name = 'run.admitted' ORDER BY seq"
+            "SELECT data_json FROM message_log WHERE name = 'inference.admitted' "
+            "ORDER BY seq"
         ).fetchall()
     finally:
         connection.close()
     return tuple(
-        str(
-            json.loads(decode_payload_bytes(data))["run"]["invocation"][
-                "wake_message_id"
-            ]
-        )
+        str(json.loads(decode_payload_bytes(data))["origin"]["input_message_id"])
         for (data,) in rows
     )
 

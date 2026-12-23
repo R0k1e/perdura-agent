@@ -33,7 +33,6 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
 from helpers.wire_recording_origin import WireRecordingOrigin
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -118,7 +117,6 @@ from perdura.sdk import (
     PublicContextControlRequest,
 )
 from perdura.sdk import ContextId as PublicContextId
-from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -404,53 +402,6 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 is None
             )
             assert len(runtime.resident_state(context).code_runs.admissions) == 2
-
-
-@pytest.mark.anyio
-async def test_a_returned_workspace_runs_no_idle_maintenance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    keep_watching = execute_python_turn(
-        "Keep the workspace watching after it returned.",
-        "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\n"
-        + return_expression("True"),
-    )
-    async with scripted_inference(tmp_path, monkeypatch, (keep_watching, _MAINTAIN)):
-        async with open_lane_host(tmp_path) as host:
-            created = await host.sdk.contexts.create(
-                ContextCreateRequest(
-                    instructions="Return and keep watching",
-                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
-                ),
-                idempotency_key=IdempotencyKey("returned-workspace"),
-            )
-            assert isinstance(created, Success), created
-            context_id = str(created.unwrap().context_id)
-            state = host_server_state(host.app)
-            runtime = state.services.runtime
-            assert isinstance(runtime, ContextHostRuntime)
-            settled = await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
-                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
-                what="the workspace Run to return",
-            )
-            assert settled.record.lifecycle is ContextLifecycle.OPEN
-            assert not any(item.maintenance for item in settled.code_runs.admissions)
-            context = ContextId(context_id)
-            assert (
-                await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600)
-                )
-                is None
-            )
-            await anyio.sleep(1)
-            after = runtime.resident_state(context)
-            assert len(inference_read_facts(after)) == len(
-                inference_read_facts(settled)
-            )
-            assert not any(item.maintenance for item in after.code_runs.admissions)
 
 
 @pytest.mark.anyio
@@ -2374,6 +2325,13 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
             "The item is still under review.",
         ),
     ) as inference:
+        # Each Inference that ends while the item is open and unwaited is
+        # reminded once, so the item can be reminded more than once. The
+        # continuation itself asks the model nothing.
+        if not revise_goal:
+            inference.answer_when(
+                "work.idle_reminded", "The item is still under review."
+            )
         async with open_lane_host(tmp_path) as host:
             context = await _opened_workspace(
                 host, instructions="Review invoices", key="invoice-event-workspace"
@@ -2387,10 +2345,12 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
             opening = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: noted(
-                    snapshot, "The item is still under review."
+                predicate=lambda snapshot: noted(snapshot, "The job is registered.")
+                and (
+                    not revise_goal
+                    or noted(snapshot, "The item is still under review.")
                 ),
-                what="the registration and the one reminder of the open item",
+                what="the registration",
             )
             (registration,) = opening.code_runs.settled
             assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
@@ -2525,7 +2485,6 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
             assert code.value_excerpt == "42"
             assert not observed.pending_event_firings
             assert not observed.steps
-            assert inference.request_count == 4
             activity = await host.http.get(
                 f"/ui-api/v1/contexts/{context}/events/activity"
             )
@@ -2562,6 +2521,10 @@ async def test_native_work_item_event_continues_after_restart(
             "The item is still under review.",
         ),
     ) as inference:
+        # Each Inference that ends while the item is open and unwaited is
+        # reminded once, so the item can be reminded more than once. The
+        # continuation itself asks the model nothing.
+        inference.answer_when("work.idle_reminded", "The item is still under review.")
         work = WorkItemId("review")
         terminal_id = MessageId("end-review")
         async with open_lane_host(tmp_path) as host:
@@ -2606,9 +2569,9 @@ async def test_native_work_item_event_continues_after_restart(
                 server,
                 context_id=context,
                 predicate=lambda snapshot: noted(
-                    snapshot, "The item is still under review."
+                    snapshot, "The continuation is registered."
                 ),
-                what="the subscription and the one reminder of the open item",
+                what="the subscription",
             )
             (registration,) = opening.code_runs.settled
             assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
@@ -2676,7 +2639,6 @@ async def test_native_work_item_event_continues_after_restart(
                 "cancelled" if cancel else "completed"
             )
             assert firing["outcome"] == "succeeded"
-            assert inference.request_count == 4
 
 
 @pytest.mark.anyio

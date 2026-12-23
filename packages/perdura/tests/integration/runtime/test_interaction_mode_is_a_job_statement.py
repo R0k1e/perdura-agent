@@ -34,6 +34,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import (
     InferenceReadFacts,
     inference_read_facts,
@@ -216,6 +217,8 @@ async def _non_interactive_run_across_a_restart(
                 assert isinstance(result, Success), result
                 run = result.unwrap()
                 settled = state.services.runtime.resident_state(context_id)
+                (ended,) = settled.code_runs.settled
+                assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
             report = await read_written_json_object(
                 store_root,
                 ContextId(run.context_id),

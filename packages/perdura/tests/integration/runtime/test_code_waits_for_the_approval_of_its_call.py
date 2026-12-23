@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.attached_im_chat import (
     AttachedChat,
@@ -289,6 +290,13 @@ class _Chat:
             if item["message_id"] == str(card.message_id)
         )
         return message["data"]["lifecycle"]["state"]
+
+    async def card_shown(self, card: PostedCommunicationMessage, state: str) -> None:
+        """Wait until the Dashboard shows this card in `state`."""
+
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while await self.card_state(card) != state:
+                await anyio.sleep(0.05)
 
     async def call_ended(self) -> OperationRecord:
         """The send once it settled and the model was told of it."""
@@ -595,6 +603,8 @@ async def test_an_approval_does_not_restore_a_withdrawn_account(
         card = await chat.asked()
         if code_ended:
             await chat.settled(1)
+        # The card reaches the chat before the account is withdrawn.
+        await chat.card_shown(card, "awaiting_response")
         await set_rules(
             chat.host,
             chat.chat.context_id,
