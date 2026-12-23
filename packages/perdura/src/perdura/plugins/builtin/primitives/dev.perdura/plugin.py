@@ -61,7 +61,6 @@ from perdura.plugins.builtin.primitives.package import (
 from perdura.plugins.builtin.primitives.package_provider import PackageExecutionProvider
 from perdura.plugins.builtin.primitives.primitives import (
     InfoTool,
-    SuspendTool,
 )
 from perdura.plugins.builtin.primitives.verify_tools import VerifyTool
 from perdura.plugins.tool._module_plugin import (
@@ -78,10 +77,7 @@ def register(ctx: PluginContext) -> None:
     """Register bundled top-level primitive tool contracts."""
     register_builtin_top_level_tools(
         ctx,
-        tools=(
-            InfoTool,
-            SuspendTool,
-        ),
+        tools=(InfoTool,),
         handles=(
             ChannelHandle,
             CommunicationMessageHandle,

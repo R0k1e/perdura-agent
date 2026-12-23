@@ -17,8 +17,8 @@ Context's workspace with current file and Network authority.
 ## Async and resident-task boundary
 
 When intake, approval or authoring lacks information, ask one bounded question
-or report the concrete blocker through `im_handle` (below) before suspending.
-Never suspend without a known next action.
+or report the concrete blocker through `im_handle` (below) before the code ends.
+Never end the work without a known next action.
 
 ## Data
 
@@ -82,7 +82,6 @@ intake_request = await im_handle.request_input(
 intake = await intake_request
 if intake["status"] != "answered":
     await authoring_work.cancel()
-    await suspend()
 ```
 
 Read `intake["values"]["request"]` (check that `intake["values"]` is not None),
@@ -112,7 +111,6 @@ refinement = await refinement_request
 if refinement["status"] != "answered":
     await report_to_user("Plugin refinement was cancelled.")
     await authoring_work.cancel()
-    await suspend()
 ```
 
 Derive a short package identity from the requested outcome rather than asking
