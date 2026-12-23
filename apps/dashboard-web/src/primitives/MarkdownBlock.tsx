@@ -5,6 +5,7 @@ import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkRehype from "remark-rehype";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { Button } from "@/primitives/Button";
@@ -34,10 +35,16 @@ import { replaceHostPaths } from "@/primitives/hostPaths";
 // and `task-list-item` on each `li`; `.markdown-block ul.contains-task-list`
 // and `.markdown-block li.task-list-item` in primitives.css style exactly
 // those two fixed class names.
+//
+// CommonMark does not close `**` that follows punctuation and precedes a
+// letter, which is how Chinese and Japanese text usually places it
+// (`**结论：**全部一致`). `remark-cjk-friendly` relaxes that rule for CJK
+// punctuation only, so Western text parses exactly as before.
 const markdownProcessor = unified()
   .use(remarkParse)
   .use(remarkFrontmatter, ["yaml"])
   .use(remarkGfm)
+  .use(remarkCjkFriendly)
   .use(remarkRehype);
 
 // A written document folds a single newline into a space, because its author
@@ -57,6 +64,7 @@ const messageProcessor = unified()
   .use(remarkFrontmatter, ["yaml"])
   .use(remarkBreaks)
   .use(remarkGfm)
+  .use(remarkCjkFriendly)
   .use(remarkRehype, {
     handlers: {
       html: (_state, node) => ({ type: "text", value: node.value }),
