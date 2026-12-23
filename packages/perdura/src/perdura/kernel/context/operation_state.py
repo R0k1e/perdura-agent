@@ -28,6 +28,7 @@ from perdura.kernel.context.app_shell import (
 )
 from perdura.kernel.context.code_run_state import CodeRunState
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.value_index import ResultBodyValue
 from perdura.kernel.context.work.operations import WORK_CHANGES, operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.grounded_write_gate import (
@@ -149,14 +150,14 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
             grounded_versions = merge_grounded_write_versions(
                 grounded_versions, observed
             )
-    history_blobs = context.history_blobs
-    if (
-        isinstance(message.data, SyscallSucceeded)
+    value_index = (
+        context.value_index.with_entries(
+            (ResultBodyValue.of(message.data.value_ref.blob),)
+        )
+        if isinstance(message.data, SyscallSucceeded)
         and message.data.value_ref is not None
-    ):
-        blob = message.data.value_ref.blob
-        if blob not in history_blobs:
-            history_blobs = (*history_blobs, blob)
+        else context.value_index
+    )
     prompt = requested_step_prompt(message)
     step_prompts = (
         context.step_prompts
@@ -176,7 +177,7 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
             "operations": operations,
             "code_runs": code_runs,
             "grounded_write_versions": grounded_versions,
-            "history_blobs": history_blobs,
+            "value_index": value_index,
             "step_prompts": step_prompts,
             "prompt_definitions": prompt_definitions,
         }

@@ -1,14 +1,13 @@
 """A Context keeps only the values and environment its state needs on disk.
 
-An unreferenced Python value is pruned by the Context's own execution loop
-while the values its committed records reference survive Host restarts. An
+A value no committed fact names is discarded when its Context next opens,
+while the values its committed facts name survive Host restarts. An
 archived workspace leaves its venv behind an install record and gets it back
 when it is restored.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import anyio
@@ -29,13 +28,14 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
+    context_resources_root,
     context_store_root,
     context_workspace_root,
     runtime_environment_root,
 )
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
-    context_python_values_root,
+    legacy_values_root,
 )
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.execution.python_value import (
@@ -64,23 +64,13 @@ await session.close()
 )
 
 
-def _value_names(store_root: Path, context_id: ContextId) -> frozenset[str]:
-    root = context_python_values_root(context_store_root(store_root, context_id))
+def _stored_digests(store_root: Path, context_id: ContextId) -> frozenset[str]:
+    root = context_resources_root(store_root, context_id) / "sha256"
     if not root.is_dir():
         return frozenset()
     return frozenset(
-        child.name for child in root.iterdir() if not child.name.startswith(".")
+        path.name for path in root.glob("*/*") if not path.name.startswith(".")
     )
-
-
-def _manifest_checksums(store_root: Path, context_id: ContextId) -> dict[str, str]:
-    root = context_python_values_root(context_store_root(store_root, context_id))
-    return {
-        name: json.loads((root / name / "manifest.json").read_text(encoding="utf-8"))[
-            "checksum"
-        ]
-        for name in _value_names(store_root, context_id)
-    }
 
 
 async def _until(condition, what: str) -> None:
@@ -91,7 +81,7 @@ async def _until(condition, what: str) -> None:
 
 
 @pytest.mark.anyio
-async def test_an_unreferenced_value_is_pruned_and_referenced_ones_survive_restarts(
+async def test_an_uncommitted_value_is_discarded_and_committed_ones_survive_restarts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
@@ -104,8 +94,9 @@ async def test_an_unreferenced_value_is_pruned_and_referenced_ones_survive_resta
         await converse(host, str(context_id), "Keep one long value.")
         kept = host_server_state(host.app).services.runtime.resident_state(context_id)
         assert parked(kept)
-    referenced = _manifest_checksums(store_root, context_id)
+    referenced = _stored_digests(store_root, context_id)
     assert referenced
+    assert not legacy_values_root(context_store_root(store_root, context_id)).exists()
 
     # A value no committed record names, as a writer that died before its
     # commit leaves behind.
@@ -120,10 +111,11 @@ async def test_an_unreferenced_value_is_pruned_and_referenced_ones_survive_resta
         slot=PythonValueSlot.LONG_TEXT,
         created_at=OccurredAt(1.0),
     )
-    assert str(orphan.python_value_id) in _value_names(store_root, context_id)
+    assert orphan.digest in _stored_digests(store_root, context_id)
 
-    # An idle Context resumes from its current state and prunes when it next
-    # works, because that is what loads the history pruning reads.
+    # An idle Context resumes from its current state and discards what its
+    # value index does not name when it next works, because that is what
+    # loads the history the index is part of.
     async with (
         scripted_inference(
             store_root,
@@ -134,15 +126,14 @@ async def test_an_unreferenced_value_is_pruned_and_referenced_ones_survive_resta
     ):
         await converse(host, str(context_id), "Go on.")
         await _until(
-            lambda: str(orphan.python_value_id)
-            not in _value_names(store_root, context_id),
-            "the restarted Context loop prunes the orphan",
+            lambda: orphan.digest not in _stored_digests(store_root, context_id),
+            "the reopened Context discards the uncommitted value",
         )
-        assert _manifest_checksums(store_root, context_id) == referenced
+        assert referenced <= _stored_digests(store_root, context_id)
 
     app = create_test_http_app(store_root)
     async with app.router.lifespan_context(app):
-        assert _manifest_checksums(store_root, context_id) == referenced
+        assert referenced <= _stored_digests(store_root, context_id)
     values = FilesystemPythonValueRepository(context_store_root(store_root, context_id))
     with pytest.raises(PythonValueUnavailable):
         values.read_text(orphan)

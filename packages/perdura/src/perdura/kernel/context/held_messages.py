@@ -209,8 +209,8 @@ class MessageCatalog(Protocol):
         """The orders of the interaction responses that reply to one request."""
         ...
 
-    def open_requests(self, channel_id: ChannelId) -> Iterable[int]:
-        """The orders of one Channel's requests no response answers yet."""
+    def open_requests(self, channel_ids: Iterable[ChannelId]) -> Iterable[int]:
+        """The orders of these Channels' requests no response answers yet."""
         ...
 
     def replies(self, message: PostedCommunicationMessage, order: int) -> Iterable[int]:
@@ -252,8 +252,10 @@ def select_held_messages(
         order = catalog.order_of(message_id)
         if order is not None:
             chosen.add(order)
+    chosen.update(
+        catalog.open_requests(channel.definition.channel_id for channel in channels)
+    )
     for channel in channels:
-        chosen.update(catalog.open_requests(channel.definition.channel_id))
         if goal_epoch is not None:
             chosen.update(
                 catalog.approval_cards(channel.definition.channel_id, goal_epoch)
@@ -362,11 +364,12 @@ class _CompleteCatalog:
             and request.goal_epoch == goal_epoch
         )
 
-    def open_requests(self, channel_id: ChannelId) -> Iterable[int]:
+    def open_requests(self, channel_ids: Iterable[ChannelId]) -> Iterable[int]:
+        wanted = frozenset(channel_ids)
         return (
             order
             for order in self._requests
-            if self._messages[order].channel_id == channel_id
+            if self._messages[order].channel_id in wanted
             and not any(True for _ in self.responses_to(self._messages[order], order))
         )
 

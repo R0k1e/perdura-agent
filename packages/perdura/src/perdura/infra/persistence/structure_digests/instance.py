@@ -116,7 +116,7 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
         digest="bc6d64d7af1d8f5ec1cf9ff689eb8cf4d9e4d59e07eabc27fc7ea03e0eb7526c"
     ),
     MessageName("instance.context_provisioning"): PersistedStructure(
-        digest="1a080f8f60905f320ceeb1adaa9c76d6ebef49d2beb5a4fe62d8d4a2896cc54c"
+        digest="fa63fc7ca934f3a85b3d6891fd26d46168203c22f79eaa08bd9f40c2ff57716d"
     ),
     MessageName("instance.context_ready"): PersistedStructure(
         digest="b6a3ca0c4ffc076ef1e93dae8d24bf1ab654f1ad22792f7d75e62cf190d6de12"

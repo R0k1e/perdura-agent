@@ -31,12 +31,12 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.inbox.scheduler import ExecuteCodeRun
 from perdura.infra.persistence.context.layout import (
     context_store_path,
     context_workspace_root,
 )
-from perdura.infra.runtime.context_execution import ExecuteCodeRun
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.context.code_run_definitions import (

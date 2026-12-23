@@ -23,12 +23,12 @@ from perdura.abi.execution.agent_failure import (
 from perdura.abi.execution.syscall import SyscallError, SyscallErrorCategory
 from perdura.abi.plugin.memory_path import admit_memory_path
 from perdura.abi.temporal import admit_duration_seconds
+from perdura.infra.runtime.execution.operation_executor import (
+    WebSearchNotConfigured,
+)
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     FailingTool,
     normalize_vfs_error,
-)
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    WebSearchNotConfigured,
 )
 from perdura.infra.runtime.sandbox.shell_runtime_ports import (
     detect_boundary_violation,

@@ -22,8 +22,8 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle as KernelContextLifecycle
-from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
-from perdura.infra.runtime.context_execution import (
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.inbox.scheduler import (
     ExecuteCodeRun,
     SettleCodeRunCallback,
 )

@@ -68,7 +68,7 @@ from perdura.primitive.identities import (
 )
 
 if TYPE_CHECKING:
-    from perdura.infra.runtime.execution.run_owned_operation_executor import (
+    from perdura.infra.runtime.execution.operation_executor import (
         RunOperationCommands,
     )
 

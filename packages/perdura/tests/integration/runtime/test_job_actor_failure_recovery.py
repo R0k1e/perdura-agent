@@ -33,13 +33,13 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
 from perdura.infra.diagnostics.bundle import write_inference_diagnostic_bundle
+from perdura.infra.inbox.scheduler import ExecuteCodeRun
 from perdura.infra.persistence.context.layout import (
     context_store_path,
     context_workspace_root,
 )
-from perdura.infra.runtime.context_execution import ExecuteCodeRun
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.execution import code_inference
 from perdura.kernel.actor.ref import ActorFaultedError

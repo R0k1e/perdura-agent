@@ -76,22 +76,6 @@ class StopListening(Exception):
     pass
 
 
-class RetainedDrivers:
-    def __init__(self) -> None:
-        self.opened: list[ContextId] = []
-        self.released: list[ContextId] = []
-
-    @property
-    def driver_registry(self) -> "RetainedDrivers":
-        return self
-
-    async def open_context(self, context_id: ContextId) -> None:
-        self.opened.append(context_id)
-
-    async def release_context(self, context_id: ContextId) -> None:
-        self.released.append(context_id)
-
-
 class Ports:
     def __init__(
         self,
@@ -100,8 +84,6 @@ class Ports:
         fail_open: ContextId | None = None,
         stale_configuration: ContextId | None = None,
     ):
-        self.frozen_configuration: ResolvedContext | None = None
-        self.frozen_drivers = RetainedDrivers()
         self.fail_release: set[ContextId] = set()
         self.fail_driver: set[ContextId] = set()
         self.fail_close = fail_close
@@ -225,8 +207,7 @@ class Ports:
         self.events.append(("views-release", context_id))
 
     def runtime_for(self, configuration: ResolvedContext) -> ContextResidencyView:
-        if configuration == self.frozen_configuration:
-            return self.frozen_drivers
+        del configuration
         return self
 
     @property
@@ -698,50 +679,6 @@ async def test_unsettled_run_prevents_resource_release_and_finalization() -> Non
     assert ("begin-settlement", owner) in ports.events
     assert ("driver-release", owner) not in ports.events
     assert ("finalize", owner) not in ports.events
-
-
-async def test_reopened_context_acquires_and_releases_its_retained_run_driver_view() -> (
-    None
-):
-    ports = Ports()
-    owner = ContextId("healthy")
-    initial = bind_responsible(ports.states[owner])
-    lineage = ContextLineage(
-        nodes=(ports.states[ContextId("root")].record, initial.record)
-    )
-    configuration = resolve_context(lineage)
-    admitted = admit_run(
-        initial,
-        RunInvocation(
-            context_id=owner,
-            run_id=RunId("retained"),
-            operation_id=OperationId("retained-invocation"),
-        ),
-        lineage,
-        configuration=configuration,
-        responsible=read_responsible(initial),
-        system_recovery_ceiling=3,
-    )
-    ports.states[owner] = admitted.model_copy(
-        update={
-            "record": admitted.record.model_copy(
-                update={
-                    "revision": admitted.record.revision + 1,
-                    "declarations": ContextDeclarations(
-                        settings=ExecutionSettings(default_model_id="new-model")
-                    ),
-                }
-            )
-        }
-    )
-    ports.frozen_configuration = configuration
-    coordinator = ports.coordinator()
-    await coordinator.reconcile()
-    await coordinator.reconcile()
-    with pytest.raises(StopListening):
-        await coordinator.run()
-    assert ports.frozen_drivers.opened == [owner]
-    assert ports.frozen_drivers.released == [owner]
 
 
 async def test_explicit_reopen_reacquires_residency_and_close_releases_it_again() -> (

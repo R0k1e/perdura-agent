@@ -92,7 +92,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_live_permissions import HeldPermissionLineage
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID

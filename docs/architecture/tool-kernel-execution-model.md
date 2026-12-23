@@ -417,7 +417,7 @@ different sibling scopes remain isolated.
   dispatch-independent syscall contracts.
 - [`perdura.infra.runtime.registration`](../../packages/perdura/src/perdura/infra/runtime/registration.py)
   installs Runtime drivers and builds the VFS dispatcher.
-- [`perdura.infra.runtime.execution.run_owned_operation_executor`](../../packages/perdura/src/perdura/infra/runtime/execution/run_owned_operation_executor.py)
+- [`perdura.infra.runtime.execution.operation_executor`](../../packages/perdura/src/perdura/infra/runtime/execution/operation_executor.py)
   executes admitted execution operations through the canonical Context writer.
 - [`perdura.infra.runtime.execution.web_transfer_operation`](../../packages/perdura/src/perdura/infra/runtime/execution/web_transfer_operation.py)
   rechecks the current permission lineage for the registered transfer's network and write effects.

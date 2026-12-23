@@ -18,6 +18,7 @@ from perdura.kernel.context.events.pending_firings import project_pending_event_
 from perdura.kernel.context.execution_input import release_ended_run_carries
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.value_commands import record_message_values
 from perdura.kernel.context.work.waits import clear_ended_work_waits
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -43,6 +44,7 @@ def finish_context_message(
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.reduced_message"
     )
+    context = record_message_values(context, message)
     if (
         isinstance(message.data, SyscallRequested)
         and isinstance(message.data.origin, CodeRunOperationOrigin)

@@ -63,6 +63,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     load_builtin_plugin_message_artifacts,
 )
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
+from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.infra.runtime.context_external_creation import LocalExternalContextCreation
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
@@ -428,7 +429,7 @@ async def native_external_runs(
                     transports = ContextTransportPreparation(
                         instance_state=lambda: actor.state,
                         instance_policies=registry.resolve_delivery_policy,
-                        contexts=contexts,
+                        targets=ContextDeliveryTargets(contexts),
                         configurations=configurations,
                         coordinator=coordinator,
                     )

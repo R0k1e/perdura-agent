@@ -30,12 +30,7 @@ from perdura.infra.runtime.execution.context_network_admission import (
     ContextNetworkAdmission,
 )
 from perdura.infra.runtime.execution.live_step_context import RunOwnedOperationBuilder
-from perdura.infra.runtime.execution.run_communication_operations import RunIMAdmission
-from perdura.infra.runtime.execution.run_interaction_operations import (
-    InteractionSupportPort,
-)
-from perdura.infra.runtime.execution.run_network_admission import RunNetworkAdmission
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     ResourceRegistrarPort,
     RunOperationAdmission,
     RunOperationCommands,
@@ -43,6 +38,11 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
     RunOwnedOperationExecutor,
     SubmissionFileReader,
 )
+from perdura.infra.runtime.execution.run_communication_operations import RunIMAdmission
+from perdura.infra.runtime.execution.run_interaction_operations import (
+    InteractionSupportPort,
+)
+from perdura.infra.runtime.execution.run_network_admission import RunNetworkAdmission
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.filesystem import ContextFilesystemProjection

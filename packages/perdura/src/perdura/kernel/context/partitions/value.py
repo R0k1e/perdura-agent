@@ -1,30 +1,31 @@
-"""The committed result bodies a Context's history names."""
+"""The Context value index: every committed body of its content-addressed store."""
 
 from __future__ import annotations
 
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
+from perdura.kernel.context.value_index import ContextValue, value_record_key
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStatePartitionDeclaration,
-    keyed_partition_contract,
+    adapted_partition_contract,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.actor_state_planning import ActorStatePartitionProjection
-from perdura.kernel.operation.result_storage import HistoryBlob
+from pydantic import TypeAdapter
 
-CONTEXT_HISTORY_BLOB = keyed_partition_contract(
+# Stored in the partition that held result bodies alone until the Context
+# partitions are merged.
+CONTEXT_VALUE = adapted_partition_contract(
     ActorStatePartition.CONTEXT_HISTORY_BLOB,
-    HistoryBlob,
-    lambda item: actor_state_record_key(str(item.sha256)),
+    ContextValue,
+    TypeAdapter(ContextValue),
+    value_record_key,
 )
 
 
-CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (CONTEXT_HISTORY_BLOB,)
+CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (CONTEXT_VALUE,)
 PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
     ActorStatePartitionProjection[ContextState](
-        partition=CONTEXT_HISTORY_BLOB.partition,
-        read_segments=lambda state: (
-            CONTEXT_HISTORY_BLOB.segment(state.history_blobs),
-        ),
+        partition=CONTEXT_VALUE.partition,
+        read_segments=lambda state: (CONTEXT_VALUE.segment(state.value_index.entries),),
     ),
 )

@@ -802,6 +802,20 @@ allowed_importers = [
     "perdura.kernel.context.code_run_definitions",
 ]
 
+# Scheduling, the code host and Operation dispatch run CodeRuns and
+# Inferences; a retired Run is closed once at Context open by
+# `perdura.kernel.legacy`, never read by them.
+[[tool.importlinter.contracts]]
+name = "The execution subsystem reads no retired Run record"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.infra.inbox",
+    "perdura.infra.coderun",
+    "perdura.infra.runtime.execution.operation_executor",
+]
+forbidden_modules = ["perdura.kernel.run.models"]
+
 [tool.vulture]
 min_confidence = 80
 # No `paths` key: `[tool.perdura.python-paths] source` is the sole declaration and
