@@ -456,7 +456,7 @@ def test_run_diagnosis_scopes_retry_and_span_evidence_to_the_selected_run(
         "inference.generate",
         "inference.generate.attempt",
     }
-    assert any(span["run_id"] == RUN_ID for span in spans)
+    assert any(span["inference_id"] == RUN_ID for span in spans)
 
     manifest = _member_json(output, "manifest.json")
     recorded = {
@@ -694,7 +694,7 @@ def test_subtree_diagnosis_scopes_trace_evidence_to_selected_contexts(
         "shared.grandchild",
         "buried.under-sibling",
     }
-    assert {span["run_id"] for span in spans} == {
+    assert {span["inference_id"] for span in spans} == {
         tree.failed_run_id,
         tree.grandchild_run_id,
         "missing-run",
@@ -708,7 +708,7 @@ def test_subtree_diagnosis_scopes_trace_evidence_to_selected_contexts(
     assert by_name["corrupt-child.root"]["context_id"] == tree.corrupt_child
     buried = by_name["buried.under-sibling"]
     assert buried["context_id"] == tree.failed_child
-    assert buried["run_id"] == tree.failed_run_id
+    assert buried["inference_id"] == tree.failed_run_id
     assert buried["parent_span_id"] is not None
     assert all(span["span_id"] != buried["parent_span_id"] for span in spans)
     manifest = _member_json(output, "manifest.json")
