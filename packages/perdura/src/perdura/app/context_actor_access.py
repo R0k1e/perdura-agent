@@ -155,6 +155,23 @@ class ContextRuntimeUnavailableError(RuntimeError):
             return f"{subject}: {reason}. It stays unavailable until Perdura restarts."
         return f"{subject} right now."
 
+    def seen_from(
+        self, context_id: ContextId
+    ) -> tuple[
+        ContextUnavailableCause | None, ContextOwnerFailure | None, tuple[str, ...]
+    ]:
+        """The cause, owner failure and missing packages as `context_id` sees them.
+
+        When the owner that cannot serve is an ancestor's, the cause is that
+        ancestor; its failure and packages belong to the ancestor.
+        """
+
+        if context_id == self.context_id:
+            return self.cause, self.failure, self.plugins
+        if self.cause is None:
+            return None, None, ()
+        return ContextUnavailableCause.PARENT_UNAVAILABLE, None, ()
+
     def agent_handle_fields(self, context_id: ContextId) -> JsonObject:
         """What an AgentHandle on `context_id` knows while this owner cannot serve.
 
@@ -165,12 +182,7 @@ class ContextRuntimeUnavailableError(RuntimeError):
         serve again and nobody can tell whether it is there.
         """
 
-        inherited = context_id != self.context_id
-        cause = (
-            ContextUnavailableCause.PARENT_UNAVAILABLE
-            if inherited and self.cause is not None
-            else self.cause
-        )
+        cause, failure, _plugins = self.seen_from(context_id)
         fields: JsonObject = {
             "context_id": context_id,
             "availability": ContextAvailability.UNAVAILABLE.value,
@@ -181,8 +193,8 @@ class ContextRuntimeUnavailableError(RuntimeError):
         }
         if cause is not None:
             fields["unavailable_cause"] = cause.value
-        if self.failure is not None and not inherited:
-            fields["unavailable_failure"] = self.failure.value
+        if failure is not None:
+            fields["unavailable_failure"] = failure.value
         return fields
 
 
