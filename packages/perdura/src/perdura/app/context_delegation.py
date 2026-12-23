@@ -948,7 +948,6 @@ class ContextDelegations:
             and record.status is EventSubscriptionStatus.ACTIVE
             and record.subscription.origin is EventSubscriptionOrigin.AGENT
             and record.subscription.owner_context_id == context_id
-            and record.code_goal_revision in {None, state.code_runs.goal_revision.value}
         )
         if not subscriptions or state.record.paused:
             return

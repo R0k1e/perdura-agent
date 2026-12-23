@@ -334,7 +334,7 @@ requests and validation. Maintainers own integration and release decisions.
 | do_not | because |
 | --- | --- |
 | Record a work result anywhere but WorkItem `complete`, or let the Agent name a result version or prior result | The WorkItem is the only settlement unit. Completion owns the phase and its exact result references, validates the delegator's `returns`, snapshots files by canonical actual path within the Agent's read authority and assigns immutable versions; message attachments carry immutable Resource identities |
-| Accept a schema-valid placeholder that only names what is missing as a WorkItem result | A result that contains the finished parts is a legal completion; `cancel(result="failed", note=...)` is only for a delegator who would have nothing usable |
+| Judge the content of a WorkItem result in the Runtime, such as by refusing filler or placeholder text | The Runtime checks the declared `returns` and the size bound; whether a result is good enough is the delegator's judgment |
 | Reopen a cancelled WorkItem | Cancellation is the abandoned or failed end; new work is a new item |
 
 ## Media

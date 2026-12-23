@@ -26,7 +26,9 @@ action's settlement wakes the model, by default only on failure,
 that settlement. There is no message or spawn action: an action that runs a
 program calls `shell` like any other code. Action CodeRuns share the Agent's
 namespace and execution lane with other CodeRuns. A subscription belongs to
-the Context and goes on after its instructions change. A subscription CodeRun
+the Context and goes on after its instructions change: its source stays active,
+and a firing not yet dispatched runs under the instructions current then. The
+Agent reads the revision as an input and cancels what no longer applies. A subscription CodeRun
 that its process did not finish settles as
 `interrupted` with its code in the detail, so the model still reads what the
 firing was to do. The occurrence supplies data; the
@@ -326,8 +328,8 @@ runs from the committed firing without a waiting Python coroutine. The Context
 retains each unsubmitted action occurrence in its current event firing
 projection. The existing CodeRun submission consumes that occurrence in the
 same commit using its firing identity. A hold retains committed occurrences
-until resume. Cancelling the subscription, replacing its action or revising
-its instructions discards its outstanding occurrences.
+until resume. Cancelling the subscription or replacing its action discards its
+outstanding occurrences.
 
 A program an action runs through `shell` uses current Context authority, and
 a refusal is that Operation's result inside the action like in any other

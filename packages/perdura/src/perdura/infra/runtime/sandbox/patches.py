@@ -111,6 +111,13 @@ def _reject_python_process_creation(event: str, _args: tuple[object, ...]) -> No
     _reject_native_process_creation()
 
 
+PROCESS_CREATION_REFUSAL = (
+    "Agent Python process creation denied. Run a command through a shell "
+    "session: `session = await shell.new_session()`, then "
+    "`await session.spawn([...])` with the argv as a list."
+)
+
+
 def _install_python_process_creation_guard(process_mode: ProcessMode) -> None:
     if process_mode is ProcessMode.ALLOW:
         return
@@ -127,9 +134,7 @@ def _install_python_process_creation_guard(process_mode: ProcessMode) -> None:
 
 
 def _reject_native_process_creation(*_args: object, **_kwargs: object) -> Never:
-    raise PermissionError(
-        "Agent Python process creation denied; use ShellSessionHandle.spawn"
-    )
+    raise PermissionError(PROCESS_CREATION_REFUSAL)
 
 
 # The status `os.system` returns when no shell ran the command: libc `system`
@@ -544,9 +549,16 @@ def _build_workdir_confinement_checker(
             path=resolved,
             op="write" if is_write else "read",
         ):
-            raise PermissionError(f"Path is private to the Host: {path!r}")
+            raise PermissionError(
+                f"Path is private to the Host: {path!r}. No path or grant reaches "
+                "it, so do not request access or retry. Read your own earlier "
+                "records with me.history."
+            )
         if is_write and sandbox_profile_write_veto(confinement_profile, resolved):
-            raise PermissionError(f"Path is protected Host storage: {path!r}")
+            raise PermissionError(
+                f"Path is protected Host storage: {path!r}. No path or grant makes "
+                "it writable. Write in your workspace or temporary directory."
+            )
         if not is_write and _path_in_any_root(resolved, sys_path_roots):
             return
         if is_write and (

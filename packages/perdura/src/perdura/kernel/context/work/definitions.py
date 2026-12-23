@@ -155,7 +155,6 @@ class _Decision:
                     else (),
                     occurred_at=command.occurred_at,
                 ),
-                goal_revision=context.code_runs.goal_revision.value,
             )
             return (*version_facts(versions), *completed, *fired)
         if isinstance(command, CancelWorkItem):
@@ -171,7 +170,6 @@ class _Decision:
                     phase=WorkItemEventPhase.CANCELLED,
                     occurred_at=command.occurred_at,
                 ),
-                goal_revision=context.code_runs.goal_revision.value,
             )
             return (*cancelled, *fired)
         raise ValueError(

@@ -37,6 +37,7 @@ class PendingEventFiring(BaseModel):
     subscription_id: SubscriptionId
     action: EventFunctionAction
     source: EventSourceValue
+    # The instructions revision the firing committed under; it gates nothing.
     goal_revision: int = Field(ge=0)
 
     @property
@@ -48,11 +49,7 @@ class PendingEventFiring(BaseModel):
         return self.source.id if isinstance(self.source, MessageEventValue) else None
 
     def matches(
-        self,
-        record: EventSubscriptionRecord | None,
-        *,
-        owner: ContextId,
-        goal_revision: int,
+        self, record: EventSubscriptionRecord | None, *, owner: ContextId
     ) -> bool:
         """An exhausted subscription can still own its final committed occurrence."""
         return (
@@ -62,8 +59,6 @@ class PendingEventFiring(BaseModel):
             and record.subscription.origin is EventSubscriptionOrigin.AGENT
             and record.subscription.owner_context_id == owner
             and record.subscription.action == self.action
-            and record.code_goal_revision in {None, goal_revision}
-            and self.goal_revision == goal_revision
         )
 
     @classmethod
@@ -87,16 +82,14 @@ class PendingEventFiring(BaseModel):
             source=fire.source,
             goal_revision=goal_revision,
         )
-        if not pending.matches(record, owner=owner, goal_revision=goal_revision):
+        if not pending.matches(record, owner=owner):
             return None
         return pending
 
 
 def retained_firing(state: ContextState, firing: PendingEventFiring) -> bool:
     return firing.matches(
-        state.events.get(firing.subscription_id),
-        owner=state.record.context_id,
-        goal_revision=state.code_runs.goal_revision.value,
+        state.events.get(firing.subscription_id), owner=state.record.context_id
     )
 
 
@@ -121,7 +114,6 @@ def require_pending_firing(state: ContextState, submission: CodeRunSubmission) -
         if (
             firing.subscription_id == submission.subscription_id
             and submission.code_run_id in firing.code_run_ids
-            and submission.goal_revision == firing.goal_revision
             and submission.claimed_message_id == firing.claimed_message_id
         ):
             return
@@ -151,8 +143,8 @@ def project_pending_event_firings(
             )
     if not pending:
         return state
-    # Holds keep accepted occurrences. Losing their subscription's action,
-    # ownership or goal permanently discards them.
+    # Holds keep accepted occurrences. Losing their subscription's action or
+    # ownership permanently discards them.
     remaining = tuple(
         firing
         for firing in pending

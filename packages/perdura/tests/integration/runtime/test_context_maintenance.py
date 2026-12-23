@@ -57,7 +57,7 @@ from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
 )
 from perdura.infra.persistence.message_log.schema import read_store_generation
-from perdura.infra.runtime.context_execution import ContextRunLoop, ExecuteCodeRun
+from perdura.infra.runtime.context_execution import ExecuteCodeRun
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.context_opening import (
@@ -2230,22 +2230,15 @@ async def _start_runtime_work_item(
 @pytest.mark.parametrize(
     "upgrade_from_v5", (False, True), ids=("current", "upgrade-v5")
 )
-async def test_native_event_code_checks_its_instructions_before_dispatch_after_restart(
+async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     revise_goal: bool,
     upgrade_from_v5: bool,
 ) -> None:
-    inspected_revised_goal = anyio.Event()
-    enqueue_event_code = ContextRunLoop.enqueue_event_code
-
-    async def observe_dispatch(loop: ContextRunLoop, state: ContextState) -> bool:
-        result = await enqueue_event_code(loop, state)
-        if state.code_runs.goal_revision.value == 1 and not state.record.paused:
-            inspected_revised_goal.set()
-        return result
-
-    monkeypatch.setattr(ContextRunLoop, "enqueue_event_code", observe_dispatch)
+    # A store from before this format skipped a firing whose instructions had
+    # changed, and its upgrade does not run it now.
+    dropped = revise_goal and upgrade_from_v5
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -2355,7 +2348,9 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
                 assert runtime.resident_state(owner).code_runs.goal_revision.value == 1
-                assert not runtime.resident_state(owner).pending_event_firings
+                assert runtime.resident_state(owner).pending_event_firings == (
+                    queued_firing,
+                )
 
         database = context_store_path(tmp_path, owner)
         if upgrade_from_v5:
@@ -2374,7 +2369,7 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
             )
             assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
             assert restored.pending_event_firings == (
-                () if revise_goal else (queued_firing,)
+                () if dropped else (queued_firing,)
             )
             assert not restored.code_runs.pending
             (
@@ -2387,30 +2382,19 @@ async def test_native_event_code_checks_its_instructions_before_dispatch_after_r
                 )
             ).unwrap()
             if revise_goal:
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    await inspected_revised_goal.wait()
+                assert await anyio.to_thread.run_sync(
+                    inference.all_scripted_responses_sent.wait,
+                    RUNTIME_OBSERVATION_BUDGET_SECONDS,
+                )
+                assert "Calculate the replacement invoice." in str(
+                    inference.received_payloads[-1]["messages"]
+                )
+            if dropped:
                 runtime = host_server_state(host.app).services.runtime
                 assert isinstance(runtime, ContextHostRuntime)
                 observed = runtime.resident_state(owner)
                 assert observed.code_runs.settled == (registration,)
                 assert not observed.code_runs.pending
-                assert await anyio.to_thread.run_sync(
-                    inference.all_scripted_responses_sent.wait,
-                    RUNTIME_OBSERVATION_BUDGET_SECONDS,
-                )
-                assert inference.request_count == 5
-                assert "Calculate the replacement invoice." in str(
-                    inference.received_payloads[-1]["messages"]
-                )
-                activity = await host.http.get(
-                    f"/ui-api/v1/contexts/{context}/events/activity"
-                )
-                assert activity.status_code == 200, activity.text
-                (firing,) = activity.json()
-                assert firing["outcome"] == "cancelled"
-                assert firing["execution"]["error"] == (
-                    "The Context goal changed before this handler could run."
-                )
                 return
             observed = await wait_for_context_state(
                 host_server_state(host.app),

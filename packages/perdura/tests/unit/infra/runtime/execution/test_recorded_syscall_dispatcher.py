@@ -1453,6 +1453,8 @@ def test_only_the_typed_unpublished_source_refusal_is_policy():
     )
     assert typed.category is SyscallErrorCategory.POLICY
     assert typed.code == "file_source_unpublished"
+    assert "No other path or grant reaches it" in typed.agent_sentence
+    assert "me.history" in typed.agent_sentence
     assert "/internal/unpublished.txt" not in typed.model_dump_json()
     assert isinstance(typed.details, dict)
     assert "requestable_permissions" not in typed.details

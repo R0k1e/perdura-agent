@@ -177,9 +177,20 @@ def _outstanding(
             owner=owner,
             goal_revision=goal_revision,
         )
-        if pending is None or any(
-            actor_state_record_key(str(identity)) in admitted
-            for identity in pending.code_run_ids
+        # Releases before this format skipped a handler registered under other
+        # instructions, so the upgrade must not run its past occurrences now.
+        record = subscriptions.get(fire.subscription_id)
+        skipped = record is not None and record.code_goal_revision not in {
+            None,
+            goal_revision,
+        }
+        if (
+            pending is None
+            or skipped
+            or any(
+                actor_state_record_key(str(identity)) in admitted
+                for identity in pending.code_run_ids
+            )
         ):
             continue
         yield pending

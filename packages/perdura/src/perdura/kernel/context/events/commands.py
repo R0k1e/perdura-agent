@@ -692,7 +692,7 @@ def decide_record_external_event_fire(
 
 
 def work_item_event_fires(
-    events: EventState, source: WorkItemEventValue, *, goal_revision: int
+    events: EventState, source: WorkItemEventValue
 ) -> tuple[Message, ...]:
     """Bind a just-decided terminal fact to matching one-shot registrations."""
     return tuple(
@@ -717,7 +717,6 @@ def work_item_event_fires(
         for record in events.subscriptions
         if isinstance(record.subscription.source, WorkItemEventSource)
         and record.subscription.source.work_item_id == source.work_item_id
-        and record.code_goal_revision == goal_revision
         and not record.cancelled
         and record.fire_count == 0
     )

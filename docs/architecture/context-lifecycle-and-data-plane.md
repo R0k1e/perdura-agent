@@ -30,8 +30,8 @@ The WorkItem is the only settlement unit: `await item.complete(result=...,
 files=[...])`, or `await item.cancel(result="failed", note=...)` when it
 cannot be done and `cancel(result="abandoned")` when it is no longer needed.
 When the delegator declared `returns`, completion validates the result against
-it and refuses a placeholder; a refused completion raises in the owner's code
-and leaves the item in progress. A CodeRun's last expression value is shown to
+it and judges nothing else about its content; a refused completion raises in
+the owner's code and leaves the item in progress. A CodeRun's last expression value is shown to
 the model and settles nothing.
 
 The Personal Context's instructions state its entry-point role: small bounded

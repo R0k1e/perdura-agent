@@ -356,7 +356,9 @@ order, and leaves the log as it was. It first
 (`pending_event_firings_upgrade`) materializes outstanding eligible callback
 occurrences from committed fire
 facts, excluding those already admitted as CodeRuns under either retained ID
-form. Held occurrences remain available for resume. The migration writes the
+form, and those of a subscription registered under other instructions than the
+current ones, which earlier releases never ran. Held occurrences remain
+available for resume. The migration writes the
 keyed current-state projection and reseals the root on the unpublished copy;
 the fire facts keep their original bytes. Dispatch reads the current projection.
 It then (`work_terminal_upgrade`) indexes every retained

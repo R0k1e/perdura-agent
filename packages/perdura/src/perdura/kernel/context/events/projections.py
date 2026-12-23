@@ -519,15 +519,6 @@ def _code_execution(
     if any(item.code_run_id == code_run_id for item in runs.pending):
         return EventCodeExecutionRecord(phase=OperationPhase.REQUEST_COMMITTED), None
 
-    if (
-        record.code_goal_revision is not None
-        and record.code_goal_revision != runs.goal_revision.value
-    ):
-        return EventCodeExecutionRecord(
-            phase=OperationPhase.SETTLED,
-            error="The Context goal changed before this handler could run.",
-        ), OperationOutcome.CANCELLED
-
     return EventCodeExecutionRecord(), None
 
 

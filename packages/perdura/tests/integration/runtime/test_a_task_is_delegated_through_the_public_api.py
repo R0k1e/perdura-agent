@@ -3,8 +3,8 @@
 A real Host runs a Workspace on the CodeRun path; the model's turns are
 scripted. The operator creates the Workspace, delegates one task with a
 result schema, and waits on the WorkItem. The Workspace completes the
-WorkItem its delegation created with a value; a placeholder is refused and
-the WorkItem stays active until a real value arrives.
+WorkItem its delegation created with a value; a value outside the schema is
+refused and the WorkItem stays active until a conforming value arrives.
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ async def test_a_delegated_task_returns_its_result_to_the_operator(
                     "Count the March invoices.",
                     f"item = me.get({work_item_id!r})\n"
                     "try:\n"
-                    "    await item.complete(result={'total': 'TBD'})\n"
+                    "    await item.complete(result={'total': 'twelve'})\n"
                     "except Exception as refused:\n"
                     "    print(type(refused).__name__)\n"
                     "await item.complete(result={'total': 12})",
