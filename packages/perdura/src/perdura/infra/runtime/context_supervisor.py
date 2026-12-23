@@ -54,6 +54,7 @@ from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_record,
     read_result_read_records,
 )
+from perdura.infra.persistence.message_log.held_messages import read_held_message
 from perdura.infra.persistence.message_log.run_configuration import (
     read_stored_run_configuration,
 )
@@ -66,6 +67,7 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.stop_budget import unwind_seconds
+from perdura.infra.runtime.stored_messages import SupervisedStoredMessages
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.domain_command import _process_domain_command
 from perdura.kernel.actor.log_advance import (
@@ -76,6 +78,7 @@ from perdura.kernel.actor.log_advance import (
 )
 from perdura.kernel.actor.ref import ActorClosedError
 from perdura.kernel.communication.models import PostedCommunicationMessage
+from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
 from perdura.kernel.context.commands import OpenContext
@@ -87,7 +90,6 @@ from perdura.kernel.context.current_state import (
     read_context_metadata,
 )
 from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_COMMUNICATION_MESSAGE,
     CONTEXT_DEFINITION_PIN,
     CONTEXT_INFERENCE_ADMISSION,
     CONTEXT_METADATA,
@@ -489,6 +491,21 @@ class ContextSupervisor:
         """
         return await (await self._owner(self._entry(context_id))).read_message(
             message_id
+        )
+
+    async def stored_messages(
+        self, context_id: ContextId, *, through: int
+    ) -> StoredMessageReads:
+        """Paged reads of a Context's stored Messages whose order is below `through`.
+
+        A query over a current view reads the Messages it lacks through these,
+        never by loading the complete state.
+        """
+        await self._owner(self._entry(context_id))
+        return SupervisedStoredMessages(
+            context_store_path(self._instance_root, context_id),
+            context_id=context_id,
+            through=through,
         )
 
     async def read_inference_configuration(
@@ -1196,20 +1213,14 @@ class ContextSupervisor:
 
             async def read_message(
                 message_id: MessageId,
-            ) -> tuple[PostedCommunicationMessage, int]:
-                record = await to_thread.run_sync(
+            ) -> dict[int, PostedCommunicationMessage]:
+                return await to_thread.run_sync(
                     partial(
-                        read_current_state_record,
+                        read_held_message,
                         path,
-                        scope=MessageScope.CONTEXT,
-                        owner_id=ActorStateOwnerId(str(context_id)),
-                        partition=CONTEXT_COMMUNICATION_MESSAGE.partition,
-                        record_key=actor_state_record_key(str(message_id)),
+                        owner_id=str(context_id),
+                        message_id=message_id,
                     )
-                )
-                return (
-                    CONTEXT_COMMUNICATION_MESSAGE.decode_record(record),
-                    record.ordinal,
                 )
 
             async def read_configuration(digest: str) -> ResolvedContext:

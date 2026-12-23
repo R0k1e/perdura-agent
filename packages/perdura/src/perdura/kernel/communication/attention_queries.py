@@ -27,6 +27,7 @@ from perdura.kernel.communication.read_index import (
     communication_index,
 )
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.communication.stored_messages import StoredMessage, UnreadTally
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
@@ -111,11 +112,11 @@ def pending_owned_interaction(
     on ``pending_attention``. The Run auto-confirm predicate then decides
     whether the request is a ConfirmationRequest it can answer. Passing no Run
     restricts ownership to the Context; ``eligible`` filters within this same
-    ordered scan without changing existing exact-Run callers.
+    ordered scan without changing existing exact-Run callers. It reads only
+    the unanswered requests, which a current view holds in full.
     """
 
-    current = _state(state)
-    for message in current.all_messages():
+    for message in _state(state).open_requests():
         content = message.content
         if not isinstance(content, InteractionRequestContent):
             continue
@@ -126,8 +127,6 @@ def pending_owned_interaction(
         if not _awaits_operator_decision(content):
             continue
         if eligible is not None and not eligible(content):
-            continue
-        if communication_index(current).response_for(message.message_id) is not None:
             continue
         return message
     return None
@@ -551,6 +550,120 @@ def attention_by_reader(
     }
 
 
+class ChannelAttentionFacts(NamedTuple):
+    """What the store answers of one Channel a reader sees, for a current view.
+
+    A current view holds only some Messages, so the attention classification
+    is asked of the store instead: the unread Messages after the reader's
+    cursor and the requests nobody answered. Every one of them is classified
+    exactly as `_classify` classifies it over the complete state.
+    """
+
+    channel_id: ChannelId
+    # The order of the Channel's first Message: Channels appear in this order.
+    first_order: int
+    unread: UnreadTally
+    # The unanswered requests that wait for a person, oldest first.
+    open_requests: tuple[StoredMessage, ...]
+
+
+def _pending_in(
+    facts: ChannelAttentionFacts,
+    unanswerable_runs: frozenset[tuple[ContextId, RunId]],
+) -> list[StoredMessage]:
+    pending: list[StoredMessage] = []
+    for stored in facts.open_requests:
+        content = stored.message.content
+        if not isinstance(content, InteractionRequestContent):
+            raise ValueError("An open request is not an interaction request")
+        if not _awaits_operator_decision(content):
+            continue
+        if (content.context_id, content.run_id) in unanswerable_runs:
+            continue
+        pending.append(stored)
+    return pending
+
+
+def stored_attention_by_channel(
+    facts: tuple[ChannelAttentionFacts, ...],
+    *,
+    unanswerable_runs: frozenset[tuple[ContextId, RunId]],
+) -> Mapping[ChannelId, CommunicationAttentionSummary]:
+    """`attention_by_channel` from the store's facts of each Channel."""
+
+    summaries: dict[ChannelId, CommunicationAttentionSummary] = {}
+    for channel in sorted(facts, key=lambda item: item.first_order):
+        pending = _pending_in(channel, unanswerable_runs)
+        summaries[channel.channel_id] = CommunicationAttentionSummary(
+            unread_info_message_count=channel.unread.count,
+            first_unread_info_message_id=channel.unread.first,
+            latest_unread_info_message_id=channel.unread.latest,
+            pending_request_count=len(pending),
+            first_pending_request_message_id=pending[0].message.message_id
+            if pending
+            else None,
+        )
+    return summaries
+
+
+def stored_pending_requests(
+    facts: tuple[ChannelAttentionFacts, ...],
+) -> tuple[PostedCommunicationMessage, ...]:
+    """`pending_requests_for_reader`, with no unanswerable Run, from the store's facts."""
+
+    return tuple(
+        stored.message
+        for stored in sorted(
+            stored for channel in facts for stored in _pending_in(channel, frozenset())
+        )
+    )
+
+
+def stored_unread_alerts(
+    facts: tuple[ChannelAttentionFacts, ...],
+) -> tuple[PostedCommunicationMessage, ...]:
+    """`unread_alerts_for_reader` from the store's facts."""
+
+    return tuple(
+        stored.message
+        for stored in sorted(
+            stored for channel in facts for stored in channel.unread.alerts
+        )
+    )
+
+
+def stored_delivered_messages(
+    sent: tuple[StoredMessage, ...],
+    reader_endpoint_ids: frozenset[EndpointId],
+    *,
+    read_through: Mapping[ChannelId, int],
+) -> DeliveredMessages:
+    """`delivered_messages_for_reader` from the Agent's newest stored Messages.
+
+    `sent` is newest first, at most one more than `DELIVERY_ENTRY_BOUND`, of
+    the text and media the Agent sent to Channels the reader sees.
+    `read_through` is the reader's furthest cursor order in each Channel.
+    """
+
+    unread: list[DeliveredMessage] = []
+    read: list[DeliveredMessage] = []
+    for stored in sent[:DELIVERY_ENTRY_BOUND]:
+        message = stored.message
+        entry = DeliveredMessage(
+            message.message_id,
+            message.channel_id,
+            message.occurred_at,
+            message.sender_endpoint_id not in reader_endpoint_ids
+            and stored.order > read_through.get(message.channel_id, -1),
+        )
+        (unread if entry.unread else read).append(entry)
+    return DeliveredMessages(
+        unread=tuple(sorted(unread, key=_delivery_order)),
+        read=tuple(sorted(read, key=_delivery_order)),
+        truncated=len(sent) > DELIVERY_ENTRY_BOUND,
+    )
+
+
 def _state(state: CommunicationState) -> CommunicationState:
     return require_closed_frozen_model_instance(
         state,
@@ -562,6 +675,7 @@ def _state(state: CommunicationState) -> CommunicationState:
 __all__ = [
     "DELIVERY_ENTRY_BOUND",
     "AttentionKind",
+    "ChannelAttentionFacts",
     "CommunicationAttention",
     "CommunicationAttentionSummary",
     "DeliveredMessage",
@@ -574,5 +688,9 @@ __all__ = [
     "pending_attention",
     "pending_owned_interaction",
     "pending_requests_for_reader",
+    "stored_attention_by_channel",
+    "stored_delivered_messages",
+    "stored_pending_requests",
+    "stored_unread_alerts",
     "unread_alerts_for_reader",
 ]

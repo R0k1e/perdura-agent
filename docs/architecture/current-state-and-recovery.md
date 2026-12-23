@@ -106,8 +106,10 @@ Message after a reader's cursor that the reader did not send, every Message a cu
 partition names (an unclaimed input, an unsettled delivery, an open
 Operation's awaited or approval Message, a WorkItem or delegation anchor, an
 open Inference's input, a CodeRun's claimed Message, a cursor's own Message),
-and, to a fixed point, the reply parents of what it holds and the interaction
-response of each interaction request it holds. Opening asks that selection of
+every open interaction request, each Message a live Message handle counts
+together with all its replies, and, to a fixed point, the reply parents of
+what it holds and the interaction response of each interaction request it
+holds. Opening asks that selection of
 the store through a partial index of Message records by Channel and order
 (`idx_actor_state_message_channel`), so Message records rest as JSON text and
 the 5->6 upgrade unpacks and indexes them. `ContextState.current_view()` asks
@@ -119,6 +121,17 @@ all Messages raises `ContextHistoryNotLoaded`, and reducing a Command on it is
 refused. `ContextSupervisor.read_message` reads one Message by id from the
 store and keeps it in the view until the next selection, without loading
 history.
+
+A Dashboard or API query over a current view reads the Messages it lacks
+through `ContextSupervisor.stored_messages`
+(`perdura.kernel.communication.stored_messages`): explicit paged reads bounded
+to the Messages the served state knows. A Channel history page reads one page
+newest first past a cursor; attention counts unread Messages in the store and
+reads only open requests and unread alerts; reply counts and threads read a
+Channel's reply edges; search and receipts walk stored records a page at a
+time. A view of a Message is given its reply parents and its request's response
+(`perdura.app.stored_message_views.holding`). Each answer equals the complete
+state's.
 
 An Inference owns one keyed current record under its admitted Inference
 identity. Its admission freezes its input, model, configuration reference and

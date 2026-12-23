@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from functools import partial
 
@@ -94,7 +94,7 @@ class ContextActor:
         read_run_configuration: Callable[[str], Awaitable[ResolvedContext]]
         | None = None,
         read_message: Callable[
-            [MessageId], Awaitable[tuple[PostedCommunicationMessage, int]]
+            [MessageId], Awaitable[Mapping[int, PostedCommunicationMessage]]
         ]
         | None = None,
     ) -> None:
@@ -214,8 +214,10 @@ class ContextActor:
     ) -> PostedCommunicationMessage | None:
         """One Message by identity, reading it from the store if the view lacks it.
 
-        None when the Context has no such Message. What was read stays read
-        until the owner next selects its current view.
+        None when the Context has no such Message. The view also takes what it
+        holds with that Message: its reply parents and, for an interaction
+        request, its responses (`held_with`). What was read stays read until
+        the owner next selects its current view.
         """
 
         try:
@@ -229,11 +231,15 @@ class ContextActor:
                 return self.state.communication.find_message(message_id)
             except MessageNotLoaded:
                 pass
-            message, order = await self._read_message(message_id)
-            if message.message_id != message_id:
+            held = await self._read_message(message_id)
+            found = [item for item in held.values() if item.message_id == message_id]
+            if len(found) != 1:
                 raise ValueError("A stored Message has another identity")
-            self._state = self.state.with_read_message(message, order)
-            return message
+            state = self.state
+            for order, item in sorted(held.items()):
+                state = state.with_read_message(item, order)
+            self._state = state
+            return found[0]
 
     async def read_inference_configuration(
         self, inference_id: OperationId

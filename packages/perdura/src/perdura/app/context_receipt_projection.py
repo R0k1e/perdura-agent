@@ -39,6 +39,7 @@ from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
+    EndpointId,
     InferenceAddress,
     LogPosition,
     MessageId,
@@ -60,8 +61,13 @@ async def opening_receipt_item(
     instructions_revised: bool,
     agent_opened: bool,
     read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None = None,
+    person_wrote: Callable[[frozenset[EndpointId]], Awaitable[bool]] | None = None,
 ) -> WorkItemId | None:
-    """A single opening item can carry the workspace's complete record."""
+    """A single opening item can carry the workspace's complete record.
+
+    `person_wrote` asks the store whether one of these Endpoints sent a
+    directed text, for a current view; a complete state answers it itself.
+    """
     person_opened = state.record.layer is AgentRole.WORKSPACE and (
         not agent_opened or bool(opening_words)
     )
@@ -75,11 +81,15 @@ async def opening_receipt_item(
         for binding in state.communication.endpoint_authority_bindings()
         if binding.authority is MessageAuthority.USER
     }
-    if any(
-        message.sender_endpoint_id in users
-        and message.addressing is MessageAddressing.DIRECTED
-        and isinstance(message.content, TextMessageContent)
-        for message in state.communication.all_messages()
+    if (
+        any(
+            message.sender_endpoint_id in users
+            and message.addressing is MessageAddressing.DIRECTED
+            and isinstance(message.content, TextMessageContent)
+            for message in state.communication.all_messages()
+        )
+        if person_wrote is None
+        else await person_wrote(frozenset(users))
     ):
         return None
     return item.work_item_id

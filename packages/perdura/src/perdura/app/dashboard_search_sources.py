@@ -6,6 +6,9 @@ from typing import Protocol
 from perdura.app.application_boundary import BoundaryCallContext, BoundaryError
 from perdura.app.file_use_cases import ContextFileSearch, FileApplicationService
 from perdura.app.receipt_work_history import ReceiptWorkHistory
+from perdura.app.stored_message_views import stored_messages_source
+from perdura.kernel.communication.stored_messages import StoredMessageReads
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.primitive.identities import ContextId
@@ -49,6 +52,16 @@ class DashboardSearchSources:
         self, call: BoundaryCallContext, state: ContextState
     ) -> ReceiptWorkHistory | None:
         return await self._reads.read_receipt_work(call, state)
+
+    async def stored_messages(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> StoredMessageReads:
+        source = stored_messages_source(self._reads)
+        if source is None:
+            raise ContextHistoryNotLoaded(
+                state.record.context_id, "communication.messages"
+            )
+        return await source.stored_messages(call, state)
 
     async def files(
         self,

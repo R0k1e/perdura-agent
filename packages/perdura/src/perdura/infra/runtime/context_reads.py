@@ -21,6 +21,7 @@ from perdura.app.context_applications import (
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.receipt_buckets import ReceiptBuckets
 from perdura.app.receipt_work_history import ReceiptWorkHistory
+from perdura.app.stored_message_views import stored_attention_facts
 from perdura.contracts.dashboard.contexts import (
     DashboardContextApplicationView,
     DashboardWorkspaceFolderView,
@@ -28,12 +29,16 @@ from perdura.contracts.dashboard.contexts import (
 from perdura.infra.runtime.context_provisioning import InstanceContextControl
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.communication.attention_queries import pending_requests_for_reader
+from perdura.kernel.communication.attention_queries import (
+    pending_requests_for_reader,
+    stored_pending_requests,
+)
 from perdura.kernel.communication.interaction_commands import approval_still_applies
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
+from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -256,6 +261,15 @@ class LocalOperatorContextReads:
             owned_only=owned_only,
         )
 
+    async def stored_messages(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> StoredMessageReads:
+        """Paged reads of the Messages `state` knows, for one it holds only some of."""
+        self.authorize_operator_call(call)
+        return await self._contexts.stored_messages(
+            state.record.context_id, through=state.communication.message_count
+        )
+
     async def pending_requests(
         self, call: BoundaryCallContext, state: ContextState
     ) -> tuple[PostedCommunicationMessage, ...]:
@@ -264,15 +278,23 @@ class LocalOperatorContextReads:
         if not readers:
             return ()
         # Only canonical requests visible to these registered endpoints need an
-        # owner lookup. Classification of membership and replies remains shared.
-        candidates = await to_thread.run_sync(
-            partial(
-                pending_requests_for_reader,
-                state.communication,
-                readers,
-                unanswerable_runs=frozenset(),
+        # owner lookup. Classification of membership and replies remains shared;
+        # a current view asks the store for the requests nobody answered.
+        if state.communication.is_complete:
+            candidates = await to_thread.run_sync(
+                partial(
+                    pending_requests_for_reader,
+                    state.communication,
+                    readers,
+                    unanswerable_runs=frozenset(),
+                )
             )
-        )
+        else:
+            candidates = stored_pending_requests(
+                await stored_attention_facts(
+                    await self.stored_messages(call, state), state, readers
+                )
+            )
         owners: dict[ContextId, ContextState] = {state.record.context_id: state}
         pending: list[PostedCommunicationMessage] = []
         for message in candidates:

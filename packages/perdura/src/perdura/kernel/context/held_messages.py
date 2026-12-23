@@ -7,6 +7,10 @@ an owner opens with and returns to when its history goes unused, holds only:
 - per read cursor, every Message of its Channel after it that its reader did
   not send: what that reader has not read;
 - every Message a current partition names (`message_pins`);
+- every interaction request no response answers yet;
+- every Message a Message Handle of the namespace names, with all its
+  replies, so the Handle's reply count reads from the view
+  (`counted_messages`);
 - the reply parents of everything held, followed to the root, and the
   interaction response of every interaction request held.
 
@@ -41,6 +45,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     InferenceAdmission,
     InferencePhase,
+    NamespaceView,
 )
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.delegation_records import DelegationRecord
@@ -69,6 +74,30 @@ class MessagePinSources:
     pending_code_runs: tuple[CodeRunSubmission, ...]
     settled_code_runs: tuple[CodeRunSettlement, ...]
     read_cursors: tuple[ChannelReadCursor, ...]
+    namespace_view: NamespaceView | None = None
+
+
+# The Handle type whose observation counts the replies to its Message.
+MESSAGE_HANDLE_TYPE = "CommunicationMessageHandle"
+
+
+def counted_messages(view: NamespaceView | None) -> frozenset[MessageId]:
+    """The Messages a Message Handle of the namespace names.
+
+    A current view holds each with every reply to it, so the Handle's reply
+    count is read from the view (`CommunicationState.reply_count`).
+    """
+
+    if view is None:
+        return frozenset()
+    counted: set[MessageId] = set()
+    for handle in view.observed().handles:
+        if handle.handle_type != MESSAGE_HANDLE_TYPE:
+            continue
+        identity = handle.state.identity.get("message_id")
+        if isinstance(identity, str) and identity:
+            counted.add(MessageId(identity))
+    return frozenset(counted)
 
 
 _MESSAGE_ARGUMENTS = ("message_id", "request_message_id", "reply_to_message_id")
@@ -172,6 +201,14 @@ class MessageCatalog(Protocol):
         """The orders of the interaction responses that reply to one request."""
         ...
 
+    def open_requests(self, channel_id: ChannelId) -> Iterable[int]:
+        """The orders of one Channel's requests no response answers yet."""
+        ...
+
+    def replies(self, message: PostedCommunicationMessage, order: int) -> Iterable[int]:
+        """The orders of every reply to one Message."""
+        ...
+
 
 def select_held_messages(
     *,
@@ -179,9 +216,11 @@ def select_held_messages(
     read_cursors: Iterable[ChannelReadCursor],
     pins: frozenset[MessageId],
     catalog: MessageCatalog,
+    counted: frozenset[MessageId] = frozenset(),
 ) -> dict[int, PostedCommunicationMessage]:
     """The Messages a current view holds, by order."""
 
+    channels = tuple(channels)
     chosen: set[int] = set()
     for channel in channels:
         chosen.update(
@@ -200,8 +239,31 @@ def select_held_messages(
         order = catalog.order_of(message_id)
         if order is not None:
             chosen.add(order)
+    for channel in channels:
+        chosen.update(catalog.open_requests(channel.definition.channel_id))
+    counted_orders = {
+        order
+        for message_id in sorted(counted)
+        if (order := catalog.order_of(message_id)) is not None
+    }
+    for order, message in catalog.bodies(sorted(counted_orders)).items():
+        chosen.add(order)
+        chosen.update(catalog.replies(message, order))
+    return held_with(chosen, catalog)
+
+
+def held_with(
+    orders: Iterable[int], catalog: MessageCatalog
+) -> dict[int, PostedCommunicationMessage]:
+    """These Messages and what a view holds with them, by order.
+
+    That is, to a fixed point, the reply parents of each one up to the root
+    and the interaction responses of each interaction request. A Message read
+    by id joins a view with these, so the view keeps its rule.
+    """
+
     held: dict[int, PostedCommunicationMessage] = {}
-    frontier = chosen
+    frontier = set(orders)
     while frontier:
         read = catalog.bodies(sorted(frontier))
         held.update(read)
@@ -225,7 +287,13 @@ class _CompleteCatalog:
         self._orders: dict[MessageId, int] = {}
         self._channels: dict[ChannelId, list[int]] = {}
         self._responses: dict[MessageId, list[int]] = {}
+        self._requests: list[int] = []
+        self._replies: dict[MessageId, list[int]] = {}
         for order, message in enumerate(messages):
+            if message.reply_to is not None:
+                self._replies.setdefault(message.reply_to, []).append(order)
+            if isinstance(message.content, InteractionRequestContent):
+                self._requests.append(order)
             self._orders.setdefault(message.message_id, order)
             self._channels.setdefault(message.channel_id, []).append(order)
             if (
@@ -261,12 +329,25 @@ class _CompleteCatalog:
             if self._messages[item].channel_id == request.channel_id
         )
 
+    def replies(self, message: PostedCommunicationMessage, order: int) -> Iterable[int]:
+        return self._replies.get(message.message_id, ())
+
+    def open_requests(self, channel_id: ChannelId) -> Iterable[int]:
+        return (
+            order
+            for order in self._requests
+            if self._messages[order].channel_id == channel_id
+            and not any(True for _ in self.responses_to(self._messages[order], order))
+        )
+
 
 _CATALOGS: DerivedIndex[CommunicationState, _CompleteCatalog] = DerivedIndex()
 
 
 def held_communication(
-    communication: CommunicationState, pins: frozenset[MessageId]
+    communication: CommunicationState,
+    pins: frozenset[MessageId],
+    counted: frozenset[MessageId] = frozenset(),
 ) -> CommunicationState:
     """The current view of a complete communication slice."""
 
@@ -278,12 +359,10 @@ def held_communication(
         read_cursors=communication.channel_read_cursors,
         pins=pins,
         catalog=_CATALOGS.of(communication, lambda: _CompleteCatalog(messages)),
+        counted=counted,
     )
-    return held_view(
-        communication,
-        selected,
-        stored=frozenset(message.message_id for message in messages),
-    )
+    stored = frozenset(message.message_id for message in messages)
+    return held_view(communication, selected, stored=stored, counted=counted)
 
 
 def held_view(
@@ -291,8 +370,12 @@ def held_view(
     selected: Mapping[int, PostedCommunicationMessage],
     *,
     stored: frozenset[MessageId],
+    counted: frozenset[MessageId] = frozenset(),
 ) -> CommunicationState:
-    """A communication slice that holds these Messages of all those `stored`."""
+    """A communication slice that holds these Messages of all those `stored`.
+
+    `counted` names the Messages the selection held with all their replies.
+    """
 
     orders = tuple(sorted(selected))
     return CommunicationState.model_construct(
@@ -302,17 +385,23 @@ def held_view(
         messages=tuple(selected[order] for order in orders),
         channel_read_cursors=communication.channel_read_cursors,
         held=HeldMessages.model_construct(
-            orders=orders, stored=stored, read=frozenset()
+            orders=orders,
+            stored=stored,
+            read=frozenset(),
+            counted=counted & stored,
         ),
     )
 
 
 __all__ = [
+    "MESSAGE_HANDLE_TYPE",
     "RECENT_MESSAGES_PER_CHANNEL",
     "MessageCatalog",
     "MessagePinSources",
+    "counted_messages",
     "held_communication",
     "held_view",
+    "held_with",
     "message_pins",
     "select_held_messages",
 ]
