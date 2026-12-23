@@ -37,6 +37,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.display_title import context_display_title
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -418,7 +419,7 @@ class DashboardSearchUseCases:
     ) -> Result[tuple[list[DashboardFileSearchHit], bool], BoundaryError]:
         delivered: dict[str, _Delivery] = {}
         for context_id, owner in owners.items():
-            for version in owner.state.results.current():
+            for version in work_results(owner.state).current():
                 location = version.file.resource.location
                 delivered[version.file.path] = _Delivery(
                     owner=context_id,

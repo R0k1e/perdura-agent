@@ -103,7 +103,6 @@ from perdura.kernel.context.source_basis import (
     maintained_entries,
 )
 from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.context.wake_table import code_run_settlement_wakes
 from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import with_source_reads
 from perdura.kernel.execution.models import StepProgress, text_sha256
@@ -114,7 +113,14 @@ from perdura.kernel.execution.progress import (
     code_run_state_changed,
     execution_progress,
 )
+from perdura.kernel.inbox.entries import inbox_entry, inbox_entry_named
 from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
+from perdura.kernel.inbox.retained import (
+    first_retained_delivery,
+    pending_retained_deliveries,
+    retained_delivery_position,
+)
+from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
 from perdura.kernel.legacy.runs import original_invocation, run_by_id, run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -718,8 +724,8 @@ def _inputs_read_by_code(
         if item.unowned
         and item.channel_id is not None
         and (item.source_message_id in read or item.message_id in read)
-        and state.inbox.has_frame(item.message_id)
-        and state.inbox.frame(item.message_id).meta.at < last_requested_at
+        and (entry := inbox_entry(state, item.message_id)) is not None
+        and entry.at < last_requested_at
     )
 
 
@@ -754,17 +760,17 @@ def _inputs_claimed_with(
             if input_id in earlier
         )
     own = inbox_id(state, origin.input_message_id)
-    if state.inbox.delivery_position(origin.run_id, own) is None:
+    if retained_delivery_position(state, origin.run_id, own) is None:
         return ()
-    work = state.inbox.first_delivery(
-        inbox_id(state, _work_input(state, origin.input_message_id))
+    work = first_retained_delivery(
+        state, inbox_id(state, _work_input(state, origin.input_message_id))
     )
     if work is None:
         return ()
     begun = work.position
     return tuple(
         delivery.message_id
-        for delivery in state.inbox.pending(origin.run_id)
+        for delivery in pending_retained_deliveries(state, origin.run_id)
         if delivery.position < begun
     )
 
@@ -774,13 +780,8 @@ def continued_inference(
 ) -> InferenceContextFull | None:
     """The full inference whose work an input hands on, when it does."""
 
-    if (
-        not state.inbox.has_frame(input_message_id)
-        or (frame := state.inbox.frame(input_message_id)).meta.name
-        != INFERENCE_CONTEXT_FULL
-    ):
-        return None
-    return InferenceContextFull.model_validate(frame.payload)
+    entry = inbox_entry_named(state, input_message_id, INFERENCE_CONTEXT_FULL)
+    return None if entry is None else InferenceContextFull.model_validate(entry.body)
 
 
 def continuation_progress_limited(
@@ -816,12 +817,12 @@ def settled_answers(
 ) -> tuple[MessageId, ...]:
     """The answers a settlement read as input brought for the code that ended."""
 
-    if (
-        not state.inbox.has_frame(input_message_id)
-        or (frame := state.inbox.frame(input_message_id)).meta.name != CODE_RUN_SETTLED
-    ):
-        return ()
-    return CodeRunSettlement.model_validate(frame.payload).unread_answers
+    entry = inbox_entry_named(state, input_message_id, CODE_RUN_SETTLED)
+    return (
+        ()
+        if entry is None
+        else CodeRunSettlement.model_validate(entry.body).unread_answers
+    )
 
 
 def _answers_read_with(
@@ -1257,7 +1258,7 @@ def _require_open_inference(
         or expected_input != origin.input_message_id
         or (
             not is_idle_maintenance(invocation)
-            and not state.inbox.has_frame(inbox_id(state, origin.input_message_id))
+            and inbox_entry(state, inbox_id(state, origin.input_message_id)) is None
             and not is_opening_input(state, origin.input_message_id)
         )
     ):

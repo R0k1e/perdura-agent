@@ -24,8 +24,8 @@ from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.host_file_read import authorized_host_file
 from perdura.kernel.execution.directives import RunActivation
+from perdura.kernel.legacy.run_rebind import run_rebind_authority
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.runtime_projection import run_rebind_authority
 
 
 @dataclass(frozen=True)

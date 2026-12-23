@@ -1,7 +1,7 @@
 """Compose recorded operator diagnostics without opening an execution Host."""
 
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,8 +15,8 @@ from perdura.infra.runtime.execution.task_environment_cache import (
 )
 from perdura.infra.runtime.instance_lock import InstanceLock, instance_lock_path
 from perdura.infra.telemetry.runtime_diagnostics import (
-    SQLiteRuntimeDiagnosticStore,
-    resolve_runtime_diagnostic_database_path,
+    RuntimeDiagnosticFileReader,
+    resolve_runtime_diagnostic_file_path,
 )
 from perdura.infra.telemetry.span_file import SpanFileReader, resolve_span_file_path
 
@@ -31,30 +31,22 @@ async def open_recorded_diagnostics(
     store_root: Path,
 ) -> AsyncIterator[RecordedDiagnosticServices]:
     instance = await read_committed_instance_state(store_root)
-    database = resolve_runtime_diagnostic_database_path(store_root)
     span_path = resolve_span_file_path(store_root)
     holder = InstanceLock.read_live_holder(instance_lock_path(store_root))
-    async with AsyncExitStack() as resources:
-        span_reader = SpanFileReader(span_path)
-        diagnostic_store: SQLiteRuntimeDiagnosticStore | None = None
-        if database.is_file():
-            diagnostic_store = SQLiteRuntimeDiagnosticStore(
-                database, retention_max_records=1, read_only=True
-            )
-            resources.callback(diagnostic_store.close)
-        reads = RecordedObservabilityReads(
+    span_reader = SpanFileReader(span_path)
+    reads = RecordedObservabilityReads(
+        instance_root=store_root,
+        instance=instance,
+        span_reader=span_reader,
+        diagnostic_store=RuntimeDiagnosticFileReader(
+            resolve_runtime_diagnostic_file_path(store_root)
+        ),
+        host_runtime_id=None if holder is None else holder.runtime_id,
+        store_usage=StoreUsageReader(
             instance_root=store_root,
-            instance=instance,
-            span_reader=span_reader,
-            diagnostic_store=diagnostic_store,
-            host_runtime_id=None if holder is None else holder.runtime_id,
-            store_usage=StoreUsageReader(
-                instance_root=store_root,
-                directory=lambda: instance.contexts,
-                shared_task_environment_root=shared_task_environment_cache(
-                    store_root
-                ).root,
-            ),
-        )
-        provider = ObservabilityQueryProvider(reads)
-        yield RecordedDiagnosticServices(DiagnosticsQueries(provider))
+            directory=lambda: instance.contexts,
+            shared_task_environment_root=shared_task_environment_cache(store_root).root,
+        ),
+    )
+    provider = ObservabilityQueryProvider(reads)
+    yield RecordedDiagnosticServices(DiagnosticsQueries(provider))

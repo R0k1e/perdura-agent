@@ -110,9 +110,14 @@ every open interaction request, each Message a live Message handle counts
 together with all its replies, and, to a fixed point, the reply parents of
 what it holds and the interaction response of each interaction request it
 holds. Opening asks that selection of
-the store through a partial index of Message records by Channel and order
-(`idx_actor_state_message_channel`), so Message records rest as JSON text and
-the 5->6 upgrade unpacks and indexes them. `ContextState.current_view()` asks
+the store through `message_index`
+(`perdura.infra.persistence.message_log.message_index`): one row per Message
+record, keyed by its ordinal and record key and unique by Message identity,
+with the Channel, kind, reply parent, request fields and the ordinal of the
+first response that answers it. The commit that writes a Message record writes
+its row, so open requests are one indexed lookup over the Channels asked.
+Message records rest packed like every other record; the table is derived and
+the 5->6 upgrade rebuilds it from the records. `ContextState.current_view()` asks
 the same selection of the complete Messages, so the two views are equal. A
 Message's order is its stored ordinal and its position among all Messages;
 read cursors are kept by that order. The view knows every stored Message id:
@@ -247,17 +252,18 @@ cause. Its reference reads as unknown only when no cause is recorded, because
 then the owner may serve again. Personal's Workspace directory lists such a
 Workspace as unavailable with the same sentence instead of dropping it.
 
-`ContextExecutionSupervisor` separately owns each Context's execution subsystem and
-replaceable resident processes. It settles interrupted CodeRuns before
-ordinary reconciliation. It consumes canonical snapshots and log
+`ContextScheduler` separately owns each Context's execution subsystem and
+replaceable resident processes. At a Context's open it closes what retired
+Runs left open, once, and settles interrupted CodeRuns before ordinary
+reconciliation. It consumes canonical snapshots and log
 advance notifications, and submits commands to the owning Context Actor;
 it owns no durable writer or replay database.
 
 Owner failure is local. `ContextSupervisor` retains the failed Context in its
 process-local unavailable map, closes its log and notification resources, and
 refuses subsequent access through `ContextRuntimeUnavailableError`. It does
-not reopen that owner in a retry loop. `ContextExecutionSupervisor` similarly
-retains a failed loop's fault. Neither fault is a second persisted lifecycle
+not reopen that owner in a retry loop. `ContextScheduler` similarly
+retains a failed Context task's fault. Neither fault is a second persisted lifecycle
 or permission declaration.
 
 Opaque secret revisions reconcile against their actual owner's structural
@@ -606,7 +612,7 @@ There is no Home dispatch partition or relay. See
   atomically commits history and current-state deltas and loads current state.
 - [`perdura.infra.runtime.actor_state_recovery`](../../packages/perdura/src/perdura/infra/runtime/actor_state_recovery.py)
   validates and assembles current state.
-- [`perdura.bootstrap.context_code_residency`](../../packages/perdura/src/perdura/bootstrap/context_code_residency.py)
+- [`perdura.infra.coderun.code_residency`](../../packages/perdura/src/perdura/infra/coderun/code_residency.py)
   restores referenced generations and the Context environment.
 - [`perdura.infra.runtime.sandbox.namespace_generation_store`](../../packages/perdura/src/perdura/infra/runtime/sandbox/namespace_generation_store.py)
   owns immutable lane storage and orphan removal.

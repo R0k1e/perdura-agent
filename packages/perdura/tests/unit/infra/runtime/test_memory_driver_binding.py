@@ -89,11 +89,11 @@ from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.data_plane_resolution import MemoryIndexProvider
 from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
+from perdura.infra.runtime.execution.operation_executor import (
+    RunOwnedOperationExecutor,
+)
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     BoundVfsSyscallExecutor,
-)
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID

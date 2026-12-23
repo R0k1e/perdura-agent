@@ -29,11 +29,16 @@ from perdura.abi.plugin.interaction_protocol import (
     InteractionIntent,
 )
 from perdura.infra.persistence.message_log.held_messages import (
-    MESSAGE_CHANNEL_INDEX_SQL,
     MESSAGE_PARTITION,
     StoredMessageQueries,
     read_held_message,
     read_stored_messages,
+)
+from perdura.infra.persistence.message_log.message_index import (
+    rebuild_message_index_on,
+)
+from perdura.infra.persistence.message_log.record_payload import (
+    pack_record_payload,
 )
 from perdura.kernel.communication.attention_queries import (
     DELIVERY_ENTRY_BOUND,
@@ -234,7 +239,6 @@ def _store(path: Path, communication: CommunicationState) -> None:
             "ordinal INTEGER, payload_json TEXT, payload_sha256 TEXT, "
             "last_changed_position INTEGER, PRIMARY KEY (partition, record_key))"
         )
-        connection.execute(MESSAGE_CHANNEL_INDEX_SQL)
         for order, message in enumerate(communication.all_messages()):
             record = ActorStateRecordValue.capture(
                 partition=MESSAGE_PARTITION,
@@ -248,10 +252,11 @@ def _store(path: Path, communication: CommunicationState) -> None:
                     MESSAGE_PARTITION.value,
                     str(record.record_key),
                     order,
-                    str(record.payload_json),
+                    pack_record_payload(str(record.payload_json)),
                     str(record.payload_sha256),
                 ),
             )
+        rebuild_message_index_on(connection)
     connection.close()
 
 

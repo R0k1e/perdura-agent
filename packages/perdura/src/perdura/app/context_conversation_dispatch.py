@@ -76,7 +76,6 @@ from perdura.kernel.communication.reducer import ChannelProjection, Communicatio
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import continued_inference
 from perdura.kernel.context.code_run_state import (
-    CODE_RUN_SETTLED,
     CodeRunClaim,
     InferencePhase,
 )
@@ -124,14 +123,19 @@ from perdura.kernel.context.state import (
     ContextState,
     CurrentContextState,
 )
-from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.commands import CANCEL_WORK
 from perdura.kernel.context.work.models import CancelWorkItem
 from perdura.kernel.context.work.records import (
     WorkCancellationReason,
     WorkItemRecord,
 )
+from perdura.kernel.inbox.entries import inbox_entry, require_inbox_entry
 from perdura.kernel.inbox.inputs import conversation_input
+from perdura.kernel.inbox.retained import (
+    retained_deliveries_of_message,
+    retained_run_consumed,
+)
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
@@ -197,12 +201,75 @@ def _needs_history(
     return False
 
 
-def _is_settlement(state: ContextState, item: ContextConversationInput) -> bool:
-    """Whether a pending event is a CodeRun's settlement, read and not resumed."""
+def _goes_on(state: ContextState, item: ContextConversationInput) -> bool:
+    """Whether a pending event hands on the work of an inference that ran full."""
 
+    return continued_inference(state, item.message_id) is not None
+
+
+def _message_may_be_admitted(
+    state: ContextState,
+    item: ContextConversationInput,
+    resume_wake: MessageId | None,
+    definitions: EffectiveMessageDefinitionRegistry,
+) -> bool:
+    """Whether a pending message from someone else may start or join an inference.
+
+    It must still wake the model and must not belong to an execution it
+    joins instead, such as a retained Run it answers.
+    """
+
+    if item.channel_id is None or not item.unowned:
+        return False
+    posted = state.communication.posted_message(item.source_message_id)
     return (
-        state.inbox.has_frame(item.message_id)
-        and state.inbox.frame(item.message_id).meta.name == CODE_RUN_SETTLED
+        posted.sender_endpoint_id != context_endpoint_id(state.record.context_id)
+        and not is_completed_blocking_approval_reply(state, posted)
+        and not conversation_candidate_runs(state, posted)
+        and conversation_origin_can_be_admitted(
+            state,
+            RunCommunicationOrigin(
+                channel_id=item.channel_id,
+                source_context_id=item.source_context_id,
+                message_id=item.source_message_id,
+            ),
+            resume_wake,
+        )
+        and context_input_wakes(state, item.message_id, definitions)
+    )
+
+
+def _claimed_beside(
+    state: ContextState,
+    lead: ContextConversationInput,
+    resume_wake: MessageId | None,
+    definitions: EffectiveMessageDefinitionRegistry,
+) -> tuple[MessageId, ...]:
+    """Every other pending input the inference a message leads claims with it.
+
+    That is each other message that may be admitted, whatever it replies to,
+    and each waking event, so none of them wakes an inference of its own
+    afterwards. Work that goes on after an inference ran full keeps its own
+    inference, as does work waiting for its Maintenance.
+    """
+
+    waiting = _waits_for_maintenance(state)
+    events = {
+        item.message_id
+        for item in pending_context_event_origins(state, definitions)
+        if item.message_id not in waiting and not _goes_on(state, item)
+    }
+    return tuple(
+        item.message_id
+        for item in state.conversation_inputs
+        if item.message_id != lead.message_id
+        and inbox_entry(state, item.message_id) is not None
+        and not retained_run_consumed(state, item.message_id)
+        and (
+            item.message_id in events
+            if item.channel_id is None
+            else _message_may_be_admitted(state, item, resume_wake, definitions)
+        )
     )
 
 
@@ -427,7 +494,7 @@ class ContextConversationDispatcher:
                         self._definitions(context_id),
                         readiness=readiness,
                     )
-                    if not state.inbox.has_consumed(item.message_id)
+                    if not retained_run_consumed(state, item.message_id)
                     and item.message_id not in conversations | triggered | waiting
                 }
                 wake = min(
@@ -527,7 +594,7 @@ class ContextConversationDispatcher:
                     await self._admit_wake(
                         state,
                         wake.message_id,
-                        state.inbox.frame(wake.message_id).meta.at,
+                        require_inbox_entry(state, wake.message_id).at,
                     )
                 elif events := tuple(
                     item
@@ -538,12 +605,12 @@ class ContextConversationDispatcher:
                 ):
                     # One inference reads every waking input pending now, such
                     # as the settlements of all the code a Host stop ended. A
-                    # message pending beside settlements alone leads it: its
-                    # inference claims them, and they wake one only if it does
-                    # not come. Work to go on, such as that of an inference
-                    # that ran full, keeps its own inference first.
-                    if pending_conversation and all(
-                        _is_settlement(state, item) for item in events
+                    # pending message leads it: its inference claims them, and
+                    # they wake one only if it does not come. Work to go on,
+                    # such as that of an inference that ran full, keeps its own
+                    # inference first.
+                    if pending_conversation and not any(
+                        _goes_on(state, item) for item in events
                     ):
                         deferred = events
                     else:
@@ -582,8 +649,8 @@ class ContextConversationDispatcher:
                     continue
                 previous_runs = tuple(
                     str(delivery.run_id)
-                    for delivery in current.inbox.deliveries_of_message(
-                        actual.message_id
+                    for delivery in retained_deliveries_of_message(
+                        current, actual.message_id
                     )
                 )
                 posted = current.communication.posted_message(actual.source_message_id)
@@ -707,14 +774,10 @@ class ContextConversationDispatcher:
                                 *previous_runs,
                             )
                         )
-                    # The message's inference also reads every settlement
+                    # The message's inference also reads every other input
                     # pending now, so none of them wakes another inference.
-                    claimed = tuple(
-                        item.message_id
-                        for item in pending_context_event_origins(
-                            current, self._definitions(context_id)
-                        )
-                        if _is_settlement(current, item)
+                    claimed = _claimed_beside(
+                        current, actual, resume_wake, self._definitions(context_id)
                     )
                     command = Command(
                         command_id=command_id,
@@ -1494,7 +1557,7 @@ class ContextConversationDispatcher:
         await self._admit_wake(
             state,
             events[0].message_id,
-            state.inbox.frame(events[0].message_id).meta.at,
+            require_inbox_entry(state, events[0].message_id).at,
             claimed=tuple(item.message_id for item in events[1:]),
         )
 

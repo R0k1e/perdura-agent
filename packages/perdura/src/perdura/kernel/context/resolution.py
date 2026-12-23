@@ -18,6 +18,7 @@ from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.models import ContextPluginConfiguration, ContextRecord
 from perdura.kernel.context.workspace import workspace_of
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.plugins import InstancePluginConfiguration
 from perdura.kernel.instance.settings_models import (
     InstanceSecretBinding,
@@ -405,7 +406,23 @@ def resolve_context(
                 name=binding.name, binding=binding, origin=revision
             )
         for name in declarations.disabled_plugins:
-            plugins[name] = ResolvedPlugin(name=name, binding=None, origin=revision)
+            # A core plugin is never disabled; a disable stored before it was
+            # core has no effect.
+            if name not in CORE_PLUGINS:
+                plugins[name] = ResolvedPlugin(name=name, binding=None, origin=revision)
+    if isinstance(defaults, ResolvedSettings):
+        # Such a disable removed its Context's own binding, which may have been
+        # the only one in the lineage.
+        disabled = {
+            name
+            for node in lineage.nodes
+            for name in node.declarations.disabled_plugins
+        }
+        for binding in defaults.core_bindings:
+            if binding.name in disabled and binding.name not in plugins:
+                plugins[binding.name] = ResolvedPlugin(
+                    name=binding.name, binding=binding, origin=lineage.revisions[0]
+                )
 
     for name, override in (("sandbox", run_sandbox), ("approval", run_approval)):
         if override is not None:

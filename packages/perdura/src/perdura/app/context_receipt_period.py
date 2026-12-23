@@ -26,6 +26,7 @@ from perdura.kernel.communication.models import InteractionResponseContent
 from perdura.kernel.communication.read_index import communication_index
 from perdura.kernel.communication.stored_messages import ExchangeTimes
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.result_reads import work_results
 from perdura.kernel.execution.usage import JobSpend, ModelPrices, summarize_spend
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunNameRecord
@@ -348,7 +349,9 @@ class ReceiptPeriodFacts:
 
         recorded: set[float] = {*received, *answered}
         recorded.update(fact.started_at for fact in live)
-        recorded.update(version.occurred_at for version in state.results.versions)
+        recorded.update(
+            version.occurred_at for version in work_results(state).versions()
+        )
         recorded.update(
             head.completed_at for item in state.work.items for head in item.results
         )

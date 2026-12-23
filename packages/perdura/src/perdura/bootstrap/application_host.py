@@ -134,12 +134,10 @@ from perdura.bootstrap.context_background_services import (
     compose_context_lifecycle_services,
     compose_context_observers,
 )
-from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.bootstrap.context_execution_composition import (
-    compose_context_execution_supervisor,
     compose_context_python_runtime,
+    compose_context_scheduler,
 )
-from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
 from perdura.bootstrap.context_services import (
     ContextServices,
     compose_context_execution_services,
@@ -165,6 +163,8 @@ from perdura.bootstrap.settings_command import (
     open_settings_command,
     provider_app_config_registry,
 )
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.coderun.execution_authorities import ContextExecutionAuthorities
 from perdura.infra.config.bootstrap_reader import (
     project_runtime_host_config,
     resolve_final_bootstrap_config,
@@ -341,9 +341,9 @@ from perdura.infra.telemetry.capture import open_trace_capture
 from perdura.infra.telemetry.otel import BindableLocalTraceCapture
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
+    RuntimeDiagnosticFileStore,
     RuntimeDiagnosticSink,
-    SQLiteRuntimeDiagnosticStore,
-    resolve_runtime_diagnostic_database_path,
+    resolve_runtime_diagnostic_file_path,
 )
 from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import (
@@ -1107,8 +1107,8 @@ async def _open_validated_application_services_with_process_broker(
             )
             runtime_diagnostic_store = runtime_diagnostic_resources.enter_context(
                 closing(
-                    SQLiteRuntimeDiagnosticStore(
-                        resolve_runtime_diagnostic_database_path(paths.instance_dir),
+                    RuntimeDiagnosticFileStore(
+                        resolve_runtime_diagnostic_file_path(paths.instance_dir),
                         storage_guard=root_lease.require,
                         retention_max_records=tracing_config.retention_max_diagnostics
                         * 20,
@@ -1117,7 +1117,7 @@ async def _open_validated_application_services_with_process_broker(
                 )
             )
             runtime_diagnostic_sink.bind(
-                runtime_diagnostic_store, reads=runtime_diagnostic_store
+                runtime_diagnostic_store, latest=runtime_diagnostic_store
             )
             async with open_trace_capture(
                 otel=otel,
@@ -1801,7 +1801,7 @@ async def _open_instance_runtime_capabilities(
                     clock=SystemScheduleClock().now,
                     idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
                 )
-                execution = compose_context_execution_supervisor(
+                execution = compose_context_scheduler(
                     context_actors=context.actors,
                     admission=context.runtime.conversations,
                     context_configurations=context.configurations,
@@ -2004,7 +2004,7 @@ async def _build_application_services(
     asset_grants: SignedPluginAssetGrantAuthority,
     backend_server_state: BackendServerState,
     span_reader: SpanFileReader | None,
-    runtime_diagnostic_store: SQLiteRuntimeDiagnosticStore,
+    runtime_diagnostic_store: RuntimeDiagnosticFileStore,
     process_boundary: ResolvedProcessBoundary,
     mcp_oauth_state_path: Path,
     package_archive: CanonicalPluginArchiveAdapter,

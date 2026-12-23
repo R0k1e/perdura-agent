@@ -1,9 +1,10 @@
-"""The index and the reads that select the Messages a Context opens with.
+"""The reads that select the Messages a Context opens with, and its paged reads.
 
-A Context's Message records rest as JSON text, never packed, so the store can
-index each by its Channel and order (`MESSAGE_CHANNEL_INDEX_SQL`). A current
-read then asks the selection of `perdura.kernel.context.held_messages` through
-`StoreMessageCatalog` and reads only the bodies it names.
+Every Message record has a row in the store's `message_index` table
+(`.message_index`). Each question below is an indexed read of that table and a
+read of only the bodies it names; no statement reads a Message body, so the
+bodies rest packed like every other record. A current read asks the selection
+of `perdura.kernel.context.held_messages` through `StoreMessageCatalog`.
 """
 
 from __future__ import annotations
@@ -30,7 +31,6 @@ from perdura.kernel.context.held_messages import held_with
 from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
-    actor_state_record_key,
 )
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.primitive.identities import (
@@ -42,74 +42,44 @@ from perdura.primitive.identities import (
     RunId,
 )
 
+from .message_index import MESSAGE_PARTITION_NAME
 from .record_payload import unpack_record_payload
 
 MESSAGE_PARTITION = ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE
 _PARTITION = MESSAGE_PARTITION.value
-# The partition is spelled in the statements so SQLite can use the partial index.
-MESSAGE_CHANNEL_INDEX = "idx_actor_state_message_channel"
-MESSAGE_CHANNEL_INDEX_SQL = (
-    "CREATE INDEX idx_actor_state_message_channel ON actor_state_record "
-    "(json_extract(payload_json, '$.channel_id'), ordinal) "
-    "WHERE partition = 'context.communication_message'"
-)
+if _PARTITION != MESSAGE_PARTITION_NAME:
+    raise RuntimeError("The Message index names another partition")
 _RECENT_QUERY = (
-    "SELECT ordinal, record_key FROM actor_state_record "
-    "WHERE partition = 'context.communication_message' "
-    "AND json_extract(payload_json, '$.channel_id') = ? "
+    "SELECT ordinal, record_key FROM message_index WHERE channel_id = ? "
     "ORDER BY ordinal DESC LIMIT ?"
 )
 _UNREAD_QUERY = (
-    "SELECT ordinal, record_key FROM actor_state_record "
-    "WHERE partition = 'context.communication_message' "
-    "AND json_extract(payload_json, '$.channel_id') = ? AND ordinal > ? "
-    "AND json_extract(payload_json, '$.sender_endpoint_id') != ? "
+    "SELECT ordinal, record_key FROM message_index "
+    "WHERE channel_id = ? AND ordinal > ? AND sender_endpoint_id != ? "
     "ORDER BY ordinal"
 )
 _RESPONSES_QUERY = (
-    "SELECT ordinal, record_key FROM actor_state_record "
-    "WHERE partition = 'context.communication_message' "
-    "AND json_extract(payload_json, '$.channel_id') = ? AND ordinal > ? "
-    "AND json_extract(payload_json, '$.reply_to') = ? "
-    "AND json_extract(payload_json, '$.content.kind') = ? "
+    "SELECT ordinal, record_key FROM message_index "
+    "WHERE reply_to = ? AND ordinal > ? AND channel_id = ? AND kind = ? "
     "ORDER BY ordinal"
 )
 # Every reply to one Message: a reply is in its parent's Channel, after it.
 _REPLIES_QUERY = (
-    "SELECT ordinal, record_key FROM actor_state_record "
-    "WHERE partition = 'context.communication_message' "
-    "AND json_extract(payload_json, '$.channel_id') = ? AND ordinal > ? "
-    "AND json_extract(payload_json, '$.reply_to') = ? "
-    "ORDER BY ordinal"
+    "SELECT ordinal, record_key FROM message_index "
+    "WHERE reply_to = ? AND ordinal > ? AND channel_id = ? ORDER BY ordinal"
 )
-# A Channel's interaction requests that no later response of it answers; both
-# sides read the Channel through its index.
+# The interaction requests of the given Channels that no response answers.
 _OPEN_REQUESTS_QUERY = (
-    "SELECT ordinal, record_key FROM actor_state_record AS request "
-    "WHERE partition = 'context.communication_message' "
-    "AND json_extract(payload_json, '$.channel_id') = ? "
-    "AND json_extract(payload_json, '$.content.kind') = ? "
-    "AND NOT EXISTS (SELECT 1 FROM actor_state_record "
-    "WHERE partition = 'context.communication_message' "
-    "AND json_extract(payload_json, '$.channel_id') = ? "
-    "AND ordinal > request.ordinal "
-    "AND json_extract(payload_json, '$.reply_to') = "
-    "json_extract(request.payload_json, '$.message_id') "
-    "AND json_extract(payload_json, '$.content.kind') = ?) "
-    "ORDER BY ordinal"
+    "SELECT ordinal, record_key FROM message_index "
+    "WHERE channel_id = ? AND kind = 'interaction_request' "
+    "AND answered_by_ordinal IS NULL ORDER BY ordinal"
 )
 # A Channel's approval cards of one permission goal epoch, answered or not.
 _APPROVAL_CARDS_QUERY = (
-    "SELECT ordinal, record_key FROM actor_state_record "
-    "WHERE partition = 'context.communication_message' "
-    "AND json_extract(payload_json, '$.channel_id') = ? "
-    "AND json_extract(payload_json, '$.content.kind') = ? "
-    "AND json_extract(payload_json, '$.content.request.intent') = ? "
-    "AND json_extract(payload_json, '$.content.request.goal_epoch') = ? "
-    "ORDER BY ordinal"
+    "SELECT ordinal, record_key FROM message_index "
+    "WHERE channel_id = ? AND kind = 'interaction_request' AND intent = ? "
+    "AND goal_epoch = ? ORDER BY ordinal"
 )
-if f"partition = '{_PARTITION}'" not in MESSAGE_CHANNEL_INDEX_SQL:
-    raise RuntimeError("The Message index names another partition")
 _RECORD_QUERY = (
     "SELECT partition, record_key, ordinal, payload_json, payload_sha256, "
     "last_changed_position FROM actor_state_record "
@@ -149,15 +119,13 @@ class StoreMessageCatalog:
         return self._orders(_UNREAD_QUERY, (str(channel_id), order, str(reader)))
 
     def order_of(self, message_id: MessageId) -> int | None:
-        key = str(actor_state_record_key(str(message_id)))
         row = self._connection.execute(
-            "SELECT ordinal FROM actor_state_record "
-            "WHERE partition = ? AND record_key = ?",
-            (_PARTITION, key),
+            "SELECT ordinal, record_key FROM message_index WHERE message_id = ?",
+            (str(message_id),),
         ).fetchone()
         if row is None:
             return None
-        self._keys[int(row[0])] = key
+        self._keys[int(row[0])] = str(row[1])
         return int(row[0])
 
     def bodies(self, orders: Iterable[int]) -> Mapping[int, PostedCommunicationMessage]:
@@ -179,9 +147,9 @@ class StoreMessageCatalog:
         return self._orders(
             _RESPONSES_QUERY,
             (
-                str(request.channel_id),
-                order,
                 str(request.message_id),
+                order,
+                str(request.channel_id),
                 MessageContentKind.INTERACTION_RESPONSE.value,
             ),
         )
@@ -189,56 +157,56 @@ class StoreMessageCatalog:
     def replies(self, message: PostedCommunicationMessage, order: int) -> Iterable[int]:
         return self._orders(
             _REPLIES_QUERY,
-            (str(message.channel_id), order, str(message.message_id)),
+            (str(message.message_id), order, str(message.channel_id)),
         )
 
     def approval_cards(self, channel_id: ChannelId, goal_epoch: int) -> Iterable[int]:
         return self._orders(
             _APPROVAL_CARDS_QUERY,
-            (
-                str(channel_id),
-                MessageContentKind.INTERACTION_REQUEST.value,
-                InteractionIntent.APPROVAL.value,
-                goal_epoch,
-            ),
+            (str(channel_id), InteractionIntent.APPROVAL.value, goal_epoch),
         )
 
-    def open_requests(self, channel_id: ChannelId) -> Iterable[int]:
-        return self._orders(
-            _OPEN_REQUESTS_QUERY,
-            (
-                str(channel_id),
-                MessageContentKind.INTERACTION_REQUEST.value,
-                str(channel_id),
-                MessageContentKind.INTERACTION_RESPONSE.value,
-            ),
-        )
+    def open_requests(self, channel_ids: Iterable[ChannelId]) -> Iterable[int]:
+        wanted = sorted({str(item) for item in channel_ids})
+        orders: list[int] = []
+        for batch in _batches(wanted):
+            orders.extend(
+                self._orders(
+                    _OPEN_REQUESTS_QUERY + f"({_marks(len(batch))})", tuple(batch)
+                )
+            )
+        return sorted(orders)
 
 
 # Paged reads for query paths: `perdura.kernel.communication.stored_messages`.
-# Every statement names the partition and spells the Channel expression as the
-# index does, and bounds orders by the state it serves (`ordinal < through`).
-_FROM = (
-    " FROM actor_state_record WHERE partition = 'context.communication_message'"
-    " AND ordinal < ?"
+# Every statement selects index rows (`m`) and joins only the bodies it returns
+# (`r`), bounded by the state it serves (`m.ordinal < through`).
+_FROM = " FROM message_index AS m WHERE m.ordinal < ?"
+_JOINED = (
+    " FROM message_index AS m JOIN actor_state_record AS r"
+    " ON r.partition = 'context.communication_message'"
+    " AND r.record_key = m.record_key WHERE m.ordinal < ?"
 )
-_IN_CHANNEL = " AND json_extract(payload_json, '$.channel_id') = ?"
-_KIND = "json_extract(payload_json, '$.content.kind')"
-_SENDER = "json_extract(payload_json, '$.sender_endpoint_id')"
-_REPLY_TO = "json_extract(payload_json, '$.reply_to')"
+_IN_CHANNEL = " AND m.channel_id = ?"
 _BODY = (
-    "SELECT partition, record_key, ordinal, payload_json, payload_sha256, "
-    "last_changed_position"
+    "SELECT r.partition, r.record_key, r.ordinal, r.payload_json, "
+    "r.payload_sha256, r.last_changed_position"
 )
 _REQUEST = MessageContentKind.INTERACTION_REQUEST.value
 _RESPONSE = MessageContentKind.INTERACTION_RESPONSE.value
 # A host-policy explanation is an approval that waits for nobody.
-_WAITS_FOR_A_PERSON = (
-    " AND NOT (json_extract(payload_json, '$.content.request.intent') = 'approval'"
-    " AND json_extract(payload_json, '$.content.request.waits_for_decision') = 0)"
-)
+_WAITS_FOR_A_PERSON = " AND NOT (m.intent = 'approval' AND m.waits_for_decision = 0)"
+# Unanswered as of the state served: no response, or one posted after it.
+_UNANSWERED = " AND (m.answered_by_ordinal IS NULL OR m.answered_by_ordinal >= ?)"
 # A batch of identities or bodies one statement reads.
 _BATCH = 400
+
+
+_OPEN_REQUESTS_QUERY = (
+    "SELECT ordinal, record_key FROM message_index"
+    " WHERE kind = 'interaction_request' AND answered_by_ordinal IS NULL"
+    " AND channel_id IN "
+)
 
 
 def _marks(count: int) -> str:
@@ -277,16 +245,16 @@ class StoredMessageQueries:
         self, condition: str, parameters: tuple[object, ...], order: str = ""
     ) -> tuple[StoredMessage, ...]:
         rows = self._connection.execute(
-            f"{_BODY}{_FROM}{condition}{order}", (self._through, *parameters)
+            f"{_BODY}{_JOINED}{condition}{order}", (self._through, *parameters)
         )
         return tuple(_decoded(tuple(row)) for row in rows)
 
     def by_id(self, message_ids: Iterable[MessageId]) -> dict[MessageId, StoredMessage]:
-        keys = sorted({str(actor_state_record_key(str(item))) for item in message_ids})
+        wanted = sorted({str(item) for item in message_ids})
         found: dict[MessageId, StoredMessage] = {}
-        for batch in _batches(keys):
+        for batch in _batches(wanted):
             for stored in self._messages(
-                f" AND record_key IN ({_marks(len(batch))})", tuple(batch)
+                f" AND m.message_id IN ({_marks(len(batch))})", tuple(batch)
             ):
                 found[stored.message.message_id] = stored
         return found
@@ -303,28 +271,28 @@ class StoredMessageQueries:
         condition = _IN_CHANNEL
         parameters: list[object] = [str(channel_id)]
         if before is not None:
-            condition += " AND ordinal < ?"
+            condition += " AND m.ordinal < ?"
             parameters.append(before)
         if sender is not None:
-            condition += f" AND {_SENDER} = ?"
+            condition += " AND m.sender_endpoint_id = ?"
             parameters.append(str(sender))
         if kind is not None:
-            condition += f" AND {_KIND} = ?"
+            condition += " AND m.kind = ?"
             parameters.append(kind.value)
         parameters.append(limit)
         return self._messages(
-            condition, tuple(parameters), " ORDER BY ordinal DESC LIMIT ?"
+            condition, tuple(parameters), " ORDER BY m.ordinal DESC LIMIT ?"
         )
 
     def channel_tally(self, channel_id: ChannelId) -> ChannelTally:
         count, first, latest = self._connection.execute(
-            f"SELECT COUNT(*), MIN(ordinal), MAX(ordinal){_FROM}{_IN_CHANNEL}",
+            f"SELECT COUNT(*), MIN(m.ordinal), MAX(m.ordinal){_FROM}{_IN_CHANNEL}",
             (self._through, str(channel_id)),
         ).fetchone()
         newest = (
             None
             if latest is None
-            else self._messages(" AND ordinal = ?", (int(latest),))[0]
+            else self._messages(" AND m.ordinal = ?", (int(latest),))[0]
         )
         return ChannelTally(
             message_count=int(count),
@@ -337,19 +305,18 @@ class StoredMessageQueries:
     ) -> UnreadTally:
         senders = sorted(str(reader) for reader in readers)
         condition = (
-            f"{_IN_CHANNEL} AND ordinal > ? AND {_KIND} != ?"
-            f" AND {_SENDER} NOT IN ({_marks(len(senders))})"
+            f"{_IN_CHANNEL} AND m.ordinal > ? AND m.kind != ?"
+            f" AND m.sender_endpoint_id NOT IN ({_marks(len(senders))})"
         )
         parameters = (str(channel_id), after, _REQUEST, *senders)
         count, first, latest = self._connection.execute(
-            f"SELECT COUNT(*), MIN(ordinal), MAX(ordinal){_FROM}{condition}",
+            f"SELECT COUNT(*), MIN(m.ordinal), MAX(m.ordinal){_FROM}{condition}",
             (self._through, *parameters),
         ).fetchone()
         ends = {
             int(order): MessageId(str(identity))
             for order, identity in self._connection.execute(
-                "SELECT ordinal, json_extract(payload_json, '$.message_id')"
-                f"{_FROM} AND ordinal IN (?, ?)",
+                f"SELECT m.ordinal, m.message_id{_FROM} AND m.ordinal IN (?, ?)",
                 (self._through, first, latest),
             )
         }
@@ -358,40 +325,19 @@ class StoredMessageQueries:
             first=None if first is None else ends[int(first)],
             latest=None if latest is None else ends[int(latest)],
             alerts=self._messages(
-                f"{condition} AND json_extract(payload_json, '$.alert') = 1",
-                parameters,
-                " ORDER BY ordinal",
+                f"{condition} AND m.alert = 1", parameters, " ORDER BY m.ordinal"
             ),
         )
 
     def open_requests(self, channel_id: ChannelId) -> tuple[StoredMessage, ...]:
-        answered = {
-            str(reply_to)
-            for (reply_to,) in self._connection.execute(
-                f"SELECT {_REPLY_TO}{_FROM}{_IN_CHANNEL} AND {_KIND} = ?",
-                (self._through, str(channel_id), _RESPONSE),
-            )
-        }
-        open_keys = [
-            str(key)
-            for key, identity in self._connection.execute(
-                f"SELECT record_key, json_extract(payload_json, '$.message_id')"
-                f"{_FROM}{_IN_CHANNEL} AND {_KIND} = ?{_WAITS_FOR_A_PERSON}",
-                (self._through, str(channel_id), _REQUEST),
-            )
-            if str(identity) not in answered
-        ]
-        found: list[StoredMessage] = []
-        for batch in _batches(open_keys):
-            found.extend(
-                self._messages(
-                    f" AND record_key IN ({_marks(len(batch))})", tuple(batch)
-                )
-            )
-        return tuple(sorted(found))
+        return self._messages(
+            f"{_IN_CHANNEL} AND m.kind = ?{_WAITS_FOR_A_PERSON}{_UNANSWERED}",
+            (str(channel_id), _REQUEST, self._through),
+            " ORDER BY m.ordinal",
+        )
 
     def requests(self) -> tuple[StoredMessage, ...]:
-        return self._messages(f" AND {_KIND} = ?", (_REQUEST,), " ORDER BY ordinal")
+        return self._messages(" AND m.kind = ?", (_REQUEST,), " ORDER BY m.ordinal")
 
     def request_owners(
         self, runs: frozenset[tuple[ContextId, RunId]]
@@ -399,16 +345,14 @@ class StoredMessageQueries:
         if not runs:
             return ()
         wanted = {(str(context), str(run)) for context, run in runs}
+        named = sorted({run for _, run in wanted})
         return tuple(
             RequestOwner(MessageId(identity), ContextId(context), RunId(run))
             for identity, context, run in self._connection.execute(
-                "SELECT json_extract(payload_json, '$.message_id'), "
-                "json_extract(payload_json, '$.content.context_id'), "
-                "json_extract(payload_json, '$.content.run_id')"
-                f"{_FROM} AND {_KIND} = ? "
-                "AND json_extract(payload_json, '$.content.run_id') IN "
-                f"({_marks(len({run for _, run in wanted}))}) ORDER BY ordinal",
-                (self._through, _REQUEST, *sorted({run for _, run in wanted})),
+                "SELECT m.message_id, m.request_context_id, m.request_run_id"
+                f"{_FROM} AND m.kind = ? AND m.request_run_id IN "
+                f"({_marks(len(named))}) ORDER BY m.ordinal",
+                (self._through, _REQUEST, *named),
             )
             if (str(context), str(run)) in wanted
         )
@@ -420,9 +364,9 @@ class StoredMessageQueries:
         found: dict[MessageId, StoredMessage] = {}
         for batch in _batches(wanted):
             for stored in self._messages(
-                f" AND {_KIND} = ? AND {_REPLY_TO} IN ({_marks(len(batch))})",
+                f" AND m.kind = ? AND m.reply_to IN ({_marks(len(batch))})",
                 (_RESPONSE, *batch),
-                " ORDER BY ordinal",
+                " ORDER BY m.ordinal",
             ):
                 parent = stored.message.reply_to
                 if parent is not None:
@@ -433,9 +377,8 @@ class StoredMessageQueries:
         return tuple(
             ReplyEdge(int(order), MessageId(identity), MessageId(reply_to))
             for order, identity, reply_to in self._connection.execute(
-                "SELECT ordinal, json_extract(payload_json, '$.message_id'), "
-                f"{_REPLY_TO}{_FROM}{_IN_CHANNEL} AND {_REPLY_TO} IS NOT NULL "
-                "ORDER BY ordinal",
+                f"SELECT m.ordinal, m.message_id, m.reply_to{_FROM}{_IN_CHANNEL} "
+                "AND m.reply_to IS NOT NULL ORDER BY m.ordinal",
                 (self._through, str(channel_id)),
             )
         )
@@ -454,11 +397,11 @@ class StoredMessageQueries:
         sending = sorted(str(item) for item in senders)
         kinds_named = sorted(kind.value for kind in kinds)
         return self._messages(
-            f" AND json_extract(payload_json, '$.channel_id') IN "
-            f"({_marks(len(channels))}) AND {_SENDER} IN ({_marks(len(sending))})"
-            f" AND {_KIND} IN ({_marks(len(kinds_named))})",
+            f" AND m.channel_id IN ({_marks(len(channels))})"
+            f" AND m.sender_endpoint_id IN ({_marks(len(sending))})"
+            f" AND m.kind IN ({_marks(len(kinds_named))})",
             (*channels, *sending, *kinds_named, limit),
-            " ORDER BY ordinal DESC LIMIT ?",
+            " ORDER BY m.ordinal DESC LIMIT ?",
         )
 
     def exchange_times(
@@ -474,11 +417,9 @@ class StoredMessageQueries:
         received: list[OccurredAt] = []
         answered: list[OccurredAt] = []
         for at, kind, sender, by_policy in self._connection.execute(
-            "SELECT json_extract(payload_json, '$.occurred_at'), "
-            f"{_KIND}, {_SENDER}, "
-            "json_extract(payload_json, '$.content.answered_by_policy')"
-            f"{_FROM} AND json_extract(payload_json, '$.channel_id') IN "
-            f"({_marks(len(channels))}) ORDER BY ordinal",
+            "SELECT m.occurred_at, m.kind, m.sender_endpoint_id, "
+            f"m.answered_by_policy{_FROM} AND m.channel_id IN "
+            f"({_marks(len(channels))}) ORDER BY m.ordinal",
             (self._through, *channels),
         ):
             if kind in _DELIVERED_KINDS and EndpointId(str(sender)) in agents:
@@ -496,14 +437,12 @@ class StoredMessageQueries:
             return False
         sending = sorted(str(item) for item in senders)
         row = self._connection.execute(
-            f"SELECT 1{_FROM} AND {_KIND} = ? AND {_SENDER} IN "
-            f"({_marks(len(sending))}) AND COALESCE("
-            "json_extract(payload_json, '$.addressing'), ?) = ? LIMIT 1",
+            f"SELECT 1{_FROM} AND m.kind = ? AND m.sender_endpoint_id IN "
+            f"({_marks(len(sending))}) AND m.addressing = ? LIMIT 1",
             (
                 self._through,
                 MessageContentKind.TEXT.value,
                 *sending,
-                MessageAddressing.DIRECTED.value,
                 MessageAddressing.DIRECTED.value,
             ),
         ).fetchone()
@@ -517,21 +456,20 @@ class StoredMessageQueries:
         channel_ids: frozenset[ChannelId] | None,
         with_attachments: bool,
     ) -> tuple[StoredMessage, ...]:
-        condition = " AND ordinal > ?"
+        condition = " AND m.ordinal > ?"
         parameters: list[object] = [after]
         if channel_ids is not None:
             if not channel_ids:
                 return ()
             channels = sorted(str(item) for item in channel_ids)
-            condition += (
-                " AND json_extract(payload_json, '$.channel_id') IN "
-                f"({_marks(len(channels))})"
-            )
+            condition += f" AND m.channel_id IN ({_marks(len(channels))})"
             parameters.extend(channels)
         if with_attachments:
-            condition += " AND json_array_length(payload_json, '$.attachments') > 0"
+            condition += " AND m.has_attachments = 1"
         parameters.append(limit)
-        return self._messages(condition, tuple(parameters), " ORDER BY ordinal LIMIT ?")
+        return self._messages(
+            condition, tuple(parameters), " ORDER BY m.ordinal LIMIT ?"
+        )
 
 
 _DELIVERED_KINDS = frozenset(
@@ -601,8 +539,6 @@ def _on_snapshot[ResultT](
 
 
 __all__ = [
-    "MESSAGE_CHANNEL_INDEX",
-    "MESSAGE_CHANNEL_INDEX_SQL",
     "MESSAGE_PARTITION",
     "StoreMessageCatalog",
     "StoredMessageQueries",

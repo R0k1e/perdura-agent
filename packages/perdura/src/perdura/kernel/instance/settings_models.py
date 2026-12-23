@@ -18,7 +18,7 @@ from perdura.abi.notice.message import (
     ExternalProtocolData,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.plugin.ownership import OwnerScopeKind
+from perdura.abi.plugin.ownership import OwnerScopeKind, PluginBinding
 from perdura.abi.plugin.provider import ReasoningEffort
 from perdura.kernel.instance.plugins import InstancePluginConfiguration
 from perdura.primitive.identities import (
@@ -65,6 +65,9 @@ class ResolvedSettings:
     values: ExecutionSettings
     origin: Mapping[str, OwnerScopeKind | None]
     plugin_configurations: tuple[InstancePluginConfiguration, ...] = ()
+    # The shipped core bindings. A Context whose stored disable removed the only
+    # binding of a core plugin resolves it from these.
+    core_bindings: tuple[PluginBinding, ...] = ()
 
 
 @unique

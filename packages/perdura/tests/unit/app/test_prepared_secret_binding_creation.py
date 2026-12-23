@@ -129,12 +129,12 @@ from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    redact_syscall_request,
-)
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOperationServices,
     RunOwnedOperationExecutor,
+)
+from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+    redact_syscall_request,
 )
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress

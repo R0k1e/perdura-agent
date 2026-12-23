@@ -901,7 +901,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
         PersistedWriteClassification(
             name="opaque_resources_and_context_files",
             path_patterns=(
-                "packages/perdura/src/perdura/infra/runtime/context_execution.py",
+                "packages/perdura/src/perdura/infra/inbox/scheduler.py",
                 "packages/perdura/src/perdura/infra/runtime/context_supervisor.py",
                 "packages/perdura/src/perdura/infra/runtime/context_workspace.py",
                 "packages/perdura/src/perdura/infra/runtime/execution/sandbox_launch.py",

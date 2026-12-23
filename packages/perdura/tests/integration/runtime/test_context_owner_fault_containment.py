@@ -37,7 +37,7 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
-    SQLiteRuntimeDiagnosticStore,
+    RuntimeDiagnosticFileStore,
 )
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.context.models import ContextDeclarations
@@ -361,13 +361,13 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
 ) -> None:
     owner, sibling = ContextId("cancelled-opening"), ContextId("startup-sibling")
     diagnostics: list[RuntimeDiagnosticDraft] = []
-    original_publish = SQLiteRuntimeDiagnosticStore.publish
+    original_publish = RuntimeDiagnosticFileStore.publish
 
     def capture(sink, diagnostic):
         diagnostics.append(diagnostic)
         original_publish(sink, diagnostic)
 
-    monkeypatch.setattr(SQLiteRuntimeDiagnosticStore, "publish", capture)
+    monkeypatch.setattr(RuntimeDiagnosticFileStore, "publish", capture)
     original_load = PinnedPluginMessageDefinitionPublicationLoader.load_current
 
     async def cancel_owner_opening(loader, state):

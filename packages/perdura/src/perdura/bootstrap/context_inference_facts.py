@@ -41,8 +41,8 @@ from perdura.app.plugin_host.code_run_tool_surface import (
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
-from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
-from perdura.bootstrap.context_source_checks import (
+from perdura.infra.coderun.host_services import CodeHostServices
+from perdura.infra.coderun.source_checks import (
     HostFileAuthority,
     host_file_authority_held,
 )
@@ -73,6 +73,7 @@ from perdura.kernel.execution.agent_prompt_instruction_entries import (
 )
 from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.inbox.entries import inbox_entry
 from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.run.runtime_projection import (
@@ -155,7 +156,7 @@ def _granted_line(entry: AlwaysAllowEntry) -> str:
 class ContextInferenceFacts:
     """Read files, permissions, memory and deliveries as they are now."""
 
-    runtime: ContextPythonRuntimeFactory
+    runtime: CodeHostServices
 
     async def __call__(
         self,
@@ -403,9 +404,10 @@ def _input_text(
         return said[0]
     if is_opening_input(state, input_message_id):
         return state.record.instructions
-    if not state.inbox.has_frame(input_message_id):
+    entry = inbox_entry(state, input_message_id)
+    if entry is None:
         return ""
-    payload = state.inbox.frame(input_message_id).payload
+    payload = entry.body
     if not isinstance(payload, dict):
         return ""
     for key in ("text", "content"):

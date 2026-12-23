@@ -28,7 +28,7 @@ from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry

@@ -46,6 +46,7 @@ from perdura.kernel.execution.inference_prompt import (
 )
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.kernel.inbox.entries import require_inbox_entry
 from perdura.kernel.inbox.inputs import is_opening_input
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -169,15 +170,13 @@ class ContextCodeInferenceExecutor:
                 if inference_reply_input(state, origin.input_message_id) is not None
                 else None
             )
-        elif (
-            is_opening_input(state, origin.input_message_id)
-            or state.inbox.frame(origin.input_message_id).meta.name != CODE_RUN_SETTLED
+        elif is_opening_input(state, origin.input_message_id) or (
+            (settled := require_inbox_entry(state, origin.input_message_id)).name
+            != CODE_RUN_SETTLED
         ):
             anchor = None
         else:
-            settlement = CodeRunSettlement.model_validate(
-                state.inbox.frame(origin.input_message_id).payload
-            )
+            settlement = CodeRunSettlement.model_validate(settled.body)
             if settlement.claim.goal_revision != goal_revision:
                 raise ValueError("Code outcome belongs to a superseded goal")
             anchor = settlement.conversation_reply_to

@@ -112,10 +112,14 @@ def _lifecycle(
     target: ContextState,
 ) -> tuple[ContextAgentLifecycle, MagicMock]:
     access = MagicMock(spec=ContextExecutionAccess)
-    source = MagicMock()
-    source.run.return_value.responsible_endpoint_id = _state(
+    # The caller's state holds the one Run the call acts for.
+    run = MagicMock()
+    run.responsible_endpoint_id = _state(
         "a", ContextLifecycle.OPEN
     ).record.responsible_endpoint_id
+    source = MagicMock()
+    source.execution_index.return_value.runs.get.return_value = 0
+    source.runs = (run,)
     access.validate_call = AsyncMock(return_value=source)
     access.target = AsyncMock(return_value=target)
     access.submit_target = AsyncMock()

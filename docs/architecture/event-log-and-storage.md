@@ -381,8 +381,8 @@ Run admission and first non-naming provider request prove their identity,
 configuration reference and explicit request flags. The current lifecycle is
 materialized only from the matching stored execution and its actual terminal
 Message. The original log is unchanged. Incomplete source histories retain
-their original read contract. Then (`message_index`) it stores each Message
-record as text and indexes Message records by Channel.
+their original read contract. Then (`message_index`) it packs each long Message
+record and rebuilds the `message_index` table from the Message records.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without

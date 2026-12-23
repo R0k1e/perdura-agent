@@ -69,10 +69,16 @@ from perdura.kernel.context.routing import INPUT_ROUTED, InputRouted
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
 from perdura.kernel.delivery.notice_ownership import native_delivery_notice
+from perdura.kernel.inbox.entries import require_inbox_entry
 from perdura.kernel.inbox.inputs import (
     conversation_input,
     inbox_id,
     pending_assigned_inputs,
+)
+from perdura.kernel.inbox.retained import (
+    retained_delivery,
+    retained_delivery_position,
+    retained_run_consumed,
 )
 from perdura.kernel.legacy.runs import (
     conversation_origin_run,
@@ -85,7 +91,7 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.delivered_result import interaction_answer_reads
-from perdura.kernel.run.inbox_models import RunInboxDelivery, RunInboxState
+from perdura.kernel.run.inbox_models import RunInboxDelivery
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.syscall.messages import (
@@ -136,7 +142,7 @@ def conversation_origin_can_be_admitted(
         or record.control_execution_id is None
         or wake_message_id is None
         or wake_message_id != record.control_message_id
-        or state.inbox.has_consumed(inbox_id(state, origin.message_id))
+        or retained_run_consumed(state, inbox_id(state, origin.message_id))
         or any(run.invocation.wake_message_id == wake_message_id for run in state.runs)
     ):
         return False
@@ -232,11 +238,11 @@ def _ends_wait(
     """Whether this input is what the operation waits for."""
 
     if operation.request.name == AWAIT_WORK_COMPLETION:
-        frame = state.inbox.frame(item.message_id)
+        entry = require_inbox_entry(state, item.message_id)
         arguments = operation.request.arguments
-        if frame.meta.name != DELEGATION_SETTLED or not isinstance(arguments, dict):
+        if entry.name != DELEGATION_SETTLED or not isinstance(arguments, dict):
             return False
-        settled = DelegationSettled.model_validate(frame.payload)
+        settled = DelegationSettled.model_validate(entry.body)
         return (
             arguments.get("context_id") == settled.receiver_context_id
             and arguments.get("work_item_id") == settled.work_item_id
@@ -286,11 +292,8 @@ def _open_to_code(state: ContextState, item: ContextConversationInput) -> bool:
         return False
     if item.assigned_run_id is None:
         return True
-    position = state.inbox.delivery_position(item.assigned_run_id, item.message_id)
-    return (
-        position is None
-        or state.inbox.deliveries[position].phase is RunInboxDeliveryPhase.PENDING
-    )
+    delivery = retained_delivery(state, item.assigned_run_id, item.message_id)
+    return delivery is None or delivery.phase is RunInboxDeliveryPhase.PENDING
 
 
 def claimed_answer(
@@ -716,18 +719,9 @@ def assign_conversation_input(state: ContextState, message: Message) -> ContextS
         message_id=item.message_id,
         position=item.position,
     )
-    inbox = RunInboxState(
-        frames=state.inbox.frames,
-        deliveries=tuple(
-            sorted(
-                (*state.inbox.deliveries, delivery),
-                key=lambda entry: int(entry.position),
-            )
-        ),
-    )
     return state.model_copy(
         update={
-            "inbox": inbox,
+            "inbox": state.inbox.with_deliveries_added((delivery,)),
             "conversation_inputs": tuple(
                 candidate.model_copy(update={"assigned_run_id": run_id})
                 if candidate.message_id == item.message_id
@@ -753,7 +747,9 @@ def reconcile_settled_conversation_input(
         arrived is not None
         and arrived.channel_id is None
         and arrived.assigned_run_id is not None
-        and state.inbox.delivery_position(arrived.assigned_run_id, arrived.message_id)
+        and retained_delivery_position(
+            state, arrived.assigned_run_id, arrived.message_id
+        )
         is None
     ):
         replacements[arrived.message_id] = arrived.model_copy(

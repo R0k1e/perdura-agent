@@ -59,6 +59,7 @@ from perdura.kernel.context.work.records import (
     WorkParentRef,
 )
 from perdura.kernel.context.work.returns import require_return_schema
+from perdura.kernel.inbox.entries import inbox_entry
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -526,7 +527,7 @@ def _decide_owner_lost(data: BaseModel, state: BaseModel) -> tuple[Message, ...]
         or record.work_item_id != command.lost.work_item_id
     ):
         raise ContextCommandRefused("This Agent holds no such delegation now")
-    if context.inbox.has_frame(command.message_id):
+    if inbox_entry(context, command.message_id) is not None:
         raise ContextCommandRefused("This loss is already reported")
     return (
         _fact(

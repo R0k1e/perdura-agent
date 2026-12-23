@@ -79,17 +79,15 @@ class ContextCommandAdmission:
             receipt = await self._actors.read_command_receipt(
                 context_id, command.command_id
             )
-        if receipt is None:
-            with outside_the_syscall_ceiling():
-                current = await self._actors.snapshot(context_id)
-            if isinstance(
-                command.data,
-                (StartDeliveryAttempt, RecordDeliveryOutcome, FireDeliveryRetry),
-            ):
-                target = current.delivery.require(
-                    command.data.delivery_id
-                ).provider_target
-                await self._transports.prepare_held(current, target)
+        if receipt is None and isinstance(
+            command.data,
+            (StartDeliveryAttempt, RecordDeliveryOutcome, FireDeliveryRetry),
+        ):
+            # Only a delivery's transport is prepared before its Command; the
+            # target is a current partition, so no history is read.
+            await self._transports.prepare_delivery_held(
+                context_id, command.data.delivery_id
+            )
         return await self._actors.submit(context_id, command, deadline=deadline)
 
     async def submit_if_operation_pending(

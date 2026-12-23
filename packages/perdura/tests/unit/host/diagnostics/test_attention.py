@@ -241,8 +241,8 @@ def _diagnostic(
         occurred_at=occurred_at,
         summary=summary,
         context_id=None if run_id is None else _CONTEXT_ID,
-        run_id=run_id,
-        step_id=step_id,
+        inference_id=None if run_id is None else InferenceAddress(str(run_id)),
+        code_run_id=None if step_id is None else str(step_id),
         host_runtime_id=_HOST_RUN,
     )
 

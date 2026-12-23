@@ -14,7 +14,7 @@ from helpers.run_canonical_code import CanonicalSourcePorts, canonical_source_ex
 from perdura.abi.execution.run_owned_operations import RunOperation
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
