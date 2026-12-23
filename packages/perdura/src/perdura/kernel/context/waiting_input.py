@@ -23,7 +23,11 @@ def messages_waiting_for_inference(
     its next request, so they never wait for another one.
     """
 
-    taken: set[MessageId] = {run.invocation.wake_message_id for run in state.runs}
+    taken: set[MessageId] = {
+        run.invocation.wake_message_id
+        for run in state.runs
+        if run.invocation.wake_message_id is not None
+    }
     for admission in state.code_runs.admissions:
         # What an admitted inference answers or carries is its own.
         taken.update(
