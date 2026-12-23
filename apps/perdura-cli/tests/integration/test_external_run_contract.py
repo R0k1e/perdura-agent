@@ -39,6 +39,7 @@ from helpers.queued_inference import (
     configure_local_provider,
     execute_python_turn,
     reserve_local_port,
+    return_expression,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
@@ -66,7 +67,7 @@ _CONTRACT_RECEIPT_KEYS = frozenset({"context_id", "channel_id", "message_cursor"
 # "Returning the scripted answer." line is that summary, not decorative text.
 _SCRIPTED_AGENT_CODE = execute_python_turn(
     "Returning the scripted answer.",
-    """return {'answer': 'hello'}""",
+    "answer = {'answer': 'hello'}\n" + return_expression("answer"),
 )
 
 
