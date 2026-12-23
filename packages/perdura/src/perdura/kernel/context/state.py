@@ -27,7 +27,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.communication.reducer import CommunicationState, message_index
+from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
@@ -88,6 +88,7 @@ from perdura.kernel.execution.run_operation_facts import (
     run_operation_facts,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.legacy.posting_steps import posting_steps
 from perdura.kernel.legacy.runs import (
     open_runs,
     run_by_id,
@@ -1827,7 +1828,7 @@ def _current_history(state: ContextState) -> _CurrentHistory:
         raise ContextHistoryNotLoaded(context_id, "communication.messages")
     chosen.update(
         step_id
-        for owner, step_id in message_index(communication).posting_steps()
+        for owner, step_id in posting_steps(communication)
         if owner == context_id and step_id in index.steps
     )
     positions = sorted(index.steps[step_id] for step_id in chosen)

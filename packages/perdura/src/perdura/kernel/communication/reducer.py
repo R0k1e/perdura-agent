@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Self
 from weakref import WeakValueDictionary
@@ -57,11 +57,9 @@ from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
-    ContextId,
     EndpointId,
     MessageId,
     OccurredAt,
-    StepId,
 )
 from perdura.primitive.identity_span import identical_prefix_length
 from pydantic import BaseModel, ConfigDict
@@ -447,7 +445,6 @@ class _MessageLedger:
         "__weakref__",
         "channel_positions",
         "positions",
-        "posting_steps",
         "replies",
         "requests",
         "responses",
@@ -463,8 +460,6 @@ class _MessageLedger:
         self.replies: dict[MessageId, list[int]] = {}
         # The place of the first interaction response to each request.
         self.responses: dict[MessageId, int] = {}
-        # The first place a Message of each (Context, Step) origin was posted.
-        self.posting_steps: dict[tuple[ContextId, StepId], int] = {}
         # The places of each Channel's Messages, in order.
         self.channel_positions: dict[ChannelId, list[int]] = {}
         # The place of every interaction request, answered or not.
@@ -490,10 +485,6 @@ class _MessageLedger:
                 self.requests.setdefault(message.message_id, position)
                 if message.message_id not in self.responses:
                     self.unanswered.setdefault(message.message_id, position)
-            if message.origin is not None:
-                self.posting_steps.setdefault(
-                    (message.origin.context_id, message.origin.step_id), position
-                )
             self.channel_positions.setdefault(message.channel_id, []).append(position)
 
 
@@ -530,15 +521,6 @@ class MessageIndex:
 
         position = self.ledger.responses.get(request_message_id)
         return None if position is None or position >= self.length else position
-
-    def posting_steps(self) -> Iterator[tuple[ContextId, StepId]]:
-        """The (Context, Step) origins of these Messages."""
-
-        return (
-            origin
-            for origin, position in self.ledger.posting_steps.items()
-            if position < self.length
-        )
 
     def channel_positions_after(
         self, channel_id: ChannelId, order: int, orders: Sequence[int] | None
@@ -595,7 +577,6 @@ class MessageIndex:
                 for key in ledger.responses
                 if (place := self.response(key)) is not None
             },
-            frozenset(self.posting_steps()),
             {
                 channel: tuple(self.channel_positions_after(channel, -1, None))
                 for channel in ledger.channel_positions
