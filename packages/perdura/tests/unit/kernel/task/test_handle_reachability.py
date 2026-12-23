@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from helpers.compound_context_facts import observations
 from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.long_context_history import long_context
 from helpers.python_values import python_value_ref
@@ -41,7 +40,6 @@ from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkState
 from perdura.kernel.execution.handle_reachability import (
-    first_reachable_handle_types,
     handle_type_contract_guides,
 )
 from perdura.kernel.execution.models import (
@@ -230,185 +228,6 @@ def _exit_payload(batch: tuple[Message, ...]) -> StepExitRecorded:
     return payload
 
 
-def test_a_new_handle_type_mints_one_fact_and_grows_the_run_set() -> None:
-    state = _active_started_state()
-
-    messages = _exit_batch(
-        state,
-        step_id=StepId("step-1"),
-        step_message_id="step-1-exit",
-        handle_types=("ShellInvocationHandle",),
-    )
-
-    payload = _exit_payload(messages)
-    assert payload.first_reachable == ("ShellInvocationHandle",)
-    assert payload.run_id == _RUN_ID
-    assert payload.step_id == StepId("step-1")
-
-    reduced = state
-    for message in _exit_facts(messages):
-        reduced = _reduce(reduced, message)
-    assert reduced.run(_RUN_ID).observed_handle_types == ("ShellInvocationHandle",)
-
-
-def test_a_handle_type_already_observed_mints_nothing_again() -> None:
-    state = _active_started_state()
-    first_batch = _exit_batch(
-        state,
-        step_id=StepId("step-1"),
-        step_message_id="step-1-exit",
-        handle_types=("ShellInvocationHandle",),
-    )
-    for message in _exit_facts(first_batch):
-        state = _reduce(state, message)
-
-    messages = first_reachable_handle_types(
-        RecordStepExit(
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            step_id=StepId("step-1"),
-            attempt=AttemptOrdinal(1),
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=python_value_ref("step-output")),
-                error=None,
-            ),
-            transition=RunContinue(),
-            execution=_execution_record(
-                step_index=0, handle_types=("ShellInvocationHandle",)
-            ),
-            message_id=MessageId("step-2-exit"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id="test:reachability",
-            ),
-            occurred_at=OccurredAt(5.0),
-        ),
-        state,
-    )
-
-    assert messages == ()
-
-
-def test_two_new_handle_types_in_one_step_each_mint_their_own_fact() -> None:
-    state = _active_started_state()
-
-    messages = _exit_batch(
-        state,
-        step_id=StepId("step-1"),
-        step_message_id="step-1-exit",
-        handle_types=("ShellInvocationHandle", "MCPCallHandle"),
-    )
-
-    assert _exit_payload(messages).first_reachable == (
-        "ShellInvocationHandle",
-        "MCPCallHandle",
-    )
-
-
-def test_no_execution_record_mints_nothing() -> None:
-    state = _active_started_state()
-
-    messages = first_reachable_handle_types(
-        RecordStepExit(
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            step_id=StepId("step-1"),
-            attempt=AttemptOrdinal(1),
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=python_value_ref("step-output")),
-                error=None,
-            ),
-            transition=RunContinue(),
-            execution=None,
-            message_id=MessageId("step-1-exit"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id="test:reachability",
-            ),
-            occurred_at=OccurredAt(4.0),
-        ),
-        state,
-    )
-
-    assert messages == ()
-
-
-def test_a_type_only_ever_nested_still_mints_first_reach() -> None:
-    """`namespace_handle_types` (the full recursive scan) mints a first-reach
-    fact for a Handle type that never had a bare top-level binding at all; a
-    namespace Handle binding is found at any depth."""
-
-    state = _active_started_state()
-
-    messages = first_reachable_handle_types(
-        RecordStepExit(
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            step_id=StepId("step-1"),
-            attempt=AttemptOrdinal(1),
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=python_value_ref("step-output")),
-                error=None,
-            ),
-            transition=RunContinue(),
-            execution=_execution_record(step_index=0, handle_types=()),
-            namespace_handle_types=("WebDownloadHandle",),
-            message_id=MessageId("step-1-exit"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id="test:reachability",
-            ),
-            occurred_at=OccurredAt(4.0),
-        ),
-        state,
-    )
-
-    assert messages == ("WebDownloadHandle",)
-
-
-def test_bare_observation_still_fires_with_empty_new_field() -> None:
-    """A Step may leave `namespace_handle_types` empty, so the union
-    falls back to the existing one-level `observation.handles` -- a bare
-    Handle in that observation must still trigger first-reach."""
-
-    state = _active_started_state()
-
-    messages = first_reachable_handle_types(
-        RecordStepExit(
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            step_id=StepId("step-1"),
-            attempt=AttemptOrdinal(1),
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=python_value_ref("step-output")),
-                error=None,
-            ),
-            transition=RunContinue(),
-            execution=_execution_record(
-                step_index=0, handle_types=("ShellInvocationHandle",)
-            ),
-            namespace_handle_types=(),
-            message_id=MessageId("step-1-exit"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id="test:reachability",
-            ),
-            occurred_at=OccurredAt(4.0),
-        ),
-        state,
-    )
-
-    assert messages == ("ShellInvocationHandle",)
-
-
 def _handle_spec(*, tier: HandleDisclosureTier) -> HandleSpec:
     return HandleSpec(
         handle_type="ShellInvocationHandle",
@@ -557,48 +376,6 @@ def test_one_unsigned_method_still_arrives_with_every_signature() -> None:
         )
         == ()
     )
-
-
-def test_a_type_that_arrives_later_is_not_taught_again() -> None:
-    state = _active_started_state()
-    first = _exit_batch(
-        state,
-        step_id=StepId("step-1"),
-        step_message_id="step-1-exit",
-        handle_types=("WidgetHandle",),
-    )
-    first_report = next(
-        message for message in observations(first) if message.meta.name == STEP_REPORT
-    )
-    assert first_report.data.handles_now_reachable == ("WidgetHandle",)
-    for message in _exit_facts(first):
-        state = _reduce(state, message)
-
-    second = first_reachable_handle_types(
-        RecordStepExit(
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            step_id=StepId("step-1"),
-            attempt=AttemptOrdinal(1),
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=python_value_ref("step-output")),
-                error=None,
-            ),
-            transition=RunContinue(),
-            execution=_execution_record(step_index=1, handle_types=("WidgetHandle",)),
-            message_id=MessageId("step-2-exit"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id="test:reachability",
-            ),
-            occurred_at=OccurredAt(5.0),
-        ),
-        state,
-    )
-
-    assert second == ()
 
 
 def test_signed_available_contracts_are_not_repeated_on_arrival() -> None:

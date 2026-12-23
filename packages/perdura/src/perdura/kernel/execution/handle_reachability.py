@@ -1,8 +1,6 @@
-"""First reachability at Step exit and its Agent-facing guide."""
+"""The Agent-facing guide for a Handle type a recorded Step report names."""
 
 from __future__ import annotations
-
-from typing import TYPE_CHECKING
 
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
@@ -11,28 +9,6 @@ from perdura.abi.tool.catalog import (
     static_catalog_named_handle_methods,
 )
 from perdura.abi.tool.documentation_snapshot import render_next_calls_guide
-from perdura.kernel.run.commands import RecordStepExit
-
-if TYPE_CHECKING:
-    from perdura.kernel.context.state import ContextState
-
-
-def first_reachable_handle_types(
-    command: RecordStepExit,
-    state: ContextState,
-) -> tuple[str, ...]:
-    execution = command.execution
-    if execution is None or execution.namespace_observation is None:
-        return ()
-    top_level = tuple(
-        handle.handle_type for handle in execution.namespace_observation.handles
-    )
-    nested_only = tuple(sorted(set(command.namespace_handle_types) - set(top_level)))
-    known = set(state.run(command.run_id).observed_handle_types)
-    return tuple(
-        name for name in dict.fromkeys((*top_level, *nested_only)) if name not in known
-    )
-
 
 # Every `HandleSpec.methods` tuple carries this method regardless of which
 # Handle declares it (`HandleSpec.methods`, `specification.py`): it is the
@@ -99,4 +75,4 @@ def handle_type_contract_guides(
     )
 
 
-__all__ = ["first_reachable_handle_types", "handle_type_contract_guides"]
+__all__ = ["handle_type_contract_guides"]

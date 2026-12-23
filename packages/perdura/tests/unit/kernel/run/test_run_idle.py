@@ -404,7 +404,7 @@ def test_next_step_receipts_follow_the_committed_run_phase(cancelled):
     exit_payload = next(
         item.data for item in batch if isinstance(item.data, StepExitRecorded)
     )
-    assert len(exit_payload.first_reachable) == 1
+    assert exit_payload.first_reachable == ()
     for operation_id in ("captured-read", "captured-write"):
         operation = settled.operations.get(OperationId(operation_id))
         assert operation is not None

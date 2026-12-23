@@ -139,7 +139,7 @@ def test_existing_write_is_rejected_before_open_without_grounding(
 ) -> None:
     path = tmp_path / "existing.txt"
     path.write_text("before", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     assert (
         agent_ctx.capture_write_before(str(path.resolve())).status.value == "captured"
     )
@@ -159,7 +159,7 @@ def test_existing_write_is_allowed_for_current_grounding_grant(
 ) -> None:
     path = tmp_path / "existing.txt"
     path.write_text("before", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(
+    agent_ctx.extend_grounded_write_grants(
         (GroundedWriteGrant(path=str(path.resolve()), sha256=sha256_hex("before")),)
     )
     agent_ctx.in_agent_exec = True
@@ -175,7 +175,7 @@ def test_register_grounded_write_grant_allows_same_task_overwrite(
 ) -> None:
     path = tmp_path / "wiki-concept.md"
     path.write_text("before", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.register_grounded_write_grant(
         path=str(path.resolve()), sha256=sha256_hex("before")
     )
@@ -243,7 +243,7 @@ def test_sandboxed_fileio_existing_write_is_rejected_before_open_without_groundi
     """
     path = tmp_path / "fileio_existing.txt"
     path.write_text("before", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
 
     with pytest.raises(PermissionError):
@@ -814,7 +814,7 @@ def test_unlink_of_an_ungrounded_existing_file_succeeds(
 ) -> None:
     path = tmp_path / "ungrounded_unlink.txt"
     path.write_text("will be gone", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
 
     os.unlink(str(path))
@@ -834,7 +834,7 @@ def test_rmtree_over_an_ungrounded_file_removes_the_tree(
     directory.mkdir()
     ungrounded = directory / "ungrounded.txt"
     ungrounded.write_text("must survive", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
 
     shutil.rmtree(str(directory))
@@ -853,7 +853,7 @@ def test_rmtree_over_a_fully_grounded_tree_still_removes_it_and_ledgers_once(
     directory.mkdir()
     grounded = directory / "grounded.txt"
     grounded.write_text("grounded", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(
+    agent_ctx.extend_grounded_write_grants(
         (
             GroundedWriteGrant(
                 path=str(grounded.resolve()), sha256=sha256_hex("grounded")
@@ -939,7 +939,7 @@ def test_os_truncate_on_an_ungrounded_existing_file_is_denied(
 ) -> None:
     path = tmp_path / "ungrounded_truncate.txt"
     path.write_text("must not shrink", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
 
     with pytest.raises(PermissionError):
@@ -954,7 +954,7 @@ def test_os_truncate_ledgers_a_write_when_grounded(
 ) -> None:
     path = tmp_path / "grounded_truncate.txt"
     path.write_text("truncate me", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(
+    agent_ctx.extend_grounded_write_grants(
         (
             GroundedWriteGrant(
                 path=str(path.resolve()), sha256=sha256_hex("truncate me")
@@ -984,7 +984,7 @@ def test_os_ftruncate_on_a_descriptor_from_a_grounded_open_succeeds(
     """
     path = tmp_path / "fd_truncate.txt"
     path.write_text("descriptor form", encoding="utf-8")
-    agent_ctx.configure_grounded_write_grants(
+    agent_ctx.extend_grounded_write_grants(
         (
             GroundedWriteGrant(
                 path=str(path.resolve()), sha256=sha256_hex("descriptor form")
@@ -1005,7 +1005,7 @@ def test_a_python_read_grounds_a_same_step_overwrite(
 ) -> None:
     path = tmp_path / "observed.bin"
     path.write_bytes(original)
-    agent_ctx.configure_grounded_write_grants(())
+    agent_ctx.extend_grounded_write_grants(())
     agent_ctx.in_agent_exec = True
     assert path.read_bytes() == original
     path.write_bytes(b"changed")
@@ -1024,7 +1024,7 @@ def test_a_replaced_canonical_path_does_not_transfer_a_prior_observation(
     )
     observed.unlink()
     observed.symlink_to(unobserved)
-    agent_ctx.configure_grounded_write_grants((grant,))
+    agent_ctx.extend_grounded_write_grants((grant,))
     agent_ctx.in_agent_exec = True
     with pytest.raises(PermissionError):
         observed.write_bytes(b"must not overwrite")

@@ -440,7 +440,7 @@ ANY_BOUNDARY_INVENTORY = {
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap_commands.py": (
-        26,
+        25,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_flow.py": (
