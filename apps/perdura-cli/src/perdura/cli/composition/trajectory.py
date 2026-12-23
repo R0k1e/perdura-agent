@@ -100,7 +100,7 @@ from perdura.kernel.communication.queries import (
 )
 from perdura.kernel.context.code_run_state import CodeRunRecord
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.python_value_retention import retained_python_value_refs
+from perdura.kernel.context.python_value_retention import text_value_refs
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.python_value import (
@@ -828,14 +828,14 @@ def _python_value_bodies_member(
     state: ContextState,
     context_root: Path | None,
 ) -> bytes:
-    """Each retained UTF-8 text body once, including Step output bodies."""
+    """Each long text body the Context indexed, once."""
 
     if context_root is None:
         return b""
     repository = FilesystemPythonValueRepository(context_root)
     rows: list[dict[str, object]] = []
     for reference in sorted(
-        retained_python_value_refs(state),
+        text_value_refs(state),
         key=lambda item: str(item.python_value_id),
     ):
         try:

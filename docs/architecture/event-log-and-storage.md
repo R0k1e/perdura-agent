@@ -458,13 +458,13 @@ Plugin artifact location is determined by Builtin-root or Instance-Catalog
 membership. Closed persisted payloads reject fields outside their declared
 schema; no alias or path-shape inference supplies artifact provenance.
 
-Namespace generations, Python-value documents and secret-operation documents
-carry revisions declared by their respective format owners. Each reader admits
+Namespace generations, retired Python-value manifests and secret-operation
+documents carry revisions declared by their respective format owners. Each reader admits
 its declared supported revision chain and leaves unsupported source bytes
 unchanged. A lane that fails the observation contract is unavailable.
 
-Namespace metadata, Handle bindings, observations and Python-value manifests
-are non-executable structured documents validated by the Host. Python graph
+Namespace metadata, Handle bindings, observations and retired Python-value
+manifests are non-executable structured documents validated by the Host. Python graph
 lanes and their buffers are opaque bytes: integrity validation, publication,
 copying, retained-reference checks and later-execution preparation never unpickle
 them on the Host. Only a receiving execution subprocess reconstructs these

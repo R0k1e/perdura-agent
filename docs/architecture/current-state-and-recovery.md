@@ -481,11 +481,20 @@ The first inference after a process replacement sees the restore in the
 variable observation, and the interrupted settlements state their boundary
 and any uncertain effect. An ordinary exception is not
 described as a rolled-back namespace.
-The Context's Python value repository is one content-addressed store and
-keeps exactly the values `retained_python_value_refs` of current state names.
-The Context's code host prunes every other value only while no CodeRun is
-committing and no Operation of the Context is unsettled: those are the only
-writers that write a value before committing the record naming it.
+A Context keeps Resource bytes, result bodies, Python value graphs and long
+text in one content-addressed store under `resources/sha256`. A writer puts
+the bytes first; the value index (`kernel/context/value_index.py`, stored in
+`context.history_blob`) records each body with its kind in the commit of the
+fact that first names it. The first history load of each open discards any
+stored file that neither a Resource record nor the index names. Cleanup
+deletes only Python-value entries that no settled CodeRun result, code Handle
+value or retired Step result names, and only while no CodeRun is committing
+and no Operation of the Context is unsettled; long text and result bodies stay
+while the Context exists. A Context written before values were
+content-addressed adopts its `python-values/` directory on its first open:
+the bytes join the store, one `value.adopted` fact indexes them, and the
+directory is removed. A reference recorded without a digest is read through
+the index.
 Corruption is lane-local: a bad Handle record cannot discard other Handles or
 the observation, and an unusable value graph does not fabricate values.
 

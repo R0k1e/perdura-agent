@@ -377,8 +377,8 @@ holds no raw Message stream; `messages.jsonl` of
 `perdura export diagnose` is that stream. `canonical/usage.json` is this
 Context's totals over every provider call it recorded, the naming of its
 Inferences included, and equals the tokens the Dashboard shows for it.
-`canonical/python_value_bodies.jsonl` holds each retained UTF-8 text
-body once, including CodeRun output bodies. `manifest.json` `files[]` lists every
+`canonical/python_value_bodies.jsonl` holds each long text body the
+Context's value index names, once. `manifest.json` `files[]` lists every
 member; a fact the exporter does not persist is named in `known_missing`.
 The export retains the Instance cache declaration documents like the Host, so
 an export with no Host running reuses them instead of regenerating them. It
