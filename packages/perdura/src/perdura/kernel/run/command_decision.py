@@ -27,6 +27,10 @@ from perdura.kernel.execution.step_interruption import (
 )
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.legacy.step_exit import (
+    decide_record_step_exit,
+    step_exit_messages,
+)
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -50,10 +54,6 @@ from perdura.kernel.run.lifecycle_decisions import (
     decide_cancel_run,
     decide_fail_run,
     decide_pause_run,
-)
-from perdura.kernel.run.step_decisions import (
-    decide_record_step_exit,
-    step_exit_messages,
 )
 from pydantic import BaseModel
 

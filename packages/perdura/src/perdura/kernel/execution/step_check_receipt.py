@@ -1,23 +1,12 @@
-"""What a Step's passing checks come back as, and what one line may cost.
+"""What a Step's passing checks came back as, and what one line may cost.
 
-A passing ``verify`` call used to leave the Agent nothing: nothing printed,
-nothing delivered, and no trace on any later Step. This module declares the
-one item per Step that answers it -- its Message name, its payload, and the
-line format and bounds that keep it small enough to ride every Step that
-checks anything.
+A Step-era Host minted one `step.check_receipt` per Step whose ``verify`` calls
+passed, read from ``StepExecutionRecord.tool_calls``. Its Message name, payload,
+line format and bounds are declared here so a store that holds such receipts
+still decodes them. No exit decided now mints one.
 
-Its source is the Step's own tool-call audit trail. Every ``verify`` call is
-a registered ``LOCAL`` Tool call, so the pass receipt the
-sandbox hands the audit already crosses to the Host inside
-``StepExecutionRecord.tool_calls``; ``step_check_receipt_assembly`` reads it
-there and nowhere else.
-
-The bounds are split across two modules on purpose and the split is not a
-duplication: ``perdura.abi.execution.verification`` bounds what one *receipt*
-may carry, because that is where the receipt is built and where the audit row's
-size is decided, and this module bounds what one *line* and one Step's *set of
-lines* may be, because that is the Agent-visible rendering. Each number appears
-once.
+``perdura.abi.execution.verification`` bounds what one *receipt* may carry;
+this module bounds what one *line* and one Step's *set of lines* may be.
 """
 
 from __future__ import annotations

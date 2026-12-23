@@ -536,12 +536,6 @@ class SandboxCtxBus:
             return handle
         return value
 
-    def mark_work_item_started(self, item_id: str) -> None:
-        self._inner.mark_work_item_started(item_id)
-
-    def mark_work_item_terminal(self, item_id: str) -> None:
-        self._inner.mark_work_item_terminal(item_id)
-
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         self._inner.register_grounded_write_grant(path=path, sha256=sha256)
 
