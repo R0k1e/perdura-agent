@@ -6,19 +6,16 @@ from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
 )
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
+)
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.primitive.identities import PluginName
 from pydantic import BaseModel
 
@@ -30,10 +27,9 @@ def context_message_registry() -> EffectiveMessageDefinitionRegistry:
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=(),
+        additional_registrations=(),
     )
     registry.close()
     definitions, _installer = compose_effective_message_definition_registry(registry)

@@ -79,15 +79,10 @@ authorization remain in force.
 
 ## Message presentation
 
-An exact MessageDefinition controls whether a Message family can enter Agent
-context. If `transform` is absent, the Message is internal. If present, the
-registered transform consumes one canonical Message directly:
-
-1. `project` applies visibility, redaction, media, and handle rules and emits
-   data only.
-2. The common pipeline attaches canonical meta (including one timezone-aware
-   `at` conversion) and then asks the owner for ordered next-action guidance.
-   Unresolved or terminal facts have an empty guide.
+An exact Message name with a registered visibility becomes a Context input when
+it commits; a name without one stays internal. The context tail states each
+input the Agent reads, and the prompt renders that tail from the Context
+snapshot.
 
 The visible `meta.message_id` is the canonical Message identity and visible
 `data` is one object. There is no grouping stage, plural source identity, or

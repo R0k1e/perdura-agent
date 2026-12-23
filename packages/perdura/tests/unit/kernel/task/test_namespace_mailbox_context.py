@@ -36,7 +36,6 @@ from perdura.abi.tool.visible_handles import (
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.communication.transform import DurableCommunicationMessageProjection
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
 from perdura.kernel.execution.namespace_state import (
     MailboxTimeline,
@@ -96,14 +95,14 @@ def _visible_message(
             reply_to=MessageId(reply_to) if reply_to is not None else None,
             caused_by=MessageId(caused_by) if caused_by is not None else None,
         ),
-        data=DurableCommunicationMessageProjection(
-            content=TextMessageContent(
+        data={
+            "content": TextMessageContent(
                 kind=MessageContentKind.TEXT,
                 text=message_id,
-            ),
-            attachments=(),
-            parent_preview=None,
-        ),
+            ).model_dump(mode="json"),
+            "attachments": [],
+            "parent_preview": None,
+        },
         guide=("Answer the user.",),
         memory=(
             AgentVisibleMessageMemoryHit(

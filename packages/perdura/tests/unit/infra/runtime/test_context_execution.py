@@ -188,9 +188,6 @@ from perdura.kernel.messaging.definition_publication import (
     CurrentMessageDefinitionArtifacts,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.commands import (
     RecordStepExit,
@@ -278,7 +275,6 @@ class Artifacts:
             commands.register(definition)
         commands.close()
         return ContextActorArtifacts(
-            guides=MessageGuideContributionRegistry(),
             commands=commands,
             message_definitions=definitions,
             publication_loader=Publications(),

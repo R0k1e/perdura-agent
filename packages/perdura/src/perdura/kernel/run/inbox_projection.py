@@ -217,7 +217,7 @@ def _run_delivery(
     ):
         # Native input claims are Context-owned; a retained Run is not its receiver.
         return None
-    if not definitions.has_presentation(name):
+    if not definitions.has_visibility(name):
         return None
     visibility = definitions.resolve_visibility(name)
     payload = (

@@ -6,7 +6,6 @@ from perdura.abi.notice.message import Message, revalidate_closed_frozen_model
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
     AgentVisibleMessageProjection,
-    MessagePresentation,
     normalize_agent_visible_data,
 )
 from perdura.abi.notice.message_visibility import (
@@ -15,7 +14,6 @@ from perdura.abi.notice.message_visibility import (
     WakeNever,
 )
 from perdura.abi.plugin.observation_shown import OBSERVATION_SHOWN, ObservationShownFact
-from perdura.abi.plugin.show_guide import truncated_show_guide
 from pydantic import BaseModel, ConfigDict
 
 OBSERVATION_SHOWN_VISIBILITY = MessageVisibility(
@@ -65,25 +63,8 @@ class _ObservationShownData(BaseModel):
     next_offset: int | None
 
 
-def observation_shown_presentation() -> MessagePresentation:
-    return MessagePresentation(projector=ObservationShownPresentation())
-
-
 __all__ = [
     "OBSERVATION_SHOWN",
     "OBSERVATION_SHOWN_VISIBILITY",
     "ObservationShownPresentation",
-    "observation_shown_presentation",
 ]
-
-
-def observation_shown_guide(
-    message: Message, context: AgentViewContext
-) -> tuple[str, ...]:
-    del context
-    fact = revalidate_closed_frozen_model(
-        message.data,
-        model_type=ObservationShownFact,
-        location="observation_shown_guide.payload",
-    )
-    return truncated_show_guide(truncated=fact.truncated, file=False)
