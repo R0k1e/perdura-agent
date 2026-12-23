@@ -52,6 +52,7 @@ class ContextCloseCompletion:
         deadline: Callable[[], LocalDeadline],
         clock: Callable[[], OccurredAt],
         begin_settlement: Callable[[ContextId], Awaitable[None]],
+        closed: Callable[[ContextId], Awaitable[None]],
     ) -> None:
         self._contexts = contexts
         self._directory = directory
@@ -60,6 +61,7 @@ class ContextCloseCompletion:
         self._deadline = deadline
         self._clock = clock
         self._begin_settlement = begin_settlement
+        self._closed = closed
 
     async def begin_settlement(self, context_id: ContextId) -> None:
         await self._begin_settlement(context_id)
@@ -112,3 +114,5 @@ class ContextCloseCompletion:
                 ),
                 deadline=self._deadline(),
             )
+        # Its observers are stopped, so nothing else wakes what waits for it.
+        await self._closed(context_id)

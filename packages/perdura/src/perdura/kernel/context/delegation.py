@@ -82,10 +82,12 @@ RECORD_DELEGATION = CommandName("work.record_delegation")
 RECEIVE_DELEGATION = CommandName("work.receive_delegation")
 SETTLE_DELEGATION = CommandName("work.settle_delegation")
 REQUEST_WORK_CANCEL = CommandName("work.request_cancel")
+REPORT_OWNER_LOST = CommandName("work.report_owner_lost")
 
 WORK_DELEGATED = parse_message_name("work.delegated")
 DELEGATION_SETTLED = parse_message_name("work.delegation_settled")
 WORK_CANCEL_REQUESTED = parse_message_name("work.cancel_requested")
+DELEGATION_OWNER_LOST = parse_message_name("work.delegation_owner_lost")
 REMIND_IDLE_WORK = CommandName("work.remind_idle")
 WORK_IDLE_REMINDED = parse_message_name("work.idle_reminded")
 # The CodeRun syscall that awaits one WorkItem's end.
@@ -145,6 +147,23 @@ class DelegationSettled(BaseModel):
     receiver_context_id: ContextId
     work_item_id: WorkItemId
     outcome: DelegationOutcome
+
+
+class DelegationOwnerLost(BaseModel):
+    """The owner of one open delegated WorkItem was closed, deleted or cannot serve.
+
+    It is an input to the delegator. The WorkItem keeps its phase: only its
+    owner ends it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    delegation_id: MessageId
+    receiver_context_id: ContextId
+    work_item_id: WorkItemId
+    reason: str = Field(min_length=1)
+    # Absent when the owner's state cannot be read.
+    last_progress: str | None = None
 
 
 class WorkCancelRequested(BaseModel):
@@ -237,6 +256,15 @@ class SettleDelegation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     settled: DelegationSettled
+    message_id: MessageId
+    occurred_at: OccurredAt
+    source: MessageSource
+
+
+class ReportOwnerLost(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    lost: DelegationOwnerLost
     message_id: MessageId
     occurred_at: OccurredAt
     source: MessageSource
@@ -481,6 +509,36 @@ def _decide_settle(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
 
 
+def _authorize_owner_lost(data: BaseModel, state: BaseModel) -> bool:
+    return isinstance(data, ReportOwnerLost) and isinstance(state, ContextState)
+
+
+def _decide_owner_lost(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
+    command = require_closed_frozen_model_instance(
+        data, model_type=ReportOwnerLost, location="delegation.report_owner_lost"
+    )
+    context = _state(state)
+    record = context.delegation(command.lost.delegation_id)
+    if (
+        context.record.lifecycle is not ContextLifecycle.OPEN
+        or record is None
+        or record.receiver_context_id != command.lost.receiver_context_id
+        or record.work_item_id != command.lost.work_item_id
+    ):
+        raise ContextCommandRefused("This Agent holds no such delegation now")
+    if context.inbox.has_frame(command.message_id):
+        raise ContextCommandRefused("This loss is already reported")
+    return (
+        _fact(
+            DELEGATION_OWNER_LOST,
+            command.message_id,
+            command.occurred_at,
+            command.source,
+            command.lost,
+        ),
+    )
+
+
 def _authorize_cancel_request(data: BaseModel, state: BaseModel) -> bool:
     return isinstance(data, RequestWorkCancel) and isinstance(state, ContextState)
 
@@ -629,6 +687,13 @@ def delegation_message_definitions() -> tuple[MessageDefinition, ...]:
             reducer=reduce_delegation_message,
         ),
         MessageDefinition(
+            name=DELEGATION_OWNER_LOST,
+            scope=MessageScope.CONTEXT,
+            payload=DelegationOwnerLost,
+            schema_version=SchemaVersion(1),
+            reducer=_retained,
+        ),
+        MessageDefinition(
             name=WORK_CANCEL_REQUESTED,
             scope=MessageScope.CONTEXT,
             payload=WorkCancelRequested,
@@ -680,6 +745,15 @@ def delegation_command_definitions() -> tuple[CommandDefinition, ...]:
             emitted_message_names=(DELEGATION_SETTLED,),
         ),
         CommandDefinition(
+            name=REPORT_OWNER_LOST,
+            actor_scope=ActorScope.CONTEXT,
+            input_model=ReportOwnerLost,
+            fingerprint_projector=default_fingerprint_projector(ReportOwnerLost),
+            authorizer=_authorize_owner_lost,
+            decision=_decide_owner_lost,
+            emitted_message_names=(DELEGATION_OWNER_LOST,),
+        ),
+        CommandDefinition(
             name=REQUEST_WORK_CANCEL,
             actor_scope=ActorScope.CONTEXT,
             input_model=RequestWorkCancel,
@@ -702,22 +776,26 @@ def delegation_command_definitions() -> tuple[CommandDefinition, ...]:
 
 __all__ = [
     "AWAIT_WORK_COMPLETION",
+    "DELEGATION_OWNER_LOST",
     "DELEGATION_SETTLED",
     "RECEIVE_DELEGATION",
     "RECORD_DELEGATION",
     "REMIND_IDLE_WORK",
+    "REPORT_OWNER_LOST",
     "REQUEST_WORK_CANCEL",
     "SETTLE_DELEGATION",
     "WORK_CANCEL_REQUESTED",
     "WORK_DELEGATED",
     "WORK_IDLE_REMINDED",
     "DelegationOutcome",
+    "DelegationOwnerLost",
     "DelegationRecord",
     "DelegationSent",
     "DelegationSettled",
     "ReceiveDelegation",
     "RecordDelegation",
     "RemindIdleWork",
+    "ReportOwnerLost",
     "RequestWorkCancel",
     "SettleDelegation",
     "WorkCancelRequested",

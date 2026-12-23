@@ -303,6 +303,7 @@ async def _close_settled_target(scenario, receipt):
         deadline=actor_test_deadline,
         clock=scenario.opened.instance.command_time,
         begin_settlement=_no_run_settlement,
+        closed=_no_run_settlement,
     ).finalize(receipt.context_id, closing.revision)
     return await scenario.opened.contexts.snapshot(receipt.context_id)
 

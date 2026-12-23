@@ -84,6 +84,7 @@ from perdura.app.context_conversation_dispatch import (
     sent_message_id,
 )
 from perdura.app.context_delegation import (
+    OWNER_CLOSED_REASON,
     Attach,
     terminal_result,
 )
@@ -265,6 +266,7 @@ from perdura.kernel.execution.namespace_transport import (
 )
 from perdura.kernel.execution.unreferenced_resources import unreferenced_resources
 from perdura.kernel.instance.context_provisioning import (
+    ContextDeletedError,
     ContextDirectory,
     ContextProvisioningPhase,
 )
@@ -1041,6 +1043,22 @@ class ContextCodeEffects:
                         details={},
                     )
                 )
+            except (ContextDeletedError, ContextRuntimeUnavailableError) as lost:
+                # The owner cannot end the WorkItem now: the wait states why.
+                unavailable = isinstance(lost, ContextRuntimeUnavailableError)
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        lost.agent_sentence,
+                        category=SyscallErrorCategory.EXTERNAL
+                        if unavailable
+                        else SyscallErrorCategory.VALIDATION,
+                        code=SyscallErrorCode(
+                            "context_unavailable" if unavailable else "context_deleted"
+                        ),
+                        summary=str(lost),
+                        details={"context_id": str(lost.context_id)},
+                    )
+                )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
         raise PermissionError("This operation has no CodeRun authority")
 
@@ -1469,6 +1487,11 @@ class ContextCodeEffects:
                                 **terminal_result(terminal),
                                 **claimed_input,
                             }
+                        if (
+                            target.record.lifecycle is ContextLifecycle.CLOSED
+                            and not item.phase.is_terminal
+                        ):
+                            raise PermissionError(OWNER_CLOSED_REASON)
                     else:
                         if cursor is None:
                             if target is source:

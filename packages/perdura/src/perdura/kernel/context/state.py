@@ -1999,6 +1999,7 @@ def _maintenance_marker(
 _DELEGATION_INPUT_NAMES = frozenset(
     (
         parse_message_name("work.delegation_settled"),
+        parse_message_name("work.delegation_owner_lost"),
         parse_message_name("work.cancel_requested"),
         parse_message_name("work.idle_reminded"),
     )
