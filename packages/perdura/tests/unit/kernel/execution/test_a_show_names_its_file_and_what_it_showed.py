@@ -23,11 +23,9 @@ from perdura.abi.plugin.observation_shown import OBSERVATION_SHOWN, ObservationS
 from perdura.kernel.execution.agent_observation_rendering import render_observations
 from perdura.kernel.execution.observation_show_transform import (
     ObservationShownPresentation,
-    observation_shown_guide,
 )
 from perdura.plugins.builtin.file.shown_message import (
     FileShownPresentation,
-    file_shown_guide,
 )
 from perdura.primitive.identities import MessageId, RuntimeComponentId, StepSeq
 from perdura.primitive.text import (
@@ -376,45 +374,6 @@ class TestTheReserveHoldsTheLongestFraming:
             step=999_999,
         )
         assert len(rendered) <= SHOW_LABEL_RESERVE_CHARS
-
-
-@pytest.mark.parametrize("truncated", [True, False])
-def test_each_show_guide_is_present_only_for_a_truncated_page(truncated: bool) -> None:
-    source = "one\ntwo\nthird"
-    page = page_text(source, limit=6 if truncated else len(source))
-    file_fact = FileShownFact(
-        source_path="/w/a.txt",
-        resource_id="resource:shown",
-        resource_path="/w/a.txt",
-        path="/w/a.txt",
-        filename="a.txt",
-        media_type="text/plain",
-        sha256="0" * 64,
-        page=1,
-        page_count=1,
-        text=page.text,
-        offset=page.offset,
-        limit=page.limit,
-        total=page.total,
-        truncated=page.truncated,
-        next_offset=page.next_offset,
-    )
-    value_fact = ObservationShownFact(
-        text=page.text,
-        offset=page.offset,
-        limit=page.limit,
-        total=page.total,
-        truncated=page.truncated,
-        next_offset=page.next_offset,
-    )
-    for name, fact, contributor in (
-        (FILE_SHOWN, file_fact, file_shown_guide),
-        (OBSERVATION_SHOWN, value_fact, observation_shown_guide),
-    ):
-        message = Message.model_construct(
-            meta=MessageMeta.model_construct(name=name), data=fact
-        )
-        assert len(contributor(message, AgentViewContext())) == int(truncated)
 
 
 def test_an_observation_keeps_its_shown_messages_guide() -> None:

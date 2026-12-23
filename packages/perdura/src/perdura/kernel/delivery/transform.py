@@ -105,7 +105,7 @@ def project_delivery_failure(
     if message.meta.name == DELIVERY_FAILED:
         # communication.delivery_failed is NoTaskAudience (MBX-013): no Task
         # ever reads this projection, only the Job-scope Glance/Dashboard
-        # opening summary (has_presentation gate), so it keeps its existing
+        # opening summary (has_visibility gate), so it keeps its existing
         # full-fidelity shape unchanged.
         payload = require_closed_frozen_model_instance(
             message.data,

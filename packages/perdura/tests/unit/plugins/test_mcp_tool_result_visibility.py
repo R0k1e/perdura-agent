@@ -37,17 +37,14 @@ from perdura.abi.plugin.manifest import plugin_name
 from perdura.abi.plugin.tool_result import PluginToolResultPayload
 from perdura.abi.tool.handle import handle_tool_result_name_for_spec
 from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
+)
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.plugins.builtin.mcp.handles import MCPHandle
 from perdura.primitive.identities import (
     MessageId,
@@ -89,10 +86,9 @@ def _definitions():
         registry.register(definition)
     for definition in plugin.message_definitions(scope=MessageScope.CONTEXT):
         registry.register(definition)
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=plugin.message_presentations(),
+        additional_registrations=plugin.message_presentations(),
     )
     registry.close()
     definitions, _installer = compose_effective_message_definition_registry(registry)

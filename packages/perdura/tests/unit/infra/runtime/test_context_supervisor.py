@@ -64,9 +64,6 @@ from perdura.kernel.messaging.definition_publication import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.identities import (
@@ -111,7 +108,6 @@ class Artifacts:
             commands.register(definition)
         commands.close()
         return ContextActorArtifacts(
-            guides=MessageGuideContributionRegistry(),
             commands=commands,
             message_definitions=definitions,
             publication_loader=Publications(),

@@ -5,17 +5,14 @@ from pathlib import Path
 import pytest
 from helpers.context_execution import bind_responsible, responsible_descriptor
 from perdura.abi.notice.message import (
-    EndpointMessageSource,
     Message,
     MessageAuthority,
     MessageMeta,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_transform import MESSAGE_POSTED, AgentViewContext
 from perdura.abi.plugin.channel import (
     AgentChannelInteractionRequestData,
-    ModelPermissionRequestView,
 )
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.endpoint import context_endpoint_id
@@ -48,7 +45,6 @@ from perdura.kernel.communication.messages import (
     HostControlDeliveryBinding,
     ImDeliveryTarget,
     MemberAdded,
-    MessagePosted,
 )
 from perdura.kernel.communication.models import (
     ChannelDefinition,
@@ -62,7 +58,6 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
-from perdura.kernel.communication.transform import CommunicationMessagePresentation
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -184,70 +179,6 @@ def _state(posted: PostedCommunicationMessage) -> ContextState:
             ),
         )
     return bound.model_copy(update={"communication": communication})
-
-
-@pytest.mark.parametrize("private", (True, False))
-def test_model_approval_echo_and_history_obey_host_disclosure(
-    tmp_path: Path,
-    private: bool,
-) -> None:
-    disclosure = (
-        PermissionDisclosureContext(
-            kind=PermissionDisclosure.MODEL_CONFIGURATION, model_id="selected-model"
-        )
-        if private
-        else PermissionDisclosureContext()
-    )
-    posted = _posted(disclosure)
-    state = _state(posted)
-    message = Message(
-        meta=MessageMeta(
-            id=posted.message_id,
-            name=MESSAGE_POSTED,
-            at=posted.occurred_at,
-            source=EndpointMessageSource(
-                kind=MessageSourceKind.ENDPOINT, endpoint_id=posted.sender_endpoint_id
-            ),
-        ),
-        data=MessagePosted(
-            origin=None,
-            channel_id=posted.channel_id,
-            sender_endpoint_id=posted.sender_endpoint_id,
-            content=posted.content,
-            attachments=(),
-        ),
-    )
-    echo = CommunicationMessagePresentation()(
-        message, AgentViewContext(viewer_endpoint_id=posted.sender_endpoint_id)
-    )
-    history = agent_channel_message_view(posted, state=state, private_root=tmp_path)
-    operator = channel_message_view(posted, state=state)
-    assert isinstance(posted.content, InteractionRequestContent)
-    assert operator.data.request == posted.content.request
-    assert _ENDPOINT in operator.model_dump_json()
-    assert _REFERENCE in operator.model_dump_json()
-    assert _PROVIDER_ARGS in operator.model_dump_json()
-    assert isinstance(history.data, AgentChannelInteractionRequestData)
-    if private:
-        assert isinstance(history.data.request, ModelPermissionRequestView)
-        assert history.data.request.model_id == "selected-model"
-        assert history.data.request.intent is InteractionIntent.APPROVAL
-        assert (
-            history.data.request.disclosure is PermissionDisclosure.MODEL_CONFIGURATION
-        )
-        for serialized in (history.model_dump_json(), str(echo.data)):
-            assert _ENDPOINT not in serialized
-            assert _REFERENCE not in serialized
-            assert _PROVIDER_ARGS not in serialized
-        assert (
-            message_preview_text(posted, communication=state.communication)
-            == "selected-model"
-        )
-    else:
-        assert history.data.request == posted.content.request
-        assert _ENDPOINT in str(echo.data)
-        assert _REFERENCE in str(echo.data)
-        assert _PROVIDER_ARGS in str(echo.data)
 
 
 def test_reply_preview_does_not_recover_private_model_card_title() -> None:

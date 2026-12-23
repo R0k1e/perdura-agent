@@ -42,7 +42,7 @@ def operation_results_wake(definitions: EffectiveMessageDefinitionRegistry) -> b
     registry that presents no readiness declares no withdrawal either.
     """
 
-    return not definitions.has_presentation(HANDLE_READY) or not isinstance(
+    return not definitions.has_visibility(HANDLE_READY) or not isinstance(
         definitions.resolve_visibility(HANDLE_READY).wake, WakeNever
     )
 

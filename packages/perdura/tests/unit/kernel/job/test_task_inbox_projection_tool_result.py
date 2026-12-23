@@ -40,18 +40,15 @@ from perdura.abi.plugin.tool_result import (
     build_plugin_tool_result_presentation_registration,
 )
 from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
+)
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
@@ -78,19 +75,16 @@ def _definitions() -> EffectiveMessageDefinitionRegistry:
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
-    presentation_registry = MessageGuideContributionRegistry()
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=presentation_registry,
-        additional_presentations=(),
+        additional_registrations=(),
     )
     registry.register(
         build_plugin_tool_result_definition(_OWNER, scope=MessageScope.CONTEXT)
     )
     result_presentation = build_plugin_tool_result_presentation_registration(_OWNER)
-    registry.register_presentation(
+    registry.register_visibility(
         result_presentation.target,
-        result_presentation.presentation,
         owner=f"test.plugin.{_OWNER}",
         visibility=result_presentation.visibility,
     )

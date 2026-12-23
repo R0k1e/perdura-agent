@@ -34,46 +34,22 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import (
     MessageDefinition,
-    MessageDefinitionNotFoundError,
     MessageScope,
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import (
-    MESSAGE_POSTED,
     AgentViewContext,
     AgentVisibleMessageProjection,
-    MessagePresentation,
-)
-from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
-    MessageVisibility,
-    WakeAlways,
 )
 from perdura.abi.plugin.provider import CostBasis, ModelCompletion, UsageMetrics
 from perdura.abi.plugin.tool_result import (
     PluginToolResultPayload,
-    PluginToolResultPresentation,
     build_plugin_tool_result_definition,
 )
-from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.recorded_step_decision import recorded_step_input_from_operation
-from perdura.kernel.communication.messages import (
-    MessagePosted,
-)
-from perdura.kernel.communication.models import MediaMessageContent, MessageContentKind
-from perdura.kernel.communication.transform import (
-    CommunicationMessagePresentation,
-)
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.change import (
-    CONTEXT_CHANGED,
-    context_changed_message_definition,
-)
-from perdura.kernel.context.change_transform import (
-    ContextChangedPresentation,
-)
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -86,10 +62,6 @@ from perdura.kernel.execution.models import (
     StepTextOutput,
 )
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
-)
 from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryError,
     MessageDefinitionRegistry,
@@ -101,14 +73,11 @@ from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
-    ChannelId,
     CommandId,
-    EndpointId,
     MessageId,
     OccurredAt,
     OperationId,
     PluginName,
-    ResourceId,
     RuntimeComponentId,
     SchemaVersion,
     StepId,
@@ -208,24 +177,6 @@ def _hidden_definition() -> MessageDefinition:
     )
 
 
-def _change_registry(*, hidden: bool = False) -> EffectiveMessageDefinitionRegistry:
-    registry = MessageDefinitionRegistry()
-    registry.register(context_changed_message_definition(_keep_state))
-    registry.register_presentation(
-        CONTEXT_CHANGED,
-        MessagePresentation(projector=ContextChangedPresentation()),
-        owner="test",
-        visibility=MessageVisibility(
-            audience=ContextBroadcastAudience(), wake=WakeAlways()
-        ),
-    )
-    if hidden:
-        registry.register(_hidden_definition())
-    registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
-    return effective
-
-
 def _plugin_tool_result_message(
     message_id: str,
     *,
@@ -264,74 +215,6 @@ def _plugin_tool_result_message(
     )
 
 
-def test_media_message_attachment_path_survives_message_projection() -> None:
-    message = Message(
-        meta=MessageMeta(
-            id=MessageId("media-1"),
-            name=MESSAGE_POSTED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:media"),
-            ),
-            at=OccurredAt(4.0),
-        ),
-        data=MessagePosted(
-            origin=None,
-            channel_id=ChannelId("channel-1"),
-            sender_endpoint_id=EndpointId("context:long-context"),
-            content=MediaMessageContent(
-                kind=MessageContentKind.MEDIA,
-                caption="scan of page 2",
-                media_type="image/png",
-            ),
-            attachments=(
-                ResourceAttachment(
-                    resource_id=ResourceId("resource-media-1"),
-                    name="page-2.png",
-                ),
-            ),
-        ),
-    )
-    transform = CommunicationMessagePresentation()
-    view = AgentViewContext()
-    visible = transform(message, view)
-
-    projected = visible.data
-    assert projected["content"] == {
-        "kind": "media",
-        "caption": "scan of page 2",
-        "media_type": "image/png",
-    }
-    assert projected["attachments"] == [
-        {
-            "name": "page-2.png",
-            "path": "attachments/resource-media-1/page-2.png",
-        }
-    ]
-
-
-def test_unknown_or_invalid_message_payloads_fail_before_projection() -> None:
-    registry = _change_registry()
-    with pytest.raises(MessageDefinitionNotFoundError, match="definition not found"):
-        registry.resolve(parse_message_name("work.invented"), SchemaVersion(1))
-    with pytest.raises(ValueError):
-        registry.validate_payload(
-            CONTEXT_CHANGED,
-            SchemaVersion(1),
-            _CanonicalPromptPayload(text="x", private_trace="y"),
-        )
-    foreign = _plugin_tool_result_message(
-        "foreign",
-        plugin="other",
-        tool_name="shell.exec",
-        failed=False,
-    )
-    transform = PluginToolResultPresentation(name=PluginName("acme"))
-    with pytest.raises(ValueError, match="another Plugin Message"):
-        transform(foreign, AgentViewContext())
-
-
 def test_most_specific_message_name_ownership_is_deterministic() -> None:
     plugin_definition = build_plugin_tool_result_definition(
         PluginName("acme"), scope=MessageScope.CONTEXT
@@ -359,7 +242,7 @@ def test_most_specific_message_name_ownership_is_deterministic() -> None:
         )
         is plugin_definition
     )
-    assert not registry.has_presentation(parse_message_name("plugin.acme.note"))
+    assert not registry.has_visibility(parse_message_name("plugin.acme.note"))
 
     duplicate = MessageDefinitionRegistry()
     duplicate.register(

@@ -21,10 +21,10 @@ from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
 )
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
-)
 from perdura.kernel.context.skill.commands import SkillAvailability
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
+)
 from perdura.kernel.delivery.definitions import DeliveryPolicyResolver
 from perdura.kernel.messaging.command import CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
@@ -36,9 +36,6 @@ from perdura.kernel.messaging.definition_publication import (
     StartupMessageDefinitionLoader,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.resource.definitions import (
     ResourceCommandDependencies,
     resource_command_definitions,
@@ -49,7 +46,6 @@ from perdura.kernel.resource.models import ResourceScope
 @dataclass(frozen=True)
 class ContextMessageArtifacts:
     message_definitions: EffectiveMessageDefinitionRegistry
-    guides: MessageGuideContributionRegistry
     publication_loader: StartupMessageDefinitionLoader
     publication_installer: CommittedMessageDefinitionInstaller
 
@@ -70,11 +66,9 @@ def build_context_message_artifacts(
                 "Context bootstrap definitions require native Context scope"
             )
         registry.register(definition)
-    guides = MessageGuideContributionRegistry()
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=guides,
-        additional_presentations=builtin_presentations,
+        additional_registrations=builtin_presentations,
     )
     registry.close()
     definitions, installer = compose_effective_message_definition_registry(registry)
@@ -84,7 +78,7 @@ def build_context_message_artifacts(
         instance_catalog=instance_state,
         declarations=message_declarations,
     )
-    return ContextMessageArtifacts(definitions, guides, publications, installer)
+    return ContextMessageArtifacts(definitions, publications, installer)
 
 
 @dataclass(frozen=True)
@@ -128,7 +122,6 @@ class NativeContextArtifactsFactory:
         commands.close()
         return ContextActorArtifacts(
             commands=commands,
-            guides=messages.guides,
             message_definitions=messages.message_definitions,
             publication_loader=messages.publication_loader,
             publication_installer=messages.publication_installer,

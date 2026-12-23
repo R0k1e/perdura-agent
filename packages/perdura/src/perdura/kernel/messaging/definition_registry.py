@@ -6,14 +6,13 @@ from perdura.abi.notice.message_definition import (
     MessageDefinitionNotFoundError,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MessagePresentation
 from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     declared_payload_fields,
 )
 from perdura.kernel.messaging.presentation_registry import (
-    MessagePresentationRegistry,
-    RegisteredMessagePresentation,
+    MessageVisibilityRegistry,
+    RegisteredMessageVisibility,
 )
 from perdura.primitive.identities import SchemaVersion
 from pydantic import BaseModel
@@ -47,7 +46,7 @@ class MessageDefinitionRegistry:
     def __init__(self) -> None:
         self._pending: list[MessageDefinition] = []
         self._definitions: dict[MessageName, MessageDefinition] = {}
-        self._presentations = MessagePresentationRegistry()
+        self._visibilities = MessageVisibilityRegistry()
         self._closed = False
 
     @property
@@ -62,25 +61,19 @@ class MessageDefinitionRegistry:
             )
         self._pending.append(definition)
 
-    def register_presentation(
+    def register_visibility(
         self,
         target: MessageName,
-        presentation: MessagePresentation,
         *,
         owner: str,
         visibility: MessageVisibility,
     ) -> None:
         if self._closed:
             raise DefinitionRegistryClosedError(
-                "MessageDefinitionRegistry.register_presentation: registry is closed; "
+                "MessageDefinitionRegistry.register_visibility: registry is closed; "
                 f"target={target!r} owner={owner!r}"
             )
-        self._presentations.register(
-            target,
-            presentation,
-            owner=owner,
-            visibility=visibility,
-        )
+        self._visibilities.register(target, owner=owner, visibility=visibility)
 
     def close(self) -> None:
         if self._closed:
@@ -110,13 +103,13 @@ class MessageDefinitionRegistry:
         transaction the first time such a Message is committed.
         """
 
-        for registered in self._presentations.registrations():
+        for registered in self._visibilities.registrations():
             definition = definitions.get(registered.target)
             if definition is None:
                 # This registry holds no payload model for that name, so there
                 # is nothing to check the declared field names against. The
                 # target itself is not this check's subject: plugin-package
-                # admission already requires every presentation target to be a
+                # admission already requires every visibility target to be a
                 # definition the same package publishes.
                 continue
             available = definition.payload_field_names()
@@ -150,23 +143,19 @@ class MessageDefinitionRegistry:
         self._require_closed()
         return tuple(self._definitions.values())
 
-    def resolve_presentation(self, name: MessageName) -> MessagePresentation:
-        self._require_closed()
-        return self._presentations.resolve(name)
-
     def resolve_visibility(self, name: MessageName) -> MessageVisibility:
         self._require_closed()
-        return self._presentations.resolve_visibility(name)
+        return self._visibilities.resolve(name)
 
-    def has_presentation(self, name: MessageName) -> bool:
+    def has_visibility(self, name: MessageName) -> bool:
         self._require_closed()
-        return self._presentations.contains(name)
+        return self._visibilities.contains(name)
 
-    def _presentations_for_installation(
+    def _visibilities_for_installation(
         self,
-    ) -> tuple[RegisteredMessagePresentation, ...]:
+    ) -> tuple[RegisteredMessageVisibility, ...]:
         self._require_closed()
-        return self._presentations.registrations()
+        return self._visibilities.registrations()
 
     def resolve(
         self,
