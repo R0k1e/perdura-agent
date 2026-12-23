@@ -27,7 +27,7 @@ from perdura.infra.setup.playwright_runtime_probe import (
     SubprocessPlaywrightRuntimeProbe,
 )
 from perdura.infra.telemetry.span_file import JsonlSpanExporter, resolve_span_file_path
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -46,8 +46,8 @@ def test_global_diagnose_retains_host_and_context_spans(tmp_path, capsys):
     for name, attributes in (
         ("host.start", {}),
         (
-            "context.step",
-            {"perdura.context_id": "context-1", "perdura.run_id": "run-1"},
+            "context.inference",
+            {"perdura.context_id": "context-1", "perdura.inference_id": "inference-1"},
         ),
     ):
         with tracer.start_as_current_span(name, attributes=attributes):
@@ -64,11 +64,11 @@ def test_global_diagnose_retains_host_and_context_spans(tmp_path, capsys):
     with ZipFile(output) as archive:
         spans = [json.loads(line) for line in archive.read("spans.jsonl").splitlines()]
     by_name = {span["name"]: span for span in spans}
-    assert set(by_name) == {"host.start", "context.step"}
+    assert set(by_name) == {"host.start", "context.inference"}
     assert by_name["host.start"]["context_id"] is None
-    assert by_name["host.start"]["run_id"] is None
-    assert by_name["context.step"]["context_id"] == ContextId("context-1")
-    assert by_name["context.step"]["run_id"] == RunId("run-1")
+    assert by_name["host.start"]["inference_id"] is None
+    assert by_name["context.inference"]["context_id"] == ContextId("context-1")
+    assert by_name["context.inference"]["inference_id"] == "inference-1"
 
 
 @pytest.mark.parametrize(
