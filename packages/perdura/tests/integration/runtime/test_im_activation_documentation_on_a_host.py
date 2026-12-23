@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 import pytest
@@ -94,8 +95,20 @@ report = {
     prompt = "\n".join(
         row.content for row in context.full_context if isinstance(row.content, str)
     )
-    assert rendered in prompt
-    assert provider_rendered in prompt
+    # The code's result reaches the next request as its JSON tool result.
+    assert _shown(rendered, prompt)
+    assert _shown(provider_rendered, prompt)
+
+
+def _shown(text: str, prompt: str) -> bool:
+    return any(
+        form in prompt
+        for form in (
+            text,
+            json.dumps(text)[1:-1],
+            json.dumps(text, ensure_ascii=False)[1:-1],
+        )
+    )
 
 
 async def test_the_email_setup_manual_pages_distinguish_name_and_address(

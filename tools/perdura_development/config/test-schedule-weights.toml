@@ -310,7 +310,6 @@
 "packages/perdura/tests/integration/runtime/test_an_im_setup_is_an_asynchronous_handle.py::test_a_held_qr_arrives_as_a_value_and_the_session_is_stopped_through_it[asyncio]" = 12
 "packages/perdura/tests/integration/runtime/test_approvals_carry_and_cover_the_task.py::test_a_host_personal_allowed_for_good_is_not_asked_again_in_its_workspace[asyncio]" = 12
 "packages/perdura/tests/integration/runtime/test_authorization_application_recovery.py::test_a_committed_decision_resumes_without_a_second_operator_request[asyncio]" = 12
-"packages/perdura/tests/integration/runtime/test_clean_shutdown_step_settlement.py::test_clean_shutdown_commits_a_started_step_before_the_context_log_closes[asyncio]" = 12
 "packages/perdura/tests/integration/runtime/test_event_public_lifecycle.py::test_context_timers_fire_exactly_their_public_occurrences[asyncio]" = 12
 "packages/perdura/tests/integration/runtime/test_event_public_lifecycle.py::test_the_public_schedule_is_read_from_the_exact_context_event[asyncio]" = 12
 "packages/perdura/tests/integration/runtime/test_everyday_calls_show_their_signatures.py::test_root_and_child_first_steps_show_everyday_signatures" = 12

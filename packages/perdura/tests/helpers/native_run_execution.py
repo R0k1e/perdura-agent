@@ -31,7 +31,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunStopPoint,
     CodeRunSubmission,
-    ContextInferenceOrigin,
+    InferenceExecution,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -153,8 +153,9 @@ def build_native_execution_supervisor(
     code_runtime_factory: CodeRunRuntimeFactory | None = None,
 ) -> ContextExecutionSupervisor:
     async def finish_inference(
-        state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+        state: ContextState, execution: InferenceExecution
     ) -> None:
+        origin = execution.admission.origin
         await record_inference_end(
             contexts,
             context_id=owner,

@@ -478,7 +478,7 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
                 ]
                 assert len(groups) == 1
                 assert groups[0]["context_id"] == owner
-                assert groups[0]["run_id"] is None
+                assert groups[0]["inference_id"] is None
             sibling = await host.http.get("/ui-api/v1/personal-context")
             assert sibling.status_code == 200, sibling.text
             with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:

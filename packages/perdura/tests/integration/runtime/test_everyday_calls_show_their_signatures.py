@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     scripted_agent_host,
@@ -50,19 +50,10 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
     turns = (
         execute_python_turn(
             "Delegate the value.",
-            'item = await work.create("Receive the child value.", done_when="The child value was read.")\n'
-            "await item.start()\n"
             'child = await agents.create("Tell the parent 7.")\n'
-            "await suspend()",
+            + return_expression("7"),
         ),
-        execute_python_turn(
-            "Tell the parent the value.", 'await me.parent.send("7")\nreturn'
-        ),
-        execute_python_turn(
-            "Read the child value.",
-            "value = 7\nawait item.complete()",
-        ),
-        execute_python_turn("Return the child value.", "return value"),
+        execute_python_turn("Take the task.", return_expression()),
     )
     async with scripted_agent_host(
         store_root=module_temp_root / "instance",
@@ -71,8 +62,9 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
     ) as (client, inference):
         report = await execute_agent_program(client, "Delegate and return 7.")
         assert report.output == 7
-        first_steps = inference.received_payloads[:2]
-        assert len(first_steps) == 2
+        # Each prompt of the root and of its child, the first ones included.
+        first_steps = inference.received_payloads
+        assert len(first_steps) >= 3
         for payload in first_steps:
             (system,) = (
                 text for text in _strings(payload) if "[Capabilities]\n" in text

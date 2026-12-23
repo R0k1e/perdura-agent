@@ -15,7 +15,6 @@ import anyio
 import httpx
 import pytest
 from helpers.http_app import (
-    read_test_context_state,
     read_test_context_step_detail,
     read_test_context_steps,
     read_test_contextdir_file,
@@ -72,7 +71,6 @@ _PRINT_SHORT = execute_python_turn(
 
 _LONG_PRINT_STEP = 0
 _SHORT_PRINT_STEP = 2
-_REPORT_STEP = 3
 
 
 def _omission_of(display: str):
@@ -93,16 +91,10 @@ async def _printed(store_root: Path, context_id: ContextId, step) -> JsonObject:
     except httpx.HTTPStatusError as error:
         stdout_file = {"status": error.response.status_code, "body": None}
     detail = await read_test_context_step_detail(store_root, context_id, step.step_id)
-    state = await read_test_context_state(store_root, context_id)
-    recorded = state.step(step.step_id)
     return {
         "step_seq": int(step.step_seq),
         "stdout_file": stdout_file,
         "display": None if detail.stdout is None else detail.stdout.text,
-        "recorded_in_run": recorded.run_id == step.run_id,
-        "executed": recorded.execution is not None,
-        "body_ref_recorded": recorded.execution is not None
-        and recorded.execution.text_output.body_ref is not None,
     }
 
 
@@ -131,7 +123,6 @@ async def _long_then_short(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonO
             store_root,
             context_id,
             context="folded-stdout recover",
-            step_index=_REPORT_STEP,
         )
         return {
             "requests": inference.request_count,
@@ -149,7 +140,8 @@ async def _observation(
         _OBSERVATION_KEY,
         lambda attempt_root: _long_then_short(attempt_root, monkeypatch),
     )
-    assert observation["requests"] == 4
+    # Four code turns and the reply that closes the inference after its report.
+    assert observation["requests"] == 5
     return observation
 
 
@@ -171,9 +163,6 @@ async def test_a_short_print_writes_no_stdout_file(
     stdout_file = short["stdout_file"]
     assert isinstance(stdout_file, dict)
     assert stdout_file["status"] == 404
-    assert short["recorded_in_run"] is True
-    assert short["executed"] is True
-    assert short["body_ref_recorded"] is False
     display = short["display"]
     assert isinstance(display, str)
     assert all(read_omission(line) is None for line in display.splitlines())

@@ -34,11 +34,12 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
 from perdura.abi.context import ContextExecutionStatus
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.infra.persistence.context.layout import context_namespace_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -578,7 +579,7 @@ async def test_public_run_exercises_the_durable_memory_lifecycle(
 
 
 @pytest.mark.anyio
-async def test_invalid_model_output_opens_next_step_and_infers_again(
+async def test_invalid_code_fails_its_code_run_and_infers_again(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -596,7 +597,8 @@ async def test_invalid_model_output_opens_next_step_and_infers_again(
                 context_execution_status(result.state) is ContextExecutionStatus.IDLE
             ), result.error
             assert result.output == {"corrected_after_invalid_output": True}
-            assert inference.request_count == 2
+            # The invalid code, its correction, and the closing reply.
+            assert inference.request_count == 3
             steps = await read_test_context_steps(store_root, context_id)
             assert len(steps) == 2
             assert steps[0].status == "failed"
@@ -604,37 +606,21 @@ async def test_invalid_model_output_opens_next_step_and_infers_again(
             failed_detail = await read_test_context_step_detail(
                 store_root, context_id, steps[0].step_id
             )
-            failed_context = await read_test_context_step_context(
-                store_root, context_id, steps[0].step_id
-            )
             correction_context = await read_test_context_step_context(
                 store_root, context_id, steps[1].step_id
             )
             assert failed_detail.code_run.status == "failed"
-            # Inference succeeded with an invalid completion; Step Detail exposes the
-            # typed parser failure exactly once, through the persisted terminal_error
-            # (the query layer no longer recomputes a second, duplicate error string).
-            assert failed_detail.code_run.title is None
-            assert failed_detail.code is None
-            assert failed_detail.error is not None
-            assert failed_detail.error.category == "input_validation"
-            assert failed_detail.error.location == (
-                "LiveAgentStepExecution.run.parse_completion"
-            )
-            assert failed_context.full_context[-1].role == "user"
-            assert correction_context.full_context[-3].role == "assistant"
-            assert correction_context.full_context[-3].content == "Invalid Python body."
-            assert correction_context.full_context[-2].role == "tool"
-            assert correction_context.full_context[-1].role == "user"
-            assert correction_context.mailbox_items is not None
-            # The correction Step reads what the failed Step did as the replayed
-            # call's tool result, not as a Mailbox item.
-            assert [
-                item.message.meta.name for item in correction_context.mailbox_items
-            ] == []
-            result_text = correction_context.full_context[-2].content
-            assert isinstance(result_text, str)
-            assert "outcome: failed" in result_text
+            assert failed_detail.code_run.title == "Invalid Python body."
+            assert failed_detail.code == "this is not valid Python"
+            # The correction reads how the invalid code ended as its tool result.
+            results = [
+                str(item.content)
+                for item in correction_context.full_context
+                if item.role == "tool"
+            ]
+            assert results
+            assert "failed" in results[-1]
+            assert "SyntaxError" in results[-1]
 
 
 @pytest.mark.anyio
@@ -658,7 +644,8 @@ async def test_completion_postamble_is_hidden_at_the_public_agent_boundary(
                 context_execution_status(result.state) is ContextExecutionStatus.IDLE
             ), result.error
             assert result.output == {"greeted": True}
-            assert inference.request_count == 1
+            # The code and the reply that closes the inference after it.
+            assert inference.request_count == 2
 
             steps = await read_test_context_steps(store_root, context_id)
             detail = await read_test_context_step_detail(
@@ -681,19 +668,12 @@ async def test_provider_failure_terminalizes_without_agent_correction_turn(
             context_id = ContextId(result.context_id)
 
             assert result.error is not None
-            assert result.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
+            (fact,) = inference_read_facts(result.state)
+            assert fact.phase is RunPhase.FAILED
             assert inference.request_count == 1
+            # The provider request itself failed, so no code ran.
             steps = await read_test_context_steps(store_root, context_id)
-            assert tuple(step.status for step in steps) == ("failed",)
-            failed_detail = await read_test_context_step_detail(
-                store_root, context_id, steps[0].step_id
-            )
-            assert failed_detail.code_run.status == "failed"
-            # The provider request itself failed, so no completion was recorded.
-            assert failed_detail.code_run.title is None
-            assert failed_detail.code is None
-            assert failed_detail.error is not None
-            assert failed_detail.error.summary == result.error
+            assert steps == []
 
 
 pytestmark = pytest.mark.contract_family("runtime.events")

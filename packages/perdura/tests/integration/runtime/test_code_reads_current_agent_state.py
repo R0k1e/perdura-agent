@@ -15,6 +15,7 @@ from helpers.queued_inference import (
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
@@ -100,8 +101,8 @@ async def test_code_reads_current_agent_state_without_widening_authority(
             child = await wait_for_context_state(
                 server,
                 context_id=str(child_id),
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: bool(inference_read_facts(state))
+                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
                 what="the Workspace's opening observation to settle without assigned work",
             )
             assert not child.work.items
@@ -118,7 +119,7 @@ async def test_code_reads_current_agent_state_without_widening_authority(
             _assert_successful_code(child, 1)
             assert len(child.results.versions) == 1
             parent = await runtime.context_snapshot(ContextId(personal_id))
-            assert len(parent.runs) == 1
+            assert len(inference_read_facts(parent)) == 1
             assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)
@@ -161,7 +162,7 @@ await report.complete(title="Updated state", files=[str(me.agentdir / "revised.m
             child = await runtime.context_snapshot(child_id)
             _assert_successful_code(child, 2)
             parent = await runtime.context_snapshot(ContextId(personal_id))
-            assert len(parent.runs) == 2
+            assert len(inference_read_facts(parent)) == 2
             assert not parent.inbox.frames_named(CONTEXT_RESULT_DELIVERED)
             inference.enqueue_response(
                 code_tool_turn(
@@ -194,8 +195,8 @@ assert (await me.get(child.context_id).state()) == fresh""",
             await wait_for_context_state(
                 server,
                 context_id=unrelated_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: bool(inference_read_facts(state))
+                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
                 what="the unrelated Context's initial inference to settle",
             )
             inference.enqueue_for(child_route, _refuse_unrelated(unrelated_id))

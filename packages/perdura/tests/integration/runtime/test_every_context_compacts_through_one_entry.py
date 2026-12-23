@@ -36,18 +36,16 @@ from helpers.queued_inference import (
     ScriptedTurn,
     code_tool_turn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
     write_scripted_models,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneSectionKind,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -180,7 +178,7 @@ class _SummarizingInference(QueuedInferenceServer):
                     }
                 },
             )
-        return None
+        return super()._answer_outside_the_script(request)
 
 
 async def _narrow_observation_window(root: Path) -> None:
@@ -232,7 +230,7 @@ def _instance(tmp_path: Path) -> Path:
 def _script(pages: int) -> tuple[ScriptedTurn, ...]:
     return (
         *(_page_turn(index) for index in range(pages)),
-        execute_python_turn("Returning.", 'return "done"'),
+        execute_python_turn("Returning.", return_expression('"done"')),
     )
 
 
@@ -391,7 +389,7 @@ def _secret_script(pages: int) -> tuple[ScriptedTurn, ...]:
             "Reusing the held value without printing it.",
             "again = reveal()\nsame = again == held\n",
         ),
-        execute_python_turn("Returning.", 'return "done"'),
+        execute_python_turn("Returning.", return_expression('"done"')),
     )
 
 
@@ -590,17 +588,18 @@ async def test_native_maintenance_keeps_an_unprinted_value_in_current_state(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: any(
-                    is_idle_maintenance(run.invocation)
-                    and run.phase in SETTLED_RUN_PHASES
-                    for run in state.runs
+                    item.maintenance
+                    and item.lifecycle is not None
+                    and item.lifecycle.phase is not InferencePhase.QUEUED
+                    for item in state.code_runs.admissions
                 ),
                 what="Maintenance to publish its revision",
             )
             assert [
-                run.phase
-                for run in maintained.runs
-                if is_idle_maintenance(run.invocation)
-            ] == [RunPhase.SUCCEEDED]
+                item.lifecycle.phase
+                for item in maintained.code_runs.admissions
+                if item.maintenance and item.lifecycle is not None
+            ] == [InferencePhase.SUCCEEDED]
             sections = maintained.context_sections
             assert sections.head.maintenance is None
             assert sections.head.published_version > 0

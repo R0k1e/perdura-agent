@@ -16,6 +16,7 @@ from helpers.queued_inference import code_tool_turn, configure_local_provider
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateSpec
 
@@ -94,7 +95,7 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
                     note.text == "The answer is acknowledged."
                     for note in state.code_runs.notes
                 )
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
+                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
                 what="the parent to acknowledge its child's answer",
             )
             assert [code.outcome for code in parent.code_runs.settled] == [

@@ -17,6 +17,7 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId as PrimitiveContextId
 from perdura.sdk import (
     ChannelId,
@@ -153,8 +154,9 @@ async def test_context_channel_stream_survives_code_completion(
                         state,
                         context_id=run.context_id,
                         predicate=lambda snapshot: bool(snapshot.code_runs.running)
-                        and bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
+                        and bool(inference_read_facts(snapshot))
+                        and inference_read_facts(snapshot)[-1].phase
+                        is RunPhase.SUCCEEDED
                         and any(
                             getattr(message.content, "text", None)
                             == "Code waiting for control."
