@@ -79,6 +79,8 @@ class DashboardInferenceSummaryView(BaseModel):
     name_source: DashboardInferenceNameSource | None = None
     # An excerpt of the Message a conversation Inference answers.
     trigger_excerpt: str | None = None
+    # True when the Runtime admitted it to maintain the Agent's context.
+    maintenance: bool | None = None
     phase: DashboardInferencePhase
     admitted_at: OccurredAt
     started_at: OccurredAt | None = None

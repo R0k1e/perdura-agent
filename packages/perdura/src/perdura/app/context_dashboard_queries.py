@@ -3245,6 +3245,7 @@ class ContextDashboardQueries:
             if display.recorded is None
             else DashboardInferenceNameSource(display.recorded.source.value),
             trigger_excerpt=display.excerpt,
+            maintenance=admission.maintenance or None,
             phase=DashboardInferencePhase(lifecycle.phase.value),
             admitted_at=admission.admitted_at,
             started_at=turns[0].requested_at

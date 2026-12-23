@@ -9590,6 +9590,17 @@
             "title": "Inference Id",
             "type": "string"
           },
+          "maintenance": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maintenance"
+          },
           "model_failure": {
             "anyOf": [
               {
@@ -15506,7 +15517,8 @@
           "work_item",
           "schedule",
           "file",
-          "webhook"
+          "webhook",
+          "maintenance"
         ],
         "title": "DashboardWorkActivityTrigger",
         "type": "string"
