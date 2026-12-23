@@ -26,10 +26,8 @@ from perdura.kernel.communication.stored_messages import (
     StoredMessage,
     UnreadTally,
 )
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_COMMUNICATION_MESSAGE,
-)
 from perdura.kernel.context.held_messages import held_with
+from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
     actor_state_record_key,

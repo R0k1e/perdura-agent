@@ -20,71 +20,6 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.context_sections import ContextSections, assemble_sections
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_CODE_GOAL_REVISION,
-    CONTEXT_CODE_RUN_ACTIVE,
-    CONTEXT_CODE_RUN_PENDING,
-    CONTEXT_CODE_RUN_RECORD,
-    CONTEXT_CODE_RUN_SETTLED,
-    CONTEXT_COMMUNICATION_CHANNEL,
-    CONTEXT_COMMUNICATION_ENDPOINT,
-    CONTEXT_COMMUNICATION_MEMBERSHIP,
-    CONTEXT_COMMUNICATION_MESSAGE,
-    CONTEXT_COMMUNICATION_READ_CURSOR,
-    CONTEXT_CONVERSATION,
-    CONTEXT_CONVERSATION_INPUT,
-    CONTEXT_CURRENT_OPERATION,
-    CONTEXT_CURRENT_STEP,
-    CONTEXT_DEFINITION_PIN,
-    CONTEXT_DELEGATION,
-    CONTEXT_DELIVERY,
-    CONTEXT_DELIVERY_CIRCUIT,
-    CONTEXT_EVENT_SUBSCRIPTION,
-    CONTEXT_GROUNDED_WRITE_VERSION,
-    CONTEXT_HISTORY_BLOB,
-    CONTEXT_INFERENCE_ADMISSION,
-    CONTEXT_INFERENCE_NOTE,
-    CONTEXT_INFERENCE_TURN,
-    CONTEXT_MAINTAINED_HISTORY,
-    CONTEXT_METADATA,
-    CONTEXT_NAMESPACE_HEAD,
-    CONTEXT_NAMESPACE_VIEW,
-    CONTEXT_OPERATION,
-    CONTEXT_PENDING_EVENT_FIRING,
-    CONTEXT_PERMISSION_RULE,
-    CONTEXT_PLUGIN_BINDING,
-    CONTEXT_PLUGIN_CONFIGURATION,
-    CONTEXT_PLUGIN_DISABLEMENT,
-    CONTEXT_PROMPT_DEFINITION,
-    CONTEXT_RECLAIM_ARCHIVE,
-    CONTEXT_REFERENCE,
-    CONTEXT_RESOURCE,
-    CONTEXT_RESOURCE_EXPORT,
-    CONTEXT_RESOURCE_GRANT,
-    CONTEXT_RESULT_STORE,
-    CONTEXT_RUN,
-    CONTEXT_RUN_CONFIGURATION,
-    CONTEXT_RUN_CONFIGURATION_PART,
-    CONTEXT_RUN_INBOX_DELIVERY,
-    CONTEXT_RUN_INBOX_FRAME,
-    CONTEXT_RUN_NAME,
-    CONTEXT_SCHEDULE,
-    CONTEXT_SECRET_BINDING,
-    CONTEXT_SECRET_DISABLEMENT,
-    CONTEXT_SECTION_ENTRY,
-    CONTEXT_SECTIONS_HEAD,
-    CONTEXT_SETTINGS,
-    CONTEXT_STEP,
-    CONTEXT_STEP_PROMPT,
-    CONTEXT_WORK_ITEM,
-    CONTEXT_WORKSPACE_GRANTS,
-)
-from perdura.kernel.context.current_state_records import (
-    ContextPluginDisabled,
-    ContextReclaimArchive,
-    ContextSecretDisabled,
-    ContextWorkspaceGrants,
-)
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
@@ -99,6 +34,92 @@ from perdura.kernel.context.models import (
     ContextMetadata,
     ContextRecord,
 )
+from perdura.kernel.context.partitions.catalog import CONTEXT_PARTITION_PROJECTIONS
+from perdura.kernel.context.partitions.channel import (
+    CONTEXT_COMMUNICATION_CHANNEL,
+    CONTEXT_COMMUNICATION_ENDPOINT,
+    CONTEXT_COMMUNICATION_MEMBERSHIP,
+    CONTEXT_COMMUNICATION_READ_CURSOR,
+)
+from perdura.kernel.context.partitions.code_run import (
+    CONTEXT_CODE_RUN_ACTIVE,
+    CONTEXT_CODE_RUN_PENDING,
+    CONTEXT_CODE_RUN_RECORD,
+    CONTEXT_CODE_RUN_SETTLED,
+)
+from perdura.kernel.context.partitions.configuration import (
+    CONTEXT_RUN_CONFIGURATION,
+    CONTEXT_RUN_CONFIGURATION_PART,
+)
+from perdura.kernel.context.partitions.declaration import (
+    CONTEXT_DEFINITION_PIN,
+    CONTEXT_PERMISSION_RULE,
+    CONTEXT_PLUGIN_BINDING,
+    CONTEXT_PLUGIN_CONFIGURATION,
+    CONTEXT_PLUGIN_DISABLEMENT,
+    CONTEXT_RESOURCE_GRANT,
+    CONTEXT_SECRET_BINDING,
+    CONTEXT_SECRET_DISABLEMENT,
+    CONTEXT_SETTINGS,
+    CONTEXT_WORKSPACE_GRANTS,
+)
+from perdura.kernel.context.partitions.delivery import (
+    CONTEXT_DELIVERY,
+    CONTEXT_DELIVERY_CIRCUIT,
+)
+from perdura.kernel.context.partitions.inbox import (
+    CONTEXT_CONVERSATION_INPUT,
+    CONTEXT_RUN_INBOX_DELIVERY,
+    CONTEXT_RUN_INBOX_FRAME,
+)
+from perdura.kernel.context.partitions.inference import (
+    CONTEXT_INFERENCE_ADMISSION,
+    CONTEXT_INFERENCE_NOTE,
+    CONTEXT_INFERENCE_TURN,
+)
+from perdura.kernel.context.partitions.legacy_execution import (
+    CONTEXT_CONVERSATION,
+    CONTEXT_CURRENT_STEP,
+    CONTEXT_MAINTAINED_HISTORY,
+    CONTEXT_PROMPT_DEFINITION,
+    CONTEXT_RUN,
+    CONTEXT_RUN_NAME,
+    CONTEXT_STEP,
+    CONTEXT_STEP_PROMPT,
+)
+from perdura.kernel.context.partitions.message import CONTEXT_COMMUNICATION_MESSAGE
+from perdura.kernel.context.partitions.metadata import (
+    CONTEXT_CODE_GOAL_REVISION,
+    CONTEXT_METADATA,
+    CONTEXT_RECLAIM_ARCHIVE,
+)
+from perdura.kernel.context.partitions.namespace import (
+    CONTEXT_NAMESPACE_HEAD,
+    CONTEXT_NAMESPACE_VIEW,
+)
+from perdura.kernel.context.partitions.operation import CONTEXT_CURRENT_OPERATION
+from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
+from perdura.kernel.context.partitions.resource import (
+    CONTEXT_GROUNDED_WRITE_VERSION,
+    CONTEXT_REFERENCE,
+    CONTEXT_RESOURCE,
+    CONTEXT_RESOURCE_EXPORT,
+)
+from perdura.kernel.context.partitions.section import (
+    CONTEXT_SECTION_ENTRY,
+    CONTEXT_SECTIONS_HEAD,
+)
+from perdura.kernel.context.partitions.subscription import (
+    CONTEXT_EVENT_SUBSCRIPTION,
+    CONTEXT_PENDING_EVENT_FIRING,
+    CONTEXT_SCHEDULE,
+)
+from perdura.kernel.context.partitions.value import CONTEXT_HISTORY_BLOB
+from perdura.kernel.context.partitions.work import (
+    CONTEXT_DELEGATION,
+    CONTEXT_RESULT_STORE,
+    CONTEXT_WORK_ITEM,
+)
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
 from perdura.kernel.context.state import (
@@ -108,7 +129,6 @@ from perdura.kernel.context.state import (
 )
 from perdura.kernel.context.unread_configuration import (
     UnreadRunConfiguration,
-    configuration_digest,
 )
 from perdura.kernel.context.work.publications import ResultStore
 from perdura.kernel.context.work.records import WorkState
@@ -123,9 +143,7 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateCommitPlan,
     ActorStateInitialPlan,
     ActorStateOwnerId,
-    ActorStateRecordKey,
     ActorStateStoredRecord,
-    actor_state_record_key,
     parse_actor_state_record_key,
 )
 from perdura.kernel.messaging.actor_state_contracts import ActorStatePartitionContract
@@ -135,9 +153,7 @@ from perdura.kernel.messaging.actor_state_partitions import (
     accepts_partition_catalog,
 )
 from perdura.kernel.messaging.actor_state_planning import (
-    ActorStatePartitionProjection,
     KeptRecord,
-    PartitionSegment,
     initial_partition_delta,
     plan_projected_partition_deltas,
     prepare_projected_partition_keys,
@@ -145,10 +161,7 @@ from perdura.kernel.messaging.actor_state_planning import (
 from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_parts import (
-    RunConfigurationPart,
-    configuration_parts,
     restored_configurations,
-    stored_configuration,
 )
 from perdura.kernel.run.configuration_storage import StoredRun
 from perdura.kernel.run.inbox_models import RunInboxState
@@ -158,12 +171,6 @@ from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
 from perdura.primitive.identities import LogPosition, MessageId, RunId
 from pydantic import BaseModel
-
-
-def _metadata(record: ContextRecord) -> ContextMetadata:
-    return ContextMetadata.model_validate(
-        record.model_dump(mode="python", exclude={"declarations"})
-    )
 
 
 def _conversation(
@@ -182,59 +189,6 @@ def _namespace_head(
     if len(heads) > 1:
         raise ValueError("A Context has at most one namespace head")
     return heads[0] if heads else None
-
-
-def _configuration_key(configuration: ResolvedContext) -> ActorStateRecordKey:
-    return actor_state_record_key(configuration_digest(configuration))
-
-
-def _configuration_segment(state: ContextState) -> PartitionSegment:
-    configurations = state.run_configurations()
-
-    def payload(index: int) -> BaseModel:
-        configuration = configurations[index]
-        if isinstance(configuration, UnreadRunConfiguration):
-            return KeptRecord(record_key=_configuration_key(configuration))
-        return stored_configuration(configuration)
-
-    return PartitionSegment(
-        context=(),
-        members=configurations,
-        key_at=lambda index: _configuration_key(configurations[index]),
-        payload_at=payload,
-    )
-
-
-def _configuration_part_segment(state: ContextState) -> PartitionSegment:
-    """The parts the store holds, then those only newer configurations name."""
-
-    stored = state.stored_configurations
-    held = {part.record_key for part in stored.parts}
-    added = tuple(
-        part
-        for part in configuration_parts(
-            item
-            for item in state.run_configurations()
-            if configuration_digest(item) not in stored.digests
-        )
-        if actor_state_record_key(part.sha256) not in held
-    )
-    members: tuple[KeptRecord | RunConfigurationPart, ...] = (*stored.parts, *added)
-
-    def key(index: int) -> ActorStateRecordKey:
-        member = members[index]
-        return (
-            member.record_key
-            if isinstance(member, KeptRecord)
-            else actor_state_record_key(member.sha256)
-        )
-
-    return PartitionSegment(
-        context=(),
-        members=members,
-        key_at=key,
-        payload_at=lambda index: members[index],
-    )
 
 
 def _run_configurations(
@@ -306,440 +260,6 @@ def _run_configurations(
         ),
         held,
     )
-
-
-CONTEXT_PARTITION_PROJECTIONS: tuple[
-    ActorStatePartitionProjection[ContextState], ...
-] = tuple(
-    sorted(
-        (
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_COMMUNICATION_ENDPOINT.partition,
-                read_segments=lambda state: (
-                    CONTEXT_COMMUNICATION_ENDPOINT.segment(
-                        state.communication.endpoints
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_COMMUNICATION_CHANNEL.partition,
-                read_segments=lambda state: (
-                    CONTEXT_COMMUNICATION_CHANNEL.segment(state.communication.channels),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_COMMUNICATION_MEMBERSHIP.partition,
-                read_segments=lambda state: (
-                    CONTEXT_COMMUNICATION_MEMBERSHIP.segment(
-                        state.communication.memberships
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_COMMUNICATION_MESSAGE.partition,
-                # A current view holds some Messages; only the complete state
-                # plans their records, so none is dropped or renumbered.
-                read_segments=lambda state: (
-                    CONTEXT_COMMUNICATION_MESSAGE.segment(
-                        state.communication.all_messages()
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_COMMUNICATION_READ_CURSOR.partition,
-                read_segments=lambda state: (
-                    CONTEXT_COMMUNICATION_READ_CURSOR.segment(
-                        state.communication.channel_read_cursors
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_DELIVERY.partition,
-                read_segments=lambda state: (
-                    CONTEXT_DELIVERY.segment(state.delivery.deliveries),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_DELIVERY_CIRCUIT.partition,
-                read_segments=lambda state: (
-                    CONTEXT_DELIVERY_CIRCUIT.segment(state.delivery.circuit_breakers),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_DEFINITION_PIN.partition,
-                read_segments=lambda state: (
-                    CONTEXT_DEFINITION_PIN.segment(state.definition_pins),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_METADATA.partition,
-                read_segments=lambda state: (
-                    CONTEXT_METADATA.singleton_segment(state.record, _metadata),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_SETTINGS.partition,
-                read_segments=lambda state: (
-                    CONTEXT_SETTINGS.singleton_segment(
-                        state.record.declarations.settings, lambda value: value
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_PLUGIN_BINDING.partition,
-                read_segments=lambda state: (
-                    CONTEXT_PLUGIN_BINDING.segment(
-                        state.record.declarations.plugin_bindings
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_PLUGIN_CONFIGURATION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_PLUGIN_CONFIGURATION.segment(
-                        state.record.declarations.plugin_configurations
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_PLUGIN_DISABLEMENT.partition,
-                read_segments=lambda state: (
-                    CONTEXT_PLUGIN_DISABLEMENT.derived_segment(
-                        (),
-                        state.record.declarations.disabled_plugins,
-                        lambda name: ContextPluginDisabled(name=name),
-                        key_of=actor_state_record_key,
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_SECRET_BINDING.partition,
-                read_segments=lambda state: (
-                    CONTEXT_SECRET_BINDING.segment(
-                        state.record.declarations.secret_bindings
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_SECRET_DISABLEMENT.partition,
-                read_segments=lambda state: (
-                    CONTEXT_SECRET_DISABLEMENT.derived_segment(
-                        (),
-                        state.record.declarations.disabled_secrets,
-                        lambda name: ContextSecretDisabled(name=name),
-                        key_of=actor_state_record_key,
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RESOURCE_GRANT.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RESOURCE_GRANT.segment(
-                        state.record.declarations.resource_grants
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_PERMISSION_RULE.partition,
-                read_segments=lambda state: (
-                    CONTEXT_PERMISSION_RULE.segment(
-                        state.record.declarations.permissions.rules
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_STEP.partition,
-                read_segments=lambda state: (
-                    CONTEXT_STEP.derived_segment(
-                        (),
-                        state.steps,
-                        StoredStepProjection.from_step,
-                        key_of=lambda step: actor_state_record_key(step.step_id),
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_CURRENT_STEP.partition,
-                read_segments=lambda state: (
-                    CONTEXT_CURRENT_STEP.segment(state.current_steps),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_GROUNDED_WRITE_VERSION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_GROUNDED_WRITE_VERSION.segment(
-                        state.grounded_write_versions
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_CURRENT_OPERATION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_CURRENT_OPERATION.segment(
-                        state.current_operations.operations
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RUN_NAME.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RUN_NAME.segment(state.run_names),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_CONVERSATION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_CONVERSATION.segment(
-                        ()
-                        if state.conversation == ConversationLineage()
-                        else (state.conversation,)
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_NAMESPACE_HEAD.partition,
-                read_segments=lambda state: (
-                    CONTEXT_NAMESPACE_HEAD.segment(
-                        () if state.namespace_head is None else (state.namespace_head,)
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_MAINTAINED_HISTORY.partition,
-                read_segments=lambda state: (
-                    CONTEXT_MAINTAINED_HISTORY.segment(
-                        ()
-                        if state.maintained_history is None
-                        else (state.maintained_history,)
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_CODE_GOAL_REVISION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_CODE_GOAL_REVISION.segment(
-                        (state.code_runs.goal_revision,)
-                        if state.code_runs.uses_stored_goal_revision
-                        else (),
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_CODE_RUN_PENDING.partition,
-                read_segments=lambda state: (
-                    CONTEXT_CODE_RUN_PENDING.segment(state.code_runs.pending),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_CODE_RUN_ACTIVE.partition,
-                read_segments=lambda state: (
-                    CONTEXT_CODE_RUN_ACTIVE.segment(state.code_runs.running),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_CODE_RUN_SETTLED.partition,
-                read_segments=lambda state: (
-                    CONTEXT_CODE_RUN_SETTLED.segment(state.code_runs.settled),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_CODE_RUN_RECORD.partition,
-                read_segments=lambda state: (
-                    CONTEXT_CODE_RUN_RECORD.segment(state.code_runs.records),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_INFERENCE_TURN.partition,
-                read_segments=lambda state: (
-                    CONTEXT_INFERENCE_TURN.segment(state.code_runs.turns),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_INFERENCE_ADMISSION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_INFERENCE_ADMISSION.segment(state.code_runs.admissions),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_INFERENCE_NOTE.partition,
-                read_segments=lambda state: (
-                    CONTEXT_INFERENCE_NOTE.segment(state.code_runs.notes),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_NAMESPACE_VIEW.partition,
-                read_segments=lambda state: (
-                    CONTEXT_NAMESPACE_VIEW.segment(
-                        ()
-                        if state.code_runs.namespace_view is None
-                        else (state.code_runs.namespace_view,)
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_DELEGATION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_DELEGATION.segment(state.delegations),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RECLAIM_ARCHIVE.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RECLAIM_ARCHIVE.segment(
-                        (ContextReclaimArchive(),)
-                        if state.reclaimed_close_archived
-                        else ()
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_WORKSPACE_GRANTS.partition,
-                read_segments=lambda state: (
-                    CONTEXT_WORKSPACE_GRANTS.segment(
-                        (ContextWorkspaceGrants(entries=state.workspace_grants),)
-                        if state.workspace_grants
-                        else ()
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_SECTIONS_HEAD.partition,
-                read_segments=lambda state: (
-                    CONTEXT_SECTIONS_HEAD.segment(
-                        ()
-                        if state.context_sections == ContextSections()
-                        else (state.context_sections.head,)
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_SECTION_ENTRY.partition,
-                read_segments=lambda state: (
-                    CONTEXT_SECTION_ENTRY.segment(
-                        state.context_sections.stored_entries()
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RESULT_STORE.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RESULT_STORE.segment((state.results,)),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_WORK_ITEM.partition,
-                read_segments=lambda state: (
-                    CONTEXT_WORK_ITEM.segment(state.work.items),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_SCHEDULE.partition,
-                read_segments=lambda state: (
-                    CONTEXT_SCHEDULE.segment(state.schedules.schedules),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_OPERATION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_OPERATION.segment(state.operations.operations),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_HISTORY_BLOB.partition,
-                read_segments=lambda state: (
-                    CONTEXT_HISTORY_BLOB.segment(state.history_blobs),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_STEP_PROMPT.partition,
-                read_segments=lambda state: (
-                    CONTEXT_STEP_PROMPT.segment(state.step_prompts.records),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_PROMPT_DEFINITION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_PROMPT_DEFINITION.segment(state.prompt_definitions.records),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RUN_INBOX_FRAME.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RUN_INBOX_FRAME.segment(state.inbox.frames),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RUN_INBOX_DELIVERY.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RUN_INBOX_DELIVERY.segment(state.inbox.deliveries),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_PENDING_EVENT_FIRING.partition,
-                read_segments=lambda state: (
-                    CONTEXT_PENDING_EVENT_FIRING.segment(state.pending_event_firings),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_EVENT_SUBSCRIPTION.partition,
-                read_segments=lambda state: (
-                    CONTEXT_EVENT_SUBSCRIPTION.segment(state.events.subscriptions),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_CONVERSATION_INPUT.partition,
-                read_segments=lambda state: (
-                    CONTEXT_CONVERSATION_INPUT.segment(state.conversation_inputs),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RUN.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RUN.derived_segment(
-                        (),
-                        state.runs,
-                        StoredRun.from_run,
-                        key_of=lambda run: actor_state_record_key(
-                            run.invocation.run_id
-                        ),
-                    ),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RUN_CONFIGURATION.partition,
-                read_segments=lambda state: (_configuration_segment(state),),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RUN_CONFIGURATION_PART.partition,
-                read_segments=lambda state: (_configuration_part_segment(state),),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RESOURCE_EXPORT.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RESOURCE_EXPORT.segment(state.resources.export_heads),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_RESOURCE.partition,
-                read_segments=lambda state: (
-                    CONTEXT_RESOURCE.segment(state.resources.records),
-                ),
-            ),
-            ActorStatePartitionProjection[ContextState](
-                partition=CONTEXT_REFERENCE.partition,
-                read_segments=lambda state: (
-                    CONTEXT_REFERENCE.segment(state.references),
-                ),
-            ),
-        ),
-        key=lambda projection: projection.partition.value,
-    )
-)
-if (
-    tuple(projection.partition for projection in CONTEXT_PARTITION_PROJECTIONS)
-    != CONTEXT_STATE_PARTITIONS
-):
-    raise ValueError("Every Context partition requires one current-state projection")
 
 
 def prepare_context_state_keys(state: ContextState) -> None:

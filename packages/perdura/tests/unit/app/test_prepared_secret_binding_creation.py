@@ -139,8 +139,8 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.current_state_contracts import CONTEXT_OPERATION
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.plugin_commands import (
     BindContextPlugin,
     ConfigureContextPlugin,

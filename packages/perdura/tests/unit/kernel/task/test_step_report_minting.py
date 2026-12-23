@@ -30,7 +30,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import Message
-from perdura.kernel.context.current_state_contracts import CONTEXT_STEP
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_STEP
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepTextOutput,

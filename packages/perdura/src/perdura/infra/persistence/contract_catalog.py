@@ -36,8 +36,8 @@ from perdura.infra.persistence.structure_digests import (
 from perdura.kernel.actor.instance_state_contracts import (
     INSTANCE_PARTITION_CONTRACTS,
 )
-from perdura.kernel.context.current_state_contracts import CONTEXT_PARTITION_CONTRACTS
 from perdura.kernel.context.definitions import context_message_definitions
+from perdura.kernel.context.partitions.catalog import CONTEXT_PARTITION_CONTRACTS
 from perdura.kernel.execution.namespace_generation import (
     NAMESPACE_GENERATION_FORMAT_ID,
     NAMESPACE_GENERATION_FORMAT_REVISION,

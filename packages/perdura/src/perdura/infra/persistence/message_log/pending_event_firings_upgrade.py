@@ -7,14 +7,6 @@ from collections.abc import Iterator
 
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import SubscriptionId
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_CODE_GOAL_REVISION,
-    CONTEXT_CODE_RUN_PENDING,
-    CONTEXT_CODE_RUN_RECORD,
-    CONTEXT_CODE_RUN_SETTLED,
-    CONTEXT_EVENT_SUBSCRIPTION,
-    CONTEXT_PENDING_EVENT_FIRING,
-)
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SUBSCRIPTION_UPDATED,
@@ -29,6 +21,16 @@ from perdura.kernel.context.message_migrations import CONTEXT_MESSAGE_MIGRATIONS
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
+)
+from perdura.kernel.context.partitions.code_run import (
+    CONTEXT_CODE_RUN_PENDING,
+    CONTEXT_CODE_RUN_RECORD,
+    CONTEXT_CODE_RUN_SETTLED,
+)
+from perdura.kernel.context.partitions.metadata import CONTEXT_CODE_GOAL_REVISION
+from perdura.kernel.context.partitions.subscription import (
+    CONTEXT_EVENT_SUBSCRIPTION,
+    CONTEXT_PENDING_EVENT_FIRING,
 )
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateDigest,

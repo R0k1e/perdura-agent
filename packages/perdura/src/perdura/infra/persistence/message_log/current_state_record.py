@@ -19,12 +19,6 @@ from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.context.configurations_in_use import configurations_in_use
 from perdura.kernel.context.current_state import message_pin_sources
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_COMMUNICATION_CHANNEL,
-    CONTEXT_RUN,
-    CONTEXT_RUN_CONFIGURATION,
-    CONTEXT_RUN_CONFIGURATION_PART,
-)
 from perdura.kernel.context.held_messages import (
     counted_messages,
     message_pins,
@@ -34,6 +28,12 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
 )
+from perdura.kernel.context.partitions.channel import CONTEXT_COMMUNICATION_CHANNEL
+from perdura.kernel.context.partitions.configuration import (
+    CONTEXT_RUN_CONFIGURATION,
+    CONTEXT_RUN_CONFIGURATION_PART,
+)
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN
 from perdura.kernel.messaging.actor_current_state import (
     ActorCurrentStateMaterialization,
     ActorCurrentStateRoot,

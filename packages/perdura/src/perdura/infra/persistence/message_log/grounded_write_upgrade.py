@@ -5,10 +5,8 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_GROUNDED_WRITE_VERSION,
-    CONTEXT_OPERATION,
-)
+from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
+from perdura.kernel.context.partitions.resource import CONTEXT_GROUNDED_WRITE_VERSION
 from perdura.kernel.execution.grounded_write_gate import (
     GroundedWriteVersion,
     merge_grounded_write_versions,

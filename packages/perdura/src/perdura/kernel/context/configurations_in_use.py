@@ -14,10 +14,8 @@ from perdura.kernel.context.code_run_state import (
     InferenceLifecycle,
     InferencePhase,
 )
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_INFERENCE_ADMISSION,
-    CONTEXT_RUN,
-)
+from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN
 from perdura.kernel.messaging.actor_current_state import ActorStateStoredRecord
 from perdura.kernel.run.configuration_storage import RunConfigurationRef
 from perdura.kernel.run.models import SETTLED_RUN_PHASES

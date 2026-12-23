@@ -12,12 +12,6 @@ from hashlib import sha256
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.current_state_contracts import (
-    CONTEXT_INFERENCE_ADMISSION,
-    CONTEXT_RUN,
-    CONTEXT_RUN_CONFIGURATION,
-    CONTEXT_RUN_CONFIGURATION_PART,
-)
 from perdura.kernel.context.inference_admission import (
     historical_admission_record,
     retained_lifecycle,
@@ -29,6 +23,12 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
 )
+from perdura.kernel.context.partitions.configuration import (
+    CONTEXT_RUN_CONFIGURATION,
+    CONTEXT_RUN_CONFIGURATION_PART,
+)
+from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
+from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN
 from perdura.kernel.messaging.actor_current_state import (
     ActorStatePartitionDescriptor,
     actor_state_record_key,
