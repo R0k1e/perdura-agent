@@ -8,9 +8,7 @@ import shutil
 import socket
 import sys
 import tempfile
-from collections.abc import Callable
 from contextlib import AsyncExitStack
-from hashlib import sha256
 from multiprocessing.synchronize import Event as ProcessEvent
 from pathlib import Path
 from threading import Event
@@ -22,7 +20,6 @@ from helpers.conversation_runs import (
     converse,
     first_step_full_context,
     personal_context_id,
-    recorded_sections,
     run_steps,
 )
 from helpers.host_context_observation import (
@@ -37,6 +34,7 @@ from helpers.queued_inference import (
     ScriptedTurn,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -46,15 +44,17 @@ from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
 )
 from helpers.wire_recording_origin import WireRecordingOrigin
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.agent_context import AgentDataPlaneSectionKind
 from perdura.abi.plugin.interaction_protocol import (
     InteractionResponse,
     interaction_answer,
 )
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
+    FilesystemObjectExtent,
+    FilesystemPermissionObject,
     ObjectPermissionRuleDraft,
     PermissionLevel,
     PermissionRequirement,
@@ -70,12 +70,17 @@ from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
 )
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome, inference_public_id
+from perdura.kernel.context.inference_reading import (
+    InferenceReadFacts,
+    inference_read_facts,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId, RunId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -112,9 +117,8 @@ async def test_personal_manual_and_runtime_share_masked_callable_membership(
             "masked = {'agents.create', 'browser.create', 'shell.new_session'}\n"
             "assert names.isdisjoint(masked)\n"
             "assert {'workspace.open', 'workspace.list'} <= names\n"
-            "workspace_info = await man('workspace')",
+            "workspace_info = await man('workspace')\n" + return_expression(),
         ),
-        execute_python_turn("Finish after reading the manual results.", "return"),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_lane_host(store_root) as host:
@@ -254,15 +258,38 @@ def _dashboard_history_path(path: str) -> str:
     return path.replace("/api/v1/", "/ui-api/v1/", 1)
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Insert only fixture message text and a fixed reply expression into a Message lookup and reply program.",
+)
+def _reply_to(incoming: str, reply: str) -> str:
+    """Reply to the person's message whose text is `incoming`, then end."""
+    return (
+        "page = await me.dashboard.messages(limit=50)\n"
+        "request = next(row for row in page['messages'] "
+        f"if row['data'].get('text') == {incoming!r})\n"
+        f"await me.get(request['message_id']).reply({reply})\n" + return_expression()
+    )
+
+
+def _idle(state: ContextState) -> bool:
+    """Whether every admitted inference ended and no code waits to run."""
+    return (
+        bool(inference_read_facts(state))
+        and state.code_runs.active_inference() is None
+        and not state.code_runs.pending
+    )
+
+
 async def _initial_execution(
     host: LaneHost, context_id: str, *, settled: bool = True
 ) -> str:
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: bool(state.runs)
-        and (not settled or all(run.phase in SETTLED_RUN_PHASES for run in state.runs)),
-        what="the first Context execution" + (" ending" if settled else " admission"),
+        predicate=lambda state: bool(inference_read_facts(state))
+        and (not settled or _idle(state)),
+        what="the first Context inference" + (" ending" if settled else " admission"),
     )
     page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert page.status_code == 200, page.text
@@ -289,14 +316,8 @@ async def _set_approval_policy(host: LaneHost, policy: str) -> None:
 
 
 async def _waiting_execution(host: LaneHost, context_id: str) -> str:
-    run_id = await _initial_execution(host, context_id, settled=False)
-    await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=context_id,
-        predicate=lambda state: state.run(RunId(run_id)).phase is RunPhase.WAITING,
-        what="the requesting task explicitly waiting for a human",
-    )
-    return run_id
+    """The first inference, ended after it asked a person and left the ask open."""
+    return await _initial_execution(host, context_id)
 
 
 async def _reported_value(
@@ -316,53 +337,48 @@ async def _reported_value(
     return ast.literal_eval(reports[0])
 
 
-def _later_runs(snapshot: ContextState, earlier: str) -> tuple[RunRecord, ...]:
-    return tuple(run for run in snapshot.runs if str(run.invocation.run_id) != earlier)
+def _later_runs(snapshot: ContextState, earlier: str) -> tuple[InferenceReadFacts, ...]:
+    return tuple(
+        fact
+        for fact in inference_read_facts(snapshot)
+        if str(fact.inference_id) != earlier
+    )
 
 
-def _later_runs_settled(snapshot: ContextState, earlier: str) -> bool:
+def _later_runs_settled(
+    snapshot: ContextState, earlier: str, count: int | None = None
+) -> bool:
     later = _later_runs(snapshot, earlier)
-    return bool(later) and all(run.phase in SETTLED_RUN_PHASES for run in later)
+    return bool(later) and (count is None or len(later) >= count) and _idle(snapshot)
 
 
 async def _converse_after_goal(host: LaneHost, context_id: str, text: str) -> str:
-    """A completed Goal's conversation uses its exact consumed input receipt."""
-    channel = operator_channel_id(ContextId(context_id))
-    key = "after-goal-" + sha256(text.encode()).hexdigest()[:32]
-    posted = await host.http.post(
-        f"/api/v1/contexts/{context_id}/channels/{channel}/messages",
-        json={"message": text},
-        headers=headers(key, key),
-    )
-    assert posted.status_code == 200, posted.text
-    message_id = MessageId(posted.json()["message_id"])
-    state = await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=context_id,
-        predicate=lambda state: any(
-            delivery.phase is RunInboxDeliveryPhase.CONSUMED
-            and state.run(delivery.run_id).phase in SETTLED_RUN_PHASES
-            for delivery in state.inbox.deliveries_of_message(message_id)
-        ),
-        what="the exact post-Goal input consumed by a settled receiver",
-    )
-    [delivery] = [
-        delivery
-        for delivery in state.inbox.deliveries_of_message(message_id)
-        if delivery.phase is RunInboxDeliveryPhase.CONSUMED
+    """Post `text` after the earlier work ended; return the inference it began."""
+    return await converse(host, context_id, text)
+
+
+def _code_runs_failed(state: ContextState) -> list[object]:
+    return [
+        (
+            settlement.claim.code_run_id,
+            settlement.outcome,
+            settlement.detail,
+            settlement.traceback,
+        )
+        for settlement in state.code_runs.settled
+        if settlement.outcome is not CodeRunOutcome.SUCCEEDED
     ]
-    return str(delivery.run_id)
 
 
 async def _await_later_runs_settled(
-    host: LaneHost, context_id: str, earlier: str
+    host: LaneHost, context_id: str, earlier: str, count: int | None = None
 ) -> list[dict[str, object]]:
-    """Await every Run admitted after `earlier` settling, then read their rows."""
+    """Await `count` (or any) inferences after `earlier` ending, then read their rows."""
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: _later_runs_settled(snapshot, earlier),
-        what=f"settlement of the Runs admitted after {earlier}",
+        predicate=lambda snapshot: _later_runs_settled(snapshot, earlier, count),
+        what=f"the end of the inferences admitted after {earlier}",
     )
     page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert page.status_code == 200, page.text
@@ -416,11 +432,12 @@ async def test_directed_message_after_settlement_admits_a_new_run_in_same_agent(
     store_root = tmp_path / "settled-agent-message"
     initial_turn = execute_python_turn(
         "Disable IM for later work and finish the current request.",
-        'await workspace.plugins.disable("weixin")\nawait workspace.plugins.disable("im")\nreturn {"handled": True}',
+        'await workspace.plugins.disable("weixin")\nawait workspace.plugins.disable("im")\n'
+        + return_expression('{"handled": True}'),
     )
     follow_up_turn = execute_python_turn(
         "Answer the directed follow-up without the IM package.",
-        'await next(item for item in me.mailbox[me.step] if item.meta["authority"] == "user" and isinstance(item.gist, dict) and item.gist.get("content", {}).get("kind") == "text").reply("Follow-up handled without IM")\nreturn {}',
+        _reply_to("Handle a follow-up request", '"Follow-up handled without IM"'),
     )
     async with scripted_inference(
         store_root, monkeypatch, (initial_turn, follow_up_turn)
@@ -528,7 +545,7 @@ async def test_directed_message_after_settlement_admits_a_new_run_in_same_agent(
                 for row in history.json()["messages"]
                 if row["data"].get("text") == "Follow-up handled without IM"
             ] == ["Follow-up handled without IM"]
-            assert inference.request_count == 2
+            assert (inference.request_count, inference.exhausted_requests) == (4, 0)
 
 
 @pytest.mark.anyio
@@ -538,12 +555,17 @@ async def test_a_second_message_continues_the_first_conversation(
     store_root = tmp_path / "continued-conversation"
     first_turn = execute_python_turn(
         "Answering the first message.",
-        'await next(item for item in me.mailbox[me.step] if item.meta["authority"] == "user" and isinstance(item.gist, dict) and item.gist.get("content", {}).get("kind") == "text").reply("Noted your knowledge base")\nreturn',
+        _reply_to("I have a knowledge base", '"Noted your knowledge base"'),
     )
     second_turn = execute_python_turn(
         "Answering the second message with the first one in view.",
-        'await next(item for item in me.mailbox[me.step] if item.meta["authority"] == "user" and isinstance(item.gist, dict) and item.gist.get("content", {}).get("kind") == "text").reply(next(item.gist["content"]["text"] for item in me.mailbox[0] if item.meta["authority"] == "user" and isinstance(item.gist, dict) and item.gist.get("content", {}).get("kind") == "text"))\n'
-        "return",
+        "page = await me.dashboard.messages(limit=50)\n"
+        "first = next(row for row in page['messages'] "
+        "if row['data'].get('text') == 'I have a knowledge base')\n"
+        "request = next(row for row in page['messages'] "
+        "if row['data'].get('text') == 'Create the work first')\n"
+        "await me.get(request['message_id']).reply(first['data']['text'])\n"
+        + return_expression(),
     )
     async with scripted_inference(
         store_root, monkeypatch, (first_turn, second_turn)
@@ -551,10 +573,14 @@ async def test_a_second_message_continues_the_first_conversation(
         async with open_lane_host(store_root) as host:
             context_id = await personal_context_id(host)
             first_run = await converse(host, context_id, "I have a knowledge base")
-            settled_first = (
-                host_server_state(host.app)
-                .services.runtime.resident_state(ContextId(context_id))
-                .run(RunId(first_run))
+            [settled_first] = (
+                fact
+                for fact in inference_read_facts(
+                    host_server_state(host.app).services.runtime.resident_state(
+                        ContextId(context_id)
+                    )
+                )
+                if str(fact.inference_id) == first_run
             )
             second_run = await converse(host, context_id, "Create the work first")
             state = host_server_state(host.app).services.runtime.resident_state(
@@ -562,7 +588,10 @@ async def test_a_second_message_continues_the_first_conversation(
             )
             first_steps = await run_steps(host, context_id, first_run)
             second_steps = await run_steps(host, context_id, second_run)
-            assert state.run(RunId(second_run)).phase is RunPhase.SUCCEEDED
+            facts = {
+                str(fact.inference_id): fact for fact in inference_read_facts(state)
+            }
+            assert facts[second_run].phase is RunPhase.SUCCEEDED
             boundary = await first_step_full_context(host, context_id, second_run)
             channel = operator_channel_id(ContextId(context_id))
             history_response = await host.http.get(
@@ -571,40 +600,41 @@ async def test_a_second_message_continues_the_first_conversation(
             assert history_response.status_code == 200, history_response.text
             history = history_response.json()
 
-    first_request, second_request = (
+    # Each inference asks twice: its code turn, then the reply that ends it.
+    requests = [
         payload["messages"]
         for payload in inference.received_payloads
         if isinstance(payload, dict)
-    )
-    assert len(second_request) > len(first_request)
-    assert second_request[: len(first_request)] == first_request
-    assert [step.step_seq for step in first_steps] == [0]
-    assert [step.step_seq for step in second_steps] == [1]
+    ]
+    assert len(requests) == 4, requests
+    first_request, second_request = requests[0], requests[2]
+    # The second inference opens on the same standing prompt, and its input
+    # carries the first exchange before the new message.
+    assert second_request[:-1] == first_request[:-1]
+    opening = second_request[-1]["content"]
+    positions = [
+        opening.find(text)
+        for text in (
+            "I have a knowledge base",
+            "Noted your knowledge base",
+            "Create the work first",
+        )
+    ]
+    assert -1 not in positions and positions == sorted(positions), opening
+
+    assert len(first_steps) == len(second_steps) == 1
+    assert second_steps[0].step_seq == first_steps[0].step_seq + 1
     assert [
         row["data"]["text"]
         for row in history["messages"]
         if row["data"].get("text") == "I have a knowledge base"
     ] == ["I have a knowledge base"] * 2
-    assert state.conversation.head is not None
-    assert state.conversation.head.step_id == state.run(RunId(second_run)).step_ids[-1]
-    settled_after = state.run(RunId(first_run))
-    assert (
-        settled_after.phase,
-        settled_after.step_ids,
-        settled_after.settled_at,
-    ) == (
-        settled_first.phase,
-        settled_first.step_ids,
-        settled_first.settled_at,
+    assert facts[first_run] == settled_first
+    shown = json.dumps(
+        [message.model_dump(mode="json") for message in boundary.full_context]
     )
-    assert recorded_sections(boundary, AgentDataPlaneSectionKind.CONTEXT)
-    assert boundary.mailbox_items is not None
-    assert any(
-        item.message.meta.authority.value == "user"
-        and item.message.data.get("content")
-        == {"kind": "text", "text": "Create the work first"}
-        for item in boundary.mailbox_items
-    )
+    assert "I have a knowledge base" in shown
+    assert "Create the work first" in shown
 
 
 # `_late_answer_case` stores the lane here. Writes under /tmp are inside the
@@ -628,17 +658,14 @@ async def _outcome(host: LaneHost, context_id: str) -> RunOutcome:
 
 
 def _returned(state: ContextState) -> bool:
-    """Whether the Context's latest Run returned."""
+    """Whether the Context's latest inference returned and nothing still runs."""
 
-    return bool(state.runs) and state.runs[-1].phase is RunPhase.SUCCEEDED
+    facts = inference_read_facts(state)
+    return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED and _idle(state)
 
 
 def _first_approval_pending(state: ContextState) -> bool:
-    failures = [
-        step.terminal
-        for step in state.steps
-        if step.terminal is not None and step.terminal.error is not None
-    ]
+    failures = _code_runs_failed(state)
     assert not failures, (failures, describe_context_progress(state))
     assert not _returned(state), describe_context_progress(state)
     return any(
@@ -649,7 +676,11 @@ def _first_approval_pending(state: ContextState) -> bool:
 
 
 async def _answer_inline_cards(host: LaneHost, owner: str, first, response):
-    """Join each canonical card; only the exact first request is approved."""
+    """Answer each canonical card: the first request's objects get `response`.
+
+    Allow once covers one Operation, so a repeat of the first request's
+    objects asks again and gets the same answer; any other object is denied.
+    """
     answered = set()
     card = first
     first_objects = tuple(
@@ -659,11 +690,7 @@ async def _answer_inline_cards(host: LaneHost, owner: str, first, response):
     )
 
     def resumed_or_asking(state: ContextState) -> bool:
-        failures = [
-            step.terminal
-            for step in state.steps
-            if step.terminal is not None and step.terminal.error is not None
-        ]
+        failures = _code_runs_failed(state)
         assert not failures, (failures, describe_context_progress(state))
         return _returned(state) or any(
             isinstance(message.content, InteractionRequestContent)
@@ -673,19 +700,18 @@ async def _answer_inline_cards(host: LaneHost, owner: str, first, response):
         )
 
     for ordinal in range(8):
-        if ordinal:
-            assert any(
-                requirement.object not in first_objects
-                for permission in card.content.request.permissions
-                for requirement in permission.requirements
-            ), "Allow once must cover repeats of the same object in its Goal"
+        repeat = all(
+            requirement.object in first_objects
+            for permission in card.content.request.permissions
+            for requirement in permission.requirements
+        )
         answer = await host.http.post(
             f"/api/v1/contexts/{owner}/channels/messages/respond",
             json={
                 "channel_id": str(card.channel_id),
                 "reply_to_message_id": str(card.message_id),
                 "response": response
-                if not ordinal
+                if repeat
                 else {"intent": "approval", "decision": "deny"},
             },
             headers=headers(f"inline-answer-{ordinal}", f"inline-answer-{ordinal}"),
@@ -722,12 +748,15 @@ async def _inline_file_approval_case(
     responses: tuple[dict[str, object], ...],
     observer_code: str = "",
     expected_output: dict[str, object],
-    deny_requested_object: bool = False,
+    denied_file: Path | None = None,
     observation_turns: tuple[ScriptedTurn, ...] | None = None,
     private_markers: tuple[str, ...] = (),
     verify_task_expiry: bool = False,
 ) -> None:
-    """The actual File call waits, then continues in its original Goal and Step."""
+    """The actual File call waits, then continues in its original CodeRun.
+
+    `denied_file` is stored as a NONE rule before the first code runs.
+    """
     store_root = tmp_path / _LATE_ANSWER_STORE
     if observation_turns is not None:
         assert all(hasattr(turn, "code") for turn in observation_turns)
@@ -735,26 +764,43 @@ async def _inline_file_approval_case(
     turns = (
         execute_python_turn(
             "Continue the original file call after approval.",
-            request_code + "\n" + observer_code,
+            request_code + "\n" + observer_code + "\n" + return_expression(),
         ),
         execute_python_turn(
             "The completed Goal cannot retain its one-time approval.",
             "try:\n"
             + "\n".join("    " + line for line in request_code.splitlines())
-            + "\nexcept Exception:\n    refused = True\nelse:\n    refused = False\nassert refused\nreturn {}",
+            + "\nexcept Exception:\n    refused = True\nelse:\n    refused = False\nassert refused\n"
+            + return_expression(),
         ),
     )
     async with scripted_inference(store_root, monkeypatch, turns) as inference:
         async with open_lane_host(store_root) as host:
-            created = await host.sdk.contexts.create(
-                ContextCreateRequest(
-                    instructions="Use the exact approved file",
-                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
-                ),
-                idempotency_key=IdempotencyKey("inline-file-approval"),
+            denial = (
+                None
+                if denied_file is None
+                else ObjectPermissionRuleDraft(
+                    object=FilesystemPermissionObject(
+                        instance_id=LOCAL_INSTANCE_ID,
+                        namespace=FilesystemNamespace.HOST,
+                        owner_context_id=None,
+                        path=str(denied_file.resolve()),
+                        extent=FilesystemObjectExtent.EXACT,
+                    ),
+                    level=PermissionLevel.NONE,
+                    lifetime=PermissionRuleLifetime.CONTINUING,
+                )
             )
-            assert isinstance(created, Success), created
-            owner = created.unwrap().context_id
+            created = await create_agent_context(
+                host.sdk,
+                "Use the exact approved file",
+                permissions=None
+                if denial is None
+                else PermissionRulesDraft(rules=(denial,)),
+                inference=inference,
+                idempotency_key="inline-file-approval",
+            )
+            owner = created.context_id
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
@@ -767,8 +813,8 @@ async def _inline_file_approval_case(
                 if isinstance(message.content, InteractionRequestContent)
                 and message.content.request.intent.value == "approval"
             ]
-            [blocked] = state.steps
-            assert blocked.terminal is None
+            [blocked] = state.code_runs.records
+            assert state.code_runs.settlement(blocked.code_run_id) is None
             assert not _returned(state)
             requirements = tuple(
                 requirement
@@ -776,32 +822,33 @@ async def _inline_file_approval_case(
                 for requirement in permission.requirements
             )
             assert requirements
-            if deny_requested_object:
-                await patch_context_permission_rules(
-                    host.http,
-                    owner,
-                    PermissionRulesDraft(
-                        rules=tuple(
-                            ObjectPermissionRuleDraft(
-                                object=requirement.object,
-                                level=PermissionLevel.NONE,
-                                lifetime=PermissionRuleLifetime.CONTINUING,
-                            )
-                            for requirement in requirements
-                        )
-                    ),
-                    idempotency_key="stored-file-none",
-                )
+            if denial is not None:
+                # The stored rule stands, and the leaving still asks the person.
+                assert any(
+                    rule.object == denial.object and rule.level is PermissionLevel.NONE
+                    for rule in state.record.declarations.permissions.rules
+                ), state.record.declarations.permissions.rules
+                assert any(
+                    requirement.object.kind.value == "filesystem"
+                    and getattr(requirement.object, "path", None) == denial.object.path
+                    for requirement in requirements
+                ), requirements
             assert len(responses) == 1
             final = await _answer_inline_cards(host, owner, request, responses[0])
             assert _returned(final)
-            assert final.steps[0].step_id == blocked.step_id
-            assert final.steps[0].terminal is not None
-            assert final.steps[0].terminal.error is None, final.steps[0].terminal
-            assert len(final.steps) == 1
+            assert [record.code_run_id for record in final.code_runs.records] == [
+                blocked.code_run_id
+            ]
+            settlement = final.code_runs.settlement(blocked.code_run_id)
+            assert settlement is not None
+            assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement
+            [admission] = final.code_runs.admissions
             channel = operator_channel_id(ContextId(owner))
             path = f"/ui-api/v1/contexts/{owner}/channels/{channel}/messages"
-            received = await _reported_value(host, owner, str(blocked.run_id), path)
+            received = await _reported_value(
+                host, owner, str(inference_public_id(admission.origin)), path
+            )
+
             assert received == expected_output
             assert not any(
                 rule.approval_message_id == request.message_id
@@ -832,7 +879,7 @@ async def _late_answer_case(
     *,
     request_code: str,
     responses: tuple[dict[str, object], ...],
-    observer_code: str = 'report = {"input_count": len(me.mailbox[me.step])}\nawait me.dashboard.send("answer-report: " + repr(report))\nreturn {}',
+    observer_code: str = "",
     expected_output: dict[str, object] | None = None,
     deny_requested_object: bool = False,
     restart_after_consumption: bool = False,
@@ -842,11 +889,11 @@ async def _late_answer_case(
     private_markers: tuple[str, ...] = (),
     observation_turns: tuple[ScriptedTurn, ...] | None = None,
 ) -> None:
-    """Keep one task goal live while each canonical answer is consumed once."""
+    """Each canonical answer wakes one later inference that consumes it once."""
     store_root = tmp_path / _LATE_ANSWER_STORE
     ask = execute_python_turn(
         "Ask the person and finish this invocation.",
-        request_code + "\nawait suspend()",
+        request_code + "\n" + return_expression(),
     )
     if observation_turns is not None:
         assert len(responses) == 1, "Scripted observation turns serve one answer"
@@ -858,11 +905,9 @@ async def _late_answer_case(
             else tuple(
                 execute_python_turn(
                     "Read the later canonical answer in this invocation.",
-                    observer_code
-                    if index == len(responses) - 1
-                    else observer_code.removesuffix("return {}") + "await suspend()",
+                    observer_code + "\n" + return_expression(),
                 )
-                for index in range(len(responses))
+                for _ in responses
             )
         ),
     )
@@ -882,38 +927,11 @@ async def _late_answer_case(
             assert isinstance(result, Success), result
             initial = result.unwrap()
             context_id = initial.context_id
-            initial_run_id = await _initial_execution(host, context_id, settled=False)
-            initial_run = RunId(initial_run_id)
-
-            def explicit_human_answer_is_waiting(snapshot: ContextState) -> bool:
-                # WAITING is in SETTLED_RUN_PHASES; only an ended run is a miss.
-                run = snapshot.run(initial_run)
-                if run.phase in SETTLED_RUN_PHASES - {RunPhase.WAITING}:
-                    terminals = [
-                        (
-                            str(step.step_id),
-                            step.terminal.kind.value,
-                            None
-                            if step.terminal.error is None
-                            else step.terminal.error.developer.summary,
-                        )
-                        for step in snapshot.steps
-                        if step.run_id == initial_run and step.terminal is not None
-                    ]
-                    raise AssertionError(
-                        "the explicit human-answer suspension settled before an answer; "
-                        f"phase={run.phase.value} error={run.error} "
-                        f"step_terminals={terminals}; "
-                        f"{describe_context_progress(snapshot)}"
-                    )
-                return run.phase is RunPhase.WAITING
-
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=explicit_human_answer_is_waiting,
-                what="the explicit human-answer suspension",
+            initial_run_id = await _initial_execution(host, context_id)
+            asked = await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(context_id)
             )
+            assert not _code_runs_failed(asked), describe_context_progress(asked)
             if "request_approval" in request_code:
                 await _set_approval_policy(host, "never")
             channel_id = str(operator_channel_id(ContextId(context_id)))
@@ -1031,14 +1049,11 @@ async def _late_answer_case(
                     host_server_state(host.app),
                     context_id=context_id,
                     predicate=lambda snapshot: any(
-                        str(run.invocation.run_id) not in answered_runs
-                        for run in snapshot.runs
+                        str(fact.inference_id) not in answered_runs
+                        for fact in inference_read_facts(snapshot)
                     )
-                    and all(
-                        run.phase in {*SETTLED_RUN_PHASES, RunPhase.WAITING}
-                        for run in snapshot.runs
-                    ),
-                    what=f"the Run admitted by {facet} finishing its explicit turn",
+                    and _idle(snapshot),
+                    what=f"the inference admitted by {facet} ending",
                 )
                 runs = await host.http.get(
                     f"/ui-api/v1/contexts/{context_id}/inferences"
@@ -1051,10 +1066,7 @@ async def _late_answer_case(
                 ]
                 assert len(later) == 1, (facet, runs.text)
                 answered_runs.add(later[0]["inference_id"])
-                expected_phase = (
-                    "succeeded" if index == len(responses) - 1 else "waiting"
-                )
-                if later[0]["phase"] != expected_phase:
+                if later[0]["phase"] != "succeeded":
                     run_path = f"/ui-api/v1/contexts/{context_id}/code-runs"
                     step_page = await host.http.get(
                         f"{run_path}?inference_id={later[0]['inference_id']}"
@@ -1172,7 +1184,7 @@ async def _late_answer_case(
 def _approval_request(plugin: str) -> str:
     return (
         'me.dashboard.request_approval(permissions=[{"requirements": [{"object": {"kind": "plugin_binding", '
-        f'"instance_id": {str(LOCAL_INSTANCE_ID)!r}, "context_id": me.context.context_id, "package_name": {plugin!r}'
+        f'"instance_id": {str(LOCAL_INSTANCE_ID)!r}, "context_id": me.context_id, "package_name": {plugin!r}'
         '}, "level": "read_write"}], "reason": "Control the optional transport"}])'
     )
 
@@ -1216,14 +1228,18 @@ async def test_each_typed_answer_reaches_a_later_invocation(
 
 
 class _HoldSecondConversationTurn(QueuedInferenceServer):
+    """Hold the second scripted turn open until the test releases it."""
+
     def __init__(self, responses: tuple[ScriptedTurn, ...]) -> None:
         super().__init__(responses)
         self.held = Event()
         self.release = Event()
+        self.selected = 0
 
     def _select_response(self) -> ScriptedTurn:
         selected = super()._select_response()
-        if self.request_count == 2:
+        self.selected += 1
+        if self.selected == 2:
             self.held.set()
             if not self.release.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 raise RuntimeError(
@@ -1239,13 +1255,15 @@ async def test_answer_committing_before_settlement_is_not_stranded(
     store_root = tmp_path / "answer-settlement-race"
     turns = (
         execute_python_turn(
-            "Ask and suspend for a person.",
-            'me.dashboard.request_confirmation("Continue?", "Answer when ready.")\nawait suspend()',
+            "Ask the person and end this inference.",
+            'me.dashboard.request_confirmation("Continue?", "Answer when ready.")\n'
+            + return_expression(),
         ),
-        execute_python_turn("Finish the old invocation.", 'return {"finished": True}'),
         execute_python_turn(
-            "Read the answer in its later invocation.",
-            'report = {"input_count": len(me.mailbox[me.step])}\nawait me.dashboard.send("answer-report: " + repr(report))\nreturn {}',
+            "Finish the current inference.", return_expression('{"finished": True}')
+        ),
+        execute_python_turn(
+            "Read the answer in its later inference.", return_expression()
         ),
     )
     with _HoldSecondConversationTurn(turns) as inference:
@@ -1264,7 +1282,7 @@ async def test_answer_committing_before_settlement_is_not_stranded(
             assert isinstance(started, Success), started
             initial = started.unwrap()
             context_id = initial.context_id
-            old_run = await _initial_execution(host, context_id, settled=False)
+            old_run = await _initial_execution(host, context_id)
             try:
                 channel_id = str(operator_channel_id(ContextId(context_id)))
                 history_path = (
@@ -1290,17 +1308,14 @@ async def test_answer_committing_before_settlement_is_not_stranded(
                 held = await anyio.to_thread.run_sync(
                     inference.held.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
                 )
-                assert held, (
-                    "The second Step must reserve its input before the answer commits"
+                assert held, "The woken inference must ask before the answer commits"
+                active = (
+                    host_server_state(host.app)
+                    .services.runtime.resident_state(ContextId(context_id))
+                    .code_runs.active_inference()
                 )
-                active = host_server_state(host.app).services.runtime.resident_state(
-                    ContextId(context_id)
-                )
-                receiving_run = next(
-                    str(run.invocation.run_id)
-                    for run in active.runs
-                    if run.phase is RunPhase.RUNNING
-                )
+                assert active is not None
+                receiving_run = str(inference_public_id(active.origin))
                 history = await host.http.get(_dashboard_history_path(history_path))
                 assert history.status_code == 200, history.text
                 request = next(
@@ -1320,19 +1335,7 @@ async def test_answer_committing_before_settlement_is_not_stranded(
                 assert posted.status_code == 200, posted.text
             finally:
                 inference.release.set()
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda snapshot: any(
-                    item.phase is RunInboxDeliveryPhase.CONSUMED
-                    and snapshot.run(item.run_id).phase in SETTLED_RUN_PHASES
-                    for item in snapshot.inbox.deliveries_of_message(
-                        MessageId(posted.json()["message_id"])
-                    )
-                ),
-                what="the exact racing answer consumed by an ended execution",
-            )
-            later = await _await_later_runs_settled(host, context_id, old_run)
+            later = await _await_later_runs_settled(host, context_id, old_run, 2)
             assert len(later) == 2, later
             answer_run = next(
                 row for row in later if row["inference_id"] != receiving_run
@@ -1346,17 +1349,18 @@ async def test_answer_committing_before_settlement_is_not_stranded(
                 if row["message_id"] == posted.json()["message_id"]
             )
             assert [
-                (row["inference_id"], row["phase"])
+                (row["inference_id"], row["phase"], row["read_by_inference_id"])
                 for row in answer["inference_inbox_deliveries"]
             ] == [
-                (receiving_run, "pending"),
-                (answer_run["inference_id"], "consumed"),
+                (receiving_run, "consumed", answer_run["inference_id"]),
+                (answer_run["inference_id"], "consumed", answer_run["inference_id"]),
             ]
             old_steps = await host.http.get(
                 f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={old_run}"
             )
             assert old_steps.status_code == 200, old_steps.text
-            assert inference.request_count == 3
+            # Each inference asks twice: its code turn, then the reply ending it.
+            assert (inference.request_count, inference.exhausted_requests) == (6, 0)
 
 
 @local_launch_effect(
@@ -1372,18 +1376,20 @@ async def _late_approval_receiver_case(
     store_root = tmp_path / "late-approval-live-receiver"
     turns = (
         execute_python_turn(
-            "Request one actual plugin binding and explicitly wait in the same goal.",
-            _approval_request("email") + "\nawait suspend()",
+            "Request one actual plugin binding and end this inference.",
+            _approval_request("email") + "\n" + return_expression(),
         ),
         execute_python_turn(
             "Use the person's approval on the receiving invocation.",
-            'effect = await workspace.plugins.disable("email")\nawait me.dashboard.send("answer-report: " + repr(effect))\nreturn {}'
+            'effect = await workspace.plugins.disable("email")\nawait me.dashboard.send("answer-report: " + repr(effect))\n'
+            + return_expression()
             if spend_before_return
-            else "return {}",
+            else return_expression(),
         ),
         execute_python_turn(
             "A workspace approval serves the next request too.",
-            'try:\n    await workspace.plugins.disable("email")\n    report = {"refused": False}\nexcept Exception:\n    report = {"refused": True}\nawait me.dashboard.send("answer-report: " + repr(report))\nreturn {}',
+            'try:\n    await workspace.plugins.disable("email")\n    report = {"refused": False}\nexcept Exception:\n    report = {"refused": True}\nawait me.dashboard.send("answer-report: " + repr(report))\n'
+            + return_expression(),
         ),
     )
     with _HoldSecondConversationTurn(turns) as inference:
@@ -1442,10 +1448,10 @@ async def _late_approval_receiver_case(
                 if inference.exhausted_requests:
                     pytest.fail(
                         "Unexpected continuation before single-use delivery settled: "
-                        f"{[run.phase.value for run in snapshot.runs]}"
+                        f"{inference.refused_observations}"
                     )
-                return inference.request_count == 3 and _later_runs_settled(
-                    snapshot, old_run_id
+                return inference.selected == 3 and _later_runs_settled(
+                    snapshot, old_run_id, 2
                 )
 
             await wait_for_context_state(
@@ -1460,7 +1466,7 @@ async def _late_approval_receiver_case(
                 row for row in page.json()["items"] if row["inference_id"] != old_run_id
             ]
             assert all(row["phase"] == "succeeded" for row in later), page.text
-            assert inference.request_count == 3
+            assert (inference.request_count, inference.exhausted_requests) == (6, 0)
             for run in later:
                 step_page = await host.http.get(
                     f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={run['inference_id']}"
@@ -1490,11 +1496,14 @@ async def _late_approval_receiver_case(
                 for row in history.json()["messages"]
                 if row["message_id"] == approved.json()["message_id"]
             )
+            # The inference that answer arrived beside never read it.
             consumed = next(
                 row
                 for row in answer["inference_inbox_deliveries"]
                 if row["phase"] == "consumed"
+                and row["read_by_inference_id"] == row["inference_id"]
             )
+
             receiving_result = await _reported_value(
                 host, context_id, consumed["inference_id"], history_path
             )
@@ -1548,8 +1557,7 @@ try:
 except Exception:
     other_write_refused = True
 report = {{"selected_shown": shown == "granted bytes", "other_write_refused": other_write_refused}}
-await me.dashboard.send("answer-report: " + repr(report))
-return {{}}"""
+await me.dashboard.send("answer-report: " + repr(report))"""
         await _inline_file_approval_case(
             tmp_path,
             monkeypatch,
@@ -1559,12 +1567,12 @@ return {{}}"""
                 execute_python_turn(
                     "Explicitly retry the requested file after its actual approval.",
                     observer.removesuffix(
-                        '\nawait me.dashboard.send("answer-report: " + repr(report))\nreturn {}'
+                        '\nawait me.dashboard.send("answer-report: " + repr(report))'
                     ),
                 ),
                 execute_python_turn(
                     "Read the shown file observation, then return the held report.",
-                    'await me.dashboard.send("answer-report: " + repr(report))\nreturn {}',
+                    'await me.dashboard.send("answer-report: " + repr(report))',
                 ),
             ),
             private_markers=(private_marker,),
@@ -1623,8 +1631,7 @@ try:
 except Exception:
     escape_refused = True
 report = {{"same_listing": sorted(first_listing) == sorted(second_listing), "values": values, "sibling_refused": sibling_refused, "escape_refused": escape_refused}}
-await me.dashboard.send("answer-report: " + repr(report))
-return {{}}"""
+await me.dashboard.send("answer-report: " + repr(report))"""
         await _inline_file_approval_case(
             tmp_path,
             monkeypatch,
@@ -1666,8 +1673,7 @@ async def test_late_approval_cannot_bypass_the_receivers_current_authority(
 except Exception:
     refused = True
 report = {"refused": refused}
-await me.dashboard.send("answer-report: " + repr(report))
-return {}"""
+await me.dashboard.send("answer-report: " + repr(report))"""
     await _late_answer_case(
         tmp_path,
         monkeypatch,
@@ -1694,7 +1700,7 @@ async def test_consumed_late_answer_replays_once_after_host_restart(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed request_input call contains only quoted field text; its executable suffix waits on that typed handle and suspends, the next fixed turn reads the answer into a held name, and the last fixed turn returns that name without acquiring dependencies.",
+    reason="The fixed request_input call contains only quoted field text; its executable suffix opens one fixed WorkItem and ends, and the next fixed turn awaits that typed handle and ends with the held name without acquiring dependencies.",
 )
 @pytest.mark.anyio
 async def test_unanswered_human_request_parks_without_a_default_deadline(
@@ -1709,17 +1715,14 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
                     'pending = me.dashboard.request_input("Input", "Provide it.", fields=[{"key": "name", "label": "Name"}])',
                     'item = await work.create("Read the person\'s answer", refs=[], done_when=["the person answered"])',
                     "await item.start()",
-                    "await suspend()",
+                    return_expression(),
                 )
             ),
         ),
         execute_python_turn(
-            "Read the human answer.",
-            'answer = await pending\nawait item.complete()\nreport = {"name": answer["values"]["name"]}',
-        ),
-        execute_python_turn(
-            "Return the held answer.",
-            "return report",
+            "Read the human answer and return it.",
+            'answer = await pending\nawait item.complete()\nreport = {"name": answer["values"]["name"]}\n'
+            + return_expression("report"),
         ),
     )
     async with scripted_inference(store_root, monkeypatch, turns) as inference:
@@ -1739,31 +1742,17 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
             observed = result.unwrap()
             context_id = observed.context_id
             run_id = await _initial_execution(host, context_id)
-            pending = await host_server_state(host.app).services.runtime.snapshot(
-                ContextId(context_id)
-            )
-            assert run_outcome(pending).status is RunOutcomeStatus.PENDING
             run_path = f"/ui-api/v1/contexts/{context_id}/inferences/{run_id}"
             parked = await host.http.get(run_path)
             assert parked.status_code == 200, parked.text
+            assert parked.json()["inference"]["phase"] == "succeeded", parked.text
             parked_steps = await host.http.get(
                 f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={run_id}"
             )
             assert parked_steps.status_code == 200, parked_steps.text
             parked_items = parked_steps.json()["items"]
-            if parked.json()["inference"]["phase"] != "waiting":
-                detail_text = parked_steps.text
-                if parked_items:
-                    detail = await host.http.get(
-                        f"/ui-api/v1/contexts/{context_id}/code-runs/{parked_items[0]['code_run_id']}"
-                    )
-                    detail_text = detail.text
-                pytest.fail(
-                    "unanswered input did not park; "
-                    f"phase={parked.json()['run']['phase']!r} "
-                    f"detail={detail_text}"
-                )
-            assert inference.request_count == 1
+            # The asking inference's code turn and the reply that ended it.
+            assert (inference.request_count, inference.exhausted_requests) == (2, 0)
             assert len(parked_items) == 1
             assert parked_items[0]["error"] is None, parked_items
             channel_id = str(operator_channel_id(ContextId(context_id)))
@@ -1801,15 +1790,11 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
             assert len(later) == 1 and later[0]["phase"] == "succeeded", [
                 row["error"] for row in resumed_steps
             ]
-            historical = await host.http.get(run_path)
-            assert historical.status_code == 200, historical.text
-            assert historical.json()["inference"]["phase"] == "waiting", historical.text
             final = await _outcome(host, context_id)
             assert final.status is RunOutcomeStatus.RETURNED, final.error
             assert final.output == {"name": "Ada"}
-            resumed_steps = await run_steps(host, context_id, later[0]["inference_id"])
-            assert len(resumed_steps) == 2
-            assert inference.request_count == 3
+            assert len(resumed_steps) == 1
+            assert (inference.request_count, inference.exhausted_requests) == (4, 0)
 
 
 @local_launch_effect(
@@ -1853,14 +1838,18 @@ async def test_network_task_authority_reuses_actual_objects_and_expires(
             + f'handle = web.request("GET", {url!r})\nresult = await handle\nassert result["status_code"] == 200\n'
         )
         check_other = f'try:\n    await (web.request("GET", {other_url!r}))\nexcept OperationFailed:\n    other_refused = True\nelse:\n    other_refused = False\nassert other_refused\n'
-        expired = f'try:\n    await (web.request("GET", {url!r}))\nexcept OperationFailed:\n    refused = True\nelse:\n    refused = False\nassert refused\nawait me.dashboard.send("answer-report: " + repr({{"refused": refused}}))\nreturn {{}}'
+        expired = (
+            f'try:\n    await (web.request("GET", {url!r}))\nexcept OperationFailed:\n    refused = True\nelse:\n    refused = False\nassert refused\nawait me.dashboard.send("answer-report: " + repr({{"refused": refused}}))\n'
+            + return_expression()
+        )
         turns = (
             execute_python_turn(
                 "Continue the original request and reuse its exact Goal authority.",
                 effect
                 + effect
                 + check_other
-                + 'await me.dashboard.send("answer-report: " + repr({"reused": True, "other_refused": other_refused}))\nreturn {}',
+                + 'await me.dashboard.send("answer-report: " + repr({"reused": True, "other_refused": other_refused}))\n'
+                + return_expression(),
             ),
             execute_python_turn(
                 "Do not reuse Allow once after its Goal returned.", expired
@@ -1897,8 +1886,8 @@ async def test_network_task_authority_reuses_actual_objects_and_expires(
                     if isinstance(message.content, InteractionRequestContent)
                     and message.content.request.intent.value == "approval"
                 ]
-                [blocked] = state.steps
-                assert blocked.terminal is None
+                [blocked] = state.code_runs.records
+                assert state.code_runs.settlement(blocked.code_run_id) is None
                 assert not origin.requests_for("/approved-effect")
                 requirements = tuple(
                     requirement
@@ -1913,7 +1902,10 @@ async def test_network_task_authority_reuses_actual_objects_and_expires(
                     host, owner, request, {"intent": "approval", "decision": "approve"}
                 )
                 assert _returned(final)
-                assert final.steps[0].step_id == blocked.step_id
+                assert [record.code_run_id for record in final.code_runs.records] == [
+                    blocked.code_run_id
+                ]
+                [admission] = final.code_runs.admissions
                 assert len(origin.requests_for("/approved-effect")) == (
                     4 if shell else 2
                 )
@@ -1925,8 +1917,9 @@ async def test_network_task_authority_reuses_actual_objects_and_expires(
                 channel = operator_channel_id(ContextId(owner))
                 history = f"/ui-api/v1/contexts/{owner}/channels/{channel}/messages"
                 assert await _reported_value(
-                    host, owner, str(blocked.run_id), history
+                    host, owner, str(inference_public_id(admission.origin)), history
                 ) == {"reused": True, "other_refused": True}
+
                 await _set_approval_policy(host, "never")
                 later = await _converse_after_goal(
                     host, owner, "Use the endpoint in a later Goal"
@@ -2178,25 +2171,24 @@ try:
 except Exception:
     refused = True
 report = {{"refused": refused}}
-await me.dashboard.send("answer-report: " + repr(report))
-return {{}}"""
+await me.dashboard.send("answer-report: " + repr(report))"""
         await _inline_file_approval_case(
             tmp_path,
             monkeypatch,
             request_code=request,
             responses=({"intent": "approval", "decision": "approve"},),
-            deny_requested_object=True,
+            denied_file=target,
             observer_code=observer,
             observation_turns=(
                 execute_python_turn(
                     "Attempt the selected write under the current File denial.",
                     observer.removesuffix(
-                        '\nawait me.dashboard.send("answer-report: " + repr(report))\nreturn {}'
+                        '\nawait me.dashboard.send("answer-report: " + repr(report))'
                     ),
                 ),
                 execute_python_turn(
                     "Read the write observation and return the held report.",
-                    'await me.dashboard.send("answer-report: " + repr(report))\nreturn {}',
+                    'await me.dashboard.send("answer-report: " + repr(report))',
                 ),
             ),
             expected_output={"refused": False},
@@ -2211,8 +2203,7 @@ async def _post_while_receiver_step_is_held(
     host: LaneHost,
     inference: _HoldSecondConversationTurn,
     key: str,
-    on_posted: Callable[[str], None] = lambda _message_id: None,
-) -> tuple[str, str, str, str]:
+) -> tuple[str, str, str, str, str]:
     initial = await host.sdk.contexts.create(
         ContextCreateRequest(
             instructions="Establish the durable Context",
@@ -2225,13 +2216,13 @@ async def _post_while_receiver_step_is_held(
     )
     assert isinstance(initial, Success), initial
     context_id = initial.unwrap().context_id
-    await _initial_execution(host, context_id)
+    initial_id = await _initial_execution(host, context_id)
     channel_id = str(operator_channel_id(ContextId(context_id)))
     path = f"/api/v1/contexts/{context_id}/channels/{channel_id}/messages"
     try:
         first = await host.http.post(
             path,
-            json={"message": "Begin work whose last Step is executing"},
+            json={"message": "Begin work whose inference is running"},
             headers=headers(f"{key}-start", f"{key}-start"),
         )
         assert first.status_code == 200, first.text
@@ -2240,12 +2231,11 @@ async def _post_while_receiver_step_is_held(
         )
         late = await host.http.post(
             path,
-            json={"message": "Input arriving while the last Step executes"},
+            json={"message": _LATE_INPUT},
             headers=headers(f"{key}-late", f"{key}-late"),
         )
         assert late.status_code == 200, late.text
         message_id = late.json()["message_id"]
-        on_posted(message_id)
         history = await host.http.get(_dashboard_history_path(path))
         assert history.status_code == 200, history.text
         pending = next(
@@ -2256,36 +2246,43 @@ async def _post_while_receiver_step_is_held(
         receiver_id = delivery[0]["inference_id"]
     finally:
         inference.release.set()
-    return context_id, path, message_id, receiver_id
+    return context_id, initial_id, path, message_id, receiver_id
+
+
+_LATE_INPUT = "Input arriving while the current inference runs"
 
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The receiver-code parameter selects fixed message acknowledgement and return variants; the generated Steps do not acquire dependencies.",
+    reason="The receiver parameter selects a fixed return turn or a provider refusal; the generated code only replies to one fixture message.",
 )
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("receiver_code", "receiver_phase"),
+    ("receiver_turn", "receiver_phase"),
     [
-        ("return {}", "succeeded"),
-        ('raise RunFailed("The requested work failed")', "failed"),
+        (
+            execute_python_turn("End the current inference.", return_expression()),
+            "succeeded",
+        ),
+        (400, "failed"),
     ],
+    ids=["succeeded", "failed"],
 )
 async def test_unread_message_reaches_a_new_run_after_its_receiver_settles(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    receiver_code: str,
+    receiver_turn: ScriptedTurn,
     receiver_phase: str,
 ) -> None:
     store_root = tmp_path / "unread-message-receiver"
     turns = (
         execute_python_turn(
-            "Complete the initial invocation.", 'return {"done": True}'
+            "Complete the initial invocation.", return_expression('{"done": True}')
         ),
-        execute_python_turn("End the current invocation.", receiver_code),
+        receiver_turn,
         execute_python_turn(
             "Answer the input the previous invocation never read.",
-            'await next(item for item in me.mailbox[me.step] if item.meta["authority"] == "user" and isinstance(item.gist, dict) and item.gist.get("content", {}).get("kind") == "text").reply("Late input handled")\nreturn {}',
+            _reply_to(_LATE_INPUT, '"Late input handled"'),
         ),
     )
     with _HoldSecondConversationTurn(turns) as inference:
@@ -2293,38 +2290,28 @@ async def test_unread_message_reaches_a_new_run_after_its_receiver_settles(
         async with open_lane_host(store_root) as host:
             (
                 context_id,
+                initial_id,
                 path,
                 message_id,
                 receiver_id,
             ) = await _post_while_receiver_step_is_held(
                 host, inference, f"unread-{receiver_phase}"
             )
-            state = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda snapshot: any(
-                    run.invocation.communication_origin is not None
-                    and str(run.invocation.communication_origin.message_id)
-                    == message_id
-                    and run.phase in SETTLED_RUN_PHASES
-                    for run in snapshot.runs
-                ),
-                what="settlement of the unread message's originated Run",
+            later = await _await_later_runs_settled(host, context_id, initial_id, 2)
+            phases = {row["inference_id"]: row["phase"] for row in later}
+            assert phases[receiver_id] == receiver_phase, later
+            [new_run_id] = set(phases) - {receiver_id}
+            assert phases[new_run_id] == "succeeded", later
+            assert len(phases) == 2, later
+            state = await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(context_id)
             )
-            originated = [
-                run
-                for run in state.runs
-                if run.invocation.communication_origin is not None
-                and str(run.invocation.communication_origin.message_id) == message_id
+            [originated] = [
+                admission
+                for admission in state.code_runs.admissions
+                if str(admission.request_message_id) == message_id
             ]
-            page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
-            assert page.status_code == 200, page.text
-            phases = {row["inference_id"]: row["phase"] for row in page.json()["items"]}
-            assert phases[receiver_id] == receiver_phase, page.text
-            assert len(originated) == 1
-            new_run_id = str(originated[0].invocation.run_id)
-            assert phases[new_run_id] == "succeeded", page.text
-            assert len(phases) == 3, page.text
+            assert str(inference_public_id(originated.origin)) == new_run_id
             history = await host.http.get(_dashboard_history_path(path))
             assert history.status_code == 200, history.text
             message = next(
@@ -2333,81 +2320,61 @@ async def test_unread_message_reaches_a_new_run_after_its_receiver_settles(
                 if row["message_id"] == message_id
             )
             assert [
-                (row["inference_id"], row["phase"])
+                (row["inference_id"], row["phase"], row["read_by_inference_id"])
                 for row in message["inference_inbox_deliveries"]
-            ] == [(receiver_id, "pending"), (new_run_id, "consumed")]
+            ] == [
+                (receiver_id, "consumed", new_run_id),
+                (new_run_id, "consumed", new_run_id),
+            ]
             assert [
                 row["data"]["text"]
                 for row in history.json()["messages"]
                 if row["data"].get("text") == "Late input handled"
             ] == ["Late input handled"]
-            assert inference.request_count == 3
+            assert (inference.selected, inference.exhausted_requests) == (3, 0)
 
 
 @pytest.mark.anyio
 async def test_a_message_originates_at_most_one_automatic_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The late input originates one inference, which fails at its first model
+    # request. A later dispatch does not originate another one for it.
     store_root = tmp_path / "one-origin-run"
     turns = (
         execute_python_turn(
-            "Complete the initial invocation.", 'return {"done": True}'
+            "Complete the initial invocation.", return_expression('{"done": True}')
         ),
-        execute_python_turn("End the current invocation.", "return {}"),
-        execute_python_turn(
-            "Expose an unexpected second automatic Run.",
-            "return {}",
-        ),
+        execute_python_turn("End the current invocation.", return_expression()),
+        400,
     )
-    original_start = ContextRuntimeQueries.require_context_access
     original_dispatch = (
         ContextConversationDispatcher.dispatch_pending_context_conversation
     )
-    late_message: list[str] = []
-    failed_origins: list[str] = []
     dispatched_after_failure = anyio.Event()
 
-    async def fail_originated_run_before_its_step(
-        queries: ContextRuntimeQueries, context_id: ContextId
-    ) -> None:
-        if not late_message:
-            return await original_start(queries, context_id)
-        state = host_server_state(host.app).services.runtime.resident_state(context_id)
-        run = state.runs[-1] if state.runs else None
-        origin = None if run is None else run.invocation.communication_origin
-        if (
-            run is not None
-            and run.phase is RunPhase.QUEUED
-            and origin is not None
-            and str(origin.message_id) in late_message
-        ):
-            if failed_origins:
-                # A second admission is a failure of this test. Waiting here
-                # holds Host shutdown for the Step escalation budget, which
-                # outlives the runner and kills its worker.
-                raise RuntimeError("Controlled originated Run admitted a second time")
-            failed_origins.append(str(run.invocation.run_id))
-            raise RuntimeError("Controlled originated Run failure before its Step")
-        await original_start(queries, context_id)
+    def originated_failed(state: ContextState, message_id: str) -> bool:
+        return any(
+            str(admission.request_message_id) == message_id
+            and admission.lifecycle is not None
+            and admission.lifecycle.phase.value == "failed"
+            for admission in state.code_runs.admissions
+        )
 
     async def observe_dispatch(
         dispatcher: ContextConversationDispatcher, context_id: ContextId
     ) -> None:
         await original_dispatch(dispatcher, context_id)
-        if failed_origins and not dispatched_after_failure.is_set():
+        if late_message and not dispatched_after_failure.is_set():
             state = host_server_state(host.app).services.runtime.resident_state(
                 context_id
             )
-            if str(state.run(RunId(failed_origins[0])).phase) == "failed":
+            if originated_failed(state, late_message[0]):
                 dispatched_after_failure.set()
 
+    late_message: list[str] = []
     with _HoldSecondConversationTurn(turns) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
-        monkeypatch.setattr(
-            ContextRuntimeQueries,
-            "require_context_access",
-            fail_originated_run_before_its_step,
-        )
         monkeypatch.setattr(
             ContextConversationDispatcher,
             "dispatch_pending_context_conversation",
@@ -2416,36 +2383,41 @@ async def test_a_message_originates_at_most_one_automatic_run(
         async with open_lane_host(store_root) as host:
             (
                 context_id,
-                path,
+                initial_id,
+                _path,
                 message_id,
                 receiver_id,
-            ) = await _post_while_receiver_step_is_held(
-                host, inference, "one-origin", late_message.append
+            ) = await _post_while_receiver_step_is_held(host, inference, "one-origin")
+            late_message.append(message_id)
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda snapshot: originated_failed(snapshot, message_id)
+                and _idle(snapshot),
+                what="the failure of the inference the late input originated",
             )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await dispatched_after_failure.wait()
-            assert len(failed_origins) == 1
             state = host_server_state(host.app).services.runtime.resident_state(
                 ContextId(context_id)
             )
-            assert {
-                str(run.invocation.run_id): str(run.phase) for run in state.runs
-            } == {
-                str(state.runs[0].invocation.run_id): "succeeded",
-                receiver_id: "succeeded",
-                failed_origins[0]: "failed",
-            }
-            pending = next(
-                item
-                for item in state.conversation_inputs
-                if str(item.message_id) == message_id
+            assert len(inference_read_facts(state)) == 3, describe_context_progress(
+                state
             )
-            assert pending.assigned_run_id is None
-            assert [
-                (str(delivery.run_id), str(delivery.phase))
-                for delivery in state.inbox.deliveries_of_message(pending.message_id)
-            ] == [(receiver_id, "pending"), (failed_origins[0], "pending")]
-            assert inference.request_count == 2
+            originated = [
+                str(inference_public_id(admission.origin))
+                for admission in state.code_runs.admissions
+                if str(admission.request_message_id) == message_id
+            ]
+            assert len(originated) == 1, originated
+            phases = {
+                str(fact.inference_id): fact.phase.value
+                for fact in inference_read_facts(state)
+            }
+            assert phases[initial_id] == "succeeded"
+            assert phases[receiver_id] == "succeeded"
+            assert phases[originated[0]] == "failed"
+            assert (inference.selected, inference.exhausted_requests) == (3, 0)
 
 
 @local_launch_effect(
@@ -2731,10 +2703,11 @@ async def test_expired_goal_approval_cannot_authorize_a_later_task(
     turns = (
         execute_python_turn(
             "Request permission and end this task.",
-            _approval_request("email") + "\nreturn {}",
+            _approval_request("email") + "\n" + return_expression(),
         ),
         execute_python_turn(
-            "Finish a later task without spending the old answer.", "return {}"
+            "Finish a later task without spending the old answer.",
+            return_expression(),
         ),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
@@ -2756,8 +2729,22 @@ async def test_expired_goal_approval_cannot_authorize_a_later_task(
                 for row in history.json()["messages"]
                 if row["data"].get("kind") == "interaction_request"
             )
+            # A workspace's task goal ends when it is archived.
+            for action in ("archive", "restore"):
+                detail = await host.http.get(f"/ui-api/v1/contexts/{owner}")
+                assert detail.status_code == 200, detail.text
+                changed = await host.http.post(
+                    f"/ui-api/v1/workspaces/{owner}:{action}",
+                    params={"wait_for_archived": "true"}
+                    if action == "archive"
+                    else None,
+                    json={"expected_revision": detail.json()["revision"]},
+                    headers=headers(f"stale-{action}", f"stale-{action}"),
+                )
+                assert changed.status_code == 200, changed.text
             await converse(host, owner, "Complete a different task")
             before = await host.http.get(f"/ui-api/v1/contexts/{owner}/plugins")
+
             assert before.status_code == 200, before.text
             answer = await host.http.post(
                 f"/api/v1/contexts/{owner}/channels/messages/respond",

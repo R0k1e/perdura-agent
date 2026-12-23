@@ -98,7 +98,8 @@ async def test_a_long_text_value_is_stored_once_and_survives_context_open(
             "store a long stdout once",
             permissions=owned_context_permissions(),
         )
-        assert inference.request_count == 1
+        # The scripted server answers the report's CodeRun itself.
+        assert inference.request_count == 2
         assert run.status is RunOutcomeStatus.RETURNED, run.error
         context_id = ContextId(run.context_id)
         report = await read_written_json_object(

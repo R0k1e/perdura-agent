@@ -1,9 +1,10 @@
 """A bound OpaqueSecretRef renders as ${perdura.secret:name} on the Agent path.
 
-One Run stores a distinctive token, binds the returned reference, lists
-the names in force, and the next Step reads the [Variables] excerpt and
-the recorded store call result. Neither surface, nor the list rows, nor the
-Step return carries the stored plaintext.
+One CodeRun stores a distinctive token, binds the returned reference, prints
+it, and lists the names in force; the next request of the inference reads
+that printed output, and the Dashboard records the store call's reference.
+Neither surface, nor the list rows, nor the final value carries the stored
+plaintext.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import httpx
 import pytest
 from helpers.http_app import read_test_context_step_context, read_test_context_steps
 from helpers.json_narrowing import as_dict, as_list
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -39,6 +40,7 @@ _STORE_AND_LIST = execute_python_turn(
     "Storing a secret and listing the names in force.",
     f"""ref = await workspace.secrets.store({_SECRET_NAME!r}, {_STORED_TOKEN!r})
 nested = {{"k": ref}}
+print(ref, nested)
 names = await workspace.secrets.list()""",
 )
 
@@ -56,8 +58,8 @@ _READ_THE_REF = execute_python_turn(
 )
 
 _RETURN_REPORT = execute_python_turn(
-    "Returning what the previous Step recorded.",
-    """return report""",
+    "Returning what the previous CodeRun recorded.",
+    return_expression("report"),
 )
 
 
@@ -82,7 +84,8 @@ async def test_a_bound_secret_ref_renders_as_its_placeholder(
                 "a secret ref renders as its name",
                 permissions=owned_context_permissions(),
             )
-        assert inference.request_count == 3
+        # The final value's reply ends the inference without a scripted turn.
+        assert inference.request_count == 4
 
         context_id = ContextId(run.context_id)
         steps = await read_test_context_steps(store_root, context_id)
@@ -92,7 +95,7 @@ async def test_a_bound_secret_ref_renders_as_its_placeholder(
             "succeeded",
         ]
 
-        report = as_dict(run.output, description="the Step return")
+        report = as_dict(run.output, description="the final value")
         assert report["ref_type"] == "OpaqueSecretRef"
         assert report["ref_str"] == _PLACEHOLDER
         listed = as_list(report["listed"], description="listed rows")
@@ -110,13 +113,14 @@ async def test_a_bound_secret_ref_renders_as_its_placeholder(
             )
         except httpx.HTTPStatusError as error:
             raise AssertionError(error.response.text) from error
-        assert context.live_variables is not None
-        variables = {
-            variable.public_path: variable for variable in context.live_variables
-        }
-        assert variables["ref"].value_type == "OpaqueSecretRef"
-        assert variables["ref"].bounded_value_excerpt == repr(_PLACEHOLDER)
-        assert variables["nested"].bounded_value_excerpt == repr({"k": _PLACEHOLDER})
+        (printed,) = (
+            message.content
+            for message in context.full_context
+            if message.role.value == "tool"
+            and isinstance(message.content, str)
+            and str(steps[0].step_id) in message.content
+        )
+        assert _PLACEHOLDER in printed, printed
 
         store_calls = [
             call
@@ -125,9 +129,12 @@ async def test_a_bound_secret_ref_renders_as_its_placeholder(
             if call.name == "workspace.secrets.store"
         ]
         assert store_calls
+        # The Dashboard records the call's result as the reference it returned.
         assert all(
-            json.loads(call.result_excerpt) == _PLACEHOLDER for call in store_calls
-        )
+            json.loads(call.result_excerpt)
+            == {"kind": "opaque_secret_ref", "name": _SECRET_NAME}
+            for call in store_calls
+        ), [call.result_excerpt for call in store_calls]
 
         list_calls = [
             call
@@ -138,8 +145,7 @@ async def test_a_bound_secret_ref_renders_as_its_placeholder(
         assert list_calls
         surfaces = (
             report,
-            variables["ref"].bounded_value_excerpt,
-            variables["nested"].bounded_value_excerpt,
+            printed,
             [call.result_excerpt for call in (*store_calls, *list_calls)],
             listed,
         )

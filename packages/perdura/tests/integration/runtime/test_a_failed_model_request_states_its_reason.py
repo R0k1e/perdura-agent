@@ -1,9 +1,10 @@
-"""A Step whose model request is refused tells the Dashboard why.
+"""An inference whose model request is refused tells the Dashboard why.
 
-A real Run on the Claude Code route against an endpoint that refuses every
-Step request fails. The Dashboard's Run and Step views carry the provider's
-typed code and the upstream's own words, masked, so a person can be told the
-reason in their language with the provider's text beside it.
+A real inference on the Claude Code route against an endpoint that refuses
+every request fails before any code runs. The Dashboard's inference view
+carries the provider's typed code and the upstream's own words, masked, so a
+person can be told the reason in their language with the provider's text
+beside it.
 """
 
 from __future__ import annotations
@@ -58,26 +59,19 @@ async def test_a_refused_step_carries_its_code_and_the_upstream_words(
         )
         assert runs.status_code == 200, runs.text
         (run,) = [item for item in runs.json()["items"] if item["phase"] == "failed"]
-        steps = await host.http.get(
+        code_runs = await host.http.get(
             f"/ui-api/v1/contexts/{context_id}/code-runs?inference_id={run['inference_id']}",
             headers=dashboard,
         )
-        assert steps.status_code == 200, steps.text
-        failed_step = steps.json()["items"][-1]
-        detail = await host.http.get(
-            f"/ui-api/v1/contexts/{context_id}/code-runs/{failed_step['code_run_id']}",
-            headers=dashboard,
-        )
-        assert detail.status_code == 200, detail.text
+        assert code_runs.status_code == 200, code_runs.text
 
-    expected_words = "model is not available to this account; token ***"
-    run_failure = run["model_failure"]
-    step_failure = detail.json()["error"]["model_failure"]
-    for stated in (run_failure, step_failure):
-        assert stated["code"] == "invalid_configuration", stated
-        assert expected_words in stated["upstream"]
-        assert "HTTP 400" in stated["upstream"]
-        assert _CLAUDE_CODE_TOKEN not in stated["upstream"]
+    # The refused request ran no code: the inference alone states the reason.
+    assert code_runs.json()["items"] == []
+    stated = run["model_failure"]
+    assert stated["code"] == "invalid_configuration", stated
+    assert "model is not available to this account; token ***" in stated["upstream"]
+    assert "HTTP 400" in stated["upstream"]
+    assert _CLAUDE_CODE_TOKEN not in stated["upstream"]
 
 
 @pytest.mark.anyio

@@ -9,12 +9,18 @@ from helpers.context_completion import (
     wait_for_store_completion,
 )
 from helpers.conversation_runs import converse, personal_context_id
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
-from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
@@ -26,7 +32,8 @@ _ASK_TURN = execute_python_turn(
     'item = await work.create("Confirm the answer", done_when="The answer is confirmed.")\n'
     "await item.start()\n"
     'pending_request = me.dashboard.request_confirmation("Confirm", "Go ahead?")\n'
-    "await suspend()",
+    "await item.update(waiting_for=pending_request)\n"
+    f"{PARK_PROGRAM}",
 )
 _READ_TURN = execute_python_turn(
     "Read the answer.",
@@ -42,7 +49,7 @@ _FINISH_TURN = execute_python_turn(
     "draft.write_text('An unsubmitted draft.')\n"
     "await me.dashboard.send('Here is a draft.', files=[str(draft)])\n"
     "await me.dashboard.send('The confirmation has been recorded.')\n"
-    "return confirmed",
+    f"{return_expression('confirmed')}",
 )
 
 
@@ -152,8 +159,7 @@ async def test_job_and_usage_costs_follow_current_prices_for_unpriced_requests(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase is RunPhase.WAITING,
+                predicate=parked,
                 what="the job waiting on the person",
             )
             before = await _summary(host, context_id)
@@ -229,8 +235,7 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
             await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase is RunPhase.WAITING,
+                predicate=parked,
                 what="the job waiting on the person",
             )
             running = await _summary(host, context_id)
@@ -292,10 +297,13 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
                 },
             )
             assert answered.status_code == 200, answered.text
-            completion = await wait_for_store_completion(
-                host.store_root, SdkContextId(context_id)
+            await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 3
+                and parked(snapshot),
+                what="the answered job to finish",
             )
-            assert isinstance(completion, Success), completion
 
             finished = await _summary(host, context_id)
             assert finished["request_count"] == 1
@@ -409,13 +417,6 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
                 json={"through_message_id": message["message_id"]},
             )
             assert acknowledged.status_code == 200, acknowledged.text
-            await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: snapshot.record.lifecycle
-                is ContextLifecycle.CLOSED,
-                what="the single-purpose workspace to archive",
-            )
             (read_item,) = (await host.http.get(receipts_path)).json()["items"]
             assert read_item["unread_message_count"] == 0
             assert not any(result["unseen"] for result in read_item["results"])
@@ -458,9 +459,11 @@ async def test_a_workspace_summary_quotes_the_message_that_led_to_its_opening(
         execute_python_turn("Consider the request.", "comparison = 'exports'"),
         execute_python_turn(
             "Hand off the comparison.",
-            'await workspace.open("Reconcile the export rows")\nreturn',
+            'await workspace.open("Reconcile the export rows")',
         ),
-        execute_python_turn("Finish the comparison.", "return True"),
+        execute_python_turn("Finish the comparison.", return_expression("True")),
+        # The opened workspace reads its instructions once.
+        "Nothing to do until asked.",
     )
     async with scripted_inference(tmp_path / "instance", monkeypatch, turns):
         async with open_lane_host(tmp_path / "instance") as host:
@@ -469,6 +472,12 @@ async def test_a_workspace_summary_quotes_the_message_that_led_to_its_opening(
             workspaces = await host.http.get("/ui-api/v1/workspaces")
             assert workspaces.status_code == 200, workspaces.text
             (workspace,) = workspaces.json()["items"]
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=workspace["context_id"],
+                predicate=parked,
+                what="the opened workspace to read its instructions",
+            )
             summary = await _summary(host, workspace["context_id"])
             (origin,) = summary["originating_requests"]
             assert origin["text"] == request
@@ -479,17 +488,16 @@ async def test_work_items_each_have_a_receipt_and_reconcile_workspace_totals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     turns = (
-        execute_python_turn("Set up the workspace.", "return True"),
+        execute_python_turn("Set up the workspace.", return_expression("True")),
         execute_python_turn(
             "Compare the columns.",
-            'request = next(item for item in me.mailbox[me.step] if item.meta["authority"] == "user")\n'
-            'item = await work.create("Compare the columns", refs=[request], done_when="Column differences are known.")\n'
-            "await item.start()\nawait item.complete()\nreturn True",
+            'item = await work.create("Compare the columns", done_when="Column differences are known.")\n'
+            f"await item.start()\nawait item.complete()\n{return_expression('True')}",
         ),
         execute_python_turn(
             "Count the pages.",
             'item = await work.create("Count the pages", done_when="The page count is known.")\n'
-            "await item.start()\nawait item.complete()\nreturn True",
+            f"await item.start()\nawait item.complete()\n{return_expression('True')}",
         ),
     )
     requests = ("Which columns are different?", "How many pages are there?")
@@ -519,13 +527,6 @@ async def test_work_items_each_have_a_receipt_and_reconcile_workspace_totals(
             assert isinstance(opening, Success), opening
             for request in requests:
                 await converse(host, context_id, request)
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda snapshot: snapshot.record.lifecycle
-                is ContextLifecycle.CLOSED,
-                what="the last delivered workspace turn to archive",
-            )
             response = await host.http.get(f"/ui-api/v1/contexts/{context_id}/receipts")
             assert response.status_code == 200, response.text
             unpriced = response.json()

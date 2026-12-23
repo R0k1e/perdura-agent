@@ -11,7 +11,6 @@ from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.context_completion import (
     wait_for_store_completion,
 )
-from helpers.execution_path import native_execution
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -496,7 +495,9 @@ async def test_context_creation_and_state_replay_across_http_and_sdk(
     assert _dict(raw_state, context="raw state")["status"] == "paused"
     conflict = _problem(parity["sdk_conflict"], context="sdk_conflict")
     assert conflict["code"] == RemoteProblemKind.IDEMPOTENCY_CONFLICT.value
-    assert parity["requests"] == 2 * (1 + int(native_execution()))
+    # The distinct Context asks for its code turn and the reply that ends it;
+    # the first one is paused after its code turn and asks for nothing more.
+    assert parity["requests"] == 3
 
 
 @pytest.mark.anyio
@@ -508,7 +509,7 @@ async def test_public_context_with_empty_mcp_servers_uses_the_mcp_config_provide
 
     response = _body(mcp["response"], 200, context="empty-mcp run")
     assert _ok(mcp["sdk_replay"], context="empty-mcp sdk replay") == response
-    assert mcp["requests"] == 1 + int(native_execution())
+    assert mcp["requests"] == 2
 
 
 @pytest.mark.anyio

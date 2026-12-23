@@ -318,7 +318,7 @@ None  # perdura-test: report returned""",
             assert runtime.contexts.history_loads(parked) == 0
 
 
-async def test_channel_replays_old_step_updates_without_loading_context_history(
+async def test_channel_replays_old_inference_updates_without_loading_context_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
@@ -352,21 +352,28 @@ async def test_channel_replays_old_step_updates_without_loading_context_history(
                 posted_id = await post_directed_message(
                     host, str(workspace), "Replay this input."
                 )
-                next_step = before.next_step_seq()
                 state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(workspace),
-                    predicate=lambda current: parked(current)
-                    and current.next_step_seq() >= next_step + 3,
-                    what="three replay Steps followed by a parked workspace",
+                    predicate=_parked_after(_ended_inferences(before)),
+                    what="two replay CodeRuns followed by a parked workspace",
                 )
-                first = next(step for step in state.steps if step.seq == next_step)
-                assert posted_id in first.inbox_message_ids
-                assert first.terminal_message_id is not None
-                started = await runtime.get_message(workspace, first.started_message_id)
-                exited = await runtime.get_message(workspace, first.terminal_message_id)
-                assert started is not None and exited is not None
-                expected = [started[0], exited[0]]
+                (admission,) = (
+                    item
+                    for item in state.code_runs.admissions
+                    if item.request_message_id == posted_id
+                )
+                assert admission.lifecycle is not None
+                assert admission.lifecycle.terminal_message_id is not None
+                assert len(state.code_runs.settled) == 2
+                started = await runtime.get_message(
+                    workspace, admission.admission_message_id
+                )
+                ended = await runtime.get_message(
+                    workspace, admission.lifecycle.terminal_message_id
+                )
+                assert started is not None and ended is not None
+                expected = [started[0], ended[0]]
 
     dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
 
@@ -389,7 +396,6 @@ async def test_channel_replays_old_step_updates_without_loading_context_history(
             assert isinstance(runtime, ContextHostRuntime)
             current = await runtime.current(workspace)
             assert isinstance(current, CurrentContextState)
-            assert first.step_id not in {step.step_id for step in current.current_steps}
             path = f"/api/v1/contexts/{workspace}/channels/{channel}/events"
             observed = []
             async with serve_http_app(host.app) as base_url:
