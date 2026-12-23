@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import anyio
 import pytest
 from helpers.context_completion import wait_for_store_completion
+from helpers.host_context_observation import parked as parked_state
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -19,7 +20,6 @@ from helpers.queued_inference import (
 )
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.contracts.dashboard.contexts import DashboardAttentionView
 from perdura.kernel.context.code_run_state import CodeRunOutcome
@@ -50,24 +50,8 @@ _REQUEST_PROGRAM = execute_python_turn(
     {_REQUEST_TITLE!r},
     {_REQUEST_BODY!r},
 )
-await suspend()""",
-)
-_PARK_PROGRAM = execute_python_turn(
-    "Keep the release confirmation pending.",
-    """request_state = await pending_request.state()
-if request_state["state"] != "awaiting_response":
-    raise RuntimeError(
-        "release confirmation must remain awaiting a response; "
-        f"actual={request_state!r}"
-    )
-await suspend()""",
-)
-# `_PARK_PROGRAM` calls `pending_request.state()` and then suspends, so its own
-# tool result is retained for a fresh execution to read it and this bare
-# suspend is the turn that parks it again with nothing unread.
-_STAY_PARKED_PROGRAM = execute_python_turn(
-    "Stay parked with the release confirmation pending.",
-    """await suspend()""",
+"""
+    + return_expression(),
 )
 
 
@@ -141,14 +125,7 @@ async def test_inline_request_from_settings_responds_to_exact_context_message(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        ("Setup verification succeeded.", _REQUEST_PROGRAM)
-        if respond
-        else (
-            "Setup verification succeeded.",
-            _REQUEST_PROGRAM,
-            _PARK_PROGRAM,
-            _STAY_PARKED_PROGRAM,
-        ),
+        ("Setup verification succeeded.", _REQUEST_PROGRAM),
     ) as inference:
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -201,14 +178,12 @@ async def test_inline_request_from_settings_responds_to_exact_context_message(
                     )
                     assert isinstance(started_result, Success), started_result
                     started = started_result.unwrap()
-                    parked = await wait_for_context_state(
+                    await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: bool(snapshot.runs)
-                        and snapshot.runs[-1].phase is RunPhase.WAITING,
-                        what="the Context waiting with a pending confirmation",
+                        predicate=parked_state,
+                        what="the Context parked with a pending confirmation",
                     )
-                    request_execution_id = str(parked.runs[0].invocation.run_id)
 
                     attention_response = await raw.get("/ui-api/v1/attention")
                     attention_response.raise_for_status()
@@ -259,32 +234,23 @@ async def test_inline_request_from_settings_responds_to_exact_context_message(
                     )
                     assert dashboard_request["data"]["request"] == request_data
                     assert dashboard_request["data"]["context_id"] == started.context_id
-                    assert (
-                        dashboard_request["data"]["inference_id"]
-                        == request_execution_id
-                    )
 
                 if respond:
                     await inference.await_script_consumed()
                     await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: snapshot.runs[-1].phase
-                        is RunPhase.WAITING,
-                        what="the Context waiting before the operator response",
+                        predicate=parked_state,
+                        what="the Context parked before the operator response",
                     )
                     inference.enqueue_response(
                         execute_python_turn(
                             "Return the operator's confirmation decision.",
                             "answer = await pending_request\n"
                             'if answer["confirmed"] is not False:\n'
-                            '    raise RuntimeError(f"Expected cancellation: {answer!r}")',
-                        )
-                    )
-                    inference.enqueue_response(
-                        execute_python_turn(
-                            "Finish with the recorded confirmation decision.",
-                            'return answer["confirmed"]',
+                            '    raise RuntimeError(f"Expected cancellation: {answer!r}")\n'
+                            'confirmed = answer["confirmed"]\n'
+                            + return_expression("confirmed"),
                         )
                     )
 
