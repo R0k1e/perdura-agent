@@ -429,21 +429,34 @@ fn run_system_command(command: &mut Command, limit: Duration) -> Result<(), Stri
     ))
 }
 
+/// Why the app may still not be opened. The page states it in the person's
+/// language; `detail` is the system's own text.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AllowOpeningFailure {
+    NotInApplications,
+    CommandFailed { detail: String },
+}
+
+fn clear_quarantine_of(app: &Path) -> Result<(), AllowOpeningFailure> {
+    if !app.exists() {
+        return Err(AllowOpeningFailure::NotInApplications);
+    }
+    run_system_command(
+        Command::new("/usr/bin/xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(app),
+        SYSTEM_COMMAND_LIMIT,
+    )
+    .map_err(|detail| AllowOpeningFailure::CommandFailed { detail })
+}
+
 /// Async so that the commands do not hold the window's thread.
 #[tauri::command]
-async fn clear_download_quarantine() -> Result<(), String> {
+async fn clear_download_quarantine() -> Result<(), AllowOpeningFailure> {
     tauri::async_runtime::spawn_blocking(|| {
         let path = Path::new(APPLICATIONS_APP);
-        if !path.exists() {
-            return Err("Move Perdura into Applications first.".into());
-        }
-        run_system_command(
-            Command::new("/usr/bin/xattr")
-                .args(["-dr", "com.apple.quarantine"])
-                .arg(path),
-            SYSTEM_COMMAND_LIMIT,
-        )
-        .map_err(|error| format!("Clearing the download quarantine failed: {error}"))?;
+        clear_quarantine_of(path)?;
         let _ = run_system_command(
             Command::new("/usr/bin/open").arg(path),
             SYSTEM_COMMAND_LIMIT,
@@ -451,7 +464,9 @@ async fn clear_download_quarantine() -> Result<(), String> {
         std::process::exit(0);
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| AllowOpeningFailure::CommandFailed {
+        detail: error.to_string(),
+    })?
 }
 
 fn start_runtime<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -856,6 +871,16 @@ mod tests {
             super::SYSTEM_COMMAND_LIMIT
         )
         .is_ok());
+    }
+
+    #[test]
+    fn an_app_outside_applications_is_named_as_the_reason() {
+        let failure = super::clear_quarantine_of(Path::new("/nonexistent/Perdura.app"))
+            .expect_err("an app that is not there cannot be allowed");
+        assert_eq!(
+            serde_json::to_value(failure).expect("a failure serializes"),
+            serde_json::json!({ "kind": "not_in_applications" })
+        );
     }
 
     #[test]
