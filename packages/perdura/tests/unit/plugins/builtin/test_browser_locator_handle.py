@@ -28,6 +28,8 @@ from perdura.plugins.builtin.browser.locator_chain import (
     RegexValue,
 )
 from perdura.plugins.builtin.browser.locator_handle import LocatorHandle
+from perdura.plugins.builtin.browser.locator_members import bind_member_arguments
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 from pydantic import ValidationError
 
 
@@ -133,13 +135,19 @@ def test_a_locator_of_another_page_is_refused_before_any_host_call() -> None:
 async def test_an_argument_that_does_not_bind_is_refused_with_the_parameter_list() -> (
     None
 ):
-    _context()
+    """The sandbox refuses what it cannot name; the Host binds the rest."""
+    ctx = _context({"value": None})
     button = _page().get_by_role("button", name="Go")
 
-    with pytest.raises(TypeError) as refused:
-        await button.click(nonexistent_option=1)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="takes 0 positional arguments"):
         await button.click("positional")
+    ctx.sys_call.assert_not_called()
+
+    await button.click(nonexistent_option=1)
+    (_, payload), _ = ctx.sys_call.call_args
+    click = next(member for member in LOCATOR_MEMBERS if member.name == "click")
+    with pytest.raises(TypeError) as refused:
+        bind_member_arguments(click, (), dict(payload["arguments"]))
 
     assert "nonexistent_option" in str(refused.value)
     assert "click takes (" in str(refused.value)

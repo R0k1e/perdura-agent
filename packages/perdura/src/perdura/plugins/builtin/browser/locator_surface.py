@@ -1,26 +1,20 @@
-"""Generate the Agent-visible Locator, Page and session surfaces from Playwright.
+"""The Agent-visible Locator, Page and session surfaces: rules plus Playwright.
 
-The Agent's interface is Playwright's: the same member names, parameters, defaults
-(except one a row declares) and return types. Nothing per member is written by
-hand. This reads each public member of `playwright.async_api.Locator`, `Page` and `BrowserContext` -- its
-signature, its type hints and the first prose paragraph of its docstring -- and
-joins it with the one classification row a person wrote for it
-(`perdura.plugins.builtin.browser.locator_classification` and `page_classification`).
-The result is `locator_surface_generated.py`, which the sandbox and the Host both read.
+The classification rows are the whole list of callable members and state what
+each may do. Signatures, return types and prose are read from the installed
+Playwright when this module loads, so no per-member record is kept. Playwright is
+installed on demand, and the sandbox never imports it: there a member carries only
+what its row states, the sandbox forwards a call by parameter name, and the Host
+binds it against Playwright's signature.
 
-`--check` writes nothing and fails when the committed module differs from a fresh
-generation, exactly as the OpenAPI and Remote SDK generators do, so a Playwright
-upgrade cannot change the surface unnoticed.
+A Playwright member with no row is not offered. A row for a member Playwright no
+longer has fails the load.
 """
 
-from __future__ import annotations
-
-import argparse
 import collections.abc
 import datetime
 import functools
 import inspect
-import json
 import operator
 import re
 import types
@@ -29,8 +23,6 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
-from datamodel_code_generator.format import CodeFormatter, Formatter
-from datamodel_code_generator.types import PythonVersion
 from perdura.abi.plugin.browser import BROWSER_TOOL_MODULE
 from perdura.abi.tool.control_status import CONTROL_STATUS_SHAPE
 from perdura.abi.tool.specification import ToolEffect
@@ -49,7 +41,6 @@ from perdura.plugins.builtin.browser.locator_classification import (
 from perdura.plugins.builtin.browser.locator_members import (
     LOCATOR_TOOL_MODULE,
     PAGE_TOOL_MODULE,
-    ChainCall,
     InputDevice,
     JsonConstant,
     LocatorMember,
@@ -59,35 +50,53 @@ from perdura.plugins.builtin.browser.locator_members import (
     PermissionClass,
     ResultAdapter,
 )
-from perdura.plugins.builtin.browser.operation_budget import timeout_sentence
 from perdura.plugins.builtin.browser.page_classification import (
     PAGE_CLASSIFICATION,
     SESSION_CLASSIFICATION,
 )
-from playwright._impl._helper import DEFAULT_PLAYWRIGHT_TIMEOUT_IN_MILLISECONDS
-from playwright.async_api import (
-    BrowserContext,
-    Frame,
-    FrameLocator,
-    Keyboard,
-    Locator,
-    Mouse,
-    Page,
-    Touchscreen,
-)
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
-OUTPUT_PATH = (
-    REPOSITORY_ROOT
-    / "packages"
-    / "perdura"
-    / "src"
-    / "perdura"
-    / "plugins"
-    / "builtin"
-    / "browser"
-    / "locator_surface_generated.py"
+if typing.TYPE_CHECKING:
+    from playwright import async_api as playwright
+else:
+    try:
+        from playwright import async_api as playwright
+    except ModuleNotFoundError:
+        playwright = None
+
+INTROSPECTED = playwright is not None
+"""Whether the members carry Playwright's own signatures."""
+
+PLAYWRIGHT_VERSION = "1.63.0"
+"""The Playwright release the rows classify."""
+
+_PROPERTIES = frozenset(
+    {
+        "content_frame",
+        "first",
+        "keyboard",
+        "last",
+        "mouse",
+        "pages",
+        "touchscreen",
+        "url",
+        "viewport_size",
+        "visible",
+    }
 )
+"""The members Playwright declares as properties, known without Playwright."""
+
+_GET_BY = {
+    "get_by_alt_text": ("text",),
+    "get_by_label": ("text",),
+    "get_by_placeholder": ("text",),
+    "get_by_role": ("role",),
+    "get_by_test_id": ("test_id",),
+    "get_by_text": ("text",),
+    "get_by_title": ("text",),
+    "frame_locator": ("selector",),
+}
+_EVALUATE = {"evaluate": ("expression", "arg"), "wait_for_function": ("expression",)}
+_POINT = ("x", "y")
 
 # A compact description is bounded at 400 characters
 # (`perdura.abi.tool.catalog._COMPACT_DESCRIPTION_CHAR_BUDGET`); a first paragraph
@@ -130,40 +139,97 @@ def _cites_only_exposed_members(sentence: str) -> bool:
 
 
 class SurfaceError(Exception):
-    """The generator cannot describe one Playwright member faithfully."""
+    """A row and the installed Playwright member do not describe one surface."""
 
 
 @dataclass(frozen=True)
 class Surface:
-    """One Playwright class the Agent holds, its classification table and its module."""
+    """One Playwright class the Agent holds, its rows and its module."""
 
-    owner: type
+    owner: str
     classification: tuple[ClassificationRow, ...]
     module: str
+    positional: dict[str, tuple[str, ...]]
+    """Each member's positional parameter names: what forwards a call by name."""
+
     input_device: InputDevice | None = None
 
 
-LOCATOR_SURFACE = Surface(Locator, LOCATOR_CLASSIFICATION, LOCATOR_TOOL_MODULE)
-PAGE_SURFACE = Surface(Page, PAGE_CLASSIFICATION, PAGE_TOOL_MODULE)
-SESSION_SURFACE = Surface(BrowserContext, SESSION_CLASSIFICATION, BROWSER_TOOL_MODULE)
-KEYBOARD_SURFACE = Surface(
-    Keyboard, KEYBOARD_CLASSIFICATION, "browser.keyboard", InputDevice.KEYBOARD
+LOCATOR_SURFACE = Surface(
+    "Locator",
+    LOCATOR_CLASSIFICATION,
+    LOCATOR_TOOL_MODULE,
+    {
+        **_GET_BY,
+        **_EVALUATE,
+        "and_": ("locator",),
+        "describe": ("description",),
+        "dispatch_event": ("type", "event_init"),
+        "drag_to": ("target",),
+        "evaluate_all": ("expression", "arg"),
+        "fill": ("value",),
+        "get_attribute": ("name",),
+        "locator": ("selector_or_locator",),
+        "nth": ("index",),
+        "or_": ("locator",),
+        "press": ("key",),
+        "press_sequentially": ("text",),
+        "select_option": ("value",),
+        "set_checked": ("checked",),
+        "type": ("text",),
+    },
 )
-MOUSE_SURFACE = Surface(Mouse, MOUSE_CLASSIFICATION, "browser.mouse", InputDevice.MOUSE)
+PAGE_SURFACE = Surface(
+    "Page",
+    PAGE_CLASSIFICATION,
+    PAGE_TOOL_MODULE,
+    {
+        **_GET_BY,
+        **_EVALUATE,
+        "goto": ("url",),
+        "inner_text": ("selector",),
+        "locator": ("selector",),
+        "set_viewport_size": ("viewport_size",),
+        "wait_for_event": ("event",),
+        "wait_for_load_state": ("state",),
+        "wait_for_url": ("url",),
+    },
+)
+SESSION_SURFACE = Surface(
+    "BrowserContext", SESSION_CLASSIFICATION, BROWSER_TOOL_MODULE, {}
+)
+KEYBOARD_SURFACE = Surface(
+    "Keyboard",
+    KEYBOARD_CLASSIFICATION,
+    "browser.keyboard",
+    {
+        "down": ("key",),
+        "insert_text": ("text",),
+        "press": ("key",),
+        "type": ("text",),
+        "up": ("key",),
+    },
+    InputDevice.KEYBOARD,
+)
+MOUSE_SURFACE = Surface(
+    "Mouse",
+    MOUSE_CLASSIFICATION,
+    "browser.mouse",
+    {
+        "click": _POINT,
+        "dblclick": _POINT,
+        "move": _POINT,
+        "wheel": ("delta_x", "delta_y"),
+    },
+    InputDevice.MOUSE,
+)
 TOUCHSCREEN_SURFACE = Surface(
-    Touchscreen,
+    "Touchscreen",
     TOUCHSCREEN_CLASSIFICATION,
     "browser.touchscreen",
+    {"tap": _POINT},
     InputDevice.TOUCHSCREEN,
 )
-
-
-def public_members(owner: type) -> dict[str, object]:
-    return {
-        name: inspect.getattr_static(owner, name)
-        for name in dir(owner)
-        if not name.startswith("_")
-    }
 
 
 def first_prose_paragraph(member: object, owner: type, name: str) -> str:
@@ -218,11 +284,12 @@ def render_annotation(annotation: object, *, returned: bool) -> str:
         return JSON_VALUE if returned else "object"
     if annotation is Path:
         return "pathlib.Path"
-    if isinstance(annotation, type) and annotation in (Locator, FrameLocator):
+    if annotation in (playwright.Locator, playwright.FrameLocator):
         return "LocatorHandle"
-    if annotation is Page:
+    if annotation is playwright.Page:
         return "PageHandle"
-    if isinstance(annotation, type) and annotation in (Keyboard, Mouse, Touchscreen):
+    devices = (playwright.Keyboard, playwright.Mouse, playwright.Touchscreen)
+    if isinstance(annotation, type) and annotation in devices:
         return f"{annotation.__name__}Handle"
     if isinstance(annotation, type) and typing.is_typeddict(annotation):
         hints = typing.get_type_hints(annotation)
@@ -386,79 +453,96 @@ def _returned_type(row: ClassificationRow, function: object) -> str:
     return render_annotation(typing.get_type_hints(function)["return"], returned=True)
 
 
+def _handle_type(row: ClassificationRow) -> str:
+    """The Handle a member answers with, which its row alone decides."""
+    if row.adapter is ResultAdapter.PAGE_HANDLE:
+        return "PageHandle"
+    if row.adapter is ResultAdapter.ASYNC_HANDLE:
+        return "BrowserWaitHandle"
+    if row.adapter is ResultAdapter.LOCATOR_LIST:
+        return "list[LocatorHandle]"
+    if row.kind is LocatorMemberKind.CHAIN:
+        return "LocatorHandle"
+    if row.kind is LocatorMemberKind.HANDLE_ATTRIBUTE:
+        return f"{row.name.capitalize()}Handle"
+    # Without Playwright's annotation: an action answers nothing, anything else a
+    # value. `select_option` is the one action that answers the values it chose.
+    if (
+        row.kind in {LocatorMemberKind.ACTION, LocatorMemberKind.PAGE_ACTION}
+        and row.adapter is ResultAdapter.NONE
+        and row.name != "select_option"
+    ):
+        return "None"
+    return "object"
+
+
 def member_from(
-    row: ClassificationRow,
-    owner: type,
-    playwright_member: object,
-    module: str = LOCATOR_TOOL_MODULE,
+    row: ClassificationRow, surface: Surface, *, introspect: bool = True
 ) -> LocatorMember:
-    prose = first_prose_paragraph(playwright_member, owner, row.name)
+    """One row, joined with Playwright's member of that name when it is installed."""
+    owner = None
+    found: object | None = None
+    if introspect and playwright is not None:
+        owner = getattr(playwright, surface.owner)
+        found = inspect.getattr_static(owner, row.name, None)
+        if found is None:
+            raise SurfaceError(
+                f"Playwright {version('playwright')} has no {surface.owner}."
+                f"{row.name}, which a classification row names"
+            )
+    prose = "" if owner is None else first_prose_paragraph(found, owner, row.name)
     if row.kind is LocatorMemberKind.EXCLUDED:
         return LocatorMember(
             name=row.name,
-            module=module,
+            module=surface.module,
             kind=row.kind,
             effect=ToolEffect.OBSERVE,
             permission=PermissionClass.LOCAL,
             description=prose,
             reason=row.reason,
-        )
-    is_property = isinstance(playwright_member, property)
-    if is_property and row.kind not in {
-        LocatorMemberKind.HANDLE_ATTRIBUTE,
-        LocatorMemberKind.STATE,
-        LocatorMemberKind.CHAIN,
-    }:
-        raise SurfaceError(
-            f"{owner.__name__}.{row.name}: a Playwright property is excluded, state "
-            "the Agent reads, or a chain attribute, never a call"
-        )
-    if row.equals is not None and not is_property:
-        raise SurfaceError(
-            f"{owner.__name__}.{row.name}: only a Playwright property equals a "
-            "chain call; a method is its own call"
-        )
-    described = (
-        (row.description,)
-        if row.replaces_playwright_prose
-        else (
-            row.description,
-            prose,
-        )
-    )
-    description = "\n\n".join(text for text in described if text)
-    if not description:
-        raise SurfaceError(
-            f"{owner.__name__}.{row.name}: Playwright's docstring has no prose and "
-            "its classification row carries no description"
+            input_device=surface.input_device,
         )
     if row.effect is None or row.permission is None:
         raise SurfaceError(f"{row.name}: an exposed member states its authority")
-    function = (
-        playwright_member.fget
-        if isinstance(playwright_member, property)
-        else playwright_member
+    described = (
+        (row.description,)
+        if row.replaces_playwright_prose
+        else (row.description, prose)
     )
-    if not callable(function):
-        raise SurfaceError(f"{row.name}: Playwright's member is not callable")
-    parameters = () if is_property else parameters_of(function, row)
-    playwright_timeout = any(parameter.name == "timeout" for parameter in parameters)
-    if playwright_timeout:
-        durable = row.adapter is ResultAdapter.ASYNC_HANDLE
-        description = f"{description}\n\n{timeout_sentence(durable=durable)}"
-        if not durable:
-            parameters = tuple(
-                parameter for parameter in parameters if parameter.name != "timeout"
+    description = "\n\n".join(text for text in described if text)
+    is_property = row.name in _PROPERTIES
+    function = found.fget if isinstance(found, property) else found
+    parameters: tuple[MemberParameter, ...] = ()
+    returns = _handle_type(row)
+    if owner is not None:
+        if isinstance(found, property) != is_property:
+            raise SurfaceError(f"{row.name}: Playwright's property-ness changed")
+        if not description:
+            raise SurfaceError(
+                f"{surface.owner}.{row.name}: Playwright's docstring has no prose "
+                "and its classification row carries no description"
             )
+        if not callable(function):
+            raise SurfaceError(f"{row.name}: Playwright's member is not callable")
+        if not is_property:
+            parameters = parameters_of(function, row)
+        returns = _returned_type(row, function)
+    playwright_timeout = any(parameter.name == "timeout" for parameter in parameters)
+    if playwright_timeout and row.adapter is not ResultAdapter.ASYNC_HANDLE:
+        # The Handle states the timeout once; only a durable wait declares it.
+        parameters = tuple(p for p in parameters if p.name != "timeout")
     return LocatorMember(
         name=row.name,
-        module=module,
+        module=surface.module,
+        input_device=surface.input_device,
         kind=row.kind,
         effect=row.effect,
         permission=row.permission,
-        description=description,
+        description=description or row.name,
         parameters=parameters,
-        returns=_returned_type(row, function),
+        positional=surface.positional.get(row.name, ()),
+        defaults=row.defaults,
+        returns=returns,
         adapter=row.adapter,
         waits=row.waits,
         info_entry=row.info_entry,
@@ -468,7 +552,7 @@ def member_from(
     )
 
 
-def _check_equals(members: tuple[LocatorMember, ...], owner: type) -> None:
+def _check_equals(members: tuple[LocatorMember, ...], owner: str) -> None:
     """A chain attribute that equals a call names an exposed chain method that binds.
 
     The equivalence itself -- that Playwright builds the property exactly as the
@@ -486,222 +570,45 @@ def _check_equals(members: tuple[LocatorMember, ...], owner: type) -> None:
             or target.attribute
         ):
             raise SurfaceError(
-                f"{owner.__name__}.{member.name}: equals "
+                f"{owner}.{member.name}: equals "
                 f"{member.equals.method!r}, which is not an exposed chain method"
             )
         try:
             target.python_signature.bind(**member.equals.kwargs)
         except TypeError as error:
             raise SurfaceError(
-                f"{owner.__name__}.{member.name}: equals "
+                f"{owner}.{member.name}: equals "
                 f"{member.equals.method}({member.equals.kwargs}), which does not "
                 f"bind: {error}"
             ) from error
 
 
-def build_members(surface: Surface = LOCATOR_SURFACE) -> tuple[LocatorMember, ...]:
-    """Every public member of `surface.owner`, each joined with its one row."""
-    name = surface.owner.__name__
-    playwright_members = public_members(surface.owner)
+def build_members(
+    surface: Surface, *, introspect: bool = True
+) -> tuple[LocatorMember, ...]:
+    """One member per row, by name."""
     rows = {row.name: row for row in surface.classification}
     if len(rows) != len(surface.classification):
-        raise SurfaceError(f"the {name} classification table names a member twice")
-    stale = sorted(set(rows) - set(playwright_members))
-    if stale:
-        raise SurfaceError(
-            f"the {name} classification table has rows for members Playwright "
-            f"{version('playwright')} no longer has: {stale}"
-        )
-    unclassified = sorted(set(playwright_members) - set(rows))
-    if unclassified:
-        raise SurfaceError(
-            f"Playwright {version('playwright')} has {name} members with no "
-            f"classification row: {unclassified}"
-        )
+        raise SurfaceError(f"the {surface.owner} rows name a member twice")
     members = tuple(
-        member_from(
-            rows[member], surface.owner, playwright_members[member], surface.module
-        ).model_copy(update={"input_device": surface.input_device})
-        for member in sorted(playwright_members)
+        member_from(rows[name], surface, introspect=introspect) for name in sorted(rows)
     )
-    _check_equals(members, surface.owner)
+    if introspect and playwright is not None:
+        _check_equals(members, surface.owner)
     return members
 
 
-def build_scope_members() -> tuple[LocatorMember, ...]:
-    """The chain members a Page and a Frame also have, as the Page declares them.
+LOCATOR_MEMBERS = build_members(LOCATOR_SURFACE)
+PAGE_MEMBERS = build_members(PAGE_SURFACE)
+SESSION_MEMBERS = build_members(SESSION_SURFACE)
+KEYBOARD_MEMBERS = build_members(KEYBOARD_SURFACE)
+MOUSE_MEMBERS = build_members(MOUSE_SURFACE)
+TOUCHSCREEN_MEMBERS = build_members(TOUCHSCREEN_SURFACE)
 
-    A Page and a Frame are reached through the same calls, so `page.get_by_role`
-    and `frame.get_by_role` are one member. Playwright's `Frame` must agree with
-    `Page` on every one of them, or the generator stops.
-    """
-    page_members = public_members(Page)
-    frame_members = public_members(Frame)
-    scope: list[LocatorMember] = []
-    for row in sorted(LOCATOR_CLASSIFICATION, key=lambda row: row.name):
-        if row.kind is not LocatorMemberKind.CHAIN:
-            continue
-        if row.name not in page_members or row.name not in frame_members:
-            continue
-        on_page = member_from(row, Page, page_members[row.name])
-        on_frame = member_from(row, Frame, frame_members[row.name])
-        if (on_page.parameters, on_page.returns) != (
-            on_frame.parameters,
-            on_frame.returns,
-        ):
-            raise SurfaceError(f"Page.{row.name} and Frame.{row.name} disagree")
-        scope.append(on_page)
-    return tuple(scope)
-
-
-def _literal(value: object) -> str:
-    if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
-    return repr(value)
-
-
-def _parameter_source(parameter: MemberParameter) -> str:
-    default = (
-        "" if parameter.default is None else f", default={_literal(parameter.default)}"
-    )
-    return (
-        "MemberParameter("
-        f"name={_literal(parameter.name)}, "
-        f"kind=ParameterKind.{parameter.kind.name}, "
-        f"required={parameter.required!r}, "
-        f"annotation={_literal(parameter.annotation)}"
-        f"{default}"
-        "),"
-    )
-
-
-_MODULE_CONSTANTS = {
-    PAGE_TOOL_MODULE: "PAGE_TOOL_MODULE",
-    BROWSER_TOOL_MODULE: "BROWSER_TOOL_MODULE",
-}
-
-
-def _chain_call_source(call: ChainCall) -> str:
-    kwargs = ", ".join(
-        f"{_literal(name)}: {_literal(value)}" for name, value in call.kwargs.items()
-    )
-    return f"ChainCall(method={_literal(call.method)}, kwargs={{{kwargs}}})"
-
-
-def _member_source(member: LocatorMember) -> str:
-    lines = [
-        "LocatorMember(",
-        f"name={_literal(member.name)},",
-    ]
-    if member.module != LOCATOR_TOOL_MODULE:
-        lines.append(
-            f"module={_MODULE_CONSTANTS.get(member.module, _literal(member.module))},"
-        )
-    if member.input_device is not None:
-        lines.append(f"input_device=InputDevice.{member.input_device.name},")
-    lines.extend(
-        [
-            f"kind=LocatorMemberKind.{member.kind.name},",
-            f"effect=ToolEffect.{member.effect.name},",
-            f"permission=PermissionClass.{member.permission.name},",
-            f"description={_literal(member.description)},",
-        ]
-    )
-    if member.reason:
-        lines.append(f"reason={_literal(member.reason)},")
-    if member.parameters:
-        lines.append("parameters=(")
-        lines.extend(_parameter_source(parameter) for parameter in member.parameters)
-        lines.append("),")
-    lines.append(f"returns={_literal(member.returns)},")
-    if member.adapter is not ResultAdapter.NONE:
-        lines.append(f"adapter=ResultAdapter.{member.adapter.name},")
-    if member.waits:
-        lines.append("waits=True,")
-    if member.info_entry:
-        lines.append("info_entry=True,")
-    if member.attribute:
-        lines.append("attribute=True,")
-    if member.equals is not None:
-        lines.append(f"equals={_chain_call_source(member.equals)},")
-    if member.playwright_timeout:
-        lines.append("playwright_timeout=True,")
-    lines.append("),")
-    return "\n".join(lines)
-
-
-def build_tables() -> dict[str, tuple[LocatorMember, ...]]:
-    """Every table the generated module holds, by the name it holds it under."""
-    return {
-        "LOCATOR_MEMBERS": build_members(LOCATOR_SURFACE),
-        "SCOPE_MEMBERS": build_scope_members(),
-        "PAGE_MEMBERS": build_members(PAGE_SURFACE),
-        "SESSION_MEMBERS": build_members(SESSION_SURFACE),
-        "KEYBOARD_MEMBERS": build_members(KEYBOARD_SURFACE),
-        "MOUSE_MEMBERS": build_members(MOUSE_SURFACE),
-        "TOUCHSCREEN_MEMBERS": build_members(TOUCHSCREEN_SURFACE),
-    }
-
-
-def render_module(tables: dict[str, tuple[LocatorMember, ...]]) -> str:
-    bodies = "\n\n".join(
-        f"{name}: tuple[LocatorMember, ...] = (\n"
-        + "\n".join(_member_source(member) for member in members)
-        + "\n)"
-        for name, members in tables.items()
-    )
-    source = (
-        '"""The Agent-visible Locator, Page and session surfaces, generated from Playwright.\n\n'
-        "Do not edit by hand. Regenerate with\n"
-        "`tools/perdura_development/scripts/generation/generate_browser_locator_surface.py`;\n"
-        "`--check` fails when this file differs from a fresh generation.\n"
-        '"""\n\n'
-        "from __future__ import annotations\n\n"
-        "from perdura.abi.plugin.browser import BROWSER_TOOL_MODULE\n"
-        "from perdura.abi.tool.specification import ToolEffect\n"
-        "from perdura.plugins.builtin.browser.locator_members import (\n"
-        "    PAGE_TOOL_MODULE,\n"
-        "    ChainCall,\n"
-        "    InputDevice,\n"
-        "    LocatorMember,\n"
-        "    LocatorMemberKind,\n"
-        "    MemberParameter,\n"
-        "    ParameterKind,\n"
-        "    PermissionClass,\n"
-        "    ResultAdapter,\n"
-        ")\n\n"
-        f"PLAYWRIGHT_VERSION = {_literal(version('playwright'))}\n"
-        '"""The Playwright release this surface was generated from."""\n\n'
-        f"PLAYWRIGHT_DEFAULT_TIMEOUT_MS = {DEFAULT_PLAYWRIGHT_TIMEOUT_IN_MILLISECONDS}\n"
-        '"""The timeout that release gives a call that names none, in milliseconds."""\n\n'
-        f"{bodies}\n"
-    )
-    formatter = CodeFormatter(
-        PythonVersion.PY_313,
-        formatters=[Formatter.RUFF_CHECK, Formatter.RUFF_FORMAT],
-    )
-    return formatter.format_code(source).rstrip() + "\n"
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true")
-    arguments = parser.parse_args()
-    expected = render_module(build_tables())
-    current = OUTPUT_PATH.read_text(encoding="utf-8") if OUTPUT_PATH.exists() else None
-    if current == expected:
-        return 0
-    if arguments.check:
-        raise SystemExit(
-            "the Agent's browser surface is stale against Playwright "
-            f"{version('playwright')}: "
-            f"{OUTPUT_PATH.relative_to(REPOSITORY_ROOT).as_posix()}; run "
-            "tools/perdura_development/scripts/generation/"
-            "generate_browser_locator_surface.py and commit the result"
-        )
-    OUTPUT_PATH.write_text(expected, encoding="utf-8")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+_SCOPE_NAMES = frozenset({*_GET_BY, "locator"})
+SCOPE_MEMBERS = tuple(
+    member.model_copy(update={"module": LOCATOR_TOOL_MODULE})
+    for member in PAGE_MEMBERS
+    if member.name in _SCOPE_NAMES
+)
+"""The chain members a Page and a Frame share, as the Page declares them."""

@@ -17,17 +17,17 @@ from perdura.plugins.builtin.browser.browser import PageHandle
 from perdura.plugins.builtin.browser.locator_handle import LocatorHandle
 from perdura.plugins.builtin.browser.locator_members import ResultAdapter
 from perdura.plugins.builtin.browser.locator_replay import wait_metadata
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     KEYBOARD_MEMBERS,
     LOCATOR_MEMBERS,
     MOUSE_MEMBERS,
     PAGE_MEMBERS,
-    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     SESSION_MEMBERS,
     TOUCHSCREEN_MEMBERS,
 )
 from perdura.plugins.builtin.browser.operation_budget import (
     IN_STEP_BOUND_MS,
+    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     default_timeout_ms,
     durable_counterpart,
     durable_timeout,

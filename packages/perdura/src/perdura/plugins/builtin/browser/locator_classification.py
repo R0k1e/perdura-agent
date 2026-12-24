@@ -2,14 +2,12 @@
 
 This table is the only per-member data a person writes. What a member is called,
 what it takes and what it returns come from Playwright's own signatures, through
-`generate_browser_locator_surface.py`. What only a person can decide is here:
+`locator_surface`. What only a person can decide is here:
 whether a member is exposed as a chain step, a read, an action, a script or a
 screenshot, what it may do to the page, which authority it needs, and, for a
 member that is not exposed, why. A member Playwright has and this table lacks is
-unreachable, and a row for a member Playwright no longer has stops the generator.
+unreachable, and a row for a member Playwright no longer has fails the load.
 """
-
-from __future__ import annotations
 
 from perdura.abi.tool.specification import ToolEffect
 from perdura.plugins.builtin.browser.locator_members import (
@@ -57,13 +55,13 @@ class ClassificationRow(BaseModel):
     waits: bool = False
     equals: ChainCall | None = None
     """For a Playwright property exposed as a chain attribute: the call Playwright
-    builds it exactly as, when there is one. The generator checks the call."""
+    builds it exactly as, when there is one. `locator_surface` checks the call."""
 
     info_entry: bool = False
     """Whether man('PageHandle') / man('LocatorHandle') shows this member's signature."""
 
     @model_validator(mode="after")
-    def _consistent(self) -> ClassificationRow:
+    def _consistent(self) -> "ClassificationRow":
         if self.kind is LocatorMemberKind.EXCLUDED:
             if not self.reason:
                 raise ValueError(f"{self.name}: an excluded member states why")

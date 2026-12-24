@@ -54,7 +54,7 @@ from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.plugins.builtin.browser.browser import BrowserSession, PageHandle
 from perdura.plugins.builtin.browser.browser_results import BROWSER_READ_CHAR_BUDGET
 from perdura.plugins.builtin.browser.locator_replay import call_member
-from perdura.plugins.builtin.browser.locator_surface_generated import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 from perdura.plugins.builtin.browser.operation_budget import (
     IN_STEP_BOUND_MS,
     native_timeout,

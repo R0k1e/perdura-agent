@@ -9,7 +9,7 @@ arguments to the Host, which replays the chain on the real Playwright Page and
 makes the call.
 
 Which members exist, their parameters and their descriptions are not written
-here: they are the tables of `locator_surface_generated`. This module is the one
+here: they are the tables of `locator_surface`. This module is the one
 binder that turns each of them into a method, so a page, a locator and
 a session share it.
 """
@@ -63,12 +63,16 @@ from perdura.plugins.builtin.browser.locator_members import (
     MemberParameter,
     ParameterKind,
     ResultAdapter,
-    bind_member_arguments,
+    forward_arguments,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
+    INTROSPECTED,
     LOCATOR_MEMBERS,
 )
-from perdura.plugins.builtin.browser.operation_budget import IN_STEP_BOUND_MS
+from perdura.plugins.builtin.browser.operation_budget import (
+    IN_STEP_BOUND_MS,
+    timeout_sentence,
+)
 from perdura.plugins.tool.private_files import save_bytes_at, save_bytes_to_private
 from perdura.primitive.secret_input import SecretInput
 from pydantic import Field, PrivateAttr
@@ -143,22 +147,28 @@ def _wire_arguments(
     return {name: to_wire(value, scope=scope) for name, value in arguments.items()}
 
 
+def _declare_signature(call: Callable[..., object], member: LocatorMember) -> None:
+    """Show `inspect` Playwright's parameters where Playwright is installed."""
+    if INTROSPECTED:
+        receiver = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        call.__dict__["__signature__"] = inspect.Signature(
+            [receiver, *member.python_signature.parameters.values()]
+        )
+
+
 def _chain_method(member: LocatorMember) -> Callable[..., object]:
     def extend(
         self: "ChainCarrier", *args: object, **kwargs: object
     ) -> "LocatorHandle":
         scope = self.scope()
-        arguments = bind_member_arguments(member, args, dict(kwargs))
+        arguments = forward_arguments(member, args, dict(kwargs))
         step = LocatorStep(method=member.name, kwargs=_wire_arguments(arguments, scope))
         return LocatorHandle.chained(scope, (*scope.steps, step))
 
     extend.__name__ = member.name
     extend.__qualname__ = member.name
     extend.__doc__ = member.description
-    receiver = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    extend.__dict__["__signature__"] = inspect.Signature(
-        [receiver, *member.python_signature.parameters.values()]
-    )
+    _declare_signature(extend, member)
     return extend
 
 
@@ -402,17 +412,15 @@ async def _invoke(
     kwargs: dict[str, object],
 ) -> object:
     scope = handle.scope()
-    native_timeout = None
     if (
         "timeout" in kwargs
-        and member.playwright_timeout
         and member.adapter is not ResultAdapter.ASYNC_HANDLE
-        and get_sandbox_ctx().run_id is None
+        and get_sandbox_ctx().run_id is not None
     ):
-        native_timeout = kwargs.pop("timeout")
-    arguments = bind_member_arguments(member, args, kwargs)
-    if native_timeout is not None:
-        arguments["timeout"] = native_timeout
+        raise TypeError(
+            f"{member.operation}: got an unexpected keyword argument 'timeout'"
+        )
+    arguments = forward_arguments(member, args, kwargs)
     save_path = (
         _save_path(member, arguments)
         if member.adapter is ResultAdapter.SAVED_FILE
@@ -495,11 +503,7 @@ def _call_tool(member: LocatorMember) -> type[HandleTool]:
     MemberCall = _member_call(member)
     MemberCall.__name__ = member.name
     MemberCall.__qualname__ = member.name
-    # The parameters the Agent sees are Playwright's; `inspect` reads them here.
-    receiver = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    MemberCall.__call__.__dict__["__signature__"] = inspect.Signature(
-        [receiver, *member.python_signature.parameters.values()]
-    )
+    _declare_signature(MemberCall.__call__, member)
     return MemberCall
 
 
@@ -594,6 +598,7 @@ class LocatorHandle(RefusedMembers, ChainCarrier, BaseHandle):
             "page meets them. "
             "A call that returns no Handle takes no timeout argument and waits at "
             f"most {IN_STEP_BOUND_MS} milliseconds. "
+            f"A wait_for call's timeout: {timeout_sentence(durable=True)} "
             f"{attributes_sentence(LOCATOR_MEMBERS)}"
         ),
         visible_prefix=LOCATOR_TOOL_MODULE,

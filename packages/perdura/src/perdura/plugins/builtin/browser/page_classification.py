@@ -3,10 +3,10 @@
 The same table as `locator_classification`, for the other two classes the Agent
 holds: a page, and the session it was opened in. What a member is called, what it
 takes and what it returns come from Playwright's own signatures through
-`generate_browser_locator_surface.py`. What only a person can decide is here: whether
+`locator_surface`. What only a person can decide is here: whether
 a member is exposed, what it may do, which authority it needs, and, for a member
 that is not exposed, why. A member Playwright has and this table lacks is
-unreachable, and a row for a member Playwright no longer has stops the generator.
+unreachable, and a row for a member Playwright no longer has fails the load.
 """
 
 from __future__ import annotations
