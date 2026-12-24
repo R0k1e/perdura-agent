@@ -53,10 +53,6 @@ SyscallErrorCode = NewType(
     "SyscallErrorCode",
     Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)],
 )
-# The code a call settles on when its authorization wait ends before a decision
-# because the Step that made it must end first. The call did not run and its
-# card stays pending.
-AUTHORIZATION_WAIT_DEFERRED = SyscallErrorCode("authorization_wait_deferred")
 # The code a call settles on when a source it rests on changed before it
 # committed. The call did not run.
 STALE_SOURCE = SyscallErrorCode("stale_source")
@@ -1310,7 +1306,6 @@ def require_run_id(value: RunId) -> RunId:
 
 __all__ = [
     "AGENT_OPERATION_FAILURES",
-    "AUTHORIZATION_WAIT_DEFERRED",
     "OPERATION_FAILURE_BY_OUTCOME",
     "STALE_SOURCE",
     "CodeOperationOrigin",

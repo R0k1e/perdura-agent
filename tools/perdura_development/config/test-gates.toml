@@ -442,7 +442,6 @@ paths = [
   "packages/perdura-abi/src/perdura/abi/execution/tool_outcome.py",
   "packages/perdura-abi/src/perdura/abi/execution/value_preview.py",
   "packages/perdura-abi/src/perdura/abi/execution/workdir.py",
-  "packages/perdura-abi/src/perdura/abi/execution/workdir_snapshot.py",
   "packages/perdura/src/perdura/infra/runtime/actor_state_recovery.py",
   "packages/perdura/src/perdura/infra/runtime/delivery_observer.py",
   "packages/perdura/src/perdura/infra/runtime/execution/__init__.py",
