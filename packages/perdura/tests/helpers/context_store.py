@@ -15,6 +15,7 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.models import ContextMetadata, ContextRecord
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
 from perdura.kernel.context.settings_commands import (
     CONTEXT_SETTINGS_CHANGED,
@@ -29,7 +30,6 @@ from perdura.kernel.messaging.row_commands import (
     execute_command,
     row_command,
 )
-from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -107,8 +107,12 @@ class ContextStore:
             command_id=f"step-{self._steps}",
         )
 
-    async def read[ValueT](self, read: Callable[[RowReader], ValueT]) -> ValueT:
-        return await self.log.read_rows(lambda rows, _position: read(RowReader(rows)))
+    async def read[ValueT](self, question: Callable[[ContextRows], ValueT]) -> ValueT:
+        """Put one question to the Context, as its owner does."""
+
+        return await self.log.read_rows(
+            lambda rows, position: question(ContextRows(rows, position))
+        )
 
     async def everything(self) -> dict[str, tuple[BaseModel, ...]]:
         """Every row of the store, by the name of its kind."""
