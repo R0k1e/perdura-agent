@@ -239,3 +239,47 @@ async def test_code_that_ends_before_the_replay_asks_for_it_answers_its_inferenc
             "counted 42" in payload
             for payload in map(json.dumps, inference.received_payloads)
         )
+
+
+@pytest.mark.parametrize("fails", ["before the request", "at the request"])
+async def test_a_replay_that_fails_leaves_the_interrupted_code_to_the_next_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """Its inference never read how the code ended, so the next one does."""
+
+    root = tmp_path / "instance"
+    refusals = (400,) if fails == "at the request" else ()
+    async with scripted_inference(
+        root, monkeypatch, (_WAITS, *refusals, "Done.")
+    ) as inference:
+        await kill_host_at_cut(_host_until_cut, root, "code")
+        if fails == "before the request":
+            prompt = code_inference.record_inference_prompt
+            broken = [True]
+
+            async def prompted(*args, **kwargs):
+                if broken and kwargs["turn"] == 1:
+                    broken.clear()
+                    raise RuntimeError("the replay cannot build its next request")
+                await prompt(*args, **kwargs)
+
+            monkeypatch.setattr(code_inference, "record_inference_prompt", prompted)
+        async with open_lane_host(root) as host:
+            context = await personal_context_id(host)
+            services = host_server_state(host.app)
+            await wait_for_context_state(
+                services, context_id=context, predicate=_idle, what="the replay to end"
+            )
+            last = await post_directed_message(host, context, _LAST)
+            state = await wait_for_context_state(
+                services,
+                context_id=context,
+                predicate=lambda state: _idle(state) and answered(state, last),
+                what="the next message to be answered",
+            )
+        phases = [
+            None if item.lifecycle is None else item.lifecycle.phase
+            for item in state.code_runs.admissions
+        ]
+        assert phases == [InferencePhase.FAILED, InferencePhase.SUCCEEDED]
+        assert _HOST_STOPPED in json.dumps(inference.received_payloads[-1])
