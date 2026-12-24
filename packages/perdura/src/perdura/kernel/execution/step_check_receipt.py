@@ -4,9 +4,6 @@ A Step-era Host minted one `step.check_receipt` per Step whose ``verify`` calls
 passed, read from ``StepExecutionRecord.tool_calls``. Its Message name, payload,
 line format and bounds are declared here so a store that holds such receipts
 still decodes them. No exit decided now mints one.
-
-``perdura.abi.execution.verification`` bounds what one *receipt* may carry;
-this module bounds what one *line* and one Step's *set of lines* may be.
 """
 
 from __future__ import annotations
