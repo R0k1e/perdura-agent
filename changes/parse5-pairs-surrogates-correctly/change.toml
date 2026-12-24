@@ -22,7 +22,7 @@ acceptance = ["The npm audit reports no parse5 advisory.", "The Dashboard type c
 
 [change.contract.autonomy]
 allowed = ["Update the npm lock within the ranges already declared"]
-requires_confirmation = ["Ignoring an advisory", "Changing another locked package"]
+requires_confirmation = ["Ignoring an advisory", "Changing a locked package that parse5 does not require"]
 
 [[change.execution.steps]]
 id = "STEP-001"
