@@ -339,8 +339,10 @@ await me.dashboard.send(f"Then: {{await say()}}")
             None,
         )
 
-    async def denied(host, context_id: str, cards: int, start: str) -> None:
-        """The call asks, waits for this answer and does not run."""
+    async def asks(
+        host, context_id: str, cards: int, start: str, answer: str, then: str
+    ) -> None:
+        """The call asks again, and this answer alone decides it."""
 
         asked = await wait_for_context_state(
             host_server_state(host.app),
@@ -350,16 +352,16 @@ await me.dashboard.send(f"Then: {{await say()}}")
             what="the command to ask again",
         )
         assert len(_cards(asked)) == cards, describe_context_progress(asked)
-        await _respond(host, context_id, _cards(asked)[-1], "deny")
+        await _respond(host, context_id, _cards(asked)[-1], answer)
         ended = await wait_for_context_state(
             host_server_state(host.app),
             context_id=context_id,
             predicate=lambda state: said(state, start) is not None,
-            what="the refused command",
+            what="the answered command",
         )
         message = said(ended, start)
         assert message is not None
-        assert message.content.text == f"{start} object_permission_denied"
+        assert message.content.text == f"{start} {then}"
 
     with QueuedInferenceServer(["Noted."] * 8) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
@@ -411,12 +413,14 @@ await me.dashboard.send(f"Then: {{await say()}}")
                 headers=headers("removed", "removed"),
             )
             assert answered.status_code == 200, answered.text
-            await denied(host, context_id, 2, "Then:")
+            await asks(host, context_id, 2, "Then:", "approve", "one")
             await post_directed_message(host, context_id, "run-later")
-            await denied(host, context_id, 3, "Later:")
+            await asks(host, context_id, 3, "Later:", "approve", "one")
         async with open_lane_host(tmp_path) as host:
             await post_directed_message(host, context_id, "run-restarted")
-            await denied(host, context_id, 4, "Restarted:")
+            await asks(
+                host, context_id, 4, "Restarted:", "deny", "object_permission_denied"
+            )
 
 
 @local_launch_effect(
