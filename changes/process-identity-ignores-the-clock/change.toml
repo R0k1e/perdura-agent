@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "process-identity-ignores-the-clock"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up of the sandbox channel member of the architecture consolidation plan: on Linux a process identity contains the wall-clock boot time, so a clock step makes a live process look like another one."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized a separate member that identifies a process by facts a clock step cannot change and reads the identities released versions stored without ever taking a live process for a dead one."
+
+[change.contract]
+version = 1
+approved_base = "45586c42ff6e6ce0e2eae3bb96bbb8a966db3797" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A clock step never changes whether a process is the one an identity names, and process ids reused after a restart of the system are told apart."
+acceptance = ["Recorded /proc contents before and after a clock step name the same process on every platform the tests run on.", "Recorded contents of another boot or of a reused process id name another process."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Identities stored by released versions stay readable. When a clock step makes an old identity undecidable, the process it may name is neither signalled nor treated as gone, and nothing it may use is removed."
+acceptance = ["An old identity that differs from a live process by whole seconds is undecided and counts as alive.", "Startup keeps the shutdown record and the private homes it names while such a process lives."]
+
+[change.contract.autonomy]
+allowed = ["Choose the identity's fields and the comparison's form", "Update tests that construct identities"]
+requires_confirmation = ["Any change to which process holds an Instance"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Read start ticks and the boot id from /proc, compare stored identities through one function with an undecided result, and prove both with recorded /proc contents."
