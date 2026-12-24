@@ -138,19 +138,6 @@ class _Observed(NamedTuple):
     step_details: tuple[DashboardCodeRunDetailView, ...]
 
 
-def _call_operation_tool(arguments: JsonObject) -> str:
-    """The tool one recorded ``mcp.call`` Operation names.
-
-    Both the request that starts a call and the Operation that settles it are
-    recorded under ``mcp.call``; each names its tool.
-    """
-
-    identity = arguments.get("identity")
-    if isinstance(identity, dict):
-        return str(identity["tool_name"])
-    return str(arguments["tool"])
-
-
 class _Scenario(NamedTuple):
     """One Run: its programs and public request identity."""
 
@@ -302,11 +289,11 @@ async def _observe(
                         if request["request"] == "call"
                     ],
                     call_operation_tools={
-                        _call_operation_tool(
+                        str(
                             json_object(
                                 operation.request.arguments,
                                 context="mcp.call request",
-                            )
+                            )["tool"]
                         )
                         for operation in state.operations.operations
                         if str(operation.request.name) == "mcp.call"

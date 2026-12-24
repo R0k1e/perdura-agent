@@ -15,6 +15,7 @@ from perdura.app.plugin_host.implementation import PluginImplementations
 from perdura.plugins.builtin.mcp.sessions import ExternalToolSession
 
 from helpers.builtin_plugins import builtin_implementations
+from helpers.handle_work import HandleWorkHost
 
 
 class FakeMcpSessionModule(ModuleType):
@@ -48,12 +49,15 @@ async def invoke_prepared_mcp(
     """Drive the registered preparation/admission/effect boundary in tests."""
     if registration.prepare is None:
         raise RuntimeError("MCP effect has no preparation boundary")
-    prepared = await registration.prepare(
+    operations = getattr(context, "run_owned_operations", None)
+    host = operations if isinstance(operations, HandleWorkHost) else HandleWorkHost()
+    result = await host.call(
+        registration.prepare,
+        registration.name,
         validate_json_object_projection(arguments, location="MCP test operation"),
         context,
+        permit=lambda prepared: context.require_permissions(
+            prepared.requirements, ownership=prepared.ownership
+        ),
     )
-    await context.require_permissions(
-        prepared.requirements, ownership=prepared.ownership
-    )
-    result = await prepared.invoke(context)
     return result.value if isinstance(result, SyscallResult) else result

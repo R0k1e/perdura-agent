@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import signal
 from functools import partial
@@ -12,12 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 from helpers.builtin_plugins import load_builtin_plugin
+from helpers.handle_work import HandleWorkHost
 from helpers.json_narrowing import as_dict, as_list
 from helpers.mcp_component_authority import bind_component_authority
 from helpers.mcp_fixture import running_mcp_fixture
 from helpers.mcp_sessions import invoke_prepared_mcp
 from helpers.process_scratch import process_scratch_for_tests
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.shell_runtime import default_shell_runtime_services
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
@@ -33,7 +32,6 @@ from perdura.abi.plugin.runtime_settings import (
 )
 from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import OpaqueSecretRef, SecretBindingMetadata
-from perdura.abi.tool.handle_ready import HandleCompletion, HandleCompletionWithResult
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.secret_resolver import secret_resolver_from_mapping
@@ -155,12 +153,10 @@ class _Config:
         }
 
 
-class _RecordedHandleOperations:
+class _SecretHoldingOperations(HandleWorkHost):
     def __init__(self, config: _Config) -> None:
+        super().__init__()
         self.config = config
-        self.submissions: list[object] = []
-        self.completions: list[HandleCompletion] = []
-        self.completed = asyncio.Event()
 
     async def materialize_secrets(self, request):
         bindings = self.config.read_secret_bindings()
@@ -168,16 +164,6 @@ class _RecordedHandleOperations:
         return secret_resolver_from_mapping(
             self.config.read_secret_values(), bindings=bindings
         )
-
-    async def submit_handle_operation(self, submission: object) -> None:
-        self.submissions.append(submission)
-
-    async def record_handle_operation_started(self, operation_id: object) -> None:
-        del operation_id
-
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None:
-        self.completions.append(completion)
-        self.completed.set()
 
 
 def _mcp_fixture() -> FastMCP:
@@ -291,7 +277,7 @@ async def test_package_oauth_materializes_bearer_and_reaches_real_mcp_call(
             run_id=RunId("run-linear"),
             resolve_runtime_config=resolve_runtime_config,
             resolve_package_mcp_servers=resolve_package_mcp_servers,
-            run_owned_operations=_RecordedHandleOperations(config_service),
+            run_owned_operations=_SecretHoldingOperations(config_service),
             private_root=tmp_path,
             instance_id="instance-linear",
         )
@@ -377,14 +363,11 @@ async def test_package_oauth_materializes_bearer_and_reaches_real_mcp_call(
             context,
         )
         operations = context.run_owned_operations
-        await asyncio.wait_for(
-            operations.completed.wait(), timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
+        ended = await operations.ended(
+            as_dict(call, description="MCP call")["operation_id"]
         )
-        assert as_dict(call, description="MCP call")["operation_id"]
-        assert len(operations.completions) == 1
-        completion = operations.completions[0]
-        assert isinstance(completion, HandleCompletionWithResult)
-        assert completion.result.value == {
+        assert ended.result is not None
+        assert ended.result.value == {
             "content": [
                 {
                     "type": "structured",

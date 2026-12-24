@@ -53,6 +53,19 @@ def _source_resources():
         yield
 
 
+async def _open(driver: ShellDriver, session_id: str, ctx: StepKernelCtx) -> None:
+    prepared = await driver.prepare_new_session({"connect_id": session_id}, ctx)
+    try:
+        await prepared.invoke(ctx)
+    finally:
+        prepared.close()
+
+
+async def _close(driver: ShellDriver, session_id: str, ctx: StepKernelCtx) -> None:
+    prepared = await driver.prepare_close({"session_id": session_id}, ctx)
+    await prepared.invoke(ctx)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("nearest_holds_session", (True, False))
 async def test_a_retained_shell_recovers_from_its_context_driver_without_acquisition(
@@ -62,24 +75,24 @@ async def test_a_retained_shell_recovers_from_its_context_driver_without_acquisi
     context_id = ContextId("job-1")
     opener = _RecordingSessionOpener()
     driver = ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=opener,
         boundary_violation_detector=detect_boundary_violation,
     )
     parent_driver = ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=opener,
         boundary_violation_detector=detect_boundary_violation,
     )
-    await parent_driver.open(
-        {"connect_id": "retained-session"},
+    await _open(
+        parent_driver,
+        "retained-session",
         _ctx(_filesystem_inputs(tmp_path, shared=tmp_path)),
     )
     if nearest_holds_session:
-        await driver.open(
-            {"connect_id": "retained-session"},
+        await _open(
+            driver,
+            "retained-session",
             _ctx(_filesystem_inputs(tmp_path, shared=tmp_path)),
         )
     registry = RuntimeDriverRegistry(None, browser_driver=None)
@@ -238,23 +251,22 @@ async def test_a_reconnect_under_a_revoked_filesystem_profile_is_refused(
         directory.mkdir(parents=True)
     opener = _RecordingSessionOpener()
     driver = ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=opener,
         boundary_violation_detector=detect_boundary_violation,
     )
     before = _filesystem_inputs(workspace, shared=shared)
-    await driver.open({"connect_id": "session-1"}, _ctx(before))
+    await _open(driver, "session-1", _ctx(before))
     assert len(opener.shells) == 1
 
     after = _filesystem_inputs(workspace, shared=replacement_shared)
     with pytest.raises(RuntimeError, match="profile was revoked"):
-        await driver.open({"connect_id": "session-1"}, _ctx(after))
+        await _open(driver, "session-1", _ctx(after))
 
     assert opener.shells[0].stopped is True
 
     with pytest.raises(ResourceClosed):
-        await driver.open({"connect_id": "session-1"}, _ctx(after))
+        await _open(driver, "session-1", _ctx(after))
 
 
 @pytest.mark.asyncio
@@ -273,21 +285,21 @@ async def test_cancelled_driver_release_keeps_its_session_until_stop_finishes(
     monkeypatch.setattr(_FakeShell, "stop", held_stop)
     opener = _RecordingSessionOpener()
     driver = ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=opener,
         boundary_violation_detector=detect_boundary_violation,
     )
     profile = _filesystem_inputs(tmp_path, shared=tmp_path / "shared")
     ctx = _ctx(profile)
-    resource = await driver.open({"connect_id": "session-1"}, ctx)
+    await _open(driver, "session-1", ctx)
     first_close = asyncio.create_task(
-        driver.open(
-            {"connect_id": "session-1"},
+        _open(
+            driver,
+            "session-1",
             _ctx(_filesystem_inputs(tmp_path, shared=tmp_path / "replacement")),
         )
         if revoke_profile
-        else driver.close(resource, ctx)
+        else _close(driver, "session-1", ctx)
     )
     await stopping.wait()
     first_close.cancel()
@@ -297,7 +309,7 @@ async def test_cancelled_driver_release_keeps_its_session_until_stop_finishes(
 
     async def retry_release() -> None:
         second_started.set()
-        await driver.close(resource, ctx)
+        await _close(driver, "session-1", ctx)
 
     retry = asyncio.create_task(retry_release())
     try:
@@ -319,15 +331,14 @@ async def test_an_unchanged_profile_keeps_the_same_live_session(
         directory.mkdir(parents=True)
     opener = _RecordingSessionOpener()
     driver = ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=opener,
         boundary_violation_detector=detect_boundary_violation,
     )
     profile = _filesystem_inputs(workspace, shared=shared)
 
-    await driver.open({"connect_id": "session-1"}, _ctx(profile))
-    await driver.open({"connect_id": "session-1"}, _ctx(profile))
+    await _open(driver, "session-1", _ctx(profile))
+    await _open(driver, "session-1", _ctx(profile))
 
     assert len(opener.shells) == 1
     assert opener.shells[0].stopped is False
@@ -344,7 +355,6 @@ async def test_a_session_working_directory_is_not_task_workspace_authority(
         directory.mkdir(parents=True)
     opener = _RecordingSessionOpener()
     driver = ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=opener,
         boundary_violation_detector=detect_boundary_violation,
@@ -352,9 +362,9 @@ async def test_a_session_working_directory_is_not_task_workspace_authority(
     profile = _filesystem_inputs(workspace, shared=shared)
     ctx = _ctx(profile)
 
-    await driver.open({"connect_id": "session-1"}, ctx)
+    await _open(driver, "session-1", ctx)
     opener.shells[0].move_to(str(subdir))
-    await driver.open({"connect_id": "session-2"}, ctx)
+    await _open(driver, "session-2", ctx)
 
     assert opener.shells[0].get_cwd() == str(subdir)
     assert opener.shells[1].get_cwd() == str(workspace)
@@ -363,7 +373,6 @@ async def test_a_session_working_directory_is_not_task_workspace_authority(
 
 def test_the_shell_driver_exposes_no_task_workspace_mutation() -> None:
     driver = ShellDriver(
-        [],
         execution_environment=default_shell_runtime_services().execution_environment,
         open_shell_session=_RecordingSessionOpener(),
         boundary_violation_detector=detect_boundary_violation,

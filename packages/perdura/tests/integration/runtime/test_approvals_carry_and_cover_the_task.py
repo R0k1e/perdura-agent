@@ -796,7 +796,7 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                 (original,) = tuple(
                     operation
                     for operation in asked.operations.operations
-                    if str(operation.request.name) == "shell.invocation"
+                    if str(operation.request.name) == "shell.spawn"
                 )
                 assert original.phase is OperationPhase.EXECUTING
                 await _answer(
@@ -820,7 +820,7 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                 (completed,) = tuple(
                     operation
                     for operation in finished.operations.operations
-                    if str(operation.request.name) == "shell.invocation"
+                    if str(operation.request.name) == "shell.spawn"
                 )
                 assert completed.operation_id == original.operation_id
                 assert completed.origin == original.origin

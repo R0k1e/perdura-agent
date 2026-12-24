@@ -324,14 +324,12 @@ def _connect_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
 
 
 def _shell_invocation_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
-    """The durable Shell Handle operations, excluding the synchronous spawn call."""
+    """The Operations of the Shell commands, one for each."""
 
     return tuple(
         operation
         for operation in snapshot.operations.operations
-        if isinstance(operation.request.arguments, dict)
-        and isinstance(operation.request.arguments.get("identity"), dict)
-        and operation.request.arguments["identity"].get("kind") == "shell_invocation"
+        if str(operation.request.name) == "shell.spawn"
     )
 
 

@@ -349,7 +349,7 @@ class _MCPRequestOperation(StrEnum):
     CLOSE = "close"
 
 
-class _MCPToolCall:
+class MCPToolCall:
     """One call in its session's queue, and whether it has left it."""
 
     def __init__(
@@ -363,7 +363,7 @@ class _MCPToolCall:
 
 class _MCPRequest(NamedTuple):
     op: _MCPRequestOperation
-    call: _MCPToolCall | None
+    call: MCPToolCall | None
     future: asyncio.Future[Any]
     # When the session stops waiting for the server's answer to this request.
     deadline: LocalDeadline
@@ -1207,7 +1207,7 @@ class MCPSessionResource(FDResource):
 
     async def start_tool_call(
         self,
-        call: _MCPToolCall,
+        call: MCPToolCall,
         *,
         deadline: LocalDeadline,
         authorize: Callable[[], Awaitable[None]] | None = None,
@@ -1250,7 +1250,7 @@ class MCPSessionResource(FDResource):
     async def _enqueue(
         self,
         op: _MCPRequestOperation,
-        call: _MCPToolCall | None,
+        call: MCPToolCall | None,
         *,
         deadline: LocalDeadline,
         authorize: Callable[[], Awaitable[None]] | None,
@@ -2264,7 +2264,7 @@ class MCPDriver(ResourceDriver):
     ) -> HandleWork:
         await self._admitted_or_granted(requirements, ctx)
         filled = filled_arguments()
-        call = _MCPToolCall(
+        call = MCPToolCall(
             tool_name=intent.tool,
             arguments=intent.arguments
             if filled is None
@@ -2359,7 +2359,7 @@ class MCPDriver(ResourceDriver):
 
 
 def _stopped_call(
-    call: _MCPToolCall, outcome: OperationOutcome, *, call_id: str, label: str
+    call: MCPToolCall, outcome: OperationOutcome, *, call_id: str, label: str
 ) -> SyscallError:
     """What a call that was cancelled or ran out of time tells the Agent."""
 
@@ -2395,7 +2395,7 @@ def _stopped_call(
 
 
 def _failed_call(
-    call: _MCPToolCall,
+    call: MCPToolCall,
     error: Exception,
     *,
     call_id: str,

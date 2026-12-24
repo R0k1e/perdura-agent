@@ -84,7 +84,7 @@ def _shell_at_cut(root: Path, connection: Connection, cut: str) -> None:
                         started.add(operation_id)
                     elif name == SYSCALL_SUCCEEDED:
                         terminals.add(operation_id)
-                    elif payload["request"]["name"] == "shell.invocation":
+                    elif payload["request"]["name"] == "shell.spawn":
                         invocations.append((payload["context_id"], operation_id))
                 await commit(database)
                 for context_id, operation_id in invocations:
@@ -115,13 +115,12 @@ def _shell_at_cut(root: Path, connection: Connection, cut: str) -> None:
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("cut", ["request", "start"])
 async def test_the_shell_release_fence_survives_host_loss(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
     evidence = _Cut.model_validate_json(
-        await kill_host_at_cut(_shell_at_cut, root, cut)
+        await kill_host_at_cut(_shell_at_cut, root, "start")
     )
     marker = context_workspace_root(root, evidence.context_id) / _MARKER
     assert not marker.exists()
@@ -140,14 +139,10 @@ async def test_the_shell_release_fence_survives_host_loss(
             (invocation,) = (
                 record
                 for record in snapshot.operations.operations
-                if record.request.name == "shell.invocation"
+                if record.request.name == "shell.spawn"
             )
             assert invocation.operation_id == evidence.operation_id
-            assert invocation.outcome is (
-                OperationOutcome.OUTCOME_UNKNOWN
-                if cut == "start"
-                else OperationOutcome.CANCELLED
-            )
+            assert invocation.outcome is OperationOutcome.OUTCOME_UNKNOWN
             assert not marker.exists()
             assert len(snapshot.code_runs.records) == 1
         # The model is told once that the Host stopped while its code ran.
