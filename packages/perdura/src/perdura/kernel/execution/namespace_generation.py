@@ -630,10 +630,6 @@ class NamespaceGenerationError(RuntimeError):
     """Base error for the namespace generation boundary."""
 
 
-class NamespaceGenerationPathViolation(NamespaceGenerationError):
-    """A Task identity would escape its canonical generation directory."""
-
-
 class NamespaceGenerationCorrupt(NamespaceGenerationError):
     """Stored bytes are not one valid current namespace generation envelope."""
 
@@ -686,12 +682,6 @@ class NamespaceGenerationFailure(BaseModel):
     reason: str
 
 
-class NamespaceGenerationFailureObserver(Protocol):
-    """Observation-only sink; failure cannot change committed Task control flow."""
-
-    def publish(self, failure: NamespaceGenerationFailure) -> None: ...
-
-
 __all__ = [
     "NAMESPACE_GENERATION_FORMAT_ID",
     "NAMESPACE_GENERATION_FORMAT_REVISION",
@@ -708,9 +698,7 @@ __all__ = [
     "NamespaceGenerationDiskManifest",
     "NamespaceGenerationError",
     "NamespaceGenerationFailure",
-    "NamespaceGenerationFailureObserver",
     "NamespaceGenerationManifest",
-    "NamespaceGenerationPathViolation",
     "NamespaceGenerationPayload",
     "NamespaceGenerationRead",
     "NamespaceGenerationRef",

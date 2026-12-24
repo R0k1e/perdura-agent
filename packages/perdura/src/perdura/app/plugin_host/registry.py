@@ -258,7 +258,6 @@ class PluginRegistry:
     activate_owner = lifecycle_binder.activate_owner
     mark_owner_loaded = package_binder.mark_owner_loaded
     has_owner = package_binder.has_owner
-    resolve_product_runtime = package_binder.resolve_product_runtime
     unregister_owner = registration_lifecycle.unregister_owner
     loaded_owners_in_scope = package_binder.loaded_owners_in_scope
     resolve_callable_owner = tool_contract_binder.resolve_callable_owner

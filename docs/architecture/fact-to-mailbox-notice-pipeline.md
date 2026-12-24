@@ -219,20 +219,7 @@ That a record has no reply handle is enforced by the sandbox item class and
 stated in the system section, not restated per row; reading a reply member from
 a record raises an error naming it as a runtime record.
 
-## Bounds and protection
-
-Every row's gist is bounded by one rule, `render_gist`
-(`kernel/execution/agent_prompt_mailbox_fold.py`): a gist of at most
-`MAILBOX_ITEM_TEXT_CHAR_LIMIT` characters renders whole as
-`gist = <literal>`, and a longer one renders as `gist_excerpt = <literal>` of
-its bounded head and tail around one omission line from
-`perdura.primitive.text.fold_text` that counts the omitted characters and
-names the entry id whose whole record `me.history(refs=...)` reads back. A
-tool result's gist is what its tool authored. A string gist is measured and
-folded as the string it is; any other gist as its rendered Python literal. The
-rule reads nothing but the gist, so no message name, tool, authority or tier
-has a bound of its own. A producer that authors its own row measures it with
-`mailbox_gist_characters` and spends its budget against the same limit.
+## Protection
 
 Which entries a full section keeps is one declared property of the entry, not
 a rule inferred from guide presence. `context_entry_protection`

@@ -81,25 +81,6 @@ def derive_downstream_command_id(
     )
 
 
-def derive_refused_command_settlement_id(
-    refused_command_id: CommandId,
-    command_name: CommandName,
-) -> CommandId:
-    """Derive the settlement one refused Command's own identity owns.
-
-    A Command that was never accepted committed no Message, so there is no
-    trigger fact `derive_downstream_command_id` could read. Its own identity is
-    what stays stable across re-derivation, and this domain keeps the result
-    disjoint from the settlement derived from any Message -- including the
-    transition Message a `task.start` continuation and its Task's pre-Step
-    failure Command both answer.
-    """
-
-    return CommandId(
-        _digest("refused-command-settlement", refused_command_id, str(command_name))
-    )
-
-
 def derive_secret_binding_id(
     command_id: CommandId, name: SecretName
 ) -> SecretBindingId:
@@ -163,7 +144,6 @@ __all__ = [
     "derive_ingress_command_id",
     "derive_intent_digest",
     "derive_message_id",
-    "derive_refused_command_settlement_id",
     "derive_resource_id",
     "derive_secret_binding_id",
     "derive_work_item_id",

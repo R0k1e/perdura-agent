@@ -68,7 +68,6 @@ def step_execution_overlay(
     *,
     operation_timeout_seconds: float,
     max_code_runs_without_progress: int = 3,
-    max_system_recovery_restarts: int | None = None,
 ) -> dict[str, object]:
     """Build an explicit Step budget and recovery policy for a test Run."""
 
@@ -78,8 +77,6 @@ def step_execution_overlay(
         "max_code_runs_without_progress": max_code_runs_without_progress,
         "max_kernel_recovery_attempts": 0,
     }
-    if max_system_recovery_restarts is not None:
-        execution["max_system_recovery_restarts"] = max_system_recovery_restarts
     return {"execution": execution}
 
 

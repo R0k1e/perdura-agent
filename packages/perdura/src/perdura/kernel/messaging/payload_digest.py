@@ -17,7 +17,6 @@ from types import UnionType
 from typing import Annotated, Literal, NamedTuple, NewType, Union, get_args, get_origin
 
 from perdura.abi.json import is_string_object_dict
-from perdura.abi.notice.json_migration import JsonFieldPath, SequenceWalk
 from pydantic import BaseModel
 
 type StructureShape = dict[str, object]
@@ -53,74 +52,6 @@ def render_structure(annotation: object) -> str:
     """
 
     return render_shape(structure_shape(annotation))
-
-
-def field_paths(annotation: object) -> frozenset[JsonFieldPath]:
-    """Every stored field one persisted payload annotation names, as paths.
-
-    The same walk the digest renders, projected differently: a field of a model
-    is its own name, a field of a model inside a list is its name behind
-    `EACH_ELEMENT`, and a union contributes what each of its members does. The
-    walk stops where the stored shape stops being declared -- an opaque JSON
-    object has no declared fields, so nothing below it is a path here even
-    though a migration may still name one.
-    """
-
-    return frozenset(_paths(annotation, (), ()))
-
-
-def field_paths_digest(paths: frozenset[JsonFieldPath]) -> str:
-    """Return the hex sha256 of one path set, rendered in a stable order."""
-
-    rendered = "\n".join(
-        sorted(
-            "/".join(
-                segment if isinstance(segment, str) else segment.value
-                for segment in path
-            )
-            for path in paths
-        )
-    )
-    return sha256(rendered.encode("utf-8")).hexdigest()
-
-
-def _paths(
-    annotation: object,
-    prefix: JsonFieldPath,
-    stack: tuple[str, ...],
-) -> tuple[JsonFieldPath, ...]:
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        identity = _model_identity(annotation)
-        if identity in stack:
-            return ()
-        nested = (*stack, identity)
-        return tuple(
-            path
-            for name, info in sorted(annotation.model_fields.items())
-            for path in (
-                (*prefix, name),
-                *_paths(info.annotation, (*prefix, name), nested),
-            )
-        )
-    origin = get_origin(annotation)
-    if origin is None:
-        return ()
-    arguments = get_args(annotation)
-    if origin is Annotated:
-        head, *_metadata = arguments
-        return _paths(head, prefix, stack)
-    if origin is Union or origin is UnionType:
-        return tuple(
-            path for argument in arguments for path in _paths(argument, prefix, stack)
-        )
-    if origin in _SEQUENCE_ORIGINS:
-        return tuple(
-            path
-            for argument in arguments
-            if argument is not Ellipsis
-            for path in _paths(argument, (*prefix, SequenceWalk.EACH_ELEMENT), stack)
-        )
-    return ()
 
 
 def _model_identity(model_type: type[BaseModel]) -> str:
@@ -335,8 +266,6 @@ def _render_constraints(constraints: Sequence[str]) -> str:
 __all__ = [
     "ShapeField",
     "StructureShape",
-    "field_paths",
-    "field_paths_digest",
     "render_shape",
     "render_structure",
     "shape_child",

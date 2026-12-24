@@ -1659,7 +1659,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                             sender_endpoint_id=dashboard_endpoint_id(owner),
                             content=TextMessageContent(
                                 kind=MessageContentKind.TEXT,
-                                # Long enough for the idle Maintenance below.
                                 text=worth_folding("Check an invoice"),
                             ),
                             attachments=(),

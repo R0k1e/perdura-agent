@@ -441,15 +441,10 @@ def _bounded_value_text(value: object, max_len: int) -> str:
     return trunc_repr(full, max_len)
 
 
-def build_var_context(value: object, max_len: int) -> str:
-    return build_value_excerpt(value, max_len)
-
-
 __all__ = [
     "RESULT_TEXT_CHARS",
     "build_result_text",
     "build_value_excerpt",
-    "build_var_context",
     "executed_line_count",
     "failure_boundary_statement",
     "to_single_line",

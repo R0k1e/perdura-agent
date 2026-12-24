@@ -3,14 +3,25 @@
 from pathlib import Path
 
 import pytest
+from helpers.computing_step import private_marker
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.permissions_preview import run_permissions_preview
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import (
+    WAIT_FOR_RESULT_SECONDS,
+    code_tool_turn,
+    scripted_inference,
+)
 from helpers.streaming_origin import StreamingOrigin
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationPhase,
+    OperationRecord,
+)
+from perdura.api.http.deps import HostServerState
+from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
@@ -22,6 +33,55 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
+
+# The bound on the wait expires when the test says so: once the Host recorded
+# the wait's read, which a clock in the code cannot know.
+_STOP_WAITING_NAME = "stop-waiting"
+_WAIT_UNTIL_TOLD = f"""import asyncio
+from pathlib import Path
+
+async def stopped_waiting_for(handle):
+    async def expire_when_told(bound):
+        while not (Path(me.agentdir) / {_STOP_WAITING_NAME!r}).exists():
+            await asyncio.sleep(0.01)
+        bound.reschedule(asyncio.get_running_loop().time())
+
+    try:
+        async with asyncio.timeout(None) as bound:
+            telling = asyncio.create_task(expire_when_told(bound))
+            await handle
+    except TimeoutError:
+        await telling
+        return True
+    telling.cancel()
+    return False
+
+"""
+
+
+def _result_reads(state: ContextState) -> list[OperationRecord]:
+    return [
+        record
+        for record in state.operations.operations
+        if record.request.name == "operation.result.read"
+    ]
+
+
+async def _expire_the_recorded_wait(
+    host: HostServerState, instance_root: Path, context: str
+) -> None:
+    """End the code's bounded wait once the Host holds its read."""
+
+    await wait_for_context_state(
+        host,
+        context_id=context,
+        predicate=lambda state: bool(_result_reads(state)),
+        what="the CodeRun's wait to reach the Host",
+    )
+    marker = private_marker(
+        context_shared_root(instance_root, ContextId(context)), _STOP_WAITING_NAME
+    )
+    marker.write_text("stop", encoding="utf-8")
 
 
 @pytest.mark.anyio
@@ -88,18 +148,9 @@ async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
             (
                 code_tool_turn(
                     "Stop waiting once, then wait for the download again.",
-                    "import asyncio\n"
-                    "from pathlib import Path\n"
+                    f"{_WAIT_UNTIL_TOLD}"
                     f"download = web.download({url!r})\n"
-                    "try:\n"
-                    # The origin holds the body until the test sees this wait
-                    # end, so this bound always expires first.
-                    "    async with asyncio.timeout(5):\n"
-                    "        await download\n"
-                    "except TimeoutError:\n"
-                    "    stopped = True\n"
-                    "else:\n"
-                    "    stopped = False\n"
+                    "stopped = await stopped_waiting_for(download)\n"
                     "(stopped, Path(await download).stat().st_size)",
                     background=True,
                     notify="never",
@@ -116,13 +167,11 @@ async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
                 def awaited_twice(state: ContextState) -> bool:
                     # A second read exists only once the bounded wait stopped
                     # and the code awaited the same Handle again.
-                    reads = [
-                        record
-                        for record in state.operations.operations
-                        if record.request.name == "operation.result.read"
-                    ]
-                    return len(reads) == 2 or bool(state.code_runs.settled)
+                    return len(_result_reads(state)) == 2 or bool(
+                        state.code_runs.settled
+                    )
 
+                await _expire_the_recorded_wait(server, tmp_path, context)
                 waiting = await wait_for_context_state(
                     server,
                     context_id=context,
@@ -168,16 +217,11 @@ async def test_a_cancelled_await_ends_its_code_run_and_a_later_code_run_reads_th
             (
                 code_tool_turn(
                     "Start the download and stop waiting for it.",
-                    "import asyncio\n"
+                    f"{_WAIT_UNTIL_TOLD}"
                     f"download = web.download({url!r})\n"
-                    "try:\n"
-                    "    async with asyncio.timeout(5):\n"
-                    "        await download\n"
-                    "except TimeoutError:\n"
-                    "    stopped = True\n"
-                    "else:\n"
-                    "    stopped = False\n"
+                    "stopped = await stopped_waiting_for(download)\n"
                     "stopped",
+                    wait=WAIT_FOR_RESULT_SECONDS,
                 ),
                 code_tool_turn(
                     "Read the finished download.",
@@ -191,6 +235,7 @@ async def test_a_cancelled_await_ends_its_code_run_and_a_later_code_run_reads_th
                 context = await personal_context_id(host)
                 await post_directed_message(host, context, "Download the sample")
                 server = host_server_state(host.app)
+                await _expire_the_recorded_wait(server, tmp_path, context)
                 # The origin holds the body until this point, so the first
                 # CodeRun can only settle by ending its read, not the download.
                 stopped = await wait_for_context_state(
@@ -207,11 +252,7 @@ async def test_a_cancelled_await_ends_its_code_run_and_a_later_code_run_reads_th
                     and record.phase is OperationPhase.EXECUTING
                     for record in stopped.operations.operations
                 )
-                (read,) = (
-                    record
-                    for record in stopped.operations.operations
-                    if record.request.name == "operation.result.read"
-                )
+                (read,) = _result_reads(stopped)
                 assert read.outcome is OperationOutcome.CANCELLED
                 origin.release.set()
                 settled = await wait_for_context_state(

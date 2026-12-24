@@ -91,7 +91,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
@@ -104,18 +103,6 @@ from returns.result import Success
 
 class PackageMcpServerResolver(Protocol):
     def __call__(self) -> Awaitable[tuple[PackageMcpServer, ...]]: ...
-
-
-class RunOwnedOperationBuilder(Protocol):
-    def __call__(
-        self,
-        *,
-        operation_id: OperationId,
-        operation_origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-        mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
-    ) -> RunOwnedOperationPort: ...
 
 
 @dataclass(frozen=True)
@@ -404,5 +391,4 @@ __all__ = [
     "CurrentFilePolicyResolver",
     "LiveStepKernelContext",
     "PackageMcpServerResolver",
-    "RunOwnedOperationBuilder",
 ]

@@ -21,6 +21,7 @@ from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
+from helpers.opening_order import open_after_the_first_message
 from helpers.queued_inference import (
     execute_python_turn,
     return_expression,
@@ -55,12 +56,15 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 _ACTIVATION = "Send the parent-channel greeting now."
 _GREETING = "hello from the child Context"
+_CHILD_INSTRUCTIONS = (
+    "Send one message through me.parent and return its canonical identities."
+)
 _OPENING = r"{\"opening\": {\"message_id\""
 _PARENT_CONTEXT = "me.context_id" if native_execution() else "me.context.context_id"
 
 _PARENT_START = execute_python_turn(
     "Starting a child Run on its Context parent Channel.",
-    'child = await agents.create("Send one message through me.parent and return its canonical identities.")\n'
+    f"child = await agents.create({_CHILD_INSTRUCTIONS!r})\n"
     + (
         f"activation = await child.send({_ACTIVATION!r})\n"
         if native_execution()
@@ -125,6 +129,9 @@ async def _run_to_completion(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "activation_waits", (False, True), ids=("as-it-comes", "activation-waits")
+)
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="The fixed Agent scripts create and activate a child, read the parent Channel and record its literal greeting and identities; they launch no process or dependency installation.",
@@ -132,6 +139,7 @@ async def _run_to_completion(
 async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
+    activation_waits: bool,
 ) -> None:
     store_root = tmp_path / "parent-channel"
     # Native child creation may observe its opening privately. Its actual
@@ -145,15 +153,24 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
         store_root, monkeypatch, () if native_execution() else responses
     ) as inference:
         if native_execution():
-            # Match the typed current Message body, not its words in the
-            # parent's preceding code or the child's earlier observations.
+            # Match the input each inference works on: a Message that arrives
+            # while another inference is prepared shows in its prompt too.
             text_input = r"\"content\": {\"kind\": \"text\", \"text\": \""
-            inference.answer_when(text_input + _ACTIVATION + r"\"", _CHILD_SEND)
-            inference.answer_when(text_input + _GREETING + r"\"", "The child replied.")
-            inference.answer_when(_OPENING, _PARENT_START)
-            inference.answer_when(_OPENING, "Ready for my parent's Message.")
+            for marker, turn in (
+                (text_input + _ACTIVATION + r"\"", _CHILD_SEND),
+                (text_input + _GREETING + r"\"", "The child replied."),
+                (_OPENING, _PARENT_START),
+                (_OPENING, "Ready for my parent's Message."),
+            ):
+                inference.answer_when(marker, turn, by_input=True)
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
+            if activation_waits:
+                open_after_the_first_message(
+                    host_server_state(app),
+                    monkeypatch,
+                    lambda state: state.record.instructions == _CHILD_INSTRUCTIONS,
+                )
             transport = httpx.ASGITransport(app=app)
             async with Client.connect(
                 "http://perdura.test",

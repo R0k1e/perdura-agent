@@ -6,11 +6,13 @@ from pathlib import Path
 import pytest
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
-    execute_python_turn,
+    WAIT_FOR_RESULT_SECONDS,
+    code_tool_turn,
     return_expression,
     scripted_inference,
 )
 from helpers.tool_sandbox_lane_support import execute_agent_program
+from perdura.app import code_run_submission
 from perdura.infra.config.paths import instance_secrets_dir
 from perdura.infra.persistence.instance.store_layout import (
     instance_task_environments_root,
@@ -47,7 +49,9 @@ async def test_default_runtime_boots_but_all_rw_cannot_open_private_storage(
     private.write_bytes(b"operator-only fixture")
     alias = tmp_path / "private-alias"
     alias.symlink_to(private)
-    program = execute_python_turn(
+    # The report turn reads what this code leaves, however long it takes.
+    monkeypatch.setattr(code_run_submission, "DEFAULT_CODE_WAIT_SECONDS", 0.0)
+    program = code_tool_turn(
         "Confirm ordinary Python startup and the private storage boundary.",
         "from pathlib import Path\n"
         "report = {}\n"
@@ -67,10 +71,12 @@ async def test_default_runtime_boots_but_all_rw_cannot_open_private_storage(
         "marker = me.workspace / 'ordinary-python.txt'\n"
         "marker.write_text('ordinary Python runs')\n"
         "report['workspace'] = marker.read_text()\n",
+        wait=WAIT_FOR_RESULT_SECONDS,
     )
-    finish = execute_python_turn(
+    finish = code_tool_turn(
         "Return the private-boundary observations already held.",
         return_expression("report"),
+        wait=WAIT_FOR_RESULT_SECONDS,
     )
     async with scripted_inference(store, monkeypatch, (program, finish)):
         async with open_lane_host(store) as host:

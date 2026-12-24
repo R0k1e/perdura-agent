@@ -1,4 +1,4 @@
-"""Tool-call history must not retain plaintext credential arguments.
+"""A recorded Tool call must not retain plaintext credential arguments.
 
 Also covers `invoke_visible_tool_async`/`invoke_visible_tool_sync`'s own
 argument-binding failure boundary (MBX-014): a `TypeError` raised while
@@ -38,7 +38,6 @@ from perdura.primitive.identities import ContextId
 
 class _InvocationRecorder:
     def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
         self.reports: list[ToolOutcomeReport] = []
 
     @contextmanager
@@ -46,24 +45,6 @@ class _InvocationRecorder:
         del effect
         del tool_name
         yield None
-
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: object,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, duration_ms
-        self.calls.append(
-            {
-                "args": args,
-                "result": result,
-                "error": error,
-            }
-        )
 
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         self.reports.append(report)
@@ -94,11 +75,6 @@ async def test_context_secret_positional_call_redacts_observation_and_operation(
         call_kwargs={},
     )
     assert result.name == "credential"
-    assert recorder.calls[0]["args"] == {
-        "args": ["credential", "<secret:agent-input>"],
-        "kwargs": {},
-        "contract": {"return_kind": "value", "gist": "value"},
-    }
     name, arguments = sandbox.sys_call.call_args.args
     recorded = redact_syscall_request(
         SyscallRequest(
@@ -115,7 +91,7 @@ async def test_context_secret_positional_call_redacts_observation_and_operation(
     }
 
 
-async def test_tool_call_history_redacts_setup_credentials() -> None:
+async def test_a_tool_report_redacts_setup_credentials() -> None:
     recorder = _InvocationRecorder()
 
     async def setup_tool(
@@ -139,20 +115,9 @@ async def test_tool_call_history_redacts_setup_credentials() -> None:
     )
 
     assert result == "mailbox-value"
-    recorded = recorder.calls[0]
-    assert recorded["args"] == {
-        "args": [],
-        "kwargs": {
-            "username": "agent@example.test",
-            "password": "<secret:agent-input>",
-            "imap_host": "imap.example.test",
-        },
-        "contract": {"return_kind": "value", "gist": "value"},
-    }
-    assert recorded["result"] == "<secret:agent-input>"
     assert [report.model_dump(mode="json") for report in recorder.reports] == [
         {"kind": "returned", "value": "<secret:agent-input>"}
-    ], "the control plane must carry the same redacted value as the audit"
+    ]
 
 
 async def test_argument_binding_failure_crosses_as_a_structured_error() -> None:
@@ -183,7 +148,8 @@ async def test_argument_binding_failure_crosses_as_a_structured_error() -> None:
     assert "work.list" in str(error)
     assert "unexpected" in str(error)
     assert "__call__" not in str(error)
-    assert "unexpected" in str(recorder.calls[0]["error"])
+    (report,) = recorder.reports
+    assert "unexpected" in report.model_dump(mode="json")["developer"]["summary"]
 
 
 def test_sync_argument_binding_failure_crosses_as_a_structured_error() -> None:
@@ -249,7 +215,6 @@ async def test_a_returned_descriptor_signature_is_recorded_as_returned() -> None
     result = await _invoke_returning(recorder, descriptors)
 
     assert result == descriptors
-    assert recorder.calls[0]["result"] == descriptors
     assert _reported_value(recorder) == descriptors
 
 
@@ -262,7 +227,6 @@ async def test_returned_credential_named_fields_the_agent_did_not_supply_pass_th
     result = await _invoke_returning(recorder, returned)
 
     assert result == returned
-    assert recorder.calls[0]["result"] == returned
     assert _reported_value(recorder) == returned
 
 
@@ -277,7 +241,6 @@ async def test_a_reflected_token_argument_is_masked_under_an_ordinary_key() -> N
 
     assert result == {"echo": "zzz", "signature": "keep"}
     expected = {"echo": _PLACEHOLDER, "signature": "keep"}
-    assert recorder.calls[0]["result"] == expected
     assert _reported_value(recorder) == expected
 
 
@@ -299,37 +262,17 @@ async def test_a_raised_message_keeps_masking_an_argument() -> None:
             call_kwargs={"password": "hunter2"},  # pragma: allowlist secret
         )
 
-    assert (
-        recorder.calls[0]["error"] == f"ValueError('login refused for {_PLACEHOLDER}')"
-    )
     (report,) = recorder.reports
-    assert _PLACEHOLDER in report.model_dump(mode="json")["developer"]["summary"]
-
-
-def test_the_synchronous_path_records_a_returned_signature_as_returned() -> None:
-    recorder = _InvocationRecorder()
-    returned = {"signature": "s.call('a')", "token": "abc"}
-
-    result = invoke_visible_tool_sync(
-        recorder,
-        tool_name="probe.build",
-        signature="probe.build() -> dict",
-        description="A pure constructor.",
-        contract_payload={"return_kind": "value", "gist": "value"},
-        fn=lambda: returned,
-        call_args=(),
-        call_kwargs={},
+    assert (
+        report.model_dump(mode="json")["developer"]["summary"]
+        == f"ValueError('login refused for {_PLACEHOLDER}')"
     )
-
-    assert result == returned
-    assert recorder.calls[0]["result"] == returned
 
 
 async def test_ordinary_argument_names_do_not_register_secrets() -> None:
     recorder = _InvocationRecorder()
     returned = {"ticket_id": "7", "api_key": "k-plain", "echo": "7 k-plain"}
     await _invoke_returning(recorder, returned, ticket_id="7", api_key="k-plain")
-    assert recorder.calls[0]["result"] == returned
     assert _reported_value(recorder) == returned
 
 
@@ -350,5 +293,4 @@ async def test_reference_capable_ordinary_text_is_recorded_as_ordinary_text() ->
         call_kwargs={},
     )
     assert result == "on it"
-    assert recorder.calls[0]["result"] == "on it"
-    assert recorder.calls[0]["args"]["args"] == ["on it"]
+    assert _reported_value(recorder) == "on it"

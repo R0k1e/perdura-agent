@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Final
 
-from perdura.kernel.config import ExecutionConfig
-
 # Shared observation backstop. Readiness and terminal-state helpers return as
 # soon as their public condition settles. Keep this below the enclosing test
 # bound so a missing observation yields a useful assertion.
@@ -21,14 +19,7 @@ FILE_NOTIFICATION_BACKSTOP_SECONDS: Final = 120.0
 # RUNTIME_OBSERVATION_BUDGET_SECONDS occupies a worker for a wedged exec.
 EXECUTING_STEP_WAIT_MULTIPLIER: Final = 2.0
 
-# The ceiling the shipped configuration states, for a test that derives a Job's
-# execution view from state it folded itself and has no runtime to ask.
-DEFAULT_MAX_SYSTEM_RECOVERY_RESTARTS: Final = int(
-    ExecutionConfig.model_fields["max_system_recovery_restarts"].default
-)
-
 __all__ = [
-    "DEFAULT_MAX_SYSTEM_RECOVERY_RESTARTS",
     "EXECUTING_STEP_WAIT_MULTIPLIER",
     "FILE_NOTIFICATION_BACKSTOP_SECONDS",
     "RUNTIME_OBSERVATION_BUDGET_SECONDS",
