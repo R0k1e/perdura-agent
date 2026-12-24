@@ -722,6 +722,7 @@ class ContextLanes:
         finally:
             self._inference_dispatch = None
             self._dispatching = None
+            self._code_windows.inference_stopped(self.context_id)
             self._wake()
 
     async def _request_controlled(self, state: ContextState) -> bool:
@@ -1040,9 +1041,7 @@ class ContextLanes:
         message_id = derive_message_id(command_id, 0)
         origin = None if submission is None else submission.inference_origin
         # Held until the settlement commits, so a window closing meanwhile
-        # reads it afterwards, as claimed inline or as background code. While
-        # these lanes run no inference, one still open is replayed from its
-        # first turn, and the replay tells how its code ended.
+        # reads it afterwards, as claimed inline or as background code.
         async with self._code_windows.settling(
             self.context_id,
             None if origin is None else origin.operation_id,
@@ -1057,7 +1056,7 @@ class ContextLanes:
                         occurred_at=self._clock(),
                         source=_SOURCE,
                         settlement=settlement,
-                        awaited=awaited or self._dispatching is None,
+                        awaited=awaited,
                         progress_limit=self._execution.max_code_runs_without_progress,
                         namespace=None
                         if namespace is None

@@ -1,7 +1,8 @@
 """A Host killed at any point of its work asks the model nothing unneeded.
 
 The Host is killed while an inference asks the model, while it waits for its
-code, while code runs in the background and while a message waits. The next
+code, before that code starts, while code runs in the background and while a
+message waits. The next
 start answers every input with one inference, and runs no other. Code that ran
 on after its inference ended is read beside the message that waited.
 """
@@ -28,7 +29,10 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.app.context_command_admission import ContextCommandAdmission
+from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution import code_inference
+from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
+from perdura.kernel.context.code_run_definitions import CLAIM_CODE_RUN
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.definitions import ADMIT_CONVERSATION_INFERENCE
 from perdura.kernel.context.state import ContextState
@@ -46,17 +50,24 @@ _CUTS: dict[str, tuple[ScriptedTurn, ...]] = {
     "background": (_RUNS_BESIDE,),
     "message": (_RUNS_BESIDE, "The job runs."),
 }
+_ENDS_AT_ONCE = code_tool_turn("Count.", "print('counted', 6 * 7)")
 
 
 def _host_until_cut(root: Path, connection: Connection, cut: str) -> None:
     async def run() -> None:
         prompt = code_inference.record_inference_prompt
         submit = ContextCommandAdmission.submit_held
+        supervised = ContextSupervisor.submit
 
         async def prompted(*args, **kwargs):
             await prompt(*args, **kwargs)
             if cut == "request" or (cut == "background" and kwargs["turn"] == 1):
                 hold_host_at_cut(connection, b"")
+
+        async def claimed(self, context_id, command, **kwargs):
+            if cut == "unclaimed" and command.name == CLAIM_CODE_RUN:
+                hold_host_at_cut(connection, b"")
+            return await supervised(self, context_id, command, **kwargs)
 
         async def submitted(self, context_id, command, **kwargs):
             if (
@@ -72,6 +83,7 @@ def _host_until_cut(root: Path, connection: Connection, cut: str) -> None:
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(code_inference, "record_inference_prompt", prompted)
             patch.setattr(ContextCommandAdmission, "submit_held", submitted)
+            patch.setattr(ContextSupervisor, "submit", claimed)
             async with open_lane_host(root) as host:
 
                 def host_state():
@@ -127,20 +139,12 @@ async def _answered(host: LaneHost) -> ContextState:
     )
 
 
-async def _require_one_inference_each(
+def _require_one_inference_each(
     state: ContextState, inference: QueuedInferenceServer, *, asked: int
 ) -> None:
     """One inference for each message asked and the closing one, and no other."""
 
-    admissions = state.code_runs.admissions
-    assert len(admissions) == asked + 1
-    assert all(
-        item.lifecycle is not None and item.lifecycle.phase is InferencePhase.SUCCEEDED
-        for item in admissions
-    )
-    # The closing message finds nothing else to read.
-    assert admissions[-1].additional_input_ids == ()
-    assert inference.unserved_turns == 0
+    _require_each_ran_once(state, inference, asked=asked)
     told = [
         payload
         for payload in map(json.dumps, inference.received_payloads)
@@ -151,6 +155,20 @@ async def _require_one_inference_each(
     assert all(
         item.outcome is CodeRunOutcome.INTERRUPTED for item in state.code_runs.settled
     )
+
+
+def _require_each_ran_once(
+    state: ContextState, inference: QueuedInferenceServer, *, asked: int
+) -> None:
+    admissions = state.code_runs.admissions
+    assert len(admissions) == asked + 1
+    assert all(
+        item.lifecycle is not None and item.lifecycle.phase is InferencePhase.SUCCEEDED
+        for item in admissions
+    )
+    # The closing message finds nothing else to read.
+    assert admissions[-1].additional_input_ids == ()
+    assert inference.unserved_turns == 0
 
 
 @pytest.mark.parametrize("cut", _CUTS)
@@ -165,7 +183,7 @@ async def test_a_killed_host_costs_no_extra_inference(
         await kill_host_at_cut(_host_until_cut, root, cut)
         async with open_lane_host(root) as host:
             state = await _answered(host)
-            await _require_one_inference_each(
+            _require_one_inference_each(
                 state, inference, asked=2 if cut == "message" else 1
             )
 
@@ -187,4 +205,37 @@ async def test_a_stopped_host_costs_no_extra_inference(
                 what="the job to run",
             )
         async with open_lane_host(root) as host:
-            await _require_one_inference_each(await _answered(host), inference, asked=1)
+            _require_one_inference_each(await _answered(host), inference, asked=1)
+
+
+async def test_code_that_ends_before_the_replay_asks_for_it_answers_its_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start runs code nobody had claimed while its inference replays."""
+
+    root = tmp_path / "instance"
+    replay = RegistryCodeInference.complete
+    async with scripted_inference(
+        root, monkeypatch, (_ENDS_AT_ONCE, "Done.", _SPARE)
+    ) as inference:
+        await kill_host_at_cut(_host_until_cut, root, "unclaimed")
+        async with open_lane_host(root) as host:
+
+            async def after_the_code(self, **kwargs):
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=self.context_id,
+                    predicate=lambda state: bool(state.code_runs.settled),
+                    what="the code to end before the replay",
+                )
+                return await replay(self, **kwargs)
+
+            monkeypatch.setattr(RegistryCodeInference, "complete", after_the_code)
+            state = await _answered(host)
+        _require_each_ran_once(state, inference, asked=1)
+        (code,) = state.code_runs.settled
+        assert code.outcome is CodeRunOutcome.SUCCEEDED
+        assert any(
+            "counted 42" in payload
+            for payload in map(json.dumps, inference.received_payloads)
+        )
