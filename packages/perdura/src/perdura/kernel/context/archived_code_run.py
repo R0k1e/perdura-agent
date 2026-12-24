@@ -1,0 +1,82 @@
+"""What an Agent did in a CodeRun a released build recorded as a Step.
+
+Released builds ran an Agent's code in Steps of a Run. The upgrade of a
+released store turns each Step into a CodeRun record, each model call into an
+Inference turn, and keeps here what has no native home: the code, what it
+printed and returned, the calls it made and how it ended. It keeps the
+Agent's side only: what it was given arrives as Messages, and the system
+prompt and fixed prompt front a Step was shown are not kept.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from perdura.abi.json import JsonValue
+from perdura.primitive.identities import MessageId
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ArchivedCodeRunStatus(StrEnum):
+    """How an archived CodeRun ended."""
+
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    # It had not ended when the Host that ran it stopped, or it ended before
+    # its code began.
+    INTERRUPTED = "interrupted"
+
+
+class ArchivedToolCall(BaseModel):
+    """One call the code made, as the Step recorded it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: str = Field(min_length=1)
+    parent_key: str | None = None
+    name: str = Field(min_length=1)
+    arguments: JsonValue = None
+    result: JsonValue = None
+    error: str | None = None
+    source_line: int | None = Field(default=None, ge=1)
+    duration_ms: float = Field(default=0.0, ge=0)
+    committed_message_ids: tuple[MessageId, ...] = ()
+
+
+class ArchivedCodeRunError(BaseModel):
+    """Why an archived CodeRun failed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    summary: str = Field(min_length=1)
+    category: str | None = None
+    location: str | None = None
+    failure_code: str | None = None
+
+
+class ArchivedCodeRun(BaseModel):
+    """The Agent-level record of one CodeRun a released build ran as a Step."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code_run_id: str = Field(min_length=1)
+    status: ArchivedCodeRunStatus
+    code: str | None = None
+    stdout: str = ""
+    # Characters the Step did not keep of what its code printed.
+    stdout_omitted: int = Field(default=0, ge=0)
+    error: ArchivedCodeRunError | None = None
+    execution_ms: float | None = Field(default=None, ge=0)
+    tool_calls: tuple[ArchivedToolCall, ...] = ()
+    # What the model answered with the code, and how its call finished.
+    reply: str | None = None
+    finish_reason: str | None = None
+
+
+__all__ = [
+    "ArchivedCodeRun",
+    "ArchivedCodeRunError",
+    "ArchivedCodeRunStatus",
+    "ArchivedToolCall",
+]

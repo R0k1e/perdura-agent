@@ -14,6 +14,10 @@ the current revision reads. `identities.json` names each store's Contexts.
 | `killed_pause`, `killed_cancel` | Killed after a pause or a cancel reached a Step's running code. |
 | `model_never_answered` | Stopped while the model of a Step had not answered. |
 | `delegated` | Personal opened a workspace, the workspace returned, and Personal read its outcome. |
+| `killed_last` | Killed while a Step's Python ran, with no restart left for its Run. |
+| `two_steps` | Two Steps of one Run ended, the second after the first's output. |
+| `stopped_between_steps` | Stopped after one Step ended and before the next began. |
+| `work_fact_before_receipt` | Stopped after a WorkItem fact committed and before its receipt did. |
 
 ## Capture
 
@@ -55,7 +59,12 @@ from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_killing_inference import write_runtime_overlay
+import perdura.infra.persistence.message_log.sqlite as sqlite_adapter
+from helpers.recorded_run import run_and_record
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.bootstrap.application_host import ShutdownClock as _ShutdownClock
+from perdura.primitive.identities import MessageId
+from pydantic import BaseModel, ConfigDict
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
@@ -95,7 +104,20 @@ _EFFECT = (
     "justification='Mark the ledger.')\n"
     "print((await ran)['stdout'])"
 )
-_CUTS = {"python": _LONG, "effect": _EFFECT, "pause": _LONG, "cancel": _LONG}
+_UNTIL_RELEASED = (
+    "from pathlib import Path\n"
+    "(Path(me.agentdir) / 'mark').write_text('x')\n"
+    "while not (Path(me.agentdir) / 'released').exists():\n"
+    "    pass\n"
+    "print('the first part is done')"
+)
+_CUTS = {
+    "python": _LONG,
+    "last": _LONG,
+    "effect": _EFFECT,
+    "pause": _LONG,
+    "cancel": _LONG,
+}
 
 
 def _store(name: str) -> Path:
@@ -175,6 +197,10 @@ async def test_capture_three_steps(monkeypatch: pytest.MonkeyPatch) -> None:
 def _hold_while_code_runs(root: Path, connection: Connection, cut: str) -> None:
     async def run(monkeypatch: pytest.MonkeyPatch) -> None:
         turn = execute_python_turn("Long work.", _CUTS[cut])
+        if cut == "last":
+            write_runtime_overlay(
+                root, {"step_execution": {"max_system_recovery_restarts": 0}}
+            )
         async with scripted_inference(root, monkeypatch, (turn,)):
             async with open_lane_host(root) as host:
                 await _allow_host_commands(host)
@@ -221,7 +247,7 @@ def _hold_while_approval_waits(root: Path, connection: Connection, cut: str) -> 
         asyncio.run(run(monkeypatch))
 
 
-@pytest.mark.parametrize("cut", ["python", "effect", "pause", "cancel"])
+@pytest.mark.parametrize("cut", ["python", "last", "effect", "pause", "cancel"])
 async def test_capture_killed(cut: str) -> None:
     name = f"killed_{cut}"
     store = _store(name)
@@ -284,7 +310,107 @@ async def test_capture_model_never_answered(monkeypatch: pytest.MonkeyPatch) -> 
     _keep(store, "model_never_answered", context_id=context_id)
 
 
-del write_runtime_overlay
+async def test_capture_two_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _store("two_steps")
+    turns = (
+        execute_python_turn("Add up.", _SUMS),
+        execute_python_turn("Report.", _REPLIES),
+    )
+    async with scripted_inference(store, monkeypatch, turns):
+        async with open_lane_host(store) as host:
+            context_id = await permitted_personal_context(host)
+            await converse(host, context_id, "Add up the ledger.")
+    _keep(store, "two_steps", context_id=context_id)
+
+
+async def test_capture_stopped_between_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _store("stopped_between_steps")
+    shutdown = _ShutdownClock()
+
+    async def release_on_stop() -> None:
+        await shutdown.provider_stop.wait()
+        (mark,) = store.rglob("mark")
+        mark.with_name("released").touch()
+
+    turn = execute_python_turn("First part.", _UNTIL_RELEASED)
+    async with scripted_inference(store, monkeypatch, (turn,)):
+        async with anyio.create_task_group() as stopping:
+            async with open_lane_host(store, shutdown_clock=shutdown) as host:
+                context_id = await permitted_personal_context(host)
+                await post_directed_message(host, context_id, "Add up the ledger.")
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not _marks(store):
+                        await anyio.sleep(0.05)
+                stopping.start_soon(release_on_stop)
+    _keep(store, "stopped_between_steps", context_id=context_id)
+
+
+class _ReceiptCut(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    completion: MessageId
+
+
+def _crash_between_fact_and_receipt(
+    root: Path, connection: Connection, cut: str
+) -> None:
+    if cut != "before-receipt":
+        raise ValueError("Unexpected receipt cut")
+    write = sqlite_adapter.write_receipt_work_on
+
+    def write_at_cut(database, position, history) -> None:
+        completed = next(
+            (item for item in history.items if item.terminal_at is not None), None
+        )
+        if completed is not None:
+            owner = database.execute("SELECT owner_id FROM actor_state_root").fetchone()
+            hold_host_at_cut(
+                connection,
+                _ReceiptCut(
+                    context_id=ContextId(owner[0]),
+                    completion=completed.activity[-1],
+                )
+                .model_dump_json()
+                .encode(),
+            )
+        write(database, position, history)
+
+    async def run() -> None:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(sqlite_adapter, "write_receipt_work_on", write_at_cut)
+            await run_and_record(
+                root,
+                monkeypatch,
+                (
+                    execute_python_turn(
+                        "Complete the receipt exercise.",
+                        'item = await work.create("Atomic receipt", done_when="The item is completed.")\n'
+                        "await item.start()\nawait item.complete()\nreturn True",
+                    ),
+                ),
+                task="Keep the Work completion with its receipt",
+            )
+        raise AssertionError("Work completion missed the transaction cut")
+
+    asyncio.run(run())
+
+
+async def test_capture_work_fact_before_receipt() -> None:
+    store = _store("work_fact_before_receipt")
+    proposed = _ReceiptCut.model_validate_json(
+        await kill_host_at_cut(_crash_between_fact_and_receipt, store, "before-receipt")
+    )
+    _keep(
+        store,
+        "work_fact_before_receipt",
+        context_id=str(proposed.context_id),
+        completion=str(proposed.completion),
+    )
+
+
+async def test_capture_killed_last() -> None:
+    await test_capture_killed("last")
 ```
 
 The copy kept each Instance and Context `domain.db`, with the WAL a killed Host
