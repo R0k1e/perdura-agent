@@ -93,8 +93,8 @@ async def await_code_result(
     afterwards tells whether the result came inside the window. The code runs
     on untouched either way, and nothing is recorded for the window.
 
-    Replaying a turn reads the answer its settlement recorded; code still
-    running then never answers inline, since its window closed with the Host.
+    Replaying a turn reads the answer its settlement recorded, that of code the
+    Host's stop interrupted included.
 
     Raises:
         ProviderRequestStopped: the Host stops. Its stop interrupts the code,

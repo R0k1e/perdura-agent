@@ -7,8 +7,9 @@ the settlement is claimed inline and answers the call; if it is not, the
 CodeRun ran on in the background and its settlement wakes the Agent.
 
 Nothing here is recorded. A window lives as long as the inference that waits
-in it, so a Host that stops closes every window, and code it interrupted
-reaches the next inference as a background settlement.
+in it, so a Host that stops closes every window. Code it interrupted answers
+the inference that submitted it while that one is open, since the next start
+replays it, and reaches the next inference as a background settlement otherwise.
 """
 
 from __future__ import annotations
