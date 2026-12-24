@@ -14,12 +14,14 @@ from hashlib import sha256
 from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.syscall import CodeRunOperationOrigin
+from perdura.abi.execution.python_value import PythonValueRef
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
+from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
@@ -52,6 +54,7 @@ from perdura.kernel.context.current_state_records import (
     ContextReclaimArchive,
     ContextSecretDisabled,
     ContextWorkspaceGrants,
+    SourceReaders,
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import (
@@ -99,6 +102,7 @@ from perdura.kernel.messaging.rows import (
     RowStore,
     Transaction,
 )
+from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
 from perdura.kernel.run.configuration_parts import (
@@ -130,6 +134,21 @@ def _when(holds: bool) -> str | None:
     return "1" if holds else None
 
 
+def _handle_value(row: NativeOperationRecord) -> str | None:
+    """The Python value a code Handle settled with, which its owner reads back."""
+
+    if row.outcome is not OperationOutcome.SUCCEEDED or not isinstance(
+        handle_public_identity(row), CodeHandleIdentity
+    ):
+        return None
+    value = row.succeeded_result.value
+    if not isinstance(value, dict) or not (
+        {"python_value_id"} <= value.keys() <= {"python_value_id", "digest"}
+    ):
+        return None
+    return str(PythonValueRef.model_validate(value).python_value_id)
+
+
 def _approval_goal(row: PostedCommunicationMessage) -> str | None:
     """The goal an approval card belongs to; an older goal's card is over."""
 
@@ -147,6 +166,9 @@ def _sent_message(row: NativeOperationRecord) -> str | None:
     named = value.get("message_id") if isinstance(value, dict) else None
     return named if isinstance(named, str) else None
 
+
+# The call that saves a page's bytes: its file rests on that page.
+WEB_DOWNLOAD = "web.download"
 
 CONTEXT = RowKind("context", (ContextMetadata,), _only)
 RECLAIM_ARCHIVE = RowKind("reclaim_archive", (ContextReclaimArchive,), _only)
@@ -211,6 +233,9 @@ MESSAGE = RowKind(
     lookups={
         "channel": lambda row: str(row.channel_id),
         "reply_to": lambda row: _text(row.reply_to),
+        "request": lambda row: _when(
+            isinstance(row.content, InteractionRequestContent)
+        ),
         "approval_goal": _approval_goal,
         "waiting_call": lambda row: (
             _text(row.content.in_flight_operation_id)
@@ -226,7 +251,7 @@ INPUT = RowKind(
     lambda row: (str(row.message_id),),
     lookups={
         "live": lambda row: _when(not row.ended),
-        "unclaimed": lambda row: _when(row.claimed_by is None),
+        "unclaimed": lambda row: _when(row.claimed_by is None and not row.ended),
         "claimed_by": lambda row: (
             None if row.claimed_by is None else str(row.claimed_by.consumer_id)
         ),
@@ -312,7 +337,14 @@ CODE_RUN_SETTLEMENT = RowKind(
     "code_run_settlement",
     (CodeRunSettlement,),
     lambda row: (str(row.claim.code_run_id),),
-    lookups={"chain": lambda row: _text(row.progress_chain)},
+    lookups={
+        "chain": lambda row: _text(row.progress_chain),
+        "value": lambda row: (
+            str(row.result.python_value_id)
+            if isinstance(row.result, PythonValueRef)
+            else None
+        ),
+    },
 )
 CODE_RUN_RECORD = RowKind(
     "code_run_record",
@@ -340,6 +372,7 @@ OPERATION = RowKind(
             if isinstance(row.origin, CodeRunOperationOrigin)
             else None
         ),
+        "value": _handle_value,
         # The Message a call posted, which another Agent's store may keep alone.
         "sent": _sent_message,
     },
@@ -370,7 +403,10 @@ RESULT_VERSION = RowKind(
     "result_version",
     (StoredResultVersion,),
     lambda row: (str(row.version.work_item_id), str(row.version.ref.version_id)),
-    lookups={"work_item": lambda row: _text(row.version.work_item_id)},
+    lookups={
+        "work_item": lambda row: _text(row.version.work_item_id),
+        "path": lambda row: row.version.file.path,
+    },
 )
 RESULT_PUBLICATION = RowKind(
     "result_publication",
@@ -405,13 +441,19 @@ SCHEDULE = RowKind(
     },
 )
 
-RESOURCE = RowKind("resource", (ResourceRecord,), lambda row: (str(row.resource_id),))
+RESOURCE = RowKind(
+    "resource",
+    (ResourceRecord,),
+    lambda row: (str(row.resource_id),),
+    lookups={"digest": lambda row: str(row.digest)},
+)
 RESOURCE_EXPORT = RowKind(
     "resource_export", (ResourceExportHead,), lambda row: (str(row.export_id),)
 )
 REFERENCE = RowKind(
     "reference", (ReferenceRecord,), lambda row: (str(row.reference_id),)
 )
+SOURCE_READERS = RowKind("source_readers", (SourceReaders,), lambda row: (row.source,))
 GROUNDED_WRITE_VERSION = RowKind(
     "grounded_write_version",
     (GroundedWriteVersion,),
@@ -422,6 +464,10 @@ VALUE = RowKind[ResultBodyValue | StoredValue](
     (ResultBodyValue, StoredValue),
     lambda row: parse_actor_state_record_key(value_record_key(row)),
     annotation=ContextValue,
+    lookups={
+        "kind": lambda row: row.kind.value,
+        "digest": lambda row: str(row.digest),
+    },
 )
 
 CONTEXT_KINDS = KindTable(
@@ -468,6 +514,7 @@ CONTEXT_KINDS = KindTable(
     RESOURCE,
     RESOURCE_EXPORT,
     REFERENCE,
+    SOURCE_READERS,
     GROUNDED_WRITE_VERSION,
     VALUE,
 )
@@ -528,10 +575,48 @@ class ContextTransaction(Transaction):
     def context(self) -> ContextMetadata:
         return context_of(self)
 
+    def put(self, *rows: BaseModel) -> None:
+        """Store each row; an Operation becomes the last reader of its sources."""
+
+        for row in rows:
+            if (
+                isinstance(row, NativeOperationRecord)
+                and row.sources
+                and (
+                    (held := self.get(OPERATION, str(row.operation_id))) is None
+                    or not held.sources
+                )
+            ):
+                self._read_last_by(row)
+            super().put(row)
+
+    def _read_last_by(self, operation: NativeOperationRecord) -> None:
+        for source in {read.source for read in operation.sources}:
+            earlier = self.get(SOURCE_READERS, source)
+            super().put(
+                SourceReaders(
+                    source=source,
+                    read_by=operation.operation_id,
+                    downloaded_by=operation.operation_id
+                    if operation.request.name == WEB_DOWNLOAD
+                    else None
+                    if earlier is None
+                    else earlier.downloaded_by,
+                )
+            )
+
     def append(self, message: Message) -> LogPosition:
         """Append one fact, and index the bodies it is the first to name."""
 
-        self.put(*message_values(message.data))
+        self.put(
+            *(
+                value
+                for value in message_values(message.data)
+                # One body can be named as a text and as a Python value. It
+                # stays what it was first, or cleanup would delete it.
+                if self.get(VALUE, *VALUE.identity(value)) is None
+            )
+        )
         return super().append(message)
 
     def fact(
@@ -604,6 +689,7 @@ __all__ = [
     "SECTIONS",
     "SECTION_ENTRY",
     "SETTINGS",
+    "SOURCE_READERS",
     "SUBSCRIPTION",
     "TURN",
     "VALUE",

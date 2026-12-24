@@ -189,6 +189,7 @@ async def test_an_admission_takes_its_input_and_what_waits_beside_it(tmp_path):
     assert await store.read(
         lambda rows: rows.get(CONFIGURATION, admission.configuration_ref.sha256)
     )
+    await store.log.close()
 
 
 async def test_one_context_answers_one_input_at_a_time(tmp_path):
@@ -202,6 +203,7 @@ async def test_one_context_answers_one_input_at_a_time(tmp_path):
     with pytest.raises(ContextCommandRefused, match="active Inference"):
         await _admit(store, "second")
     assert await store.everything() == before
+    await store.log.close()
 
 
 async def test_an_admission_decided_on_an_older_context_is_refused(tmp_path):
@@ -212,6 +214,7 @@ async def test_an_admission_decided_on_an_older_context_is_refused(tmp_path):
     with pytest.raises(ContextCommandRefused, match="stale"):
         await store.run(COMMANDS, ADMIT_INFERENCE, stale, command_id="admit")
     assert await _claims(store) == {"first": None}
+    await store.log.close()
 
 
 async def test_the_next_inference_takes_what_a_failed_one_left(tmp_path):
@@ -222,6 +225,7 @@ async def test_the_next_inference_takes_what_a_failed_one_left(tmp_path):
 
     assert admission.additional_input_ids == (MessageId("first"),)
     assert set((await _claims(store)).values()) == {"answers-second"}
+    await store.log.close()
 
 
 async def test_a_retry_goes_on_with_the_input_of_the_failed_inference(tmp_path):
@@ -247,6 +251,7 @@ async def test_a_retry_goes_on_with_the_input_of_the_failed_inference(tmp_path):
     claims = await _claims(store)
     assert claims["first"] == "answers-retry"
     assert claims["second"] is None
+    await store.log.close()
 
 
 async def test_maintenance_edits_the_revision_it_was_admitted_on(tmp_path):
@@ -262,6 +267,7 @@ async def test_maintenance_edits_the_revision_it_was_admitted_on(tmp_path):
     assert staged.inference_id == data.invocation.operation_id
     assert staged.frozen_tail == ("e",)
     assert await _claims(store) == {"first": None}
+    await store.log.close()
 
 
 async def test_a_retried_request_keeps_the_flags_it_was_made_under(tmp_path):
@@ -287,3 +293,4 @@ async def test_a_retried_request_keeps_the_flags_it_was_made_under(tmp_path):
     assert (await _admit(store, "retry")).request_flags == narrow
     context = await store.read(lambda rows: rows.get(CONTEXT_KIND, "singleton"))
     assert context is not None and context.permission_goal_epoch == 0
+    await store.log.close()
