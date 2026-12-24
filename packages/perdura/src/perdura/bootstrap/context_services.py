@@ -109,14 +109,12 @@ from perdura.infra.runtime.registration import (
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceRecord
-from perdura.kernel.syscall.commands import RecordSyscallSuccess
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     ContextId,
@@ -224,7 +222,6 @@ async def compose_context_owners(
         instance_state=lambda: runtime.state,
         builtin_names=frozenset(name for name, _, _ in builtin_package_identities),
         bytes_match=partial(_verify_context_resource, config.instance_dir),
-        record_success=_no_setup_call_on_rows,
         open_request=open_requests,
         skill_is_effective=lambda configuration, plugin, name: any(
             item.plugin_name == plugin and item.declaration.name == name
@@ -585,15 +582,6 @@ def compose_context_execution_services(
         approval_grants=approval_grants,
     )
     return (provisioner, context_service, context_plugins, execution_authorities)
-
-
-def _no_setup_call_on_rows(tx: ContextTransaction, data: RecordSyscallSuccess) -> None:
-    """Calls have no rows yet, so configuring a Plugin cannot end its setup call."""
-
-    del tx
-    raise NotImplementedError(
-        f"No Command records a call on rows; operation_id={data.operation_id}"
-    )
 
 
 def _verify_context_resource(

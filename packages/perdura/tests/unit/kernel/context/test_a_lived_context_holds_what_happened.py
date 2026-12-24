@@ -55,8 +55,8 @@ async def test_a_child_talks_with_its_parent(tmp_path: Path) -> None:
     context = await open_lived_context(
         tmp_path / "domain.db", context_id=ContextId("below"), parent=parent
     )
-    now = await context.snapshot(ContextId("below"))
+    now = await context.now(ContextId("below"))
     assert now.record.parent_context_id == parent
     with pytest.raises(KeyError):
-        await context.snapshot(CONTEXT)
+        await context.now(CONTEXT)
     await context.close()

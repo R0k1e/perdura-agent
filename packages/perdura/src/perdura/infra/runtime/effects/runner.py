@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Protocol
+from functools import partial
+from typing import NamedTuple, Protocol
 
 import anyio
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.agent_failure import CallOutcome, call_outcome_sentence
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -49,8 +49,6 @@ from perdura.abi.json import JsonValue
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
-    ApprovalRequest,
-    ApprovalResponse,
 )
 from perdura.abi.plugin.permission import PermissionCancelledError
 from perdura.app.context_actor_access import ContextActorAccess
@@ -89,19 +87,16 @@ from perdura.infra.runtime.execution.pre_effect_authorization import (
     resume_allowed,
 )
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
-from perdura.kernel.communication.models import (
-    InteractionRequestContent,
-    InteractionResponseContent,
-)
-from perdura.kernel.communication.queries import interaction_response_for, message_by_id
-from perdura.kernel.context.operation_source import calling_code
+from perdura.kernel.communication.card_queries import approval_answer, approval_card
+from perdura.kernel.context.now import context_now
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     bind_approval_grants,
     note_allow_once,
     note_workspace_grants,
 )
-from perdura.kernel.context.state import ContextState, held_operations
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CODE_RUN_CLAIM, MESSAGE, OPERATION
 from perdura.kernel.execution.captured_file_operations import source_reads_request
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.execution.python_value import PythonValueRepository
@@ -110,7 +105,7 @@ from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import OperationEnd, RecordSyscallRequest
 from perdura.kernel.syscall.identity import derive_syscall_command_id
-from perdura.kernel.syscall.outcome_lookup import lookup_recorded_outcome
+from perdura.kernel.syscall.outcome_lookup import recorded_outcome
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -138,23 +133,6 @@ class CarryOut(Protocol):
         origin: CodeRunOperationOrigin,
         entry: EffectEntry,
     ) -> RecordedSyscallOutcome: ...
-
-
-def _require_live_source(state: ContextState, operation: NativeOperationRecord) -> None:
-    """Refuse the start of a call whose code, goal or Context has moved on.
-
-    A Handle stands for queued work, which leaves its queue without its code.
-    """
-
-    record = state.record
-    if operation.returned_handle and record.lifecycle is ContextLifecycle.OPEN:
-        return
-    if (
-        record.lifecycle is not ContextLifecycle.OPEN
-        or record.paused
-        or calling_code(state, operation) is None
-    ):
-        raise EffectNotAdmitted("Effect start requires the current CodeRun claim")
 
 
 @dataclass(frozen=True)
@@ -188,13 +166,13 @@ class ContextEffects:
             based_on=request.based_on,
         )
         recorded = self._recorded_request(canonical)
-        known = self._known(request.operation_id)
+        known = await self._known(request.operation_id)
         if known is not None or self.running.owns(
             self.context_id, request.operation_id
         ):
             return await self._answer_again(request, canonical, recorded, known)
         # Before anything is written: a malformed call leaves no Operation.
-        hooks = select_hooks(
+        hooks = await select_hooks(
             self.registry.hook_registry,
             request,
             context_id=self.context_id,
@@ -228,7 +206,7 @@ class ContextEffects:
         hooks: ToolCallHooks | None,
     ) -> RecordedSyscallOutcome:
         async def body(entry: EffectEntry) -> OperationEnd:
-            with self._acting_as(row.operation_id, request):
+            async with self._acting_as(row.operation_id, request):
                 return self._end(
                     await self._outcome(row, request, origin, entry, hooks), request
                 )
@@ -236,7 +214,7 @@ class ContextEffects:
         try:
             answer = await self.running.run(EffectCall(row, body))
         except EffectNotAdmitted:
-            return self._not_admitted(row.operation_id, request)
+            return await self._not_admitted(row.operation_id, request)
         outcome = (
             RecordedSyscallSuccess(result=SyscallResult(value=answer.handle))
             if isinstance(answer, HandedOver)
@@ -274,8 +252,7 @@ class ContextEffects:
         except EffectNotAdmitted:
             raise
         except Exception as error:
-            recorded = row.recorded()
-            if recorded is not None and recorded.phase is OperationPhase.EXECUTING:
+            if row.started:
                 # It began, and what reached here does not say what it did.
                 return RecordedSyscallOutcomeUnknown(
                     error=untrusted_terminal_error(
@@ -307,12 +284,10 @@ class ContextEffects:
     ) -> RecordedSyscallOutcome:
         """A started effect whose later card was cancelled may still have acted."""
 
-        recorded = row.recorded()
         if (
             not isinstance(outcome, RecordedSyscallCancelled)
             or outcome.error.code == SYSCALL_WAIT_ABANDONED
-            or recorded is None
-            or recorded.phase is not OperationPhase.EXECUTING
+            or not row.started
         ):
             return outcome
         return RecordedSyscallOutcomeUnknown(
@@ -371,7 +346,7 @@ class ContextEffects:
         request: SandboxSyscallRequest,
         canonical: SyscallRequest,
         recorded: SyscallRequest,
-        known: OperationRecord | None,
+        known: NativeOperationRecord | None,
     ) -> SandboxSyscallReply:
         """Answer an id that was delivered before; its effect never runs again."""
 
@@ -393,21 +368,17 @@ class ContextEffects:
         elif answer is not None:
             outcome = self._answer(answer)
         else:
-            outcome = self._not_admitted(request.operation_id, canonical)
+            outcome = await self._not_admitted(request.operation_id, canonical)
         return SandboxSyscallReply(operation_id=request.operation_id, outcome=outcome)
 
-    def _not_admitted(
+    async def _not_admitted(
         self, operation_id: OperationId, request: SyscallRequest
     ) -> RecordedSyscallOutcome:
         """The recorded end of a call that could not start here, else unknown."""
 
-        operation = self._known(operation_id)
+        operation = await self._known(operation_id)
         if operation is not None and operation.phase is OperationPhase.SETTLED:
-            return self._resolved(
-                lookup_recorded_outcome(
-                    held_operations(self._state()), operation.operation_id
-                )
-            )
+            return self._resolved(recorded_outcome(operation))
         phase = OperationPhase.EXECUTING if operation is None else operation.phase
         return RecordedSyscallOutcomeUnknown(
             error=SyscallError(
@@ -435,22 +406,18 @@ class ContextEffects:
     ) -> None:
         """Finish one call whose card is answered: run it once, or end it."""
 
-        state = self._state()
-        operation = held_operations(state).get(operation_id)
-        if (
-            operation is None
-            or operation.phase is not OperationPhase.REQUEST_COMMITTED
-            or operation.authorization is None
-            or self.running.owns(self.context_id, operation_id)
-        ):
+        if self.running.owns(self.context_id, operation_id):
             return
+        waiting = await self.contexts.read(
+            self.context_id, partial(_decided_call, operation_id)
+        )
+        if waiting is None:
+            return
+        operation, verdict, allowed = waiting
         origin = operation.origin
         label = self._label(operation.request)
         row = self._row(operation_id, request=None, gives_handle=False)
-        verdict = approval_verdict(state, operation)
-        if not isinstance(origin, CodeRunOperationOrigin) or not resume_allowed(
-            state, operation
-        ):
+        if not isinstance(origin, CodeRunOperationOrigin) or not allowed:
             await self._settle(
                 row,
                 operation,
@@ -610,14 +577,16 @@ class ContextEffects:
 
     # --- the row and what it holds ---------------------------------------------
 
-    def _state(self) -> ContextState:
-        return self.contexts.resident_state(self.context_id)
+    async def _known(self, operation_id: OperationId) -> NativeOperationRecord | None:
+        return await self.contexts.read(
+            self.context_id, lambda rows: rows.get(OPERATION, str(operation_id))
+        )
 
-    def _known(self, operation_id: OperationId) -> OperationRecord | None:
-        return held_operations(self._state()).get(operation_id)
-
-    def _running_code(self, origin: CodeRunOperationOrigin) -> str:
-        claim = self._state().code_runs.running_claim(origin.claim_message_id)
+    async def _running_code(self, origin: CodeRunOperationOrigin) -> str:
+        claim = await self.contexts.read(
+            self.context_id,
+            lambda rows: rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id)),
+        )
         if claim is None:
             raise ValueError("This call's code has ended")
         return str(claim.code_run_id)
@@ -635,7 +604,6 @@ class ContextEffects:
             operation_id,
             request=request,
             clock=self.clock,
-            admit=_require_live_source,
             gives_handle=gives_handle,
         )
 
@@ -729,20 +697,23 @@ class ContextEffects:
 
     # --- the authority a call acts under ----------------------------------------
 
-    @contextmanager
-    def _acting_as(
+    @asynccontextmanager
+    async def _acting_as(
         self, operation_id: OperationId, request: SyscallRequest
-    ) -> Iterator[None]:
+    ) -> AsyncIterator[None]:
         """Bind the grants of this one call: an Allow once is spent by it alone,
         except for the subscription it registers."""
 
-        state = self._state()
+        now, answered = await self.contexts.read(
+            self.context_id,
+            lambda rows: (context_now(rows), _granted_entries(rows, operation_id)),
+        )
         with (
             bind_approval_grants(
                 self.grants,
                 str(self.context_id),
-                state.record.permission_goal_epoch,
-                workspace=state.workspace_grants,
+                now.record.permission_goal_epoch,
+                workspace=now.workspace_grants,
                 registers_subscription=request.name == EventOperation.REGISTER.value,
             ),
             actor_caller(
@@ -753,9 +724,8 @@ class ContextEffects:
                 )
             ),
         ):
-            operation = held_operations(state).get(operation_id)
-            if operation is not None:
-                _restore_granted_entries(state, operation)
+            note_allow_once(answered.once, spent=answered.spent)
+            note_workspace_grants(answered.goal)
             yield
 
 
@@ -781,45 +751,63 @@ _REFUSALS = {
 }
 
 
-def _restore_granted_entries(state: ContextState, operation: OperationRecord) -> None:
-    """Give a continued call the sandbox grants its recorded card was answered with.
+def _decided_call(
+    operation_id: OperationId, rows: ContextRows
+) -> tuple[NativeOperationRecord, AuthorizationVerdict, bool] | None:
+    """A call that waits for an approval, its verdict, and whether it may go on."""
+
+    operation = rows.get(OPERATION, str(operation_id))
+    if (
+        operation is None
+        or operation.phase is not OperationPhase.REQUEST_COMMITTED
+        or operation.authorization is None
+    ):
+        return None
+    return operation, approval_verdict(rows, operation), resume_allowed(rows, operation)
+
+
+class _GrantedEntries(NamedTuple):
+    """The leavings a call's answered cards allow, and the cards it spends."""
+
+    once: tuple[AlwaysAllowEntry, ...]
+    spent: tuple[str, ...]
+    goal: tuple[AlwaysAllowEntry, ...]
+
+
+def _granted_entries(rows: ContextRows, operation_id: OperationId) -> _GrantedEntries:
+    """The sandbox grants a call's recorded cards were answered with.
 
     Domain grants are already durable rules. An Allow once answer admits this
     call and spends its card; a task answer holds for the goal. The entries
     cannot authorize an account.
     """
 
-    authorization = operation.authorization
-    if authorization is None:
-        return
+    operation = rows.get(OPERATION, str(operation_id))
+    authorization = None if operation is None else operation.authorization
     once: list[AlwaysAllowEntry] = []
     spent: list[str] = []
-    task: list[AlwaysAllowEntry] = []
-    for message_id in authorization.request_message_ids:
-        posted = message_by_id(state.communication, message_id)
-        if posted is None or not isinstance(posted.content, InteractionRequestContent):
+    goal: list[AlwaysAllowEntry] = []
+    for message_id in (
+        () if authorization is None else authorization.request_message_ids
+    ):
+        card = approval_card(rows.get(MESSAGE, str(message_id)))
+        if card is None or not card.request.always_allow:
             continue
-        body = posted.content.request
-        if not isinstance(body, ApprovalRequest) or not body.always_allow:
-            continue
-        response = interaction_response_for(state.communication, message_id)
-        answer = (
-            response.content.response
-            if response is not None
-            and isinstance(response.content, InteractionResponseContent)
-            and isinstance(response.content.response, ApprovalResponse)
-            else None
-        )
+        answer = approval_answer(rows, message_id)
         if answer is None:
-            if authorization.state is OperationAuthorizationState.GRANTED:
-                once.extend(body.always_allow)
+            if (
+                authorization is not None
+                and authorization.state is OperationAuthorizationState.GRANTED
+            ):
+                once.extend(card.request.always_allow)
         elif answer.decision is ApprovalDecision.APPROVE:
-            once.extend(body.sandbox_entries_for(answer))
+            once.extend(card.request.sandbox_entries_for(answer))
             spent.append(str(message_id))
         elif answer.decision is not ApprovalDecision.DENY:
-            task.extend(body.sandbox_entries_for(answer))
-    note_allow_once(tuple(dict.fromkeys(once)), spent=tuple(spent))
-    note_workspace_grants(tuple(dict.fromkeys(task)))
+            goal.extend(card.request.sandbox_entries_for(answer))
+    return _GrantedEntries(
+        tuple(dict.fromkeys(once)), tuple(spent), tuple(dict.fromkeys(goal))
+    )
 
 
 __all__ = ["CarryOut", "ContextEffects"]

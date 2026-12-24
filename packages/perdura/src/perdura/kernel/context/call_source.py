@@ -61,7 +61,7 @@ def require_live_call(
         if (
             operation.host_handle_source_operation_id is not None
             and operation.phase is OperationPhase.EXECUTING
-        ):
+        ) or operation.returned_handle:
             return
         if calling_code(rows, operation) is None:
             raise ContextCommandRefused("The code that made this call has ended")

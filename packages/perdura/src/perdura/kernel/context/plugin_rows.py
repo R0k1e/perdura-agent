@@ -9,10 +9,8 @@ configuration of the unfinished Inference, because the old content is gone.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.syscall import SyscallResult
+from perdura.abi.execution.syscall import OperationOutcome, SyscallResult
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.security import (
     SecretLocalDecision,
@@ -65,7 +63,8 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
-from perdura.kernel.syscall.commands import RecordSyscallSuccess
+from perdura.kernel.syscall.commands import OperationEnd, RecordOperation
+from perdura.kernel.syscall.operation_rows import record_operation
 from perdura.primitive.identities import CommandName, MessageId, PluginName
 from perdura.primitive.json import canonical_json
 from pydantic import BaseModel
@@ -391,52 +390,50 @@ def _upgrade_inference(
     tx.put(active.model_copy(update={"configuration_ref": reference}))
 
 
-def plugin_commands(
-    record_success: Callable[[ContextTransaction, RecordSyscallSuccess], None],
-) -> dict[CommandName, RowCommand[ContextTransaction]]:
-    """The Commands on Plugins, given how an Operation is recorded as succeeded."""
+def configure(tx: ContextTransaction, data: ConfigureContextPlugin) -> None:
+    """Configure, and end the account setup this completes with it."""
 
-    def configure(tx: ContextTransaction, data: ConfigureContextPlugin) -> None:
-        """Configure, and end the account setup this completes with it."""
-
-        configure_plugin(tx, data)
-        setup_id = data.lifecycle_operation_id
-        if setup_id is None:
-            return
-        require_admitted_setup(tx, data, setup_id)
-        completes = derive_downstream_command_id(
-            data.message_id, CommandName("context.configure_plugin.complete_im_setup")
-        )
-        record_success(
-            tx,
-            RecordSyscallSuccess(
-                operation_id=setup_id,
-                message_id=derive_message_id(completes, 0),
-                occurred_at=data.occurred_at,
-                result=SyscallResult(value={}),
+    configure_plugin(tx, data)
+    setup_id = data.lifecycle_operation_id
+    if setup_id is None:
+        return
+    require_admitted_setup(tx, data, setup_id)
+    completes = derive_downstream_command_id(
+        data.message_id, CommandName("context.configure_plugin.complete_im_setup")
+    )
+    record_operation(
+        tx,
+        RecordOperation(
+            operation_id=setup_id,
+            occurred_at=data.occurred_at,
+            end=OperationEnd(
+                outcome=OperationOutcome.SUCCEEDED, result=SyscallResult(value={})
             ),
-        )
+            end_message_id=derive_message_id(completes, 0),
+        ),
+    )
 
-    return {
-        UPGRADE_BUILTIN_PLUGINS: row_command(
-            UpgradeContextBuiltinPlugins, upgrade_builtins
-        ),
-        CONFIGURE_PLUGIN: row_command(ConfigureContextPlugin, configure),
-        RELEASE_PLUGIN_CONFIGURATION: row_command(
-            ReleaseContextPluginConfiguration, release_configuration
-        ),
-        BIND_PLUGIN: row_command(BindContextPlugin, bind_plugin),
-        RELEASE_PLUGIN: row_command(ReleaseContextPlugin, release_plugin),
-        DISABLE_PLUGIN: row_command(DisableContextPlugin, disable_plugin),
-    }
+
+PLUGIN_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
+    UPGRADE_BUILTIN_PLUGINS: row_command(
+        UpgradeContextBuiltinPlugins, upgrade_builtins
+    ),
+    CONFIGURE_PLUGIN: row_command(ConfigureContextPlugin, configure),
+    RELEASE_PLUGIN_CONFIGURATION: row_command(
+        ReleaseContextPluginConfiguration, release_configuration
+    ),
+    BIND_PLUGIN: row_command(BindContextPlugin, bind_plugin),
+    RELEASE_PLUGIN: row_command(ReleaseContextPlugin, release_plugin),
+    DISABLE_PLUGIN: row_command(DisableContextPlugin, disable_plugin),
+}
 
 
 __all__ = [
     "BIND_PLUGIN",
     "CONFIGURE_PLUGIN",
     "DISABLE_PLUGIN",
+    "PLUGIN_COMMANDS",
     "RELEASE_PLUGIN",
     "RELEASE_PLUGIN_CONFIGURATION",
     "UPGRADE_BUILTIN_PLUGINS",
-    "plugin_commands",
 ]

@@ -9,11 +9,6 @@ from perdura.abi.execution.source_version import (
     SourceVersion,
     SourceVersionKind,
 )
-from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    SyscallResult,
-)
 from perdura.infra.runtime.source_questions import (
     current_instructions,
     resting_sources,
@@ -31,9 +26,7 @@ from perdura.kernel.context.context_sections import (
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CODE_RUN_CLAIM
-from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.hash import sha256_hex_bytes
-from perdura.primitive.identities import MessageId, OccurredAt
 
 pytestmark = [
     pytest.mark.anyio,
@@ -136,7 +129,7 @@ async def test_maintenance_is_told_what_changed_and_who_read_it(
     )
     assert await _changed(store, b"old") == ()
     (gone,) = await _changed(store, None)
-    assert (gone.time, gone.entries, gone.read_by) == (
+    assert (gone.now, gone.entries, gone.read_by) == (
         "gone",
         ("entry-1", "entry-2"),
         "run-a",
@@ -147,7 +140,7 @@ async def test_maintenance_is_told_what_changed_and_who_read_it(
     (changed,) = await _changed(store, b"new")
     assert changed.source == _PATH
     assert changed.read == str(_read(b"old").version)
-    assert changed.time == str(_read(b"new").version)
+    assert changed.now == str(_read(b"new").version)
     assert changed.read_by == "run-a"
     await store.close()
 
@@ -157,14 +150,16 @@ async def test_the_reader_is_the_code_that_ended_last(tmp_path: Path) -> None:
     first, second = await store.runs("run-c"), await store.runs("run-d")
     waits = await store.calls(first, "files.read", {})
     # Code that still runs has no record to page yet, whatever it read last.
-    await _ends(store, await store.calls(second, "files.read", {}))
+    await store.returns(
+        await store.calls(second, "files.read", {}), sources=(_read(b"old"),)
+    )
     assert await _reader(store) == "run-a"
     await store.ends(first)
     assert await _reader(store) == "run-a"
     await store.ends(second)
     assert await _reader(store) == "run-d"
     # A call that ends after its code does not hide code that ended later.
-    await _ends(store, waits)
+    await store.returns(waits, sources=(_read(b"old"),))
     assert await _reader(store) == "run-d"
     await store.close()
 
@@ -195,23 +190,6 @@ async def test_a_reader_is_found_whatever_was_read_since(tmp_path: Path) -> None
 async def _reader(context: LivedContext) -> str | None:
     (changed,) = await _changed(context, b"new")
     return changed.read_by
-
-
-async def _ends(context: LivedContext, call: NativeOperationRecord) -> None:
-    """The call ends, having read the file while it held `old`."""
-
-    ended = NativeOperationRecord.model_validate(
-        call.model_dump()
-        | {
-            "phase": OperationPhase.SETTLED,
-            "outcome": OperationOutcome.SUCCEEDED,
-            "result": SyscallResult(value=None),
-            "terminal_message_id": MessageId(f"{call.operation_id}:ended"),
-            "terminal_at": OccurredAt(context.time),
-            "sources": (_read(b"old"),),
-        }
-    )
-    await context.store.step(lambda tx: tx.put(ended))
 
 
 async def test_entries_without_a_recorded_version_ask_nothing(

@@ -106,18 +106,15 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.syscall.commands import (
-    RecordSyscallCancelled,
-    RecordSyscallOutcomeUnknown,
-    decide_record_cancelled,
-    decide_record_outcome_unknown,
+    RecordOperation,
+    operation_stages,
 )
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     settle_interrupted_operation,
 )
-from perdura.kernel.syscall.messages import reduce_syscall_message
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -756,20 +753,10 @@ def _settle(
     ).command
     if command is None:
         return operation, None
-    state = NativeOperationState(operations=(operation,))
-    data = command.data
-    if isinstance(data, RecordSyscallCancelled):
-        messages = decide_record_cancelled(data, state)
-    elif isinstance(data, RecordSyscallOutcomeUnknown):
-        messages = decide_record_outcome_unknown(data, state)
-    else:
-        return operation, None
-    for message in messages:
-        state = reduce_syscall_message(state, message)
-    settled = state.require(operation.operation_id)
-    if not isinstance(settled, NativeOperationRecord):
-        return operation, None
-    return settled, (command, messages)
+    if not isinstance(command.data, RecordOperation):
+        raise TypeError("An interrupted call is ended by the Command of its row")
+    ((ended, settled),) = operation_stages(command.data, operation)
+    return settled, (command, (ended,))
 
 
 def _step_numbers(

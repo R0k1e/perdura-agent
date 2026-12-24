@@ -16,7 +16,7 @@ from perdura.kernel.context.events.firing_rows import FIRING_COMMANDS
 from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
 from perdura.kernel.context.inference_commands import INFERENCE_COMMANDS
 from perdura.kernel.context.lifecycle_rows import LIFECYCLE_COMMANDS
-from perdura.kernel.context.plugin_rows import plugin_commands
+from perdura.kernel.context.plugin_rows import PLUGIN_COMMANDS
 from perdura.kernel.context.received_rows import RECEIVED_COMMANDS
 from perdura.kernel.context.result_delivered_rows import RESULT_DELIVERED_COMMANDS
 from perdura.kernel.context.routing_rows import ROUTING_COMMANDS
@@ -29,7 +29,7 @@ from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.messaging.row_commands import RowCommand
 from perdura.kernel.resource.context_rows import context_resource_commands
 from perdura.kernel.resource.models import ResourceRecord
-from perdura.kernel.syscall.commands import RecordSyscallSuccess
+from perdura.kernel.syscall.operation_rows import OPERATION_COMMANDS
 from perdura.primitive.identities import CommandName, ContextId
 
 type ContextCommands = Mapping[CommandName, RowCommand[ContextTransaction]]
@@ -39,7 +39,6 @@ def context_commands(
     *,
     skill_is_effective: SkillAvailability,
     bytes_match: Callable[[ContextId, ResourceRecord], bool],
-    record_success: Callable[[ContextTransaction, RecordSyscallSuccess], None],
 ) -> ContextCommands:
     """The one table, given what a Command must ask the Host."""
 
@@ -50,7 +49,7 @@ def context_commands(
         ROUTING_COMMANDS,
         RESULT_DELIVERED_COMMANDS,
         DECLARATION_COMMANDS,
-        plugin_commands(record_success),
+        PLUGIN_COMMANDS,
         CONTROL_COMMANDS,
         CHANNEL_COMMANDS,
         MESSAGE_COMMANDS,
@@ -65,6 +64,7 @@ def context_commands(
         WORK_COMMANDS,
         DELEGATION_COMMANDS,
         VALUE_COMMANDS,
+        OPERATION_COMMANDS,
         context_resource_commands(bytes_match),
     ):
         if repeated := table.keys() & group.keys():

@@ -8,54 +8,92 @@ request first. The view is seen by the task of the call alone.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from sys import maxsize
 
-from perdura.kernel.context.state import (
-    ContextState,
-    CurrentContextState,
-    held_operations,
-)
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.rows import RowPage, RowStore, StoredRow
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
     RecordSyscallRequest,
-    decide_record_request,
+    operation_stages,
 )
 from perdura.kernel.syscall.identity import derive_syscall_command_id
-from perdura.kernel.syscall.messages import reduce_syscall_message
 from perdura.primitive.identities import ContextId
-from pydantic import BaseModel
+
+
+class _WithCall:
+    """Stored rows, and after them the row this one call will have."""
+
+    def __init__(self, stored: RowStore, call: NativeOperationRecord) -> None:
+        self._stored = stored
+        self._lookups = OPERATION.lookup_values(call)
+        self._row = StoredRow(
+            number=maxsize,
+            kind=OPERATION.name,
+            key=OPERATION.key(call),
+            body=call.model_dump_json(by_alias=True),
+        )
+
+    def get(self, kind: str, key: str) -> StoredRow | None:
+        if (kind, key) == (self._row.kind, self._row.key):
+            return self._row
+        return self._stored.get(kind, key)
+
+    def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]:
+        rows = tuple(self._stored.select(kind, page))
+        if (
+            kind != self._row.kind
+            or page.before is not None
+            or (page.lookup is not None and page.lookup not in self._lookups)
+        ):
+            return rows
+        ordered = (self._row, *rows) if page.newest_first else (*rows, self._row)
+        return ordered[: page.limit]
+
+    def kinds(self) -> Iterable[str]:
+        return {*self._stored.kinds(), self._row.kind}
+
+    def values(self, kind: str, lookup: str) -> Iterable[str]:
+        own = (value for name, value in self._lookups if name == lookup)
+        return (
+            *self._stored.values(kind, lookup),
+            *(own if kind == self._row.kind else ()),
+        )
+
+    def put(
+        self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
+    ) -> None:
+        raise TypeError("Only a Command writes rows")
+
+    def delete(self, kind: str, key: str) -> None:
+        raise TypeError("Only a Command writes rows")
 
 
 class UnrecordedCall:
     def __init__(self, request: RecordSyscallRequest) -> None:
         self.request = request
         self.recorded = False
-        self._seen: tuple[ContextState, ContextState] | None = None
-
-    def view(self, state: ContextState) -> ContextState:
-        """`state` with this call requested, while no commit has written it."""
-
-        if self.recorded or state.record.context_id != self.request.context_id:
-            return state
-        if self._seen is not None and self._seen[0] is state:
-            return self._seen[1]
-        operations = held_operations(state)
-        for message in decide_record_request(self.request, origin_is_active=True):
-            operations = reduce_syscall_message(operations, message)
-        # A current view refuses copies of its history fields; one added
-        # unsettled row reads none of that history.
-        copy = (
-            BaseModel.model_copy
-            if isinstance(state, CurrentContextState)
-            else ContextState.model_copy
+        ((_requested, self._call),) = operation_stages(
+            RecordOperation(
+                operation_id=request.operation_id,
+                occurred_at=request.occurred_at,
+                request=request,
+            ),
+            None,
         )
-        seen = copy(state, update={"operations": operations})
-        self._seen = (state, seen)
-        return seen
+
+    def view(self, context_id: ContextId, stored: RowStore) -> RowStore:
+        """The rows with this call requested, while no commit has written it."""
+
+        if self.recorded or context_id != self.request.context_id:
+            return stored
+        return _WithCall(stored, self._call)
 
     async def record_before(
         self,
@@ -72,14 +110,17 @@ class UnrecordedCall:
             Command(
                 command_id=derive_syscall_command_id(operation_id, "request"),
                 name=RECORD_OPERATION,
-                data=RecordOperation(
-                    operation_id=operation_id,
-                    occurred_at=self.request.occurred_at,
-                    request=self.request,
-                ),
+                data=self._requested(),
             ),
         )
         self.recorded = True
+
+    def _requested(self) -> RecordOperation:
+        return RecordOperation(
+            operation_id=self.request.operation_id,
+            occurred_at=self.request.occurred_at,
+            request=self.request,
+        )
 
 
 _CALL: ContextVar[UnrecordedCall | None] = ContextVar(

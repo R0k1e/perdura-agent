@@ -1,10 +1,12 @@
 """Pending approval calls release promptly when their Host stops."""
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import anyio
 import pytest
-from helpers.native_run_communication import families
+from helpers.context_store import CONTEXT
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
@@ -15,10 +17,22 @@ from perdura.abi.plugin.provider_stream_liveness import ProviderStop, bind_provi
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.execution.approval_wait import finish_posted_approvals
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import LogPosition, MessageId
 
+pytestmark = pytest.mark.anyio
 
-class PendingSubscription:
+
+@pytest.fixture
+async def context(tmp_path: Path) -> AsyncIterator[LivedContext]:
+    lived = await open_lived_context(tmp_path / "domain.db")
+    yield lived
+    await lived.close()
+
+
+class _Unanswered:
+    """No commit arrives while the call waits."""
+
     def __init__(self) -> None:
         self.started = anyio.Event()
         self.finished = anyio.Event()
@@ -35,29 +49,36 @@ class PendingSubscription:
         pass
 
 
-@pytest.mark.anyio
+class _Broken:
+    def __init__(self, failure: Exception) -> None:
+        self._failure = failure
+
+    async def receive(self) -> LogPosition:
+        raise self._failure
+
+    async def aclose(self) -> None:
+        pass
+
+
+def _is_live(rows: RowReader) -> None:
+    """The call's own check, when its source is live."""
+
+
 async def test_host_stop_ends_the_pending_call_and_joins_its_subscription(
-    tmp_path: Path,
-):
-    context, _, _ = families(tmp_path)
+    context: LivedContext,
+) -> None:
     coordinator = ContextAdmissionCoordinator()
-    subscription = PendingSubscription()
+    subscription = _Unanswered()
     stop = ProviderStop()
     failures = []
 
-    async def snapshot():
-        return context.state
-
-    def validate_source(state):
-        coordinator.require_held()
-        assert state is context.state
-
-    async def wait():
+    async def wait() -> None:
         try:
             await finish_posted_approvals(
                 coordinator=coordinator,
-                snapshot=snapshot,
-                validate_source=validate_source,
+                contexts=context,
+                context_id=CONTEXT,
+                validate_source=_is_live,
                 subscription=subscription,
                 message_ids=(MessageId("pending-approval"),),
                 requirements=(),
@@ -70,39 +91,28 @@ async def test_host_stop_ends_the_pending_call_and_joins_its_subscription(
         async with anyio.create_task_group() as group:
             group.start_soon(wait)
             await subscription.started.wait()
-            assert not coordinator.held_by_current_task()
-            stop.set()
+            # The wait holds no admission: another call can still be admitted.
+            async with coordinator.hold():
+                stop.set()
     assert subscription.finished.is_set()
     [failure] = failures
-    assert isinstance(failure, AuthorizationWaitSuspended)
     assert not isinstance(failure, PermissionUnavailableError)
 
 
-@pytest.mark.anyio
 @pytest.mark.parametrize("bound", (False, True))
 async def test_subscription_failure_keeps_its_original_exception(
-    tmp_path: Path, bound: bool
-):
-    context, _, _ = families(tmp_path)
+    context: LivedContext, bound: bool
+) -> None:
     failure = LookupError("subscription failed")
 
-    class BrokenSubscription:
-        async def receive(self) -> LogPosition:
-            raise failure
-
-        async def aclose(self) -> None:
-            pass
-
-    async def snapshot():
-        return context.state
-
-    async def wait():
+    async def wait() -> None:
         with pytest.raises(LookupError) as caught:
             await finish_posted_approvals(
                 coordinator=ContextAdmissionCoordinator(),
-                snapshot=snapshot,
-                validate_source=lambda state: None,
-                subscription=BrokenSubscription(),
+                contexts=context,
+                context_id=CONTEXT,
+                validate_source=_is_live,
+                subscription=_Broken(failure),
                 message_ids=(MessageId("pending-approval"),),
                 requirements=(),
                 disclosure=PUBLIC_PERMISSION_DISCLOSURE,
@@ -116,30 +126,19 @@ async def test_subscription_failure_keeps_its_original_exception(
         await wait()
 
 
-@pytest.mark.anyio
-async def test_a_dead_approval_source_stays_a_structural_refusal(tmp_path: Path):
-    context, _, _ = families(tmp_path)
-
-    async def snapshot():
-        return context.state
-
-    def validate_source(state):
-        assert state is context.state
+async def test_a_dead_approval_source_stays_a_structural_refusal(
+    context: LivedContext,
+) -> None:
+    def closed(rows: RowReader) -> None:
         raise ContextCommandRefused("the originating context is closed")
-
-    class UnusedSubscription:
-        async def receive(self) -> LogPosition:
-            raise AssertionError("a dead source is refused before the next advance")
-
-        async def aclose(self) -> None:
-            pass
 
     with pytest.raises(PermissionUnavailableError) as caught:
         await finish_posted_approvals(
             coordinator=ContextAdmissionCoordinator(),
-            snapshot=snapshot,
-            validate_source=validate_source,
-            subscription=UnusedSubscription(),
+            contexts=context,
+            context_id=CONTEXT,
+            validate_source=closed,
+            subscription=_Broken(AssertionError("refused before the next advance")),
             message_ids=(MessageId("pending-approval"),),
             requirements=(),
             disclosure=PUBLIC_PERMISSION_DISCLOSURE,

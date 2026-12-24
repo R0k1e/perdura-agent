@@ -25,6 +25,7 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.operation.handle_ready import HANDLE_READY
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RECORD_SYSCALL_AUTHORIZATION,
@@ -48,11 +49,11 @@ from perdura.kernel.syscall.commands import (
     decide_record_cancelled,
     decide_record_execution_started,
     decide_record_failure,
-    decide_record_operation,
     decide_record_outcome_unknown,
     decide_record_request,
     decide_record_success,
     decide_record_timed_out,
+    operation_stages,
 )
 from perdura.kernel.syscall.messages import (
     CALL_END_MESSAGE_NAMES,
@@ -154,12 +155,17 @@ class _Decision:
                 ),
             )
         if isinstance(command, RecordOperation):
-            return decide_record_operation(
-                command,
-                selected,
-                origin_is_active=command.request is not None
-                and self.dependencies.active_origin_validator(command.request, state),
-            )
+            if (
+                command.request is not None
+                and not self.dependencies.active_origin_validator(
+                    command.request, state
+                )
+            ):
+                raise ValueError("A call requires the live code or App that makes it")
+            held = selected.get(command.operation_id)
+            if held is not None and not isinstance(held, NativeOperationRecord):
+                raise TypeError("A recorded call requires its native Operation")
+            return tuple(message for message, _ in operation_stages(command, held))
         if isinstance(command, RecordSyscallSuccess):
             return decide_record_success(
                 command,

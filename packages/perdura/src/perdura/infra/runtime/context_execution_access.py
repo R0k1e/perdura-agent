@@ -59,7 +59,7 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.context_rows import registered_resource
-from perdura.kernel.syscall.commands import RECORD_SYSCALL_AUTHORIZATION
+from perdura.kernel.syscall.commands import RecordOperation
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -495,7 +495,7 @@ class LocalContextExecutionAccess:
         )
 
     async def submit(self, caller: ContextCaller, command: Command) -> AppendReceipt:
-        if command.name in {ADMIT_PERMISSION_APPROVAL, RECORD_SYSCALL_AUTHORIZATION}:
+        if command.name == ADMIT_PERMISSION_APPROVAL or _only_notes(command):
             # The card and its pre-effect note are not provider work. Effect
             # commands still require the operation to be EXECUTING.
             await self._require_authorization_source(
@@ -539,6 +539,17 @@ class LocalContextExecutionAccess:
                 rows, caller, asks_for_a_decision=asks_for_a_decision
             ),
         )
+
+
+def _only_notes(command: Command) -> bool:
+    """Whether this writes a call's wait or grant, and no other stage of it."""
+
+    data = command.data
+    return (
+        isinstance(data, RecordOperation)
+        and data.authorization is not None
+        and data.request is data.queued is data.started is data.end is None
+    )
 
 
 def _asks_for_a_decision(command: Command) -> bool:

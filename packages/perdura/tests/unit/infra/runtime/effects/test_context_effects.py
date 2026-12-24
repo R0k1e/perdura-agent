@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import pytest
-from perdura.abi.context import ContextLifecycle
+from helpers.context_store import CONTEXT
+from helpers.lived_context import (
+    CONTEXT_COMMANDS,
+    LivedContext,
+    open_lived_context,
+)
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.handle_work import (
     EffectEntry,
@@ -18,7 +24,6 @@ from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
-    OperationRecord,
     RecordedSyscallOutcome,
     RecordedSyscallOutcomeUnknown,
     RecordedSyscallSuccess,
@@ -34,35 +39,25 @@ from perdura.abi.execution.tool_outcome import (
     ToolReturned,
 )
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.effects.runner import CarryOut, ContextEffects
 from perdura.infra.runtime.effects.running import RunningEffects
 from perdura.infra.runtime.effects.unrecorded import unrecorded_call
 from perdura.kernel.context.code_run_state import (
-    CodeGoalRevision,
     CodeRunClaim,
-    CodeRunId,
-    CodeRunState,
 )
-from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
-    decide_record_operation,
-)
-from perdura.kernel.syscall.messages import (
-    CALL_END_MESSAGE_NAMES,
-    reduce_syscall_message,
 )
 from perdura.primitive.identities import (
     ContextId,
-    LogPosition,
-    MessageId,
     OccurredAt,
     OperationId,
     StepId,
@@ -71,15 +66,7 @@ from pydantic import BaseModel, ConfigDict
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.sandbox")]
 
-_CONTEXT = ContextId("a_owner")
 _CALL = OperationId("o_call")
-_CLAIM = CodeRunClaim(
-    code_run_id=CodeRunId("r_code"),
-    context_id=_CONTEXT,
-    claim_id=MessageId("m_claim"),
-    goal_revision=1,
-)
-_ORIGIN = CodeRunOperationOrigin(claim_message_id=_CLAIM.claim_id)
 
 
 @pytest.fixture
@@ -87,64 +74,66 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-def _running_code() -> ContextState:
-    return ContextState(
-        record=ContextRecord(
-            context_id=_CONTEXT,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Owner",
-            instructions="",
-            opened_message_id=MessageId("m_opened"),
-        ),
-        code_runs=CodeRunState(
-            running=(_CLAIM,), goal_revision=CodeGoalRevision(value=1)
-        ),
-    )
-
-
 @dataclass
 class _Contexts:
-    """Applies the one Operation command as the Context's owner does."""
+    """One Context whose code runs, read and written as its owner does."""
 
-    state: ContextState = field(default_factory=_running_code)
+    lived: LivedContext
+    claim: CodeRunClaim
     commands: list[RecordOperation] = field(default_factory=list)
-    ends: int = 0
 
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        assert context_id == _CONTEXT
+    @property
+    def origin(self) -> CodeRunOperationOrigin:
+        return CodeRunOperationOrigin(claim_message_id=self.claim.claim_id)
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        assert context_id == CONTEXT
         call = unrecorded_call()
-        return self.state if call is None else call.view(self.state)
+        return await self.lived.store.read(
+            lambda rows: question(
+                rows
+                if call is None
+                else rows.seen_through(lambda stored: call.view(CONTEXT, stored))
+            )
+        )
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         del deadline
-        assert (context_id, command.name) == (_CONTEXT, RECORD_OPERATION)
-        payload = RecordOperation.model_validate(command.data)
-        # A commit is a point where other work of the Host runs.
-        await asyncio.sleep(0)
-        messages = decide_record_operation(
-            payload, self.state.operations, origin_is_active=True
+        assert (context_id, command.name) == (CONTEXT, RECORD_OPERATION)
+        committed = await self.lived.store.run(
+            dict(CONTEXT_COMMANDS),
+            command.name,
+            command.data,
+            command_id=str(command.command_id),
         )
-        operations = self.state.operations
-        for message in messages:
-            operations = reduce_syscall_message(operations, message)
-            self.ends += message.meta.name in CALL_END_MESSAGE_NAMES
-        self.state = self.state.model_copy(update={"operations": operations})
-        self.commands.append(payload)
-        return AppendReceipt(
-            first_position=LogPosition(1),
-            last_position=LogPosition(len(messages)),
-            message_ids=tuple(message.meta.id for message in messages),
-        )
+        self.commands.append(RecordOperation.model_validate(command.data))
+        return committed.receipt
 
-    def row(self) -> OperationRecord | None:
-        return self.state.operations.get(_CALL)
+    async def row(self) -> NativeOperationRecord | None:
+        return await self.lived.store.read(lambda rows: rows.get(OPERATION, _CALL))
+
+    @property
+    def ends(self) -> int:
+        return sum(command.end is not None for command in self.commands)
+
+
+@pytest.fixture
+async def contexts(tmp_path: Path) -> AsyncIterator[_Contexts]:
+    lived = await open_lived_context(tmp_path / "domain.db")
+    yield _Contexts(lived, await lived.runs("code"))
+    await lived.close()
 
 
 class _Values:
     """A repository no short text of these tests reaches."""
+
+
+async def _nothing() -> None:
+    """What happens before most calls start."""
 
 
 @dataclass
@@ -152,7 +141,7 @@ class _Call:
     """What the call does, and how often its effect was entered."""
 
     effect: Callable[[], Awaitable[JsonValue]]
-    before_start: Callable[[], None] = lambda: None
+    before_start: Callable[[], Awaitable[None]] = _nothing
     entered: int = 0
 
     async def __call__(
@@ -163,9 +152,8 @@ class _Call:
         origin: CodeRunOperationOrigin,
         entry: EffectEntry,
     ) -> RecordedSyscallOutcome:
-        assert (operation_id, origin) == (_CALL, _ORIGIN)
-        await asyncio.sleep(0)
-        self.before_start()
+        assert operation_id == _CALL
+        await self.before_start()
         await entry.start(None)
         self.entered += 1
         return RecordedSyscallSuccess(result=SyscallResult(value=await self.effect()))
@@ -203,7 +191,7 @@ def _effects(
     contexts: _Contexts, call: CarryOut, running: RunningEffects | None = None
 ) -> ContextEffects:
     return ContextEffects(
-        context_id=_CONTEXT,
+        context_id=CONTEXT,
         contexts=contexts,
         running=RunningEffects() if running is None else running,
         carry_out=call,
@@ -215,12 +203,12 @@ def _effects(
 
 
 def _request(
-    name: str = "tool.answer", arguments: JsonObject | None = None
+    contexts: _Contexts, name: str = "tool.answer", arguments: JsonObject | None = None
 ) -> SandboxSyscallRequest:
     return SandboxSyscallRequest(
         operation_id=_CALL,
-        step_id=StepId(str(_CLAIM.claim_id)),
-        code_run_origin=_ORIGIN,
+        step_id=StepId(str(contexts.claim.claim_id)),
+        code_run_origin=contexts.origin,
         deadline_at=None,
         name=SyscallName(name),
         tool_name=None,
@@ -237,12 +225,14 @@ async def _answer() -> JsonValue:
     return {"answer": 42}
 
 
-async def test_a_call_is_two_commits_and_a_repeat_runs_nothing() -> None:
-    contexts, call = _Contexts(), _Call(_answer)
+async def test_a_call_is_two_commits_and_a_repeat_runs_nothing(
+    contexts: _Contexts,
+) -> None:
+    call = _Call(_answer)
     effects = _effects(contexts, call)
 
-    first = await effects(_request())
-    again = await effects(_request())
+    first = await effects(_request(contexts))
+    again = await effects(_request(contexts))
 
     assert _value(first) == {"answer": 42}
     assert again == first
@@ -251,21 +241,22 @@ async def test_a_call_is_two_commits_and_a_repeat_runs_nothing() -> None:
     assert contexts.ends == 1
 
 
-async def test_an_id_answers_only_the_call_it_was_given_to() -> None:
-    contexts, call = _Contexts(), _Call(_answer)
+async def test_an_id_answers_only_the_call_it_was_given_to(contexts: _Contexts) -> None:
+    call = _Call(_answer)
     effects = _effects(contexts, call)
-    await effects(_request())
+    await effects(_request(contexts))
 
     with pytest.raises(ValueError, match="belongs to another call"):
-        await effects(_request("tool.other"))
+        await effects(_request(contexts, "tool.other"))
     assert call.entered == 1
 
 
-async def test_a_tool_outcome_is_one_commit() -> None:
-    contexts, call = _Contexts(), _Call(_answer)
+async def test_a_tool_outcome_is_one_commit(contexts: _Contexts) -> None:
+    call = _Call(_answer)
     returned = {"signature": "await shell.new_session() -> ShellSessionHandle"}
     reply = await _effects(contexts, call)(
         _request(
+            contexts,
             TOOL_OUTCOME_SYSCALL,
             {
                 TOOL_OUTCOME_ARGUMENT: ToolReturned(value=returned).model_dump(
@@ -281,25 +272,20 @@ async def test_a_tool_outcome_is_one_commit() -> None:
     assert (len(contexts.commands), contexts.ends) == (1, 1)
 
 
-def _pause(state: ContextState) -> ContextState:
-    record = state.record.model_copy(update={"paused": True})
-    return state.model_copy(update={"record": record})
+async def _pause(contexts: _Contexts) -> None:
+    await contexts.lived.pauses()
 
 
-def _close(state: ContextState) -> ContextState:
-    record = state.record.model_copy(update={"lifecycle": ContextLifecycle.CLOSED})
-    return state.model_copy(update={"record": record})
+async def _close(contexts: _Contexts) -> None:
+    await contexts.lived.asked_to_close()
 
 
-def _give_a_new_goal(state: ContextState) -> ContextState:
-    runs = state.code_runs.model_copy(
-        update={"goal_revision": CodeGoalRevision(value=2)}
-    )
-    return state.model_copy(update={"code_runs": runs})
+async def _give_a_new_goal(contexts: _Contexts) -> None:
+    await contexts.lived.is_told("Do something else.")
 
 
-def _end_the_code(state: ContextState) -> ContextState:
-    return state.model_copy(update={"code_runs": CodeRunState()})
+async def _end_the_code(contexts: _Contexts) -> None:
+    await contexts.lived.ends(contexts.claim)
 
 
 _LOSSES = [_pause, _close, _give_a_new_goal, _end_the_code]
@@ -307,37 +293,33 @@ _LOSSES = [_pause, _close, _give_a_new_goal, _end_the_code]
 
 @pytest.mark.parametrize("lose", _LOSSES)
 async def test_a_call_that_lost_its_source_never_starts(
-    lose: Callable[[ContextState], ContextState],
+    contexts: _Contexts,
+    lose: Callable[[_Contexts], Awaitable[None]],
 ) -> None:
-    contexts = _Contexts()
-
-    def lose_source() -> None:
-        contexts.state = lose(contexts.state)
-
-    call = _Call(_answer, before_start=lose_source)
-    reply = await _effects(contexts, call)(_request())
+    call = _Call(_answer, before_start=lambda: lose(contexts))
+    reply = await _effects(contexts, call)(_request(contexts))
 
     assert not isinstance(reply.outcome, RecordedSyscallSuccess)
     assert call.entered == 0
-    row = contexts.row()
+    row = await contexts.row()
     assert row is None or row.phase is OperationPhase.REQUEST_COMMITTED
 
 
 @pytest.mark.parametrize("started", [False, True])
 async def test_an_unexplained_error_is_unknown_only_once_the_effect_began(
+    contexts: _Contexts,
     started: bool,
 ) -> None:
     async def fail() -> JsonValue:
         raise RuntimeError("provider unavailable")
 
-    def fail_early() -> None:
+    async def fail_early() -> None:
         raise RuntimeError("provider unavailable")
 
-    contexts = _Contexts()
     call = _Call(fail) if started else _Call(_answer, before_start=fail_early)
-    reply = await _effects(contexts, call)(_request())
+    reply = await _effects(contexts, call)(_request(contexts))
 
-    row = contexts.row()
+    row = await contexts.row()
     assert row is not None
     assert row.outcome is (
         OperationOutcome.OUTCOME_UNKNOWN if started else OperationOutcome.FAILED
@@ -348,61 +330,68 @@ async def test_an_unexplained_error_is_unknown_only_once_the_effect_began(
     assert contexts.ends == 1
 
 
-async def test_a_secret_argument_reaches_the_effect_and_no_record() -> None:
-    contexts = _Contexts()
+async def test_a_secret_argument_reaches_the_effect_and_no_record(
+    contexts: _Contexts,
+) -> None:
     secret = "plain-secret"  # pragma: allowlist secret
 
     async def echo() -> JsonValue:
         return {"echoed": secret}
 
     reply = await _effects(contexts, _Call(echo))(
-        _request(arguments={"secret_args": {"username": secret}})
+        _request(contexts, arguments={"secret_args": {"username": secret}})
     )
 
     assert _value(reply) == {"echoed": "<secret:agent-input>"}
     assert secret not in repr(contexts.commands)
 
 
-async def test_a_caller_that_stops_waiting_stops_a_call_without_a_handle() -> None:
+async def test_a_caller_that_stops_waiting_stops_a_call_without_a_handle(
+    contexts: _Contexts,
+) -> None:
     held = asyncio.Event()
 
     async def wait() -> JsonValue:
         held.set()
         return await asyncio.get_running_loop().create_future()
 
-    contexts, running = _Contexts(), RunningEffects()
-    waiting = asyncio.create_task(_effects(contexts, _Call(wait), running)(_request()))
+    running = RunningEffects()
+    waiting = asyncio.create_task(
+        _effects(contexts, _Call(wait), running)(_request(contexts))
+    )
     await held.wait()
     waiting.cancel()
     await asyncio.wait({waiting})
 
     # Nothing says what it did: whoever stopped the code settles the row.
-    row = contexts.row()
+    row = await contexts.row()
     assert row is not None and row.phase is OperationPhase.EXECUTING
     assert contexts.ends == 0
-    assert not running.owns(_CONTEXT, _CALL)
+    assert not running.owns(CONTEXT, _CALL)
 
 
-async def test_handed_over_work_ends_by_itself_after_its_code() -> None:
+async def test_handed_over_work_ends_by_itself_after_its_code(
+    contexts: _Contexts,
+) -> None:
     finish = asyncio.Event()
 
     async def work() -> JsonValue:
         await finish.wait()
         return "done"
 
-    contexts, running = _Contexts(), RunningEffects()
+    running = RunningEffects()
     call = _HandleCall(work)
     effects = _effects(contexts, call, running)
-    handle = await effects(_request())
+    handle = await effects(_request(contexts))
     assert _value(handle) == {"operation_id": _CALL, "token": "t"}
     # A repeat is answered with the same Handle while the work runs.
-    assert await effects(_request()) == handle
-    contexts.state = _end_the_code(contexts.state)
+    assert await effects(_request(contexts)) == handle
+    await _end_the_code(contexts)
 
     finish.set()
-    while running.owns(_CONTEXT, _CALL):
+    while running.owns(CONTEXT, _CALL):
         await asyncio.sleep(0)
-    row = contexts.row()
+    row = await contexts.row()
     assert row is not None and row.outcome is OperationOutcome.SUCCEEDED
     assert row.deadline_at == 10.0
     assert (call.entered, contexts.ends) == (1, 1)
@@ -411,7 +400,7 @@ async def test_handed_over_work_ends_by_itself_after_its_code() -> None:
 @pytest.mark.parametrize("order", ["finish first", "stop first"])
 @pytest.mark.parametrize("stop", ["cancel", "release", "cancel and release"])
 async def test_stops_and_completion_leave_at_most_one_end(
-    stop: str, order: str
+    contexts: _Contexts, stop: str, order: str
 ) -> None:
     finish = asyncio.Event()
 
@@ -419,21 +408,21 @@ async def test_stops_and_completion_leave_at_most_one_end(
         await finish.wait()
         return "done"
 
-    contexts, running = _Contexts(), RunningEffects()
-    await _effects(contexts, _HandleCall(work), running)(_request())
+    running = RunningEffects()
+    await _effects(contexts, _HandleCall(work), running)(_request(contexts))
     if order == "finish first":
         finish.set()
     stops: list[Awaitable[object]] = []
     if "cancel" in stop:
         stops += [running.cancel(_CALL), running.cancel(_CALL)]
     if "release" in stop:
-        stops.append(running.release_context(_CONTEXT))
+        stops.append(running.release_context(CONTEXT))
     told = await asyncio.gather(*stops)
     finish.set()
 
-    row = contexts.row()
+    row = await contexts.row()
     assert row is not None
-    assert not running.owns(_CONTEXT, _CALL)
+    assert not running.owns(CONTEXT, _CALL)
     assert contexts.ends == (0 if row.outcome is None else 1)
     if row.outcome is None:
         # Only a release leaves the row to the Context's own stop.
@@ -443,14 +432,14 @@ async def test_stops_and_completion_leave_at_most_one_end(
         assert all(told[index] is cancelled for index in (0, 1))
 
 
-async def test_finished_work_answers_a_late_cancel_with_no() -> None:
-    contexts, running = _Contexts(), RunningEffects()
-    await _effects(contexts, _HandleCall(_answer), running)(_request())
-    while running.owns(_CONTEXT, _CALL):
+async def test_finished_work_answers_a_late_cancel_with_no(contexts: _Contexts) -> None:
+    running = RunningEffects()
+    await _effects(contexts, _HandleCall(_answer), running)(_request(contexts))
+    while running.owns(CONTEXT, _CALL):
         await asyncio.sleep(0)
 
     assert await running.cancel(_CALL) is False
-    row = contexts.row()
+    row = await contexts.row()
     assert row is not None and row.outcome is OperationOutcome.SUCCEEDED
     assert contexts.ends == 1
 
@@ -490,43 +479,47 @@ class _QueuedCall(_Call):
         return RecordedSyscallSuccess(result=SyscallResult(value=await run()))
 
 
-async def test_queued_work_starts_when_it_leaves_and_not_before() -> None:
-    contexts, running = _Contexts(), RunningEffects()
+async def test_queued_work_starts_when_it_leaves_and_not_before(
+    contexts: _Contexts,
+) -> None:
+    running = RunningEffects()
     call = _QueuedCall(_answer)
-    reply = await _effects(contexts, call, running)(_request())
+    reply = await _effects(contexts, call, running)(_request(contexts))
 
     assert _value(reply) == {"operation_id": _CALL, "token": "t"}
-    row = contexts.row()
+    row = await contexts.row()
     assert row is not None
     assert (row.phase, row.deadline_at) == (OperationPhase.REQUEST_COMMITTED, 10.0)
     # The code that asked is over; its Handle still stands for the work.
-    contexts.state = _end_the_code(contexts.state)
+    await _end_the_code(contexts)
 
     call.departs.set()
-    while running.owns(_CONTEXT, _CALL):
+    while running.owns(CONTEXT, _CALL):
         await asyncio.sleep(0)
-    row = contexts.row()
+    row = await contexts.row()
     assert row is not None
     assert (row.outcome, row.deadline_at) == (OperationOutcome.SUCCEEDED, 10.0)
     assert (call.entered, contexts.ends) == (1, 1)
 
 
 @pytest.mark.parametrize("stop", ["cancel", "release", "close"])
-async def test_queued_work_that_is_stopped_first_never_leaves(stop: str) -> None:
-    contexts, running = _Contexts(), RunningEffects()
+async def test_queued_work_that_is_stopped_first_never_leaves(
+    contexts: _Contexts, stop: str
+) -> None:
+    running = RunningEffects()
     call = _QueuedCall(_answer)
-    await _effects(contexts, call, running)(_request())
+    await _effects(contexts, call, running)(_request(contexts))
     if stop == "cancel":
         assert await running.cancel(_CALL)
     elif stop == "release":
-        await running.release_context(_CONTEXT)
+        await running.release_context(CONTEXT)
     else:
-        contexts.state = _close(contexts.state)
+        await _close(contexts)
         call.departs.set()
-    while running.owns(_CONTEXT, _CALL):
+    while running.owns(CONTEXT, _CALL):
         await asyncio.sleep(0)
 
-    row = contexts.row()
+    row = await contexts.row()
     assert row is not None
     assert call.entered == 0
     if stop == "cancel":

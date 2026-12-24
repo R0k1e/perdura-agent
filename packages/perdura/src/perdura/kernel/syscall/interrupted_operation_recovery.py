@@ -12,6 +12,7 @@ from perdura.abi.execution.agent_failure import (
 )
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
+    OperationOutcome,
     OperationPhase,
     OperationRecord,
     SyscallError,
@@ -21,10 +22,9 @@ from perdura.abi.execution.syscall import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_CANCELLED,
-    RECORD_SYSCALL_OUTCOME_UNKNOWN,
-    RecordSyscallCancelled,
-    RecordSyscallOutcomeUnknown,
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
 )
 from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.primitive.identities import OccurredAt
@@ -84,22 +84,25 @@ def _not_started_command(
     )
     return Command(
         command_id=command_id,
-        name=RECORD_SYSCALL_CANCELLED,
-        data=RecordSyscallCancelled(
+        name=RECORD_OPERATION,
+        data=RecordOperation(
             operation_id=operation.operation_id,
-            message_id=derive_message_id(command_id, 0),
             occurred_at=occurred_at,
-            error=SyscallError(
-                category=SyscallErrorCategory.INTERNAL,
-                code=RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
-                developer=DeveloperDiagnostic(
-                    summary="operation did not start, so it had no effect"
-                    + ("" if cause is None else f": {cause}")
+            end_message_id=derive_message_id(command_id, 0),
+            end=OperationEnd(
+                outcome=OperationOutcome.CANCELLED,
+                error=SyscallError(
+                    category=SyscallErrorCategory.INTERNAL,
+                    code=RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
+                    developer=DeveloperDiagnostic(
+                        summary="operation did not start, so it had no effect"
+                        + ("" if cause is None else f": {cause}")
+                    ),
+                    agent_sentence=call_outcome_sentence(
+                        _operation_call_label(operation), CallOutcome.NOT_STARTED, cause
+                    ),
+                    details={"operation_id": str(operation.operation_id)},
                 ),
-                agent_sentence=call_outcome_sentence(
-                    _operation_call_label(operation), CallOutcome.NOT_STARTED, cause
-                ),
-                details={"operation_id": str(operation.operation_id)},
             ),
         ),
     )
@@ -128,24 +131,28 @@ def settle_interrupted_operation(
     return InterruptedOperationDecision(
         command=Command(
             command_id=command_id,
-            name=RECORD_SYSCALL_OUTCOME_UNKNOWN,
-            data=RecordSyscallOutcomeUnknown(
+            name=RECORD_OPERATION,
+            data=RecordOperation(
                 operation_id=operation.operation_id,
-                message_id=derive_message_id(command_id, 0),
                 occurred_at=occurred_at,
-                error=SyscallError(
-                    category=SyscallErrorCategory.INTERNAL,
-                    code=RUNTIME_INTERRUPTED_DURING_EXECUTION,
-                    developer=DeveloperDiagnostic(
-                        summary=(
-                            "operation started and its result was not recorded; "
-                            "whether it took effect is unknown"
-                        )
+                end_message_id=derive_message_id(command_id, 0),
+                end=OperationEnd(
+                    outcome=OperationOutcome.OUTCOME_UNKNOWN,
+                    error=SyscallError(
+                        category=SyscallErrorCategory.INTERNAL,
+                        code=RUNTIME_INTERRUPTED_DURING_EXECUTION,
+                        developer=DeveloperDiagnostic(
+                            summary=(
+                                "operation started and its result was not recorded; "
+                                "whether it took effect is unknown"
+                            )
+                        ),
+                        agent_sentence=call_outcome_sentence(
+                            _operation_call_label(operation),
+                            CallOutcome.OUTCOME_UNKNOWN,
+                        ),
+                        details={"operation_id": str(operation.operation_id)},
                     ),
-                    agent_sentence=call_outcome_sentence(
-                        _operation_call_label(operation), CallOutcome.OUTCOME_UNKNOWN
-                    ),
-                    details={"operation_id": str(operation.operation_id)},
                 ),
             ),
         ),

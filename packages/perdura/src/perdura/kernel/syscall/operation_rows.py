@@ -1,0 +1,301 @@
+"""Record a call as one Operation row, and write what its end causes.
+
+One Command writes every stage of a call. The end of a call gives back or
+consumes the input it held, clears the WorkItem waits on it, and becomes an
+input of the Agent when no code awaits it any more. All of that is one
+transaction with the end itself.
+"""
+
+from __future__ import annotations
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.run_owned_operations import InteractionOperation
+from perdura.abi.execution.syscall import (
+    AppPortOperationOrigin,
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+)
+from perdura.abi.execution.web_transfer_admission import (
+    WebTransferAdmission,
+    WebTransferKind,
+)
+from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
+from perdura.kernel.context.app_shell import (
+    app_shell_request_matches,
+    binding_for_app_origin,
+)
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.delegation import AWAIT_WORK_COMPLETION
+from perdura.kernel.context.rows import (
+    CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
+    GROUNDED_WRITE_VERSION,
+    OPERATION,
+    WORK_ITEM,
+    ContextTransaction,
+    context_of,
+    context_record,
+)
+from perdura.kernel.context.value_index import ResultBodyValue
+from perdura.kernel.context.work.operations import operation_work_item_id
+from perdura.kernel.context.work.records import WorkWaitKind
+from perdura.kernel.context.work.wait_rows import end_waits
+from perdura.kernel.execution.grounded_write_gate import (
+    merge_grounded_write_versions,
+    operation_grounded_write_versions,
+)
+from perdura.kernel.inbox.claims import (
+    calling_code,
+    claimed_answer,
+    consume_returned_input,
+    end_inputs,
+    goal_revision,
+    receive_own_fact,
+    release_answer,
+    stopped_since_request,
+    take_awaited_input,
+)
+from perdura.kernel.messaging.row_commands import RowCommand, row_command
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    RecordOperation,
+    RecordSyscallRequest,
+    operation_stages,
+)
+from perdura.primitive.identities import CommandName, MessageId
+
+
+def record_operation(tx: ContextTransaction, data: RecordOperation) -> None:
+    """Write the stages of a call this commit carries, and what they cause.
+
+    Another Command that starts or ends a call calls this in its transaction.
+    """
+
+    if data.request is not None:
+        _require_live_caller(tx, data.request)
+    held = tx.get(OPERATION, str(data.operation_id))
+    # A Handle stands for queued work, which leaves its queue without its code.
+    has_handle = held is not None and held.returned_handle
+    for message, operation in operation_stages(data, held):
+        position = tx.append(message)
+        if held is None and operation.request.name == AWAIT_WORK_COMPLETION:
+            operation = operation.model_copy(update={"request_position": position})
+        tx.put(operation)
+        if held is None:
+            take_awaited_input(tx, operation)
+        held = operation
+    if held is None:
+        return
+    if data.end is not None:
+        _write_end(tx, held)
+    elif data.queued is not None or data.started is not None:
+        _require_live_source(tx, held, has_handle=has_handle)
+
+
+def outlived_its_code(rows: RowReader, operation: NativeOperationRecord) -> bool:
+    """Whether a call waited for an approval and its code has ended by now."""
+
+    origin = operation.origin
+    return (
+        isinstance(origin, CodeRunOperationOrigin)
+        and operation.run_id is None
+        and operation.authorization is not None
+        and rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id)) is None
+    )
+
+
+def calls_left_by_code(rows: RowReader) -> tuple[NativeOperationRecord, ...]:
+    """The calls that still wait for an approval after their code ended."""
+
+    return tuple(
+        operation
+        for operation in rows.where(OPERATION, "open", "1")
+        if operation.phase is OperationPhase.REQUEST_COMMITTED
+        and outlived_its_code(rows, operation)
+    )
+
+
+def _write_end(tx: ContextTransaction, operation: NativeOperationRecord) -> None:
+    if operation.outcome is OperationOutcome.SUCCEEDED:
+        _keep_result(tx, operation)
+        _consume_input(tx, operation)
+    # Nobody awaits a call that outlived its code. One that ends because a
+    # person stopped the Context's work tells nobody: it must not start work.
+    if (
+        context_of(tx).lifecycle is ContextLifecycle.OPEN
+        and outlived_its_code(tx, operation)
+        and not stopped_since_request(tx, operation)
+    ):
+        receive_own_fact(tx)
+    # A wait lost with its process keeps its answer until its code settles.
+    if operation.outcome not in {
+        OperationOutcome.SUCCEEDED,
+        OperationOutcome.OUTCOME_UNKNOWN,
+    }:
+        release_answer(tx, operation)
+    end_waits(tx, WorkWaitKind.OPERATION, str(operation.operation_id))
+    end_inputs(tx)
+
+
+def _keep_result(tx: ContextTransaction, operation: NativeOperationRecord) -> None:
+    """Index the stored result, the files it wrote and the WorkItem it changed."""
+
+    if operation.value_ref is not None:
+        tx.put(ResultBodyValue.of(operation.value_ref.blob))
+    for version in operation_grounded_write_versions(operation):
+        held = tx.get(GROUNDED_WRITE_VERSION, *GROUNDED_WRITE_VERSION.identity(version))
+        tx.put(
+            *merge_grounded_write_versions(() if held is None else (held,), (version,))
+        )
+    changed, origin = operation_work_item_id(operation), operation.origin
+    if (
+        changed is None
+        or not isinstance(origin, CodeRunOperationOrigin)
+        or tx.get(WORK_ITEM, str(changed)) is None
+    ):
+        return
+    claim = tx.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
+    record = None if claim is None else tx.get(CODE_RUN_RECORD, str(claim.code_run_id))
+    if record is not None and changed not in record.work_item_ids:
+        tx.put(
+            record.model_copy(
+                update={"work_item_ids": (*record.work_item_ids, changed)}
+            )
+        )
+
+
+def _consume_input(tx: ContextTransaction, operation: NativeOperationRecord) -> None:
+    """Keep the call whose result returned an input as its consumer."""
+
+    value = operation.succeeded_result.value
+    if not isinstance(operation.origin, CodeRunOperationOrigin) or not isinstance(
+        value, dict
+    ):
+        return
+    if operation.request.name == AWAIT_MESSAGE_REPLY:
+        answer = claimed_answer(tx, operation.operation_id)
+        if answer is None or answer.message_id != value.get("message_id"):
+            raise ValueError("Recorded CodeRun reply must be the input its wait took")
+        return
+    if operation.request.name == AWAIT_WORK_COMPLETION:
+        returned = value.get("claimed_input")
+    elif operation.request.name == InteractionOperation.GET.value:
+        returned = value.get("message_id")
+    else:
+        return
+    if isinstance(returned, str):
+        consume_returned_input(tx, operation, MessageId(returned))
+
+
+def _require_live_caller(tx: ContextTransaction, request: RecordSyscallRequest) -> None:
+    """Refuse a call that no running code and no App of this Context makes."""
+
+    origin = request.origin
+    if (
+        request.context_id == tx.context.context_id
+        and request.run_id is None
+        and (
+            _app_calls(tx, request, origin)
+            if isinstance(origin, AppPortOperationOrigin)
+            else isinstance(origin, CodeRunOperationOrigin)
+            and _code_calls(tx, request, origin)
+        )
+    ):
+        return
+    raise ContextCommandRefused(
+        "A call requires the live code or App that makes it; "
+        f"operation_id={request.operation_id!r} origin={origin!r}"
+    )
+
+
+def _app_calls(
+    tx: ContextTransaction,
+    request: RecordSyscallRequest,
+    origin: AppPortOperationOrigin,
+) -> bool:
+    lineage = request.app_lineage
+    return (
+        request.host_handle_source_operation_id is None
+        and lineage is not None
+        and lineage.nodes[-1] == context_record(tx)
+        and binding_for_app_origin(lineage, origin) is not None
+        and app_shell_request_matches(origin, request.operation_id, request.request)
+        and not any(
+            isinstance(running.origin, AppPortOperationOrigin)
+            and running.origin.name == origin.name
+            for running in tx.where(OPERATION, "open", "1")
+        )
+    )
+
+
+def _code_calls(
+    tx: ContextTransaction,
+    request: RecordSyscallRequest,
+    origin: CodeRunOperationOrigin,
+) -> bool:
+    admission = request.host_admission
+    transfer = admission if isinstance(admission, WebTransferAdmission) else None
+    source_id = request.host_handle_source_operation_id
+    if source_id is None:
+        return transfer is None and _runs_now(tx, origin)
+    source = tx.get(OPERATION, str(source_id))
+    if (
+        source is None
+        or source.context_id != request.context_id
+        or source.origin != origin
+        or source.phase is not OperationPhase.EXECUTING
+        or source.host_handle_source_operation_id is not None
+    ):
+        return False
+    if transfer is None:
+        return _runs_now(tx, origin)
+    # A call approved after its code ended still executes, and its transfer
+    # rests on that executing call.
+    return (
+        transfer.source_operation_id == source_id
+        and transfer.transfer_kind is WebTransferKind.DOWNLOAD
+        and source.request.name == "web.download"
+        and source.host_admission is None
+        and transfer.goal_epoch == tx.context.permission_goal_epoch
+    )
+
+
+def _require_live_source(
+    tx: ContextTransaction, operation: NativeOperationRecord, *, has_handle: bool
+) -> None:
+    """Refuse the start of a call whose code, goal or Context has moved on."""
+
+    if (
+        isinstance(operation.origin, CodeRunOperationOrigin)
+        and not (has_handle and context_of(tx).lifecycle is ContextLifecycle.OPEN)
+        and calling_code(tx, operation) is None
+    ):
+        raise ContextCommandRefused(
+            "The start of a call requires its current code; "
+            f"operation_id={operation.operation_id!r}"
+        )
+
+
+def _runs_now(tx: ContextTransaction, origin: CodeRunOperationOrigin) -> bool:
+    claim = tx.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
+    return (
+        claim is not None
+        and claim.context_id == tx.context.context_id
+        and claim.goal_revision == goal_revision(tx)
+    )
+
+
+OPERATION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
+    RECORD_OPERATION: row_command(RecordOperation, record_operation),
+}
+
+
+__all__ = [
+    "OPERATION_COMMANDS",
+    "calls_left_by_code",
+    "outlived_its_code",
+    "record_operation",
+]

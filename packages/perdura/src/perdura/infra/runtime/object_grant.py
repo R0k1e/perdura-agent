@@ -33,12 +33,13 @@ from perdura.abi.plugin.permission import (
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.execution.approval_wait import finish_posted_approvals
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, MessageId
 from returns.result import Failure, Result, Success
 
 
-class ApprovalSubscriber(Protocol):
+class ApprovalSubscriber(ContextReads, Protocol):
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
 
 
@@ -88,8 +89,7 @@ async def grant_with_approval[Granted](
     coordinator: ContextAdmissionCoordinator,
     contexts: ApprovalSubscriber,
     context_id: ContextId,
-    snapshot: Callable[[], Awaitable[ContextState]],
-    validate_source: Callable[[ContextState], None],
+    validate_source: Callable[[RowReader], None],
     remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
     | None,
     note: Callable[
@@ -117,7 +117,8 @@ async def grant_with_approval[Granted](
             with outside_the_syscall_ceiling_for_a_person():
                 await finish_posted_approvals(
                     coordinator=coordinator,
-                    snapshot=snapshot,
+                    contexts=contexts,
+                    context_id=context_id,
                     validate_source=validate_source,
                     subscription=subscription,
                     message_ids=message_ids,

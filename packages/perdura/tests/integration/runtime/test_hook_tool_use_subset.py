@@ -91,10 +91,11 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt, MessageLog
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
-    decide_record_operation,
+    operation_stages,
 )
 from perdura.kernel.syscall.definitions import syscall_message_definitions
 from perdura.kernel.syscall.messages import reduce_syscall_message
@@ -217,11 +218,10 @@ class _MessageLogAccess:
 
 def _decide(command: Command, state: ContextState) -> tuple[Message, ...]:
     assert command.name == RECORD_OPERATION
-    return decide_record_operation(
-        RecordOperation.model_validate(command.data),
-        state.operations,
-        origin_is_active=True,
-    )
+    data = RecordOperation.model_validate(command.data)
+    held = state.operations.get(data.operation_id)
+    assert held is None or isinstance(held, NativeOperationRecord)
+    return tuple(message for message, _ in operation_stages(data, held))
 
 
 @dataclass

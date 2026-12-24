@@ -32,10 +32,10 @@ from perdura.infra.runtime.effects.unrecorded import (
     bind_unrecorded_call,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.state import ContextState, held_operations
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     OperationEnd,
@@ -54,9 +54,7 @@ class EffectNotAdmitted(Exception):
     """The call may not begin now: its row, its code or its Context moved on."""
 
 
-class EffectContexts(Protocol):
-    def resident_state(self, context_id: ContextId) -> ContextState: ...
-
+class EffectContexts(ContextReads, Protocol):
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> object: ...
@@ -66,8 +64,8 @@ class EffectRow:
     """The one Operation of a call, and the only writer of its stages.
 
     `request` is what the first commit records, None for an Operation a commit
-    already holds. `admit` refuses the start of a call whose source has ended,
-    read in the hold of the start's own commit.
+    already holds. The Command of the start refuses a call whose code, goal or
+    Context has moved on.
     """
 
     def __init__(
@@ -78,7 +76,6 @@ class EffectRow:
         *,
         request: RecordSyscallRequest | None,
         clock: Callable[[], OccurredAt],
-        admit: Callable[[ContextState, NativeOperationRecord], None],
         gives_handle: bool = True,
     ) -> None:
         self.context_id = context_id
@@ -86,30 +83,14 @@ class EffectRow:
         self.unrecorded = None if request is None else UnrecordedCall(request)
         self._contexts = contexts
         self._clock = clock
-        self._admit = admit
+        # Whether its effect may have begun, and how it ended.
+        self.started = False
+        self.ended: OperationEnd | None = None
         self._gives_handle = gives_handle
-
-    def recorded(self) -> NativeOperationRecord | None:
-        operation = held_operations(self._contexts.resident_state(self.context_id)).get(
-            self.operation_id
-        )
-        return operation if isinstance(operation, NativeOperationRecord) else None
-
-    def _require_not_started(self) -> None:
-        state = self._contexts.resident_state(self.context_id)
-        operation = held_operations(state).get(self.operation_id)
-        if (
-            not isinstance(operation, NativeOperationRecord)
-            or operation.phase is not OperationPhase.REQUEST_COMMITTED
-            or operation.context_id != self.context_id
-        ):
-            raise EffectNotAdmitted("This Operation cannot start again")
-        self._admit(state, operation)
 
     async def queue(self, work: PreparedHandleWork) -> None:
         """Commit that the call is admitted and waits; its start is still open."""
 
-        self._require_not_started()
         command_id = derive_syscall_command_id(self.operation_id, "queue")
         now = self._clock()
         seconds = work.timeout_seconds
@@ -139,7 +120,6 @@ class EffectRow:
     async def start(self, work: PreparedHandleWork | None) -> None:
         """Commit that the effect may begin. It commits once or raises."""
 
-        self._require_not_started()
         # A new id for each attempt: a second start is refused by the row's
         # phase, never answered from the receipt of the first.
         command_id = derive_syscall_command_id(self.operation_id, f"start:{uuid4()}")
@@ -171,6 +151,7 @@ class EffectRow:
                 )
         except (ContextCommandRefused, ValueError) as error:
             raise EffectNotAdmitted(str(error)) from error
+        self.started = True
 
     async def end(self, end: OperationEnd) -> None:
         """Commit the end. An end before the start is the call's only commit."""
@@ -196,6 +177,7 @@ class EffectRow:
                 raise
             # Its code ended before anything of this call was written: there
             # is no Operation to end, and the caller still gets the answer.
+        self.ended = end
 
     async def finished(self, result: OperationEnd) -> None:
         """Commit a call that had already happened: request, start and end at once."""
@@ -220,6 +202,14 @@ class EffectRow:
                 ),
             )
         )
+
+    async def has_ended(self) -> bool:
+        """Whether a commit wrote an end, whatever the writer was told."""
+
+        recorded = await self._contexts.read(
+            self.context_id, lambda rows: rows.get(OPERATION, str(self.operation_id))
+        )
+        return recorded is None or recorded.phase is OperationPhase.SETTLED
 
     def _first_request(self) -> RecordSyscallRequest | None:
         call = self.unrecorded
@@ -326,8 +316,7 @@ class _Running:
             await self.row.end(end)
             return end
         except Exception as error:
-            recorded = self.row.recorded()
-            if recorded is None or recorded.phase is not OperationPhase.EXECUTING:
+            if not self.row.started or await self.row.has_ended():
                 raise
             # A Handle must not wait forever for a result nothing could write.
             logger.warning(
@@ -389,8 +378,8 @@ class RunningEffects:
             return False
         running.cancelled_by_agent = True
         await self._stop(running)
-        recorded = running.row.recorded()
-        return recorded is not None and recorded.outcome is OperationOutcome.CANCELLED
+        ended = running.row.ended
+        return ended is not None and ended.outcome is OperationOutcome.CANCELLED
 
     async def release_context(self, context_id: ContextId) -> None:
         """Stop the calls of one Context and write no end for them."""

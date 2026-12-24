@@ -27,6 +27,11 @@ class ContextRows(RowReader):
         super().__init__(store)
         self.position = position
 
+    def seen_through(self, view: Callable[[RowStore], RowStore]) -> ContextRows:
+        """The same position, as `view` shows its rows."""
+
+        return ContextRows(view(self._store), self.position)
+
     @property
     def context(self) -> ContextMetadata:
         return context_of(self)

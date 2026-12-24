@@ -6,11 +6,6 @@ from pathlib import Path
 import pytest
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.context_operations import ContextHostOperation
-from perdura.abi.execution.syscall import (
-    OperationOutcome,
-    OperationPhase,
-    SyscallResult,
-)
 from perdura.infra.diagnostics.message_log_access import (
     DiagnosticsMessageRecord,
     SqliteDiagnosticsMessageLogReader,
@@ -39,7 +34,7 @@ from perdura.kernel.context.wake_ledger import (
     wake_message_ids,
 )
 from perdura.kernel.execution.usage import RecordedRequest, turn_calls
-from perdura.primitive.identities import MessageId, OccurredAt, OperationId
+from perdura.primitive.identities import MessageId, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -133,15 +128,13 @@ async def test_the_reports_name_what_woke_and_what_it_led_to(tmp_path: Path) -> 
     await _folded(context)
     fourth = await context.answers(await context.hears("What did we say?"))
     asks = await context.runs("asking", fourth)
-    await context.calls(
-        asks,
-        ContextHostOperation.HISTORY.value,
-        {"context_id": str(context.store.context_id), "refs": ["background"]},
-        phase=OperationPhase.SETTLED,
-        outcome=OperationOutcome.SUCCEEDED,
-        result=SyscallResult(value={"items": [{"ref": "background"}]}),
-        terminal_message_id=MessageId("history:ended"),
-        terminal_at=OccurredAt(context.time),
+    await context.returns(
+        await context.calls(
+            asks,
+            ContextHostOperation.HISTORY.value,
+            {"context_id": str(context.store.context_id), "refs": ["background"]},
+        ),
+        {"items": [{"ref": "background"}]},
     )
     await context.ends(asks)
     await context.concludes(fourth, "Read.", turn=1)

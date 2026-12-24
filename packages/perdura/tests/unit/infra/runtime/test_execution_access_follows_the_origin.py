@@ -15,14 +15,14 @@ from helpers.context_store import CONTEXT
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextCaller
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import MessageId, OccurredAt, OperationId, RunId
+from perdura.primitive.identities import OperationId, RunId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("permission.admission")]
 
@@ -89,15 +89,7 @@ async def test_a_call_that_executes_reaches_its_provider(tmp_path: Path) -> None
 async def _settles(
     context: LivedContext, claim: CodeRunClaim, call: NativeOperationRecord
 ) -> None:
-    settled = call.model_copy(
-        update={
-            "phase": OperationPhase.SETTLED,
-            "outcome": OperationOutcome.FAILED,
-            "terminal_message_id": MessageId("call-ended"),
-            "terminal_at": OccurredAt(11),
-        }
-    )
-    await context.store.step(lambda tx: tx.put(settled))
+    await context.breaks(call)
 
 
 async def _code_ends(

@@ -108,12 +108,11 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowReader
-from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.syscall.commands import (
+    RecordOperation,
     RecordSyscallAuthorization,
-    decide_record_authorization,
 )
-from perdura.kernel.syscall.messages import reduce_syscall_message
+from perdura.kernel.syscall.operation_rows import record_operation
 from perdura.primitive.identities import CommandName, EndpointId, MessageId
 from pydantic import BaseModel
 
@@ -310,22 +309,22 @@ def _note_wait(
     )
     if operation.authorization == authorization:
         return
-    before = NativeOperationState(operations=(operation,))
-    (noted,) = decide_record_authorization(
-        RecordSyscallAuthorization(
-            operation_id=data.operation_id,
-            authorization=authorization,
-            message_id=data.authorization_message_id,
-            occurred_at=data.post.occurred_at,
-        ),
-        before,
-    )
     try:
-        after = reduce_syscall_message(before, noted)
+        record_operation(
+            tx,
+            RecordOperation(
+                operation_id=data.operation_id,
+                occurred_at=data.post.occurred_at,
+                authorization=RecordSyscallAuthorization(
+                    operation_id=data.operation_id,
+                    authorization=authorization,
+                    message_id=data.authorization_message_id,
+                    occurred_at=data.post.occurred_at,
+                ),
+            ),
+        )
     except ValueError as error:
         raise ContextCommandRefused(str(error)) from error
-    tx.put(*after.operations)
-    tx.append(noted)
 
 
 def resolve_interaction(tx: ContextTransaction, data: ResolveInteraction) -> None:

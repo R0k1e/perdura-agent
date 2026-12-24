@@ -1,6 +1,7 @@
 """Wait for posted sandbox-leaving cards without holding Context admission."""
 
 from collections.abc import Awaitable, Callable
+from typing import NamedTuple
 
 import anyio
 from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
@@ -8,8 +9,6 @@ from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, boundary_refu
 from perdura.abi.execution.syscall_wait import bound_code_end
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
-    ApprovalRequest,
-    ApprovalResponse,
     ApprovalTermination,
 )
 from perdura.abi.plugin.permission import (
@@ -34,17 +33,18 @@ from perdura.app.context_actor_access import (
     ContextLogAdvanceSubscription,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.kernel.communication.interaction_commands import answered_for_the_goal
-from perdura.kernel.communication.models import (
-    InteractionRequestContent,
-    InteractionResponseContent,
+from perdura.kernel.communication.card_queries import (
+    answered_for_the_goal,
+    approval_answer,
+    approval_card,
 )
-from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.operation_source import CodeRunCancelled
 from perdura.kernel.context.permissions import note_allow_once, note_workspace_grants
-from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import MessageId
+from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.rows import MESSAGE
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import ContextId, MessageId
 
 
 async def _receive_or_stop(subscription: ContextLogAdvanceSubscription) -> None:
@@ -94,11 +94,46 @@ def _suspended_with_its_code() -> AuthorizationWaitSuspended:
     )
 
 
+class _Answer(NamedTuple):
+    """What a card's answer says of one waiting call."""
+
+    decision: ApprovalDecision
+    termination: ApprovalTermination | None
+    entries: tuple[AlwaysAllowEntry, ...]
+    comment: str = ""
+
+
+def _answer_to(rows: ContextRows, card_id: MessageId) -> _Answer | None:
+    """The card's own answer, or the lasting answer to another card."""
+
+    answer = approval_answer(rows, card_id)
+    if answer is None:
+        covered = answered_for_the_goal(rows, rows.context, card_id)
+        return (
+            None
+            if covered is None
+            else _Answer(ApprovalDecision.APPROVE, None, covered)
+        )
+    card = approval_card(rows.get(MESSAGE, str(card_id)))
+    denied = answer.decision is ApprovalDecision.DENY
+    return _Answer(
+        answer.decision,
+        answer.termination,
+        ()
+        if card is None
+        else card.request.always_allow
+        if denied
+        else card.request.sandbox_entries_for(answer),
+        answer.comment.strip(),
+    )
+
+
 async def finish_posted_approvals(
     *,
     coordinator: ContextAdmissionCoordinator,
-    snapshot: Callable[[], Awaitable[ContextState]],
-    validate_source: Callable[[ContextState], None],
+    contexts: ContextReads,
+    context_id: ContextId,
+    validate_source: Callable[[RowReader], None],
     subscription: ContextLogAdvanceSubscription,
     message_ids: tuple[MessageId, ...],
     requirements: tuple[PermissionRequirement, ...],
@@ -118,23 +153,25 @@ async def finish_posted_approvals(
     the call and its card stay open, and a later decision continues the call.
     """
 
-    pending = set(message_ids)
-    answered: dict[
-        MessageId,
-        tuple[
-            ApprovalDecision, ApprovalTermination | None, tuple[AlwaysAllowEntry, ...]
-        ],
-    ] = {}
-    comments: list[str] = []
+    pending = message_ids
+    answered: dict[MessageId, _Answer] = {}
+
+    def answers(rows: ContextRows) -> dict[MessageId, _Answer]:
+        validate_source(rows)
+        return {
+            message_id: answer
+            for message_id in pending
+            if (answer := _answer_to(rows, message_id)) is not None
+        }
+
     while pending:
         if provider_stop_marked():
             raise AuthorizationWaitSuspended(
                 "host stop suspended the authorization wait before a decision"
             )
         async with coordinator.hold():
-            state = await snapshot()
             try:
-                validate_source(state)
+                answered.update(await contexts.read(context_id, answers))
             except CodeRunCancelled as error:
                 raise _suspended_with_its_code() from error
             except (ContextCommandRefused, ContextAccessDenied) as error:
@@ -143,44 +180,9 @@ async def finish_posted_approvals(
                     disclosure=disclosure,
                     reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
                 ) from error
-            for message_id in tuple(pending):
-                response = interaction_response_for(state.communication, message_id)
-                covered = (
-                    answered_for_the_goal(state, message_id)
-                    if response is None
-                    else None
-                )
-                if covered is not None:
-                    answered[message_id] = (ApprovalDecision.APPROVE, None, covered)
-                    pending.discard(message_id)
-                    continue
-                if response is None or not isinstance(
-                    response.content, InteractionResponseContent
-                ):
-                    continue
-                body = response.content.response
-                if not isinstance(body, ApprovalResponse):
-                    continue
-                posted = message_by_id(state.communication, message_id)
-                entries: tuple[AlwaysAllowEntry, ...] = ()
-                if (
-                    posted is not None
-                    and isinstance(posted.content, InteractionRequestContent)
-                    and isinstance(posted.content.request, ApprovalRequest)
-                ):
-                    request = posted.content.request
-                    entries = (
-                        request.always_allow
-                        if body.decision is ApprovalDecision.DENY
-                        else request.sandbox_entries_for(body)
-                    )
-                answered[message_id] = (body.decision, body.termination, entries)
-                if body.decision is ApprovalDecision.DENY and body.comment.strip():
-                    comments.append(body.comment.strip())
-                pending.discard(message_id)
+            pending = tuple(item for item in pending if item not in answered)
             if any(
-                decision is ApprovalDecision.DENY
-                for decision, _termination, _entries in answered.values()
+                answer.decision is ApprovalDecision.DENY for answer in answered.values()
             ):
                 break
         if pending:
@@ -194,33 +196,24 @@ async def finish_posted_approvals(
             "host stop suspended the authorization wait before its decision was applied"
         )
     denied = tuple(
-        decision
-        for decision, _termination, _entries in answered.values()
-        if decision is ApprovalDecision.DENY
+        answer
+        for answer in answered.values()
+        if answer.decision is ApprovalDecision.DENY
     )
     if denied:
-        if any(
-            termination is ApprovalTermination.CANCEL
-            for decision, termination, _entries in answered.values()
-            if decision is ApprovalDecision.DENY
-        ):
+        if any(answer.termination is ApprovalTermination.CANCEL for answer in denied):
             raise PermissionCancelledError(
                 requirements,
                 disclosure=disclosure,
                 refusal="The operator cancelled this authorization request.",
             )
-        kind_entries = tuple(
-            entry
-            for decision, _termination, entries in answered.values()
-            if decision is ApprovalDecision.DENY
-            for entry in entries
-        )
+        kind_entries = tuple(entry for answer in denied for entry in answer.entries)
         refusal = (
             boundary_refusal(kind_entries[0].kind, denied_by="deny")
             if kind_entries
             else _domain_denial_sentence(requirements)
         )
-        if comments:
+        if comments := [answer.comment for answer in denied if answer.comment]:
             refusal = f"{refusal} The person said: {' '.join(comments)}"
         raise PermissionDeniedError(
             requirements, disclosure=disclosure, refusal=refusal
@@ -230,29 +223,29 @@ async def finish_posted_approvals(
     note_allow_once(
         tuple(
             entry
-            for decision, _termination, entries in answered.values()
-            if decision is ApprovalDecision.APPROVE
-            for entry in entries
+            for answer in answered.values()
+            if answer.decision is ApprovalDecision.APPROVE
+            for entry in answer.entries
         ),
         spent=tuple(
             str(message_id)
-            for message_id, (decision, _termination, _entries) in answered.items()
-            if decision is ApprovalDecision.APPROVE
+            for message_id, answer in answered.items()
+            if answer.decision is ApprovalDecision.APPROVE
         ),
     )
     note_workspace_grants(
         tuple(
             entry
-            for decision, _termination, entries in answered.values()
-            if decision is not ApprovalDecision.APPROVE
-            for entry in entries
+            for answer in answered.values()
+            if answer.decision is not ApprovalDecision.APPROVE
+            for entry in answer.entries
         )
     )
     durable = tuple(
         entry
-        for decision, _termination, entries in answered.values()
-        if decision is ApprovalDecision.ALWAYS
-        for entry in entries
+        for answer in answered.values()
+        if answer.decision is ApprovalDecision.ALWAYS
+        for entry in answer.entries
     )
     if durable and remember_always is not None:
         await remember_always(durable, ",".join(str(item) for item in message_ids))

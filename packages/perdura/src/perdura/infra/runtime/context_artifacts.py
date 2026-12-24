@@ -13,7 +13,6 @@ from perdura.kernel.context.interrupted_request import (
     OpenRequestReader,
     no_open_request,
 )
-from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.context.skill.commands import SkillAvailability
 from perdura.kernel.context.visibility_catalog import (
     install_context_message_visibility,
@@ -28,7 +27,6 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.resource.models import ResourceRecord
-from perdura.kernel.syscall.commands import RecordSyscallSuccess
 from perdura.primitive.identities import ContextId, PluginName
 
 
@@ -52,7 +50,6 @@ def context_actor_artifacts(
     builtin_names: frozenset[PluginName],
     skill_is_effective: SkillAvailability,
     bytes_match: Callable[[ContextId, ResourceRecord], bool],
-    record_success: Callable[[ContextTransaction, RecordSyscallSuccess], None],
     open_request: OpenRequestReader = no_open_request,
 ) -> ContextActorArtifacts:
     """What every Context owner of one Host works with."""
@@ -61,7 +58,6 @@ def context_actor_artifacts(
         commands=context_commands(
             skill_is_effective=skill_is_effective,
             bytes_match=bytes_match,
-            record_success=record_success,
         ),
         message_definitions=build_context_message_definitions(),
         require_packages=lambda rows: require_context_packages(

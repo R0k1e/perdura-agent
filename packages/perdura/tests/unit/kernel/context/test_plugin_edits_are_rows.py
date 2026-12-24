@@ -9,11 +9,11 @@ from helpers.context_store import (
     ContextStore,
     open_context_store,
 )
-from helpers.conversation_rows import code_call, code_claim
+from helpers.conversation_rows import code_call, code_claim, state_facts
 from helpers.row_commands import commit, refuse
 from helpers.work_rows import queued_inference
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.im_profile import IMPluginConfig
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.security import (
@@ -42,10 +42,10 @@ from perdura.kernel.context.plugin_rows import (
     BIND_PLUGIN,
     CONFIGURE_PLUGIN,
     DISABLE_PLUGIN,
+    PLUGIN_COMMANDS,
     RELEASE_PLUGIN,
     RELEASE_PLUGIN_CONFIGURATION,
     UPGRADE_BUILTIN_PLUGINS,
-    plugin_commands,
 )
 from perdura.kernel.context.resolution import (
     ContextLineage,
@@ -69,7 +69,6 @@ from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
-from perdura.kernel.syscall.commands import RecordSyscallSuccess
 from perdura.primitive.identities import (
     CommandId,
     LogPosition,
@@ -85,27 +84,6 @@ from pydantic import BaseModel
 
 _IM = PluginName("im")
 _OLD, _NEW = "a" * 64, "b" * 64
-
-
-def _ends_operation(tx: ContextTransaction, data: RecordSyscallSuccess) -> None:
-    """The operation line records an end; here only its row shows it."""
-
-    held = tx.get(OPERATION, str(data.operation_id))
-    assert held is not None
-    tx.put(
-        held.model_copy(
-            update={
-                "phase": OperationPhase.SETTLED,
-                "outcome": OperationOutcome.SUCCEEDED,
-                "terminal_message_id": data.message_id,
-                "terminal_at": data.occurred_at,
-                "result": data.result,
-            }
-        )
-    )
-
-
-_COMMANDS = plugin_commands(_ends_operation)
 
 
 def _binding(name: str, *, digest: str = _OLD, message: str = "bound") -> PluginBinding:
@@ -166,7 +144,7 @@ async def test_a_plugin_is_bound_switched_off_and_inherited_again(
 
     assert await commit(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         BIND_PLUGIN,
         _edit(BindContextPlugin, "bound", 0, binding=_binding("im")),
         command_id="bind",
@@ -175,7 +153,7 @@ async def test_a_plugin_is_bound_switched_off_and_inherited_again(
 
     assert await commit(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         DISABLE_PLUGIN,
         _edit(DisableContextPlugin, "disabled", 1, name=_IM),
         command_id="disable",
@@ -184,7 +162,7 @@ async def test_a_plugin_is_bound_switched_off_and_inherited_again(
 
     rebound = _binding("im", digest=_NEW, message="rebound")
     await store.run(
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         BIND_PLUGIN,
         _edit(BindContextPlugin, "rebound", 2, binding=rebound),
         command_id="rebind",
@@ -193,7 +171,7 @@ async def test_a_plugin_is_bound_switched_off_and_inherited_again(
 
     assert await commit(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         RELEASE_PLUGIN,
         _edit(ReleaseContextPlugin, "released", 3, name=_IM),
         command_id="release",
@@ -202,7 +180,7 @@ async def test_a_plugin_is_bound_switched_off_and_inherited_again(
 
     assert await commit(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         RELEASE_PLUGIN_CONFIGURATION,
         _edit(ReleaseContextPluginConfiguration, "unconfigured", 4, name=_IM),
         command_id="unconfigure",
@@ -240,7 +218,7 @@ async def test_an_edit_needs_the_open_context_at_its_revision(tmp_path: Path) ->
     for name, data in edits(3):
         await refuse(
             store,
-            _COMMANDS,
+            PLUGIN_COMMANDS,
             name,
             data,
             error=ContextCommandRefused,
@@ -254,7 +232,7 @@ async def test_an_edit_needs_the_open_context_at_its_revision(tmp_path: Path) ->
     for name, data in edits(0):
         await refuse(
             store,
-            _COMMANDS,
+            PLUGIN_COMMANDS,
             name,
             data,
             error=ContextCommandRefused,
@@ -268,7 +246,7 @@ async def test_binding_and_configuration_cite_their_own_fact(tmp_path: Path) -> 
 
     await refuse(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         BIND_PLUGIN,
         _edit(BindContextPlugin, "other", 0, binding=_binding("im")),
         error=ContextCommandRefused,
@@ -276,7 +254,7 @@ async def test_binding_and_configuration_cite_their_own_fact(tmp_path: Path) -> 
     )
     await refuse(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         CONFIGURE_PLUGIN,
         _edit(ConfigureContextPlugin, "other", 0, configuration=_configured()),
         error=ContextCommandRefused,
@@ -322,7 +300,7 @@ async def test_a_configuration_brings_the_secrets_it_names(tmp_path: Path) -> No
     ):
         await refuse(
             store,
-            _COMMANDS,
+            PLUGIN_COMMANDS,
             CONFIGURE_PLUGIN,
             data,
             error=ContextCommandRefused,
@@ -330,7 +308,7 @@ async def test_a_configuration_brings_the_secrets_it_names(tmp_path: Path) -> No
         )
     assert await commit(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         CONFIGURE_PLUGIN,
         configures(_secret("token")),
         command_id="configure",
@@ -387,6 +365,7 @@ async def test_an_account_and_the_end_of_its_setup_are_one_commit(
     store = await open_context_store(
         tmp_path / "domain.db", of_the_tool(begin), of_the_tool(setup)
     )
+    await state_facts(store, str(setup.request_message_id))
 
     for data, match in (
         (_account("main", session="other"), "exact executing setup lifecycle"),
@@ -395,14 +374,18 @@ async def test_an_account_and_the_end_of_its_setup_are_one_commit(
     ):
         await refuse(
             store,
-            _COMMANDS,
+            PLUGIN_COMMANDS,
             CONFIGURE_PLUGIN,
             data,
             error=ContextCommandRefused,
             match=match,
         )
     await commit(
-        store, _COMMANDS, CONFIGURE_PLUGIN, _account("main"), command_id="configure"
+        store,
+        PLUGIN_COMMANDS,
+        CONFIGURE_PLUGIN,
+        _account("main"),
+        command_id="configure",
     )
     ended = await store.read(lambda rows: rows.get(OPERATION, "call-setup"))
     assert ended is not None and ended.outcome is OperationOutcome.SUCCEEDED
@@ -411,7 +394,7 @@ async def test_an_account_and_the_end_of_its_setup_are_one_commit(
     # The session has ended: it writes no second account.
     await refuse(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         CONFIGURE_PLUGIN,
         _account("main").model_copy(update={"expected_revision": 1}),
         error=ContextCommandRefused,
@@ -498,7 +481,7 @@ async def test_an_upgrade_moves_exactly_what_was_reviewed(tmp_path: Path) -> Non
     ):
         await refuse(
             store,
-            _COMMANDS,
+            PLUGIN_COMMANDS,
             UPGRADE_BUILTIN_PLUGINS,
             data,
             error=ContextCommandRefused,
@@ -507,7 +490,7 @@ async def test_an_upgrade_moves_exactly_what_was_reviewed(tmp_path: Path) -> Non
 
     assert await commit(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         UPGRADE_BUILTIN_PLUGINS,
         upgrades(
             upgrades=(_replaces(moved),),
@@ -542,7 +525,7 @@ async def test_an_upgrade_reaches_a_closed_context_at_its_revision(
 
     await commit(
         store,
-        _COMMANDS,
+        PLUGIN_COMMANDS,
         UPGRADE_BUILTIN_PLUGINS,
         _edit(
             UpgradeContextBuiltinPlugins,
@@ -620,7 +603,7 @@ async def test_an_edit_leaves_the_running_inference_as_it_was_admitted(
             (RELEASE_PLUGIN, _edit(ReleaseContextPlugin, "away", 2, name=_IM)),
         )
     ):
-        await store.run(_COMMANDS, name, data, command_id=f"edit-{revision}")
+        await store.run(PLUGIN_COMMANDS, name, data, command_id=f"edit-{revision}")
         assert await _in_effect(store) == held
     await store.log.close()
 
@@ -663,14 +646,18 @@ async def test_an_upgrade_moves_the_running_inference_to_the_shipped_packages(
     ):
         await refuse(
             store,
-            _COMMANDS,
+            PLUGIN_COMMANDS,
             UPGRADE_BUILTIN_PLUGINS,
             data,
             error=ContextCommandRefused,
             match=match,
         )
     await commit(
-        store, _COMMANDS, UPGRADE_BUILTIN_PLUGINS, upgrades(), command_id="upgrade"
+        store,
+        PLUGIN_COMMANDS,
+        UPGRADE_BUILTIN_PLUGINS,
+        upgrades(),
+        command_id="upgrade",
     )
 
     reference, packages = await _in_effect(store)

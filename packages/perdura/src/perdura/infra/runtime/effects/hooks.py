@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 import anyio
@@ -153,12 +153,12 @@ class ToolCallHooks:
         )
 
 
-def select_hooks(
+async def select_hooks(
     registry: HookRegistry,
     request: SandboxSyscallRequest,
     *,
     context_id: ContextId,
-    code_run_id: Callable[[], str],
+    code_run_id: Callable[[], Awaitable[str]],
 ) -> ToolCallHooks | None:
     """The hooks of one call; None for a call no tool made or no hook watches.
 
@@ -183,7 +183,7 @@ def select_hooks(
         post_use=post_use,
         context_id=context_id,
         operation_id=request.operation_id,
-        code_run_id=code_run_id(),
+        code_run_id=await code_run_id(),
         tool_name=tool_name,
         args=request.arguments,
     )

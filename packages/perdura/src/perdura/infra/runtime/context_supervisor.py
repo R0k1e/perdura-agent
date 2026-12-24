@@ -527,7 +527,14 @@ class ContextSupervisor:
     ) -> AnswerT:
         context_id = entry.intent.context_id
 
-        def asked(rows: ContextRows) -> AnswerT:
+        call = unrecorded_call()
+
+        def asked(stored: ContextRows) -> AnswerT:
+            rows = (
+                stored
+                if call is None
+                else stored.seen_through(partial(call.view, context_id))
+            )
             try:
                 require_context_metadata_owner(rows.context, entry)
             except ValueError as error:

@@ -4,18 +4,29 @@ A person writes, the Agent answers with an Inference, its code runs, reads files
 and ends: each is the Command the Host sends, on one real store. A test says
 what happened and reads what the Context then holds, so no test decides which
 rows an event leaves.
-
-The record of a call has no Command on rows yet, and only `calls` may write it.
 """
 
 from collections.abc import Mapping
 from pathlib import Path
 
+from perdura.abi.context import ContextControlAction
 from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.source_version import SourceRead
-from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationAuthorization,
+    OperationAuthorizationState,
+    OperationOutcome,
+    OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
+    SyscallRequest,
+)
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
@@ -63,6 +74,7 @@ from perdura.kernel.context.commands import (
     OpenContext,
 )
 from perdura.kernel.context.context_sections import ContextEdit
+from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
 from perdura.kernel.context.control_commands import CONTROL_COMMANDS
 from perdura.kernel.context.conversation import (
     InferenceInvocation,
@@ -98,6 +110,7 @@ from perdura.kernel.context.result_delivered_rows import RESULT_DELIVERED_COMMAN
 from perdura.kernel.context.routing_rows import ROUTING_COMMANDS
 from perdura.kernel.context.rows import (
     INFERENCE,
+    OPERATION,
     ContextTransaction,
     context_record,
 )
@@ -115,6 +128,15 @@ from perdura.kernel.messaging.row_commands import RowCommand
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
+from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
+    RecordSyscallAuthorization,
+    RecordSyscallExecutionStarted,
+    RecordSyscallRequest,
+)
+from perdura.kernel.syscall.operation_rows import OPERATION_COMMANDS
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -126,7 +148,7 @@ from pydantic import BaseModel
 
 from helpers.context_execution import responsible_descriptor
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
-from helpers.conversation_rows import code_call, post
+from helpers.conversation_rows import post
 from helpers.python_values import encoded_python_value
 from helpers.stored_context import StoredContext
 
@@ -147,6 +169,7 @@ CONTEXT_COMMANDS: Mapping[CommandName, RowCommand[ContextTransaction]] = {
     **SUBSCRIPTION_COMMANDS,
     **FIRING_COMMANDS,
     **WORK_COMMANDS,
+    **OPERATION_COMMANDS,
 }
 PROVISIONED = MessageId("provisioned")
 _DEFAULTS = ResolvedSettings(values=ExecutionSettings(), origin={})
@@ -364,24 +387,127 @@ class LivedContext(StoredContext):
         arguments: dict[str, object],
         *,
         phase: OperationPhase = OperationPhase.EXECUTING,
-        **recorded: object,
     ) -> NativeOperationRecord:
-        """Running code makes a call. Its record has no Command on rows yet."""
+        """Running code makes a call, which starts at once unless `phase` says not."""
 
-        self._sent += 1
-        call = code_call(f"{claim.code_run_id}-{self._sent}", name, arguments)
-        call = NativeOperationRecord.model_validate(
-            {
-                **{key: getattr(call, key) for key in type(call).model_fields},
-                "context_id": self.store.context_id,
-                "origin": {"kind": "code_run", "claim_message_id": claim.claim_id},
-                "requested_at": OccurredAt(self.time),
-                "phase": phase,
-                **recorded,
-            }
+        identity = OperationId(f"call-{claim.code_run_id}-{self._sent + 1}")
+        at = OccurredAt(self.time + 1.0)
+        await self.happens(
+            RECORD_OPERATION,
+            RecordOperation(
+                operation_id=identity,
+                occurred_at=at,
+                request=RecordSyscallRequest(
+                    operation_id=identity,
+                    context_id=self.store.context_id,
+                    run_id=None,
+                    origin=CodeRunOperationOrigin(claim_message_id=claim.claim_id),
+                    request=SyscallRequest.model_validate(
+                        {
+                            "name": name,
+                            "result_authority": MessageAuthority.RUNTIME,
+                            "arguments": arguments,
+                        }
+                    ),
+                    message_id=MessageId(f"{identity}:requested"),
+                    occurred_at=at,
+                    deadline_at=None,
+                    host_handle_source_operation_id=None,
+                ),
+                started=RecordSyscallExecutionStarted(
+                    operation_id=identity,
+                    message_id=MessageId(f"{identity}:started"),
+                    occurred_at=at,
+                )
+                if phase is OperationPhase.EXECUTING
+                else None,
+            ),
         )
-        await self.store.step(lambda tx: tx.put(call))
-        return call
+        return await self.call(identity)
+
+    async def call(self, identity: OperationId) -> NativeOperationRecord:
+        """What the Context holds of one call now."""
+
+        held = await self.store.read(lambda rows: rows.get(OPERATION, str(identity)))
+        assert held is not None
+        return held
+
+    async def asks(self, call: NativeOperationRecord, *cards: MessageId) -> None:
+        """A call that has not started waits for a person to answer these cards."""
+
+        goal = await self.store.read(
+            lambda rows: context_record(rows).permission_goal_epoch
+        )
+        await self.happens(
+            RECORD_OPERATION,
+            RecordOperation(
+                operation_id=call.operation_id,
+                occurred_at=OccurredAt(self.time + 1.0),
+                authorization=RecordSyscallAuthorization(
+                    operation_id=call.operation_id,
+                    authorization=OperationAuthorization(
+                        state=OperationAuthorizationState.AWAITING,
+                        request_message_ids=cards,
+                        goal_epoch=goal,
+                    ),
+                    message_id=MessageId(f"{call.operation_id}:asks"),
+                    occurred_at=OccurredAt(self.time + 1.0),
+                ),
+            ),
+        )
+
+    async def returns(
+        self,
+        call: NativeOperationRecord,
+        value: object = None,
+        *,
+        sources: tuple[SourceRead, ...] = (),
+    ) -> NativeOperationRecord:
+        """A call ends with its result."""
+
+        return await self._ends_call(
+            call,
+            {
+                "outcome": OperationOutcome.SUCCEEDED,
+                "result": {"value": value},
+                "sources": sources,
+            },
+        )
+
+    async def breaks(
+        self,
+        call: NativeOperationRecord,
+        outcome: OperationOutcome = OperationOutcome.FAILED,
+    ) -> NativeOperationRecord:
+        """A call ends without a result."""
+
+        return await self._ends_call(
+            call,
+            {
+                "outcome": outcome,
+                "error": SyscallError(
+                    category=SyscallErrorCategory.INTERNAL,
+                    code=SyscallErrorCode("broken"),
+                    developer=DeveloperDiagnostic(summary="broken"),
+                    agent_sentence="The call broke.",
+                    details={},
+                ),
+            },
+        )
+
+    async def _ends_call(
+        self, call: NativeOperationRecord, end: dict[str, object]
+    ) -> NativeOperationRecord:
+        await self.happens(
+            RECORD_OPERATION,
+            RecordOperation(
+                operation_id=call.operation_id,
+                occurred_at=OccurredAt(self.time + 1.0),
+                end=OperationEnd.model_validate(end),
+                end_message_id=MessageId(f"{call.operation_id}:ended"),
+            ),
+        )
+        return await self.call(call.operation_id)
 
     async def concludes(
         self, inference: InferenceAdmission, text: str = "Done.", *, turn: int = 0
@@ -468,6 +594,29 @@ class LivedContext(StoredContext):
                 "source": SOURCE,
                 **fields,
             }
+        )
+
+    async def stops(self) -> None:
+        """A person cancels the work of this Context."""
+
+        await self._controlled(ContextControlAction.CANCEL)
+
+    async def pauses(self) -> None:
+        """A person pauses this Context."""
+
+        await self._controlled(ContextControlAction.PAUSE)
+
+    async def _controlled(self, action: ContextControlAction) -> None:
+        self.time += 1.0
+        await self.happens(
+            CONTROL_CONTEXT,
+            ControlContext(
+                context_id=self.store.context_id,
+                action=action,
+                message_id=MessageId(f"{action.value}-{self._sent}"),
+                occurred_at=OccurredAt(self.time),
+                source=SOURCE,
+            ),
         )
 
     async def is_told(self, instructions: str) -> None:

@@ -236,16 +236,30 @@ def reduce_syscall_message(state: BaseModel, message: Message) -> NativeOperatio
         model_type=NativeOperationState,
         location="syscall.messages.reduce_syscall_message.state",
     )
+    held = current.get(_operation_id(message))
+    if held is not None and not isinstance(held, NativeOperationRecord):
+        raise TypeError("A recorded call requires its native Operation")
+    after = operation_after(held, message)
+    if held is None:
+        return current.append(after)
+    return current if after is held else current.replace(after)
+
+
+def operation_after(
+    held: NativeOperationRecord | None, message: Message
+) -> NativeOperationRecord:
+    """One Operation after one fact about it; `held` is None before its request."""
+
     if message.meta.name == SYSCALL_REQUESTED:
         payload = _payload(message, SyscallRequested)
-        if current.get(payload.operation_id) is not None:
+        if held is not None:
             raise ValueError(
                 "syscall reducer divergence: duplicate request; "
                 f"operation_id={payload.operation_id!r} "
                 f"message_id={message.meta.id!r}"
             )
         _require_derived_decision_id(payload, message)
-        record = NativeOperationRecord(
+        return NativeOperationRecord(
             operation_id=payload.operation_id,
             context_id=payload.context_id,
             run_id=payload.run_id,
@@ -259,77 +273,87 @@ def reduce_syscall_message(state: BaseModel, message: Message) -> NativeOperatio
             host_handle_source_operation_id=payload.host_handle_source_operation_id,
             phase=OperationPhase.REQUEST_COMMITTED,
         )
-        return current.append(record)
+    if held is None:
+        raise ValueError(
+            "syscall reducer divergence: the call has no prior request; "
+            f"operation_id={_operation_id(message)!r} message_id={message.meta.id!r}"
+        )
     if message.meta.name == SYSCALL_AUTHORIZATION_NOTED:
-        noted = _payload(message, SyscallAuthorizationNoted)
-        existing = current.require(noted.operation_id)
-        if existing.phase is not OperationPhase.REQUEST_COMMITTED:
+        noted = _payload(message, SyscallAuthorizationNoted).authorization
+        if held.phase is not OperationPhase.REQUEST_COMMITTED:
             raise ValueError(
                 "syscall reducer divergence: authorization is pre-effect evidence; "
-                f"operation_id={noted.operation_id!r} phase={existing.phase.value!r} "
+                f"operation_id={held.operation_id!r} phase={held.phase.value!r} "
                 f"message_id={message.meta.id!r}"
             )
-        if existing.authorization == noted.authorization:
-            return current
-        if not _authorization_follows(existing.authorization, noted.authorization):
+        if held.authorization == noted:
+            return held
+        if not _authorization_follows(held.authorization, noted):
             raise ValueError(
                 "syscall reducer divergence: authorization note conflicts; "
-                f"operation_id={noted.operation_id!r} "
+                f"operation_id={held.operation_id!r} "
                 f"message_id={message.meta.id!r}"
             )
-        return current.replace(
-            existing.model_copy(update={"authorization": noted.authorization})
-        )
+        return held.model_copy(update={"authorization": noted})
     if message.meta.name == SYSCALL_QUEUED:
         queued = _payload(message, SyscallQueued)
-        waiting = current.require(queued.operation_id)
-        if waiting.phase is not OperationPhase.REQUEST_COMMITTED:
+        if held.phase is not OperationPhase.REQUEST_COMMITTED:
             raise ValueError("Only a call that has not started can be queued")
-        return current.replace(
-            waiting.model_copy(
-                update={"returned_handle": True, "deadline_at": queued.deadline_at}
-            )
+        return held.model_copy(
+            update={"returned_handle": True, "deadline_at": queued.deadline_at}
         )
     if message.meta.name == SYSCALL_EXECUTION_STARTED:
         started = _payload(message, SyscallExecutionStarted)
-        executing = transition_operation(
-            current.require(started.operation_id),
-            OperationPhase.EXECUTING,
+        executing = transition_operation(held, OperationPhase.EXECUTING)
+        if not started.returned_handle:
+            return executing
+        return executing.model_copy(
+            update={"returned_handle": True, "deadline_at": started.deadline_at}
         )
-        if started.returned_handle:
-            executing = executing.model_copy(
-                update={"returned_handle": True, "deadline_at": started.deadline_at}
-            )
-        return current.replace(executing)
     if message.meta.name == SYSCALL_SUCCEEDED:
         succeeded = _payload(message, SyscallSucceeded)
-        return _reduce_settlement(
-            current,
+        settled = _settled(
+            held,
             message,
-            succeeded.operation_id,
             outcome=OperationOutcome.SUCCEEDED,
             result=succeeded.result,
             error=None,
             shell_execution=succeeded.shell_execution,
-            value_ref=succeeded.value_ref,
-            sources=succeeded.sources,
         )
-    settlement_outcome = SETTLEMENT_OUTCOME_BY_MESSAGE.get(message.meta.name)
-    if settlement_outcome is not None:
-        settled = _payload(message, SyscallSettledInError)
-        return _reduce_settlement(
-            current,
-            message,
-            settled.operation_id,
-            outcome=settlement_outcome,
-            result=None,
-            error=settled.error,
-            shell_execution=settled.shell_execution,
+        read = {
+            name: value
+            for name, value in (
+                ("value_ref", succeeded.value_ref),
+                ("sources", succeeded.sources),
+            )
+            if value
+        }
+        return settled.model_copy(update=read) if read else settled
+    outcome = SETTLEMENT_OUTCOME_BY_MESSAGE.get(message.meta.name)
+    if outcome is None:
+        raise ValueError(
+            "syscall.messages.operation_after: unexpected Message; "
+            f"message_id={message.meta.id!r} name={message.meta.name!r}"
         )
-    raise ValueError(
-        "syscall.messages.reduce_syscall_message: unexpected Message; "
-        f"message_id={message.meta.id!r} name={message.meta.name!r}"
+    failed = _payload(message, SyscallSettledInError)
+    return _settled(
+        held,
+        message,
+        outcome=outcome,
+        result=None,
+        error=failed.error,
+        shell_execution=failed.shell_execution,
     )
+
+
+def _operation_id(message: Message) -> OperationId:
+    named = getattr(message.data, "operation_id", None)
+    if not isinstance(named, str):
+        raise ValueError(
+            "syscall.messages: the Message names no Operation; "
+            f"message_id={message.meta.id!r} name={message.meta.name!r}"
+        )
+    return OperationId(named)
 
 
 def requested_prompt_definition(
@@ -357,34 +381,25 @@ def requested_step_prompt(message: Message) -> StepPromptRecord | None:
     return _payload(message, SyscallRequested).prompt
 
 
-def _reduce_settlement(
-    state: NativeOperationState,
+def _settled(
+    held: NativeOperationRecord,
     message: Message,
-    operation_id: OperationId,
     *,
     outcome: OperationOutcome,
     result: SyscallResult | None,
     error: SyscallError | None,
     shell_execution: ShellExecutionInterval | None,
-    value_ref: ResultValueRef | None = None,
-    sources: tuple[SourceRead, ...] = (),
-) -> NativeOperationState:
-    existing = state.get(operation_id)
-    if existing is None:
-        raise ValueError(
-            "syscall reducer divergence: settlement has no prior request; "
-            f"operation_id={operation_id!r} message_id={message.meta.id!r}"
-        )
-    if message.meta.caused_by != existing.request_message_id:
+) -> NativeOperationRecord:
+    if message.meta.caused_by != held.request_message_id:
         raise ValueError(
             "syscall reducer divergence: settlement caused_by must equal its "
             "same-log request MessageId; "
-            f"operation_id={operation_id!r} "
-            f"expected={existing.request_message_id!r} "
+            f"operation_id={held.operation_id!r} "
+            f"expected={held.request_message_id!r} "
             f"actual={message.meta.caused_by!r}"
         )
     settled = transition_operation(
-        existing,
+        held,
         OperationPhase.SETTLED,
         message_id=message.meta.id,
         occurred_at=message.meta.at,
@@ -392,18 +407,14 @@ def _reduce_settlement(
         result=result,
         error=error,
     )
-    if shell_execution is not None:
-        if (
-            existing.request.name != "shell.invocation"
-            or existing.phase is not OperationPhase.EXECUTING
-        ):
-            raise ValueError("Shell execution timing requires a started invocation")
-        settled = settled.model_copy(update={"shell_execution": shell_execution})
-    if value_ref is not None:
-        settled = settled.model_copy(update={"value_ref": value_ref})
-    if sources:
-        settled = settled.model_copy(update={"sources": sources})
-    return state.replace(settled)
+    if shell_execution is None:
+        return settled
+    if (
+        held.request.name != "shell.invocation"
+        or held.phase is not OperationPhase.EXECUTING
+    ):
+        raise ValueError("Shell execution timing requires a started invocation")
+    return settled.model_copy(update={"shell_execution": shell_execution})
 
 
 def _require_derived_decision_id(
@@ -476,8 +487,7 @@ def _payload[PayloadT: BaseModel](
         message.data,
         model_type=model_type,
         location=(
-            "syscall.messages.reduce_syscall_message.data "
-            f"message_id={message.meta.id!r}"
+            f"syscall.messages.operation_after.data message_id={message.meta.id!r}"
         ),
     )
 
@@ -501,6 +511,7 @@ __all__ = [
     "SyscallRequested",
     "SyscallSettledInError",
     "SyscallSucceeded",
+    "operation_after",
     "reduce_syscall_message",
     "requested_prompt_definition",
     "requested_step_prompt",

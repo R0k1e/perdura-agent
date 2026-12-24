@@ -290,12 +290,6 @@ class ContextChangeSubscription(Protocol):
 class ContextActorAccess(ContextReads, Protocol):
     """Internal capability for already-admitted execution, never an ingress grant."""
 
-    def resident_state(self, context_id: ContextId) -> ContextNow: ...
-
-    async def snapshot(self, context_id: ContextId) -> ContextNow:
-        """The complete state, loading the history a reopened Context has not."""
-        ...
-
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt: ...

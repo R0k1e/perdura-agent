@@ -60,10 +60,6 @@ def _any_packages(_rows: RowReader) -> None:
     return None
 
 
-def _no_call(*_asked: object) -> None:
-    raise AssertionError("This Context makes no call")
-
-
 @dataclass
 class _Host:
     """The Instance's directory of one Context, and a supervisor over it."""
@@ -101,7 +97,6 @@ class _Host:
                 commands=context_commands(
                     skill_is_effective=lambda *_asked: True,
                     bytes_match=lambda _context, _record: True,
-                    record_success=_no_call,
                 ),
                 message_definitions=context_message_registry(),
                 require_packages=_any_packages,

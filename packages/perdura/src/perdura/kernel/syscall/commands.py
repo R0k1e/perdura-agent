@@ -9,6 +9,7 @@ faults its writer.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Annotated
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
@@ -40,7 +41,10 @@ from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.operation.records import validate_native_source
+from perdura.kernel.operation.records import (
+    NativeOperationRecord,
+    validate_native_source,
+)
 from perdura.kernel.operation.result_storage import result_value_ref
 from perdura.kernel.syscall.messages import (
     MESSAGE_BY_SETTLEMENT_OUTCOME,
@@ -59,7 +63,7 @@ from perdura.kernel.syscall.messages import (
     SyscallRequested,
     SyscallSettledInError,
     SyscallSucceeded,
-    reduce_syscall_message,
+    operation_after,
 )
 from perdura.primitive.identities import (
     CommandId,
@@ -257,7 +261,7 @@ class OperationEnd(BaseModel):
 
 
 class RecordOperation(BaseModel):
-    """Write one Operation's row: its request, its start and its end.
+    """Write one Operation's row: its request, its approval, start and end.
 
     One commit carries every stage that is known by then, so a call that does
     not stop for a person is requested and started together, and one that is
@@ -269,6 +273,7 @@ class RecordOperation(BaseModel):
     operation_id: OperationId
     occurred_at: OccurredAt
     request: RecordSyscallRequest | None = None
+    authorization: RecordSyscallAuthorization | None = None
     queued: RecordSyscallQueued | None = None
     started: RecordSyscallExecutionStarted | None = None
     end: OperationEnd | None = None
@@ -278,7 +283,7 @@ class RecordOperation(BaseModel):
     def _one_operation(self) -> RecordOperation:
         if (self.end is None) is not (self.end_message_id is None):
             raise ValueError("An end requires its message id")
-        stages = (self.request, self.queued, self.started)
+        stages = (self.request, self.authorization, self.queued, self.started)
         if self.end is None and not any(stages):
             raise ValueError("An Operation write requires a stage")
         if any(
@@ -370,76 +375,88 @@ def decide_record_success(
     return (message,) if visible is None else (message, visible)
 
 
-def decide_record_operation(
-    command: RecordOperation,
-    state: OperationState,
-    *,
-    origin_is_active: bool,
-) -> tuple[Message, ...]:
-    """The facts of every stage this commit writes, each decided on the last."""
+def operation_stages(
+    command: RecordOperation, held: NativeOperationRecord | None
+) -> Iterator[tuple[Message, NativeOperationRecord]]:
+    """The fact of every stage this commit writes, and the Operation after it.
 
-    messages: list[Message] = []
+    Whether the caller may request it is not asked here: that needs its Context.
+    """
 
-    def decided(facts: tuple[Message, ...]) -> None:
-        nonlocal state
-        for message in facts:
-            state = reduce_syscall_message(state, message)
-        messages.extend(facts)
+    def after(
+        name: MessageName, message_id: MessageId, data: BaseModel
+    ) -> tuple[Message, NativeOperationRecord]:
+        nonlocal held
+        message = _message(
+            name=name,
+            message_id=message_id,
+            occurred_at=command.occurred_at,
+            data=data,
+            caused_by=None if held is None else held.request_message_id,
+            content_authority=MessageAuthority.RUNTIME,
+        )
+        held = operation_after(held, message)
+        return message, held
 
     if command.request is not None:
-        decided(
-            decide_record_request(command.request, origin_is_active=origin_is_active)
+        (requested,) = decide_record_request(command.request, origin_is_active=True)
+        held = operation_after(held, requested)
+        yield requested, held
+    if command.authorization is not None:
+        yield after(
+            SYSCALL_AUTHORIZATION_NOTED,
+            command.authorization.message_id,
+            SyscallAuthorizationNoted(
+                operation_id=command.operation_id,
+                authorization=command.authorization.authorization,
+            ),
         )
     if command.queued is not None:
-        decided(
-            (
-                _message(
-                    name=SYSCALL_QUEUED,
-                    message_id=command.queued.message_id,
-                    occurred_at=command.occurred_at,
-                    data=SyscallQueued(
-                        operation_id=command.operation_id,
-                        deadline_at=command.queued.deadline_at,
-                    ),
-                    caused_by=state.require(command.operation_id).request_message_id,
-                    content_authority=MessageAuthority.RUNTIME,
-                ),
-            )
+        yield after(
+            SYSCALL_QUEUED,
+            command.queued.message_id,
+            SyscallQueued(
+                operation_id=command.operation_id,
+                deadline_at=command.queued.deadline_at,
+            ),
         )
     if command.started is not None:
-        decided(decide_record_execution_started(command.started, state))
-    end, message_id = command.end, command.end_message_id
-    if end is not None and message_id is not None:
-        operation = state.require(command.operation_id)
-        decided(
-            (
-                _message(
-                    name=SYSCALL_SUCCEEDED
-                    if end.error is None
-                    else MESSAGE_BY_SETTLEMENT_OUTCOME[end.outcome],
-                    message_id=message_id,
-                    occurred_at=command.occurred_at,
-                    data=SyscallSettledInError(
-                        operation_id=command.operation_id,
-                        error=end.error,
-                        shell_execution=end.shell_execution,
-                    )
-                    if end.result is None
-                    else SyscallSucceeded(
-                        operation_id=command.operation_id,
-                        result=end.result,
-                        shell_execution=end.shell_execution,
-                        value_ref=result_value_ref(
-                            operation.request.name, end.result.value
-                        ),
-                        sources=end.sources,
-                    ),
-                    caused_by=operation.request_message_id,
-                    content_authority=MessageAuthority.RUNTIME,
-                ),
-            )
+        yield after(
+            SYSCALL_EXECUTION_STARTED,
+            command.started.message_id,
+            SyscallExecutionStarted(
+                operation_id=command.operation_id,
+                returned_handle=command.started.returned_handle,
+                deadline_at=command.started.deadline_at,
+            ),
         )
-    return tuple(messages)
+    end, message_id = command.end, command.end_message_id
+    if end is None or message_id is None:
+        return
+    if held is None:
+        raise LookupError(f"Operation not found: {command.operation_id}")
+    if end.error is not None:
+        yield after(
+            MESSAGE_BY_SETTLEMENT_OUTCOME[end.outcome],
+            message_id,
+            SyscallSettledInError(
+                operation_id=command.operation_id,
+                error=end.error,
+                shell_execution=end.shell_execution,
+            ),
+        )
+    elif end.result is not None:
+        yield after(
+            SYSCALL_SUCCEEDED,
+            message_id,
+            SyscallSucceeded(
+                operation_id=command.operation_id,
+                result=end.result,
+                shell_execution=end.shell_execution,
+                value_ref=result_value_ref(held.request.name, end.result.value),
+                sources=end.sources,
+            ),
+        )
 
 
 def decide_record_authorization(
@@ -669,9 +686,9 @@ __all__ = [
     "decide_record_cancelled",
     "decide_record_execution_started",
     "decide_record_failure",
-    "decide_record_operation",
     "decide_record_outcome_unknown",
     "decide_record_request",
     "decide_record_success",
     "decide_record_timed_out",
+    "operation_stages",
 ]

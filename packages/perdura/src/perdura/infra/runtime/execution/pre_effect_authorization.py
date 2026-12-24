@@ -19,17 +19,17 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
-    ApprovalResponse,
     ApprovalTermination,
 )
-from perdura.kernel.communication.models import InteractionResponseContent
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.communication.card_queries import approval_answer
+from perdura.kernel.inbox.claims import calling_code
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.run.authorization import authorization_wait_resumable
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_AUTHORIZATION,
+    RECORD_OPERATION,
+    RecordOperation,
     RecordSyscallAuthorization,
 )
 from perdura.kernel.syscall.identity import derive_syscall_command_id
@@ -103,12 +103,16 @@ def authorization_note_command(
     command_id = derive_syscall_command_id(operation_id, stage)
     return Command(
         command_id=command_id,
-        name=RECORD_SYSCALL_AUTHORIZATION,
-        data=RecordSyscallAuthorization(
+        name=RECORD_OPERATION,
+        data=RecordOperation(
             operation_id=operation_id,
-            authorization=authorization,
-            message_id=derive_message_id(command_id, 0),
             occurred_at=occurred_at,
+            authorization=RecordSyscallAuthorization(
+                operation_id=operation_id,
+                authorization=authorization,
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=occurred_at,
+            ),
         ),
     )
 
@@ -156,7 +160,7 @@ class AuthorizationVerdict(StrEnum):
 
 
 def approval_verdict(
-    state: ContextState, operation: OperationRecord
+    rows: RowReader, operation: OperationRecord
 ) -> AuthorizationVerdict:
     """The recorded operator decision, with cancellation distinct from denial."""
 
@@ -167,14 +171,8 @@ def approval_verdict(
         return AuthorizationVerdict.GRANTED
     pending = False
     for message_id in authorization.request_message_ids:
-        response = interaction_response_for(state.communication, message_id)
-        if response is None or not isinstance(
-            response.content, InteractionResponseContent
-        ):
-            pending = True
-            continue
-        body = response.content.response
-        if not isinstance(body, ApprovalResponse):
+        body = approval_answer(rows, message_id)
+        if body is None:
             pending = True
             continue
         if body.decision is ApprovalDecision.DENY:
@@ -188,8 +186,19 @@ def approval_verdict(
     return AuthorizationVerdict.PENDING if pending else AuthorizationVerdict.GRANTED
 
 
-def resume_allowed(state: ContextState, operation: OperationRecord) -> bool:
-    return authorization_wait_resumable(state, operation)
+def resume_allowed(rows: RowReader, operation: NativeOperationRecord) -> bool:
+    """Whether a wait's Context, claim and goal can still continue it.
+
+    The code that made the call may have ended. Lost Python is not resumed;
+    the Operation itself is the durable caller. A paused, cancelled, closed or
+    replaced goal is not.
+    """
+
+    return (
+        operation.authorization is not None
+        and operation.phase is OperationPhase.REQUEST_COMMITTED
+        and calling_code(rows, operation) is not None
+    )
 
 
 __all__ = [
