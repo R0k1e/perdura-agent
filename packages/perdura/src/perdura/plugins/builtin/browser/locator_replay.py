@@ -52,7 +52,7 @@ from perdura.plugins.builtin.browser.locator_members import (
     ResultAdapter,
     bind_member_arguments,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     LOCATOR_MEMBERS,
     SCOPE_MEMBERS,
 )

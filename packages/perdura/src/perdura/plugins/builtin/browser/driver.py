@@ -148,12 +148,11 @@ from perdura.plugins.builtin.browser.locator_members import (
     ResultAdapter,
     bind_member_arguments,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     KEYBOARD_MEMBERS,
     LOCATOR_MEMBERS,
     MOUSE_MEMBERS,
     PAGE_MEMBERS,
-    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     SESSION_MEMBERS,
     TOUCHSCREEN_MEMBERS,
 )
@@ -163,6 +162,7 @@ from perdura.plugins.builtin.browser.navigation_policy import (
 )
 from perdura.plugins.builtin.browser.operation_budget import (
     CLOSE_BOUND_MS,
+    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     DurableTimeout,
     member_ceiling,
     native_timeout,

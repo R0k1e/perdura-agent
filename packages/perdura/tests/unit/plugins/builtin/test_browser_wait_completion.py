@@ -18,7 +18,7 @@ from perdura.abi.tool.handle_ready import (
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.browser.driver import BrowserDriver, BrowserResource
-from perdura.plugins.builtin.browser.locator_surface_generated import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 
 _BOUND_SECONDS = 7.5
 
