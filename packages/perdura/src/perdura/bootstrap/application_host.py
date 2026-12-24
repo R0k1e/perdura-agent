@@ -59,7 +59,7 @@ from perdura.app.application_services import (
     SettingsCommandServices,
 )
 from perdura.app.backend_dashboard import BackendServerState
-from perdura.app.channel_use_cases import ChannelApplicationService
+from perdura.app.channel_use_cases import ChannelUseCases
 from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
@@ -72,7 +72,6 @@ from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
 from perdura.app.context_exports import ContextExports
 from perdura.app.context_lifecycle_use_cases import (
-    ContextLifecycleApplicationService,
     ContextLifecycleUseCases,
     ReclaimedWorkspaceMessages,
 )
@@ -82,7 +81,7 @@ from perdura.app.context_runtime_queries import (
     ContextRuntimeView,
 )
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
-from perdura.app.context_use_cases import ContextApplicationService
+from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.dashboard_search import DashboardSearchUseCases
 from perdura.app.delivery_executor import (
     ContextDeliveryResourceReader,
@@ -93,7 +92,7 @@ from perdura.app.delivery_executor import (
 from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.event_use_cases import EventUseCases
-from perdura.app.file_use_cases import FileApplicationService
+from perdura.app.file_use_cases import FileUseCases
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.interaction_use_cases import (
@@ -1331,20 +1330,20 @@ class _LiveInstanceRuntimeCapabilities(InstanceRuntimeCapabilities):
     memory: MemoryApplicationService
     email_operations: EmailOperationPort
     im_operations: IMOperationPort
-    contexts: ContextApplicationService
+    contexts: ContextUseCases
     context_configurations: ContextRuntimeQueries
     context_actors: ContextActorAccess
     context_admission: ContextAdmissionCoordinator
-    context_files: FileApplicationService
+    context_files: FileUseCases
     context_events: EventUseCases
     context_settings: ContextSettingsUseCases
     context_plugins: ContextPluginUseCases
-    context_lifecycle: ContextLifecycleApplicationService
+    context_lifecycle: ContextLifecycleUseCases
     context_deletion: ContextDeletionUseCases
     context_exports: ContextExports
     code_runs: CodeRunQueries
     search: DashboardSearchUseCases
-    context_channels: ChannelApplicationService
+    context_channels: ChannelUseCases
     context_interactions: InteractionApplicationService
     context_secret_interactions: SecretInteractionApplicationService
     plugin_library_runtime: PluginLibraryRuntime

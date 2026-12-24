@@ -134,7 +134,7 @@ def instance_settings_scoped_patch_from_fields(
     `perdura.kernel.instance.settings_models` directly reuses that
     validator through this `perdura.app`-layer function instead. Each field is
     placed in the section of the scoped patch that carries it, so the patch is
-    submitted through `SettingsApplicationService.dashboard_patch_instance`
+    submitted through `SettingsUseCases.dashboard_patch_instance`
     exactly as the Dashboard submits one.
     """
 

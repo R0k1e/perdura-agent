@@ -19,7 +19,7 @@ from perdura.app.context_plugin_use_cases import (
     ContextPluginUseCases,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.file_use_cases import FileApplicationService
+from perdura.app.file_use_cases import FileUseCases
 from perdura.app.plugin.skills import EffectiveSkillPackage
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.runtime_config_binding import (
@@ -56,7 +56,7 @@ class ExternalContextBootstrap:
     contexts: ContextExecutionMessages
     plugins: PluginUseCases
     context_plugins: ContextPluginUseCases
-    files: FileApplicationService
+    files: FileUseCases
 
     async def prepare(
         self,

@@ -37,7 +37,7 @@ from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.app.context_use_cases import ContextUseCases
-from perdura.app.file_use_cases import FileApplicationService, FileUseCases
+from perdura.app.file_use_cases import FileUseCases
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.contracts.public.filesystem.commands import FileUploadRequest
@@ -391,7 +391,7 @@ class ActorControl:
 
 @dataclass(frozen=True)
 class FileServices:
-    files: FileApplicationService
+    files: FileUseCases
 
 
 class AuthenticatedOperator(BaseHTTPMiddleware):
@@ -591,23 +591,32 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     source_plane=BoundarySourcePlane.DASHBOARD,
                     trace_context=BoundaryTraceContext(),
                 )
-                detail = (await queries.detail(call, intent.context_id)).unwrap()
+                detail = (
+                    await queries.read(call, queries.queries.detail, intent.context_id)
+                ).unwrap()
                 assert detail.context_id == intent.context_id
                 assert detail.title == "Perdura"
                 assert detail.application_count == 0
-                personal = (await queries.personal(call)).unwrap()
+                personal = (await queries.read(call, queries.queries.personal)).unwrap()
                 assert personal.context_id == intent.context_id
-                attention = (await queries.attention(call)).unwrap()
+                attention = (
+                    await queries.read(call, queries.queries.attention)
+                ).unwrap()
                 assert attention.sources[0].context_id == intent.context_id
                 assert attention.sources[0].title == "Perdura"
-                progress = (await queries.progress(call, intent.context_id)).unwrap()
+                progress = (
+                    await queries.read(
+                        call, queries.queries.progress, intent.context_id
+                    )
+                ).unwrap()
                 assert progress.context_id == intent.context_id
                 assert progress.cursor == attention.sources[0].cursor
                 assert progress.plan_counts is None
-                denied = await queries.detail(
+                denied = await queries.read(
                     call.model_copy(
                         update={"source_plane": BoundarySourcePlane.BRIDGE}
                     ),
+                    queries.queries.detail,
                     intent.context_id,
                 )
                 assert denied.failure().kind.value == "forbidden"

@@ -38,12 +38,12 @@ from pydantic import RootModel
 from returns.result import Failure, Result
 
 if TYPE_CHECKING:
-    from perdura.app.diagnostics_queries import DiagnosticsApplicationService
+    from perdura.app.diagnostics_queries import DiagnosticsQueries
 
 
 class _ObservabilityCapableServices(Protocol):
     @property
-    def diagnostics(self) -> DiagnosticsApplicationService: ...
+    def diagnostics(self) -> DiagnosticsQueries: ...
 
 
 observe_app = typer.Typer(
@@ -242,9 +242,7 @@ def _read_observation(
 
 def _run_recorded_report[View: RootModel](
     dependencies: CliDependencies,
-    read: Callable[
-        [DiagnosticsApplicationService], Awaitable[Result[View, BoundaryError]]
-    ],
+    read: Callable[[DiagnosticsQueries], Awaitable[Result[View, BoundaryError]]],
 ) -> int:
     async def run() -> int:
         async with dependencies.compositions.resolve(OPEN_RECORDED_DIAGNOSTICS)(
