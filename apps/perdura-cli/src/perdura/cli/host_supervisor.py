@@ -1,7 +1,7 @@
 """`perdura start`'s supervisor: one Host child, started again when it asks.
 
 The supervisor is single-threaded and holds no Host state: it never opens the
-Instance, starts ZMQ or launches a workload. It starts the Host child, waits
+Instance, starts a runtime service or launches a workload. It starts the Host child, waits
 for it, and starts it again whenever a child that had become ready ended other
 than by an ordinary stop: with the restart status, any other failing status,
 or a signal. A child that ends with status 0 stopped ordinarily. A child that

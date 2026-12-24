@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import math
 import os
-import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -24,7 +22,6 @@ import anyio
 import anyio.to_thread
 from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.file_read_capture import (
     CapturedSourceReads,
@@ -65,6 +62,7 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_RESULT,
     parse_code_run_result,
 )
+from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelClosed
 from perdura.infra.telemetry import otel as observability_otel
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
@@ -241,18 +239,6 @@ def _track_syscall_task(
         )
 
     task.add_done_callback(_finalize)
-
-
-def _reply_delivery_deadline_at(
-    proc: SandboxProcess, request: SandboxSyscallRequest
-) -> float:
-    """Until when the Host may send the reply to a waiting sandbox: the call's
-    own deadline, or no bound for a call without one."""
-
-    del proc
-    if request.deadline_at is None:
-        return math.inf
-    return float(request.deadline_at)
 
 
 def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
@@ -676,7 +662,7 @@ async def handle_syscall(
     )
     resolved_writes = _validated_resolved_file_writes(msg, task_id=task_id)
     if resolved_writes and proc._on_syscall is not None:
-        # Rides this same incoming message: no separate ZMQ round trip, and no
+        # Rides this same incoming message: no separate round trip, and no
         # new kernel command -- lands through the identical machinery a live
         # syscall's own request/execution-started/success facts already use
         # Ordered before the syscall below is even dispatched, so
@@ -818,13 +804,7 @@ async def handle_syscall(
         projected_reply = await proc.project_syscall_reply(request, reply)
         result_msg = projected_reply.model_dump(mode="json")
         result_msg["type"] = "syscall_result"
-        delivery_deadline_at = _reply_delivery_deadline_at(proc, request)
-        remaining = max(0.0, delivery_deadline_at - time.time())
-        await send(
-            proc,
-            _normalize_syscall_result_message(result_msg),
-            deadline=LocalDeadline(anyio.current_time() + remaining),
-        )
+        send(proc, _normalize_syscall_result_message(result_msg))
         logger.debug(
             "[sandbox.syscall] operation_id={} result sent", request.operation_id
         )
@@ -882,28 +862,15 @@ def _syscall_boundary_error(
     )
 
 
-async def send(
-    proc: SandboxProcess,
-    msg: dict[str, Any],
-    *,
-    deadline: LocalDeadline,
-) -> None:
-    async with proc._write_lock:
-        if getattr(proc, "_closing", False) and msg.get("type") == "syscall_result":
-            logger.debug(
-                "[sandbox.syscall] dropping late result during close | task_id={} | operation_id={}",
-                proc._runtime_identity,
-                msg.get("operation_id"),
-            )
-            return
-        if (
-            msg.get("type") == "syscall_result"
-            and getattr(proc._hub, "_router", object()) is None
-        ):
-            logger.debug(
-                "[sandbox.syscall] dropping late result after IPC shutdown | task_id={} | operation_id={}",
-                proc._runtime_identity,
-                msg.get("operation_id"),
-            )
-            return
-        await proc._hub.send_to(proc._runtime_identity, msg, deadline=deadline)
+def send(proc: SandboxProcess, msg: dict[str, Any]) -> None:
+    channel = proc._channel
+    if msg.get("type") == "syscall_result" and (proc._closing or channel is None):
+        logger.debug(
+            "[sandbox.syscall] dropping late result during close | task_id={} | operation_id={}",
+            proc._runtime_identity,
+            msg.get("operation_id"),
+        )
+        return
+    if channel is None:
+        raise SandboxChannelClosed("the sandbox has no open channel")
+    channel.send(msg)

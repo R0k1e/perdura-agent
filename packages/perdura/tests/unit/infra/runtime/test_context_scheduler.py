@@ -84,7 +84,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     demoted_namespace_generation_dir,
     namespace_generation_dir,
 )
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQPeerUnreachable
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
 )
@@ -173,7 +172,7 @@ from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
-from perdura.kernel.execution.sandbox_errors import SandboxCrashError
+from perdura.kernel.execution.sandbox_errors import SandboxUnreachable
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
@@ -1141,11 +1140,7 @@ async def test_code_transport_loss_settles_effects_before_restart(
             assert submission.code_run_id == claim.code_run_id
             await _record_unsettled_code_effects(contexts, claim, now)
             if peer_unreachable:
-                raise SandboxCrashError(
-                    "private sandbox diagnostic"
-                ) from ZMQPeerUnreachable(
-                    "private routing identity", "private transport diagnostic"
-                )
+                raise SandboxUnreachable("private sandbox diagnostic")
             raise ConnectionError("Lost sandbox transport")
 
         async with build_native_scheduler(

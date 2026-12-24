@@ -270,8 +270,6 @@ def test_the_resolved_log_level_comes_from_the_runtime_not_the_caller() -> None:
 @pytest.mark.parametrize(
     "name",
     [
-        "PERDURA_ZMQ_CMD_ADDR",
-        "PERDURA_ZMQ_EVT_ADDR",
         "PERDURA_PATCH_CONFIG_PATH",
         "PERDURA_RUNTIME_IDENTITY",
         "PERDURA_BOOT_REQUESTED_AT_NS",
