@@ -65,6 +65,7 @@ _INSTANCE = {
                 "agents.create",
                 "browser.create",
                 "shell.new_session",
+                "shell.spawn",
             },
         ),
         (2, {"workspace.open", "workspace.list", *_INSTANCE}),
