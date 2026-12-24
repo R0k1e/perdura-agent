@@ -467,6 +467,20 @@ async def test_every_litellm_route_sends_the_code_tool(
     assert _named_tool(body)[0] == CODE_TOOL_NAME
 
 
+async def test_a_responses_request_another_route_answers_keeps_the_code_tool(
+    endpoint: _Endpoint,
+) -> None:
+    """litellm turns it into a Chat request and lists no tools for that route."""
+
+    response = await _connection_test(
+        endpoint, "responses", "a-model", {"custom_llm_provider": "nscale"}
+    )
+
+    assert response.ok, response.message
+    (body,) = endpoint.bodies
+    assert _named_tool(body)[0] == CODE_TOOL_NAME
+
+
 @pytest.mark.parametrize("model_name", ["gpt-4o", "gpt-5-search-api"])
 async def test_a_model_whose_endpoint_refuses_the_tool_fails_its_connection_test(
     model_name: str, endpoint: _Endpoint
@@ -484,6 +498,7 @@ async def test_a_model_whose_endpoint_refuses_the_tool_fails_its_connection_test
     "args",
     [
         {"custom_llm_provider": "custom"},
+        {"custom_llm_provider": "langgraph"},
         {"additional_drop_params": ["tools"]},
         {"extra_body": {"tools": []}},
     ],

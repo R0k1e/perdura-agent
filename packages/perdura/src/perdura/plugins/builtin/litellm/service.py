@@ -1370,8 +1370,17 @@ def unsupported_request_parameters(
 _TOOL_PARAMETERS = ("tools", "tool_choice")
 
 
-# The litellm handlers that send one prompt string and leave the tools out.
-_PROMPT_ONLY_ROUTES = frozenset({"custom", "text-completion-openai"})
+# The litellm handlers that send the conversation and leave the tools out.
+_ROUTES_WITHOUT_TOOLS = frozenset(
+    {
+        "a2a",
+        "custom",
+        "databricks_agent",
+        "langflow",
+        "langgraph",
+        "text-completion-openai",
+    }
+)
 
 
 def _require_a_route_that_carries_tools(arguments: Mapping[str, object]) -> None:
@@ -1381,7 +1390,7 @@ def _require_a_route_that_carries_tools(arguments: Mapping[str, object]) -> None
     and the reply reads as a success, so nothing later would show the loss.
     """
     named = arguments.get("custom_llm_provider")
-    if named in _PROMPT_ONLY_ROUTES:
+    if named in _ROUTES_WITHOUT_TOOLS:
         raise ValueError(
             f"The request parameter custom_llm_provider={named!r} selects a "
             "route that cannot send the Agent's tool. Remove it. For an "
@@ -2062,10 +2071,9 @@ class LiteLLMService:
 
         if completion_kwargs.get("tools"):
             _require_a_route_that_carries_tools(completion_kwargs)
-            if not self.use_responses_api:
-                completion_kwargs["allowed_openai_params"] = _allowing_tools(
-                    completion_kwargs.get("allowed_openai_params")
-                )
+            completion_kwargs["allowed_openai_params"] = _allowing_tools(
+                completion_kwargs.get("allowed_openai_params")
+            )
 
         _ = completion_kwargs.pop("stop", None)
         merged_stop = list(
