@@ -17,6 +17,7 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.resource_access import context_resource_access
 from perdura.kernel.instance.context_provisioning import (
@@ -286,7 +287,7 @@ class ContextChangeSubscription(Protocol):
     async def aclose(self) -> None: ...
 
 
-class ContextActorAccess(Protocol):
+class ContextActorAccess(ContextReads, Protocol):
     """Internal capability for already-admitted execution, never an ingress grant."""
 
     def resident_state(self, context_id: ContextId) -> ContextNow: ...

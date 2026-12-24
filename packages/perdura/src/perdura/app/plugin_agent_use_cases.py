@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import ContextCaller
@@ -61,8 +61,9 @@ from perdura.app.plugin.skills import EffectiveSkillPackage
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.operation_source import calling_code
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.rows import INFERENCE, OPERATION, latest
 from perdura.kernel.context.skill.commands import (
     ACTIVATE_INFERENCE_SKILL,
     DEACTIVATE_INFERENCE_SKILL,
@@ -71,8 +72,8 @@ from perdura.kernel.context.skill.commands import (
     RunSkillRefusalReason,
     RunSkillRefused,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.skill import SkillState
+from perdura.kernel.inbox.claims import calling_code
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -609,7 +610,7 @@ class PluginAgentUseCases:
     ) -> bool:
         if identity in {"skill.list", "skill.activate", "skill.deactivate"}:
             await self._configurations.require_context_access_held(caller.context_id)
-            self._skills.require_skill_authority(
+            await self._skills.require_skill_authority(
                 operation={
                     "skill.list": SkillOperation.LIST,
                     "skill.activate": SkillOperation.ACTIVATE,
@@ -679,14 +680,13 @@ class SkillAgentUseCases:
         self._configurations = configurations
         self._deadline_factory = deadline_factory
 
-    def require_skill_authority(
+    async def require_skill_authority(
         self,
         *,
         operation: SkillOperation,
         arguments: JsonObject,
         caller: ContextCaller,
-    ) -> tuple[InferenceAdmission, tuple[EffectiveSkillPackage, ...]]:
-        state = self._contexts.resident_state(caller.context_id)
+    ) -> tuple[_SkillCall, tuple[EffectiveSkillPackage, ...]]:
         effective = self._use_cases.effective_skills(
             self._runtime,
             configuration=self._configurations.resident_configuration(
@@ -702,10 +702,10 @@ class SkillAgentUseCases:
                 raise ValueError(
                     f"Skill is not effective in the admitted Run: {request.name}"
                 )
-        if not state.code_runs.admissions:
-            raise ValueError("Skill operation requires an admitted Inference")
-        _skill_claim(state, caller, operation)
-        return state.code_runs.admissions[-1], effective
+        call = await self._contexts.read(
+            caller.context_id, lambda rows: _skill_call(rows, caller, operation)
+        )
+        return call, effective
 
     async def execute_skill(
         self,
@@ -715,7 +715,7 @@ class SkillAgentUseCases:
         caller: ContextCaller,
     ) -> JsonValue:
         await self._configurations.require_context_access(caller.context_id)
-        inference, effective = self.require_skill_authority(
+        (claim, inference), effective = await self.require_skill_authority(
             operation=operation,
             arguments=arguments,
             caller=caller,
@@ -749,8 +749,6 @@ class SkillAgentUseCases:
             component_id=RuntimeComponentId("skill.agent"),
         )
         activating = operation is SkillOperation.ACTIVATE
-        state = self._contexts.resident_state(caller.context_id)
-        claim = _skill_claim(state, caller, operation)
         # An ended Inference's pinned configuration may be unloaded after
         # restart. Load that exact digest before granting a Skill.
         if activating:
@@ -813,19 +811,29 @@ class SkillAgentUseCases:
         }
 
 
-def _skill_claim(
-    state: ContextState, caller: ContextCaller, operation: SkillOperation
-) -> CodeRunClaim:
-    record = state.current_operations.get(caller.operation_id)
-    claim = None if record is None else calling_code(state, record)
+class _SkillCall(NamedTuple):
+    """The running code that asks, and the Inference whose Skills it changes."""
+
+    claim: CodeRunClaim
+    inference: InferenceAdmission
+
+
+def _skill_call(
+    rows: ContextRows, caller: ContextCaller, operation: SkillOperation
+) -> _SkillCall:
+    inference = latest(rows, INFERENCE)
+    if inference is None:
+        raise ValueError("Skill operation requires an admitted Inference")
+    record = rows.get(OPERATION, str(caller.operation_id))
+    claim = None if record is None else calling_code(rows, record)
     if (
-        state.record.context_id != caller.context_id
+        rows.context.context_id != caller.context_id
         or claim is None
         or record is None
         or record.request.name != operation.value
     ):
         raise ValueError("Skill operation requires its actual live CodeRun call")
-    return claim
+    return _SkillCall(claim, inference)
 
 
 def _skill_command_id(
