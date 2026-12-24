@@ -22,7 +22,6 @@ from perdura.abi.plugin.im_profile import IMPluginConfig
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     InferenceAdmission,
@@ -145,9 +144,7 @@ def _builtin_upgrade_case():
 def _upgrade_definition():
     return next(
         item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
+        for item in context_commands()
         if str(item.name) == "context.upgrade_builtin_plugins"
     )
 
@@ -463,11 +460,7 @@ def test_release_inherits_parent_while_disable_explicitly_masks(
         ),
     )
     definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == command_name
+        item for item in context_commands() if str(item.name) == command_name
     )
     assert definition.authorizer(command, state)
     (fact,) = definition.decision(command, state)
@@ -515,12 +508,7 @@ def test_configure_and_release_preserve_canonical_message_identity():
             content_authority=MessageAuthority.RUNTIME,
         ),
     )
-    commands = {
-        str(item.name): item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-    }
+    commands = {str(item.name): item for item in context_commands()}
     messages = {str(item.name): item for item in context_message_definitions()}
     (fact,) = commands["context.configure_plugin"].decision(request, state)
     configured = messages[str(fact.meta.name)].reducer(state, fact)
@@ -606,9 +594,7 @@ def _secret_configuration(*, changes: tuple[ContextSecretChanged, ...] = ()):
     )
     command = next(
         item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
+        for item in context_commands()
         if str(item.name) == "context.configure_plugin"
     )
     return state, request, command
@@ -633,9 +619,7 @@ def _prepared_secret(name: str) -> ContextSecretChanged:
 def _configure_plugin(state, request):
     command = next(
         item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
+        for item in context_commands()
         if item.input_model is ConfigureContextPlugin
     )
     return command.decision(request, state)

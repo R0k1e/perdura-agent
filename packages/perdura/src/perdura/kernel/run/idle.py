@@ -1,52 +1,10 @@
 """Record the idle observation after the actual Step-exit emission prefix."""
 
-from perdura.abi.execution.run_idle_reason import RunIdleReason
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
-    require_closed_frozen_model_instance,
 )
-from perdura.kernel.context.reduced_message import finish_context_message
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.execution_identity import derive_run_idle_message_id
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.run.commands import RecordStepExit
 from perdura.kernel.run.messages import RUN_IDLE, RunIdle, StepExitRecorded
-from perdura.primitive.identities import LogPosition
-from pydantic import BaseModel
-
-
-def step_idle_reason(
-    state: ContextState,
-    command: RecordStepExit,
-    prefix: tuple[Message, ...],
-    definitions: EffectiveMessageDefinitionRegistry,
-) -> RunIdleReason | None:
-    current: BaseModel = state
-    for offset, message in enumerate(prefix, start=1):
-        definition = definitions.resolve_current(message.meta.name)
-        current = finish_context_message(
-            definition.reducer(current, message),
-            position=LogPosition(int(state.log_position) + offset),
-            schema_version=definition.schema_version,
-            message=message,
-            definitions=definitions,
-        )
-    projected = require_closed_frozen_model_instance(
-        current, model_type=ContextState, location="run.idle.projected"
-    )
-    run = run_by_id(projected, command.run_id)
-    if run.phase is RunPhase.SUCCEEDED:
-        return RunIdleReason.COMPLETED
-    if run.phase is RunPhase.PAUSED:
-        return RunIdleReason.PAUSED
-    # A Run recorded before native execution is given no input to wake for.
-    if run.phase is RunPhase.WAITING:
-        return RunIdleReason.WAITING
-    return None
 
 
 def run_idle_view(message: Message) -> Message | None:

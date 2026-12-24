@@ -30,11 +30,9 @@ from perdura.kernel.actor.ref import ActorClosedError
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_PROFILE,
     REGISTER_GATEWAY_SESSION,
-    REMOVE_GATEWAY_PROFILE,
     REMOVE_GATEWAY_SESSION,
     RegisterGatewayProfile,
     RegisterGatewaySession,
-    RemoveGatewayProfile,
     RemoveGatewaySession,
 )
 from perdura.kernel.instance.rows import InstanceRows
@@ -155,15 +153,6 @@ def _commands() -> tuple[Command, ...]:
                 occurred_at=at,
             ),
         ),
-        _command(
-            8,
-            REMOVE_GATEWAY_PROFILE,
-            RemoveGatewayProfile(
-                profile_id=profiles[1].profile_id,
-                message_id=MessageId("rows-profile-removed"),
-                occurred_at=at,
-            ),
-        ),
         _settings(9, 12),
     )
 
@@ -191,9 +180,6 @@ async def test_each_command_leaves_the_rows_its_readers_see(tmp_path: Path) -> N
     assert tuple(session.session_id for session in live.gateways.sessions) == (
         _session_id("b-room"),
     )
-    assert {
-        profile.connection_name: profile.retired for profile in live.gateways.profiles
-    } == {"main": False, "second": True}
     assert views(await _recover(path)) == views(live)
 
 

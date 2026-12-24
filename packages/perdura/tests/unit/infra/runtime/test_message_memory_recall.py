@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.config_service import build_test_secret_backend
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.declared_waker_fixtures import project_context_batch
 from helpers.historical_step_commands import (
@@ -52,7 +52,6 @@ from perdura.infra.plugin.manager import PluginManager
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -198,12 +197,7 @@ def _active_state(registry: PluginRegistry, started_at: float) -> ContextState:
         content_authority=MessageAuthority.RUNTIME,
         component_id=RuntimeComponentId("test:recall"),
     )
-    commands = {
-        str(item.name): item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=30)
-        )
-    }
+    commands = {str(item.name): item for item in context_commands()}
     start = StartRun(
         context_id=owner,
         run_id=run_id,

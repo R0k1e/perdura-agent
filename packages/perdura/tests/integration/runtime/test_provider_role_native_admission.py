@@ -21,7 +21,6 @@ from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.primitive.identities import RunId
 from playwright.async_api import Playwright
 from playwright.async_api._context_manager import PlaywrightContextManager
 
@@ -110,7 +109,7 @@ async def test_provider_native_role_precedes_effect_and_all_object_grants(
                 headers=headers("role-always-allow", "role-always-allow"),
             )
             assert granted.status_code == 200, granted.text
-            run_id = RunId(await converse(host, context_id, "Call the provider"))
+            await converse(host, context_id, "Call the provider")
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
@@ -120,7 +119,6 @@ async def test_provider_native_role_precedes_effect_and_all_object_grants(
                     for record in snapshot.operations.operations
                 ),
                 what="actual provider Operation settlement",
-                run_id=run_id,
             )
             calls = tuple(
                 record
@@ -190,9 +188,7 @@ del native
     ) as inference:
         async with open_lane_host(tmp_path) as host:
             context_id = await permitted_personal_context(host)
-            run_id = RunId(
-                await converse(host, context_id, "Record the ordinary request")
-            )
+            await converse(host, context_id, "Record the ordinary request")
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
@@ -203,7 +199,6 @@ del native
                     for record in snapshot.operations.operations
                 ),
                 what="the original Agent request ended its code and parked",
-                run_id=run_id,
             )
             targets = tuple(
                 record
@@ -230,9 +225,7 @@ del native
                     "Attempt the forged Handle result read.", second_program
                 )
             )
-            reader_run_id = RunId(
-                await converse(host, context_id, "Read the recorded result")
-            )
+            await converse(host, context_id, "Read the recorded result")
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
@@ -242,7 +235,6 @@ del native
                     for record in snapshot.operations.operations
                 ),
                 what="the raw result read refused an Agent-supplied identity",
-                run_id=reader_run_id,
             )
             reads = tuple(
                 record
@@ -285,9 +277,7 @@ await item.cancel()
     ):
         async with open_lane_host(tmp_path) as host:
             context_id = await permitted_workspace_context(host)
-            run_id = RunId(
-                await converse(host, context_id, "Keep the result unpublished")
-            )
+            await converse(host, context_id, "Keep the result unpublished")
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
@@ -297,7 +287,6 @@ await item.cancel()
                     for record in snapshot.operations.operations
                 ),
                 what="the missing-receiver submission was structurally refused",
-                run_id=run_id,
             )
             calls = tuple(
                 record

@@ -206,15 +206,6 @@ def code_call_security(state: ContextState, operation: OperationRecord) -> Reque
     )
 
 
-def calling_request(state: ContextState, operation: OperationRecord) -> RunId | None:
-    """The Run whose request a call of code works for, also after it ended."""
-
-    record = _calling_record(state, _code_origin(operation))
-    if state.code_runs.admitted_inference_for_code_run(record.code_run_id) is not None:
-        return None
-    return requesting_run(state, record.run_id, record.subscription_id)
-
-
 def _code_origin(operation: OperationRecord) -> CodeRunOperationOrigin:
     origin = operation.origin
     if not isinstance(origin, CodeRunOperationOrigin):

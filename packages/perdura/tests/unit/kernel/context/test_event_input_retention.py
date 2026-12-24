@@ -19,7 +19,6 @@ from perdura.abi.plugin.events import (
     TimerEventValue,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
 from perdura.kernel.context.events.commands import derive_event_schedule_id
@@ -127,13 +126,7 @@ def test_a_first_event_input_is_retained_for_the_context_past_a_run_admission() 
         source=source,
         system_recovery_ceiling=3,
     )
-    definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if item.name == ADMIT_RUN
-    )
+    definition = next(item for item in context_commands() if item.name == ADMIT_RUN)
     admitted = project_context_batch(retained, definition.decision(request, retained))
     # A Run is given no input: the event stays the Context's own.
     (kept,) = admitted.inbox.entries
