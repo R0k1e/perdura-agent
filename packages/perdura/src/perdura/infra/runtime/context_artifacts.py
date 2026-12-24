@@ -21,6 +21,10 @@ from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
 )
+from perdura.kernel.context.interrupted_request import (
+    OpenRequestReader,
+    no_open_request,
+)
 from perdura.kernel.context.skill.commands import SkillAvailability
 from perdura.kernel.context.visibility_catalog import (
     install_context_message_visibility,
@@ -93,6 +97,7 @@ class NativeContextArtifactsFactory:
     execution_config: ExecutionConfig
     skill_is_effective: SkillAvailability
     delivery_policies: DeliveryPolicyResolver
+    open_request: OpenRequestReader = no_open_request
 
     async def build(self) -> ContextActorArtifacts:
         return await run_sync(self._build)
@@ -113,6 +118,7 @@ class NativeContextArtifactsFactory:
                 message_definitions=messages.message_definitions,
                 skill_is_effective=self.skill_is_effective,
                 delivery_policies=self.delivery_policies,
+                open_request=self.open_request,
             ),
             *resource_command_definitions(
                 ResourceScope.CONTEXT, self.resource_dependencies

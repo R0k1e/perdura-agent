@@ -19,6 +19,7 @@ from perdura.app.config.service import ConfigService
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
+from perdura.app.open_model_requests import OpenModelRequests
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.settings_use_cases import SettingsUseCases
@@ -190,6 +191,7 @@ def compose_context_scheduler(
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     directory: Callable[[], ContextDirectory],
     code_runtime_factory: ContextCodeRuntimeFactory,
+    open_requests: OpenModelRequests,
     admission: AdmissionHold | None = None,
 ) -> ContextScheduler:
     code_windows = CodeWindows()
@@ -217,6 +219,7 @@ def compose_context_scheduler(
             facts=ContextInferenceFacts(python_runtime),
             state_access=context_actors,
             code_windows=code_windows,
+            open_requests=open_requests,
         ),
         complete_retired_runs=CompleteRetiredRuns(
             context_configurations,

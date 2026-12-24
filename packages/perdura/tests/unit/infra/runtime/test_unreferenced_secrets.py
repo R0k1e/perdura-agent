@@ -36,14 +36,10 @@ class _Contexts:
     def __init__(self, *bindings: object, readable: bool = True) -> None:
         self.bindings, self.readable = bindings, readable
 
-    async def current(self, context_id: ContextId):
+    async def read_secret_bindings(self, context_id: ContextId):
         if not self.readable:
             raise RuntimeError("unreadable owner of fake-kept-value")
-        return SimpleNamespace(
-            record=SimpleNamespace(
-                declarations=SimpleNamespace(secret_bindings=self.bindings)
-            )
-        )
+        return self.bindings
 
 
 def _store(root: Path) -> LocalSecretBackend:

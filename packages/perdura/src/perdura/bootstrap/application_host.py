@@ -110,6 +110,7 @@ from perdura.app.mcp_oauth_use_cases import (
 )
 from perdura.app.memory_queries import MemoryApplicationService
 from perdura.app.message_history import MessageHistoryUseCases
+from perdura.app.open_model_requests import OpenModelRequests
 from perdura.app.plugin.catalog import PluginLibraryRuntime
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import (
@@ -1393,6 +1394,7 @@ async def _open_context_services(
             secret_backend=secret_backend,
             resident_state=lambda context_id: contexts.resident_state(context_id),
         )
+        open_requests = OpenModelRequests()
         (
             contexts,
             context_admission,
@@ -1400,6 +1402,7 @@ async def _open_context_services(
             context_transports,
             context_commands,
         ) = await compose_context_owners(
+            open_requests=open_requests,
             app_commands=app_commands,
             diagnostics=runtime_diagnostic_sink,
             package_roots=package_roots,
@@ -1540,6 +1543,7 @@ async def _open_context_services(
                 monotonic() - migration_started,
             )
             yield ContextServices(
+                open_requests=open_requests,
                 service=context_service,
                 configurations=context_configurations,
                 actors=contexts,
@@ -1797,6 +1801,7 @@ async def _open_instance_runtime_capabilities(
                 execution = compose_context_scheduler(
                     context_actors=context.actors,
                     admission=context.runtime.conversations,
+                    open_requests=context.open_requests,
                     context_configurations=context.configurations,
                     python_runtime=python_runtime,
                     execution_authorities=context.execution_authorities,
