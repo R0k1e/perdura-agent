@@ -365,6 +365,18 @@ async def test_the_route_with_its_own_client_is_refused(
     assert looked_up == []
 
 
+async def test_an_endpoint_that_needs_no_key_is_asked_without_one(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    config = _config("responses", "m", _base(server.url, "responses"), api_key=None)
+
+    completion = (await _complete(LiteLLMService(config, _MODEL))).unwrap()
+
+    assert completion.content == "hi"
+    assert server.received == [(_CONFIGURED_HOST, False)]
+
+
 @pytest.mark.parametrize(
     ("provider", "variable", "own_host"),
     [

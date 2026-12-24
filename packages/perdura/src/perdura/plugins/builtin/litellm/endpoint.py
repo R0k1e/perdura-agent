@@ -53,6 +53,12 @@ def _another_key(configured: str) -> RequestLeavesConfiguration:
     )
 
 
+def _carries_a_key(request: httpx.Request) -> bool:
+    values = (request.headers.get(name, "") for name in _KEY_HEADERS)
+    # LiteLLM writes the absence of a key into the header on some routes.
+    return any(value.strip() not in ("", "Bearer", "Bearer None") for value in values)
+
+
 def _origin(url: httpx.URL) -> str:
     port = "" if url.port is None else f":{url.port}"
     return f"{url.scheme}://{url.raw_host.decode('ascii')}{port}"
@@ -107,7 +113,7 @@ class ConfiguredEndpoint:
                 self._origin, origin, redirected=self._reached
             )
             raise self._refused
-        if not self._has_key and any(name in request.headers for name in _KEY_HEADERS):
+        if not self._has_key and _carries_a_key(request):
             self._refused = _another_key(self._origin)
             raise self._refused
         self._reached = True
