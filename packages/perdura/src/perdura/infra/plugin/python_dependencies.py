@@ -172,6 +172,11 @@ def _run_checked(
             timeout=_INSTALL_TIMEOUT_SECONDS,
             env=None if env is None else dict(env),
         )
+    except (TimeoutError, subprocess.TimeoutExpired) as error:
+        raise PluginDependencyInstallError(
+            f"{what} did not finish within {_INSTALL_TIMEOUT_SECONDS / 60:g} minutes "
+            "and was stopped. Check the network connection, then install again."
+        ) from error
     except (OSError, subprocess.SubprocessError) as error:
         raise PluginDependencyInstallError(f"{what} failed: {error}") from error
     if completed.returncode != 0:
