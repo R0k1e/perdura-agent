@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "sandbox-channel-has-bounds"
+
+[change.source]
+kind = "human_direction"
+summary = "Repairs an independent reading of the sandbox line asked for on 2026-12-25 before its admission, under the architecture consolidation plan approved 2026-12-23/24: the Host's end of a sandbox channel keeps no more than the Host allows, and an upgraded Host releases the shared memory that release 0.1.4 left."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized simplifying the sandbox process and its protocol without a user-visible change and without a weaker isolation, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "024e122694409ed320d9746745e4bb5d8e216b07" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A start after release 0.1.4 releases every shared-memory segment the journals of that release name."
+acceptance = ["The segments of a journal that release 0.1.4 wrote are gone after the start.", "A segment that cannot be released is logged, stays in the journal and does not stop the start."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Host keeps bounded bytes from and for one sandbox."
+acceptance = ["A frame whose header or attachment sizes exceed what the Host allows for its kind ends that sandbox alone, and the CodeRun failure names the reason.", "A sender to a sandbox that reads nothing waits, and nothing is dropped.", "A namespace of several buffers at the file-size limit still crosses whole."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Neither end holds a value longer than its message, and joining and hashing a large attachment leaves the Host's event loop free."
+acceptance = ["A flushed value can change its size.", "An answer to a cancelled read keeps no value."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "`_io.FileIO` stays a class for code, with the same checks."
+acceptance = ["isinstance and a subclass work, and a subclass cannot open a refused path."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "Tests cover the Host never loading what a sandbox sends, a sandbox started again after its close, and a frame cut inside an attachment; the documentation matches the channel."
+acceptance = ["The documentation says where a failed start is logged."]
+
+[change.contract.autonomy]
+allowed = ["Choose the limits from the configured file-size limit and the machine's memory"]
+requires_confirmation = ["Any lost feature", "Any wider access for Agent code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005"]
+action = "Bound the channel, release old shared memory, and close the smaller findings with their tests."
