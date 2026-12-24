@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import socket
 import sys
 from contextlib import asynccontextmanager
@@ -91,6 +92,25 @@ class _Peer:
                 await asyncio.sleep(0)
 
 
+class _WithheldExitNotices:
+    """asyncio's child watcher, keeping every notice until it is delivered."""
+
+    def __init__(self, monkeypatch):
+        self.notices = []
+        for name in ("ThreadedChildWatcher", "PidfdChildWatcher"):
+            monkeypatch.setattr(
+                getattr(asyncio.unix_events, name),
+                "add_child_handler",
+                lambda _watcher, *notice: self.notices.append(notice),
+            )
+
+    def deliver(self):
+        """Reap each child, as the watcher does, and pass its status on."""
+        for pid, callback, *arguments in self.notices:
+            _pid, status = os.waitpid(pid, 0)
+            callback(pid, os.waitstatus_to_exitcode(status), *arguments)
+
+
 @asynccontextmanager
 async def _peer():
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as descriptor_socket:
@@ -146,3 +166,30 @@ async def test_still_alive_is_never_falsely_declared_dead():
             assert peer.responses.empty()
         await peer.release()
         assert (await peer.response(ProcessExited)).returncode == 0
+
+
+async def test_an_exit_whose_notice_is_withheld_still_reaches_the_owner(
+    monkeypatch, capfd
+):
+    withheld = _WithheldExitNotices(monkeypatch)
+    async with _peer() as peer:
+        await peer.release()
+        try:
+            with held_loop_clock() as clock:
+                for _ in range(10):
+                    await asyncio.sleep(0)
+                assert peer.responses.empty()
+                clock.advance(31)
+                exited = await peer.response(ProcessExited)
+        finally:
+            withheld.deliver()
+        assert exited.process_id == peer.process_id
+        assert exited.returncode is None
+        assert exited.reap_source is ReapSource.LIVENESS_FALLBACK
+        await asyncio.sleep(0)
+    reported = capfd.readouterr().err
+    assert (
+        f"no exit notice arrived but the process is confirmed gone; pid={peer.pid}"
+        in reported
+    )
+    assert f"pid={peer.pid} returncode=0" in reported
