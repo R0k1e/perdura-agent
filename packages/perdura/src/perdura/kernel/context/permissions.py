@@ -515,7 +515,7 @@ def grant_scope_options(
     a filesystem root, or a folder that holds or lies in protected storage.
     A web endpoint widens to its host. A command widens to a leading part of
     its argv of at least two words in the same directory, whatever it reads
-    on standard input. A command run as root, a program that runs any code
+    on standard input. A ``shell.sudo`` command, a program that runs any code
     and a plugin do not widen.
     """
 
