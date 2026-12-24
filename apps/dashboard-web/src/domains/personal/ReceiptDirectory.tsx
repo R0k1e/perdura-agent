@@ -173,7 +173,7 @@ export function DenseWorkRow({ title, phrase, tone, elapsed, cost, messages = 0,
 function ReceiptRow({ entry, connectionId, onNavigate }: { entry: WorkListEntry; connectionId: string; onNavigate: Navigate }) {
   const { row, title } = entry;
   const { label, detail, tone } = workListState(entry);
-  const counted = row.summary.code_run_count > 0 || row.summary.active_seconds > 0 || (row.summary.cost ?? 0) > 0;
+  const counted = row.summary.code_run_count > 0 || row.summary.active_seconds > 0 || (row.summary.cost ?? row.summary.measured_cost?.total_cost ?? 0) > 0;
   return <DenseWorkRow title={title} phrase={detail ? `${label} · ${detail}` : label} tone={tone}
     elapsed={counted ? row.summary.active_seconds : null} cost={counted ? workCost(row.summary) : { value: "—" }} messages={row.unread_message_count} excerpt={row.latest_unread_excerpt}
     results={row.results} connectionId={connectionId}

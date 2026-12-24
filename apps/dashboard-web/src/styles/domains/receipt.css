@@ -63,7 +63,7 @@ ol.receipt-list > li, .receipt-row.btn, .receipt-note.btn { display: grid; grid-
 .work-figure dt { color: var(--text-secondary); font-size: var(--role-meta-size); }
 .work-figure dd { margin: 0; font-family: var(--font-mono); font-weight: var(--weight-semibold); }
 .work-figure dd > span { display: block; font-family: var(--font-ui); font-weight: var(--weight-regular); }
-.work-figures--period .work-figure-note { inline-size: max-content; font-size: var(--role-meta-size); }
+.work-figures--period .work-figure-note { max-inline-size: 100%; inline-size: max-content; font-size: var(--role-meta-size); }
 .work-figure dd > .work-figure-usage { font-size: var(--role-meta-size); color: var(--text-secondary); }
 .work-figure-usage > span { white-space: nowrap; }
 .work-figure[data-linked] { position: relative; border-radius: var(--radius-xs); }

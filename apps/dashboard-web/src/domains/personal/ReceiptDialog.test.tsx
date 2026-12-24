@@ -276,7 +276,7 @@ it("says a job no CodeRun measured is not measured and its cost unknown instead 
 it("shows the known cost with how many calls it leaves out", async () => {
   const view = await open({ sum: summary({ cost: null, cost_basis: "unknown", unmeasured_call_count: 2, measured_cost: { total_cost: 0.41, cost_basis: "estimated" } }) });
   const cost = [...view.container.querySelectorAll("header .work-figure")].find(row => row.firstElementChild?.textContent === t("personal.receipt.total.cost"));
-  expect(cost?.textContent).toContain("0.41");
+  expect(cost?.textContent).toContain("0.41+");
   expect(cost?.textContent).toContain(t("observability.usage.costWithoutUnmeasured", { count: 2 }));
   expect(cost?.textContent).not.toContain(t("personal.receipt.total.costUnknown"));
   await view.done();

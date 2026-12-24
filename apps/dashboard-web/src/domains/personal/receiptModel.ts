@@ -20,14 +20,17 @@ export function formatCost(cost: number): string {
 
 type Cost = Pick<DashboardContextSummaryViewOutput, "cost" | "cost_basis" | "measured_cost" | "unmeasured_call_count">;
 
-/** The cost, or the known part of it with how many calls reported no usage. */
+/**
+ * The cost, or the known part of it with how many calls reported no usage. A
+ * list row has no room for that note, so the `+` alone says it is a part.
+ */
 export function workCost(summary: Cost): Pick<Total, "value" | "secondLine"> {
   if (summary.cost == null) {
     const measured = summary.measured_cost;
     if (measured?.total_cost == null) return { value: t("personal.receipt.total.costUnknown") };
     const excluded = t("observability.usage.costWithoutUnmeasured", { count: summary.unmeasured_call_count ?? 0 });
     return {
-      value: formatCost(measured.total_cost),
+      value: `${formatCost(measured.total_cost)}+`,
       secondLine: measured.includes_subscription ? `${t("personal.receipt.total.subscription")} ${excluded}` : excluded,
     };
   }
