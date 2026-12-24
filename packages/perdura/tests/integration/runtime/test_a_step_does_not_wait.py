@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import signal
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -35,13 +36,13 @@ from helpers.queued_inference import (
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
+from perdura.contracts.dashboard.code_runs import (
+    DashboardCodeRunDetailView,
+    DashboardCodeRunStatus,
+)
 from perdura.infra.config.host_environment import HostUvUnavailableError
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_workspace_root
-from perdura.kernel.execution.sandbox_errors import (
-    SANDBOX_DEATH_STEP_ERROR_LOCATION,
-)
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -164,9 +165,9 @@ async def test_a_workdir_project_environment_survives_a_new_residency(
 
             death = await _step_detail_at_index(store_root, context_id, 1)
 
+            assert death.code_run.status is DashboardCodeRunStatus.INTERRUPTED
             assert death.error is not None
-
-            assert death.error.location == SANDBOX_DEATH_STEP_ERROR_LOCATION
+            assert signal.SIGKILL.name in death.error.summary
 
             project = json.loads(
                 await read_test_contextdir_file(store_root, context_id, "project.json")

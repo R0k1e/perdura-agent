@@ -48,11 +48,9 @@ from perdura.abi.plugin.data_plane_binding import (
     DataPlaneSurfaceBinding,
     OwnedDataPlaneSurfaceBinding,
 )
-from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.execution.memory_filesystem import UnadoptableMemoryDirectory
 from perdura.infra.runtime.execution.memory_runtimes import (
     BoundMemory,
-    MemoryRuntimes,
 )
 from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
     DashboardInstructionFile,
@@ -74,17 +72,6 @@ class ResolvedDataPlaneContent:
 
     contributions: tuple[AgentDataPlaneContribution, ...]
     instruction_files: tuple[DashboardInstructionFile, ...]
-
-
-@dataclass(frozen=True)
-class MemoryIndexProvider:
-    """Read the exact memory owners authorized for this Run."""
-
-    memory: MemoryRuntimes
-
-    async def __call__(self, request: DataPlaneResidentContentRequest) -> str | None:
-        memory = self.memory.bound(context_id=request.context_id, run_id=request.run_id)
-        return await _memory_index(memory)
 
 
 @dataclass(frozen=True)
@@ -131,21 +118,6 @@ def inference_data_plane_declarations(
         OwnedDataPlaneSurfaceBinding(owner=HOST_DATA_PLANE_OWNER, declaration=item)
         for item in _host_declarations(InferenceMemoryIndexProvider(memory))
     )
-
-
-def register_host_data_plane_declarations(
-    registry: PluginRegistry,
-    *,
-    memory: MemoryRuntimes,
-) -> None:
-    """Declare the host's own resident content before any Plugin is loaded.
-
-    Registration order is reading order, so registering here keeps AGENTS.md
-    and the Memory index ahead of every third-party contribution.
-    """
-
-    for declaration in _host_declarations(MemoryIndexProvider(memory)):
-        registry.register_data_plane_surface(declaration, owner=HOST_DATA_PLANE_OWNER)
 
 
 def _shown_whole(path: str) -> str:
@@ -380,8 +352,6 @@ def _host_declarations(
 
 __all__ = [
     "MAX_RESIDENT_FILE_BYTES",
-    "MemoryIndexProvider",
     "ResolvedDataPlaneContent",
-    "register_host_data_plane_declarations",
     "resolve_data_plane_content",
 ]

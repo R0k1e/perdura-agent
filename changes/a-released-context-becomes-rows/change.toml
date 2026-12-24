@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "a-released-context-becomes-rows"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member turns the objects of a released Context into rows in the one upgrade to revision 7."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized closing the core so that each fact has one form, by replacing the old forms and without losing a user-visible feature. No code of this member was written before this record."
+
+[change.contract]
+version = 1
+approved_base = "1bbd0b69f7979b22dbe9ec10f3f72e4a30608c40" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A released Context store becomes rows in the one upgrade to revision 7 and keeps every object it held."
+acceptance = ["Every released Context capture converts to rows that say what its records said, and its log is unchanged.", "A record of a kind that no release wrote refuses the store by name."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "What an Agent knew before the upgrade is in its context after it, without a later step of the running product."
+acceptance = ["The messages and the work of a released Agent are in its context entries once, in the order they happened."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The conversion reads the stored JSON of a release and nothing of the replaced engine."
+acceptance = ["No module of the conversion imports a partition definition or the Context aggregate."]
+
+[change.contract.autonomy]
+allowed = ["Add the row transform and its proof, delete the merge of partitions and the reseal of the root", "Fill row fields that no released record has from the stored facts"]
+requires_confirmation = ["Losing any user-visible feature or reading of old work", "Changing a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Write each released record as a row of its kind, fill what rows add, and check copies of the released captures."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Run it in place of the partition merge when Contexts are read from rows, and delete the merge, the retired partition readers and the reseal."

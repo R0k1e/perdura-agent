@@ -6,6 +6,7 @@ from perdura.abi.execution.native_admission import NativeOperationAdmission
 from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    MessageOperationOrigin,
     OperationOrigin,
     OperationRecord,
     OperationState,
@@ -20,6 +21,7 @@ from perdura.abi.execution.web_transfer_admission import (
 )
 from perdura.abi.json import JsonValue
 from perdura.abi.tool.results import ShellExecutionInterval
+from perdura.kernel.delivery.models import OutboundDelivery
 from perdura.primitive.identities import ContextId, LogPosition, OperationId, RunId
 from pydantic import Field, model_validator
 
@@ -44,9 +46,15 @@ class NativeOperationRecord(OperationRecord):
     sources: tuple[SourceRead, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    # The recipient and the attempts of an outbound send.
+    delivery: OutboundDelivery | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _require_native_source(self) -> Self:
+        if (self.delivery is None) is isinstance(self.origin, MessageOperationOrigin):
+            raise ValueError("An outbound send names its Message and its recipient")
         validate_native_source(
             self.request.name,
             self.host_admission,
@@ -77,6 +85,7 @@ class NativeOperationRecord(OperationRecord):
                     "shell_execution",
                     "value_ref",
                     "sources",
+                    "delivery",
                     "request_position",
                 }
             )

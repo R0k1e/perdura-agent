@@ -86,7 +86,6 @@ from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
 )
-from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import (
     WORK_CANCELLED,
@@ -167,31 +166,6 @@ class ContextActivityQueries:
             raise RuntimeError("Activity candidate budget must be a positive integer")
         self._port = port
         self._candidate_budget = candidate_budget
-
-    async def receipt_work_facts(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> tuple[PositionedMessage, ...]:
-        """Read Work and goal history by their registered names."""
-        names = (*activity_work_message_names(), CONTEXT_METADATA_CHANGED)
-        facts: list[PositionedMessage] = []
-        for name in names:
-            before = None
-            while True:
-                page = await self._port.named_time_page(
-                    call,
-                    state.record.context_id,
-                    name=name,
-                    high_water=state.log_position,
-                    before=before,
-                    not_before=None,
-                    limit=self._candidate_budget,
-                )
-                facts.extend(page)
-                if len(page) < self._candidate_budget:
-                    break
-                position, _, message = page[-1]
-                before = (message.meta.at, position)
-        return tuple(sorted(facts, key=lambda fact: fact[0]))
 
     async def receipt_fact_position(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId

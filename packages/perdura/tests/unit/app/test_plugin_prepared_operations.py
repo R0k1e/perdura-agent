@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
+from helpers.native_work import with_code, with_inference
 from helpers.plugin_acquisition_context import context as acquisition_context
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.execution.context_operations import ContextCaller
@@ -47,15 +48,13 @@ from perdura.app.plugin.library import PreparedPluginRemoval, install_facts
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCases
 from perdura.app.plugin_scaffold import PluginScaffoldRequest, render_plugin_scaffold
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
@@ -63,7 +62,6 @@ from perdura.primitive.identities import (
     PluginContentDigest,
     PluginName,
     PluginVersion,
-    RunId,
 )
 
 
@@ -125,18 +123,9 @@ def fixture(tmp_path: Path, level: PermissionLevel | None):
     )
     lineage = ContextLineage(nodes=(state.record,))
     caller = ContextCaller(
-        context_id=owner, run_id=RunId("run"), operation_id=OperationId("plugin")
+        context_id=owner, run_id=None, operation_id=OperationId("plugin")
     )
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=owner, run_id=caller.run_id, operation_id=OperationId("invoke")
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
+    state = with_code(with_inference(state, lineage))
     source = CurrentLineage(lineage)
     live = ContextLivePermissions(owner, source)
 
@@ -504,18 +493,7 @@ async def test_local_install_uses_the_captured_package_binding_before_mutation(
         )
         policy.record = state.record
         resolved = await policy.lineage(context.context_id)
-        state = admit_run(
-            state,
-            RunInvocation(
-                context_id=context.context_id,
-                run_id=context.run_id,
-                operation_id=OperationId("native-package-invocation"),
-            ),
-            resolved,
-            configuration=resolve_context(resolved),
-            responsible=read_responsible(state),
-            system_recovery_ceiling=3,
-        )
+        state = with_code(with_inference(state, resolved))
 
         class AdmittedContext:
             def resident_state(self, context_id):

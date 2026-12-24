@@ -84,9 +84,6 @@ from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.data_plane_resolution import (
-    register_host_data_plane_declarations,
-)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.task_environment_cache import protected_storage
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
@@ -317,7 +314,6 @@ def compose_context_services(
     )
     folders = workspace_folder_policy(host.instance_root)
     observer_quarantine = ObserverQuarantine()
-    register_host_data_plane_declarations(host.registry, memory=memory_runtimes)
     context_reads = LocalOperatorContextReads(
         instance=runtime,
         contexts=owners.actors,
@@ -421,9 +417,6 @@ def compose_context_services(
             work_handoffs=library.conversations.personal_request_delegations,
             activity_queries=activity,
             read_operation=context_reads.read_operation,
-            receipt_work=context_reads.read_receipt_work,
-            receipt_buckets=context_reads.read_receipt_buckets,
-            receipt_positions=context_reads.receipt_message_positions,
             observers_stopped=observer_quarantine.reason,
             redact_failure=partial(redact_instance_text, host.instance_root),
             dashboard_seen=lambda: runtime.state.dashboard_seen,

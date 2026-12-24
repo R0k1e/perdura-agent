@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI, Request
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
+from helpers.dashboard_queries import dashboard_queries
 from helpers.instance_actor import open_instance_log, running_instance
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.instance_rows import views
@@ -29,7 +30,6 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
@@ -479,7 +479,7 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     deadline=lambda: create_local_deadline(5),
                 )
                 queries = ContextUseCases(
-                    ContextDashboardQueries(
+                    dashboard_queries(
                         reads,
                         clock=lambda: OccurredAt(3),
                         result_queries=ContextResultQueries(

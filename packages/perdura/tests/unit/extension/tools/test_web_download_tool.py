@@ -94,7 +94,6 @@ from perdura.infra.runtime.execution.operation_executor import (
 from perdura.infra.runtime.sandbox.network_egress import (
     host_configured_egress,
 )
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.web.driver import (
     PreparedWebSearch,
     SearchProviderConfig,
@@ -632,11 +631,7 @@ async def test_web_download_reconnect_reuses_its_context_across_executions(
             },
             successor=True,
         )
-        assert successor.run_id != original_ctx.run_id
-        assert (
-            run_by_id(peer.boundary.state, successor.run_id).invocation.context_id
-            == original_ctx.context_id
-        )
+        assert successor.operation_origin != original_ctx.operation_origin
         reopened = await peer.driver.open(
             {"connect_id": receipt["download_id"]}, successor
         )
@@ -1541,7 +1536,7 @@ async def _request_materialization_echo(
         assert request.headers["authorization"] == basic
         assert request.headers["x-token"] == value
         assert request.url.params["token"] == value
-        assert set(metadata) == {"operation_id", "request_id", "method", "url"}
+        assert set(metadata) == {"operation_id", "request_id"}
         assert peer.operation_id is not None
         completion = peer.boundary.state.operations.require(peer.operation_id)
         assert str(completion.operation_id) == metadata["operation_id"]

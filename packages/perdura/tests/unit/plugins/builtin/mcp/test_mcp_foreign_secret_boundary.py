@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 import pytest
 from helpers.builtin_plugins import builtin_implementations
 from helpers.config_service import build_test_config_service
-from helpers.context_execution import read_responsible
 from helpers.context_plugin_services import _call, _harness
 from helpers.granted_objects import granted
 from helpers.mcp_sessions import invoke_prepared_mcp
@@ -51,10 +50,8 @@ from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.run.models import RunInvocation
 from perdura.plugins.builtin.mcp.driver import MCPDriver, MCPSessionResource
 from perdura.plugins.builtin.mcp.runtime_settings import (
     resolve_prepared_mcp_runtime_server,
@@ -62,8 +59,6 @@ from perdura.plugins.builtin.mcp.runtime_settings import (
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    OperationId,
-    RunId,
     SecretName,
 )
 from pydantic import SecretStr
@@ -136,20 +131,6 @@ async def _foreign_boundary(
     state = owner_runtime.states[ContextId("leaf")]
     child = state.record
     lineage = ContextLineage(nodes=(parent, child))
-    configuration = resolve_context(lineage)
-    run_id = RunId("mcp-run")
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=child.context_id,
-            run_id=run_id,
-            operation_id=OperationId("invoke"),
-        ),
-        lineage,
-        configuration=configuration,
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
 
     def forbidden_values():
         raise AssertionError("Public MCP metadata must not request secret values")
@@ -228,7 +209,7 @@ async def _foreign_boundary(
     context = SimpleNamespace(
         instance_id=InstanceId("isolated-instance"),
         context_id=child.context_id,
-        run_id=run_id,
+        run_id=None,
         require_permissions=authorize,
         resolve_runtime_config=AsyncMock(return_value=service),
         resolve_package_mcp_servers=AsyncMock(return_value=()),
