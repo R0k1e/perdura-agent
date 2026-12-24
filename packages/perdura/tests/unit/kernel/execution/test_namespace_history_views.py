@@ -256,7 +256,7 @@ def test_a_gone_handle_stays_visible_and_states_that_it_is_gone(
         context_id=str(_CONTEXT_ID),
         goal="Still open.",
         done_when=(),
-        phase="ready",
+        phase="active",
     )
     namespace["pending_work"] = pending
 

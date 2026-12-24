@@ -8,7 +8,7 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_LEGACY_EXECUTION: PersistedStructure(
-        digest="28c75d871bc5cd04d24d6e1b19d9e65981296e52289b78511b4143b04cbbe9b5"  # pragma: allowlist secret
+        digest="686bc4c0b7df01b58a69c8f31ab10bb337f2a170b71b885d6b194ef2f0131a6f"  # pragma: allowlist secret
     ),
     MessageName("context.maintenance.history_committed"): PersistedStructure(
         digest="734d77f5af24c48131d48dbdd1c1735b2f69af67f074fdf9275c26357b5e0e43"  # pragma: allowlist secret
@@ -56,9 +56,9 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
         digest="23fb351f9a9b0f1f91fabe535d131f32730c1ce7e37bdaa68e552ff2ce32a3f3"
     ),
     MessageName("step.exit_recorded"): PersistedStructure(
-        digest="3f9ecbdff8759dde6226ff94d81cde8e0bc2d17d240a3c6ec887d0a20234a238"  # pragma: allowlist secret
+        digest="428473255f3b207ec565e4e27092015c11b7288dafe6217ad6eb7be09e50f434"  # pragma: allowlist secret
     ),
     MessageName("step.started"): PersistedStructure(
-        digest="f87ec121a711db72004689d8f9ac167f527e9ac63248458629930a9281e6a6b3"  # pragma: allowlist secret
+        digest="8ae2f7e2c6b462b776a25c07d07f3486955b779daaf4d08728477993f7975b7f"  # pragma: allowlist secret
     ),
 }

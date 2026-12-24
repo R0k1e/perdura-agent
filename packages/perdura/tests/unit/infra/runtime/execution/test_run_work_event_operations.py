@@ -415,7 +415,7 @@ async def test_a_step_cannot_state_what_only_code_states(operation, fields):
 
 
 @pytest.mark.anyio
-async def test_work_revision_keeps_required_path_tokens_and_foreign_mutation_refused():
+async def test_work_revision_may_drop_a_path_and_foreign_mutation_is_refused():
     context = fixture()
     item = context.state.work.items[0].model_copy(
         update={"goal": "write report.csv", "done_when": ("write report.csv",)}
@@ -424,11 +424,11 @@ async def test_work_revision_keeps_required_path_tokens_and_foreign_mutation_ref
         update={"work": context.state.work.model_copy(update={"items": (item,)})}
     )
     family = RunWorkOperations(context)
-    with pytest.raises(ValueError):
-        await family.execute(
-            WorkOperation.UPDATE,
-            {"work_item_id": str(item.work_item_id), "done_when": ["write report"]},
-        )
+    await family.execute(
+        WorkOperation.UPDATE,
+        {"work_item_id": str(item.work_item_id), "done_when": ["write report"]},
+    )
+    assert context.commands[-1].data.done_when == ("write report",)
     foreign = item.model_copy(update={"context_id": ContextId("other-context")})
     context.state = context.state.model_copy(
         update={"work": context.state.work.model_copy(update={"items": (foreign,)})}

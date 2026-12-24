@@ -52,7 +52,7 @@ async def test_create_returns_message_identity_handle_after_one_syscall(
     )
 
     request = await handle.request_input(
-        title="Profile",
+        question="Profile",
         body="Provide values",
         fields=[{"key": "name", "label": "Name"}],
     ).handle()

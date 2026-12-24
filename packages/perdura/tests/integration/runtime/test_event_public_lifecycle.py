@@ -109,7 +109,6 @@ report["refused_bounds"] = refused_bounds
 completed_item = await work.create(
     "Check timer registration", refs=[], done_when="the future timers are registered"
 )
-await completed_item.start()
 completed = await completed_item.complete()
 cancelled_item = await work.create(
     "Check unused timer request", refs=[], done_when="the unused request is checked"
@@ -121,7 +120,7 @@ listed = await events.list_subscriptions()
 report["listed_ids"] = [row["subscription_id"] for row in listed]
 report["runtime_ids"] = [row["subscription_id"] for row in listed if row["origin"] == "runtime"]
 report["state_has_subscriptions"] = "active_subscriptions" in (await completed_item.state())
-await events.unsubscribe(valid_subscription.subscription_id)
+await valid_subscription.unsubscribe()
 cancelled_again = await cancelled_item.cancel()
 report["cancelled_again_subscriptions"] = cancelled_again["active_subscriptions"]
 
@@ -399,7 +398,8 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             )
             assert response.status_code == 200, response.text
             report = json.loads(response.content)
-            assert report["refused_bounds"] == [True] * 6
+            # A recurring timer needs no ceiling; a ceiling below one is refused.
+            assert report["refused_bounds"] == [False, True, True] * 2
             assert report["state_has_subscriptions"] is False
             expected_ids = {row.event_id for row in by_text.values()}
             runtime_ids = set(report["runtime_ids"])

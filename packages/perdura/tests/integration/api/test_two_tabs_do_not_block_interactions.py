@@ -46,8 +46,7 @@ _CHOICE_PROGRAM = execute_python_turn(
     "Ask the operator to pick a color.",
     """choice = me.dashboard.request_choice(
     "Choose color",
-    "Pick one color.",
-    question="Red or blue?",
+    body="Pick one color.",
     options=[{"value": "blue", "label": "Blue"}, {"value": "red", "label": "Red"}],
 )
 await choice.handle()

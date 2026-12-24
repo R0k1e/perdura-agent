@@ -165,14 +165,12 @@ scenario_work = await work.create(
     refs=[],
     done_when=["the mailbox connection is read"],
 )
-await scenario_work.start()
 connecting_0 = comms.email.connect(name="default")
 wake_work = await work.create(
     goal="Observe an independent Handle wake while the mailbox connects",
     refs=[],
     done_when=["the independent Handle result is read"],
 )
-await wake_work.start()
 wake_session = await shell.new_session()
 wake_marker = str(Path(me.agentdir) / {_WAKE_MARKER!r})
 wake_handle = wake_session.spawn(
@@ -367,7 +365,6 @@ _OPEN_SCENARIO_WORK = """scenario_work = await work.create(
     refs=[],
     done_when=["the mailbox connection is read"],
 )
-await scenario_work.start()
 """
 
 

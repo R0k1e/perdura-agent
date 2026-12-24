@@ -59,7 +59,7 @@ def get_setup_module_docs(platform: str) -> ModuleDocs:
             IMSetupDriver.operation_declarations(), module=IM_MODULE_ROOT
         ),
         info_doc=(
-            "Call this provider's begin(name, scope='context', **fields) using the fields on its provider page; it returns an IMSetupHandle immediately. Await it for its state; settle() returns a Handle for the final state and cancel() stops setup. refresh() creates a fresh challenge only for QR/link providers; credential providers cannot refresh."
+            "Call this provider's begin(name, **fields) using the fields on its provider page; it returns an IMSetupHandle immediately. Await it for its state; settle() returns a Handle for the final state and cancel() stops setup. refresh() creates a fresh challenge only for QR/link providers; credential providers cannot refresh."
         ),
     )
 

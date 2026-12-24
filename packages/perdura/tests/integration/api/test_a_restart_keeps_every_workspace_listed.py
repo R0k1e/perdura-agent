@@ -36,15 +36,13 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 _WAIT_FOR_THE_PERSON = execute_python_turn(
     "Asking the person whether the provider is back, then waiting.",
     'item = await work.create("Draft the note", done_when="The note is drafted.")\n'
-    "await item.start()\n"
-    'card = me.dashboard.request_confirmation("Draft", "Is the provider back?")\n'
+    'card = me.dashboard.request_confirmation("Draft", body="Is the provider back?")\n'
     "await item.update(waiting_for=card)\n" + return_expression(),
 )
 
 _KEEP_THE_LIST = execute_python_turn(
     "Starting the reading list, then keeping it with an hourly reminder.",
     """item = await work.create("Keep the reading list", done_when="The list is kept.")
-await item.start()
 session = await shell.new_session()
 try:
     await session.spawn(["bash", "-lc", "sleep 0.3; printf reading-list"])

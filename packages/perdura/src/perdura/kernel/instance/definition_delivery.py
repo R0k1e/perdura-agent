@@ -18,7 +18,7 @@ from perdura.kernel.instance.definition_im_discovery import (
 )
 from perdura.kernel.instance.definition_state import (
     instance_state,
-    reduce_instance_observation_only,
+    refuse_instance_object_fact_reducer,
 )
 from perdura.kernel.instance.definition_webhooks import (
     webhook_command_definitions,
@@ -461,7 +461,7 @@ def _message_definition(
         scope=MessageScope.INSTANCE,
         payload=payload,
         schema_version=SchemaVersion(1),
-        reducer=reduce_instance_observation_only,
+        reducer=refuse_instance_object_fact_reducer,
     )
 
 

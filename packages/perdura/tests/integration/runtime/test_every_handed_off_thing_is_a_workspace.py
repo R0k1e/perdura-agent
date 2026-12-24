@@ -566,7 +566,7 @@ async def test_failed_subscribed_and_app_workspaces_stay_open(
             inference.enqueue_response(
                 execute_python_turn(
                     "Starting work, then stopping.",
-                    'item = await work.create(goal="left open", refs=[opening_request], done_when=["never"])\nawait item.start()\n'
+                    'item = await work.create(goal="left open", refs=[opening_request], done_when=["never"])\n'
                     + PARK_PROGRAM,
                     opening_reference=True,
                 )

@@ -334,7 +334,6 @@ async def test_a_changed_instruction_stops_what_rested_on_it(
             code_tool_turn(
                 "Judge the bill under the instructions.",
                 "item = await work.create('Pay the bill', done_when='paid')\n"
-                "await item.start()\n"
                 "approved = True\napproved",
             ),
             "Judged.",
@@ -388,7 +387,6 @@ async def test_a_replaced_template_stops_the_delivery_built_from_it(
                 "Write the letter from the template.",
                 _READ_BILL + "\n"
                 "item = await work.create('Write the letter', done_when='written')\n"
-                "await item.start()\n"
                 "Path('letter.txt').write_text(f'Dear reader: {total}')",
             ),
             "Written.",
@@ -696,7 +694,7 @@ def _send_and_ask() -> str:
         "for act in (\n"
         "    lambda: me.dashboard.send('Pay 100', files=['letter.txt'], **rests),\n"
         "    lambda: me.dashboard.request_approval(asked, **rests),\n"
-        "    lambda: me.dashboard.request_confirmation('Pay?', 'Pay 100', **rests),\n"
+        "    lambda: me.dashboard.request_confirmation('Pay?', body='Pay 100', **rests),\n"
         "):\n"
         "    try:\n"
         "        await act()\n"

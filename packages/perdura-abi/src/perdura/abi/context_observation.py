@@ -80,6 +80,10 @@ class ContextReadObservation(DeferredBoundaryModel):
     latest_result: ContextResultObservation | None
 
 
+def _fired(count: int, limit: int | None) -> str:
+    return f"{count} fired" if limit is None else f"{count}/{limit} fired"
+
+
 def subscription_line(
     row: ContextSubscriptionObservation,
     *,
@@ -94,9 +98,9 @@ def subscription_line(
 
     source = row.source
     if isinstance(source, TimerEverySource):
-        line = f"timer every {source.seconds:g}s; {row.fire_count}/{source.max_fires} fired"
+        line = f"timer every {source.seconds:g}s; {_fired(row.fire_count, source.max_fires)}"
     elif isinstance(source, TimerCronSource):
-        line = f"timer {source.cron_expr!r}; {row.fire_count}/{source.max_fires} fired"
+        line = f"timer {source.cron_expr!r}; {_fired(row.fire_count, source.max_fires)}"
     elif isinstance(source, TimerAtSource):
         line = "timer once"
     elif isinstance(source, FileEventSource):

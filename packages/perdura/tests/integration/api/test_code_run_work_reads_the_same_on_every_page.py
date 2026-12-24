@@ -24,7 +24,6 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 
 _READ_SALES = (
     "item = await work.create('Report the sales', done_when='report.md exists.')\n"
-    "await item.start()\n"
     "print('sales read')\n"
     "42"
 )
@@ -102,7 +101,6 @@ async def test_every_page_of_a_delivered_task_agrees_on_its_code_runs(
         # What the sandbox writes to hand over a displayed value is no Operation.
         assert [row["name"] for row in _rows(sales["operations"])] == [
             "work.create",
-            "work.item.start",
         ], [
             row["args_excerpt"]
             for row in _rows(sales["operations"])
@@ -171,7 +169,6 @@ report = Path(me.workspace) / "report.md"
 report.write_text("North 40, south 2.")
 for title in ("Report the harvest", "Report the solstice"):
     item = await work.create(title, done_when="report.md is delivered.")
-    await item.start()
     await item.complete(result=title, files=[report])
 """
 
@@ -236,19 +233,16 @@ async def test_each_task_keeps_its_own_delivery_of_an_identical_file(
 
 _ASK_FOR_ONE = """\
 item = await work.create("Report the sales", done_when="report.md is delivered.")
-await item.start()
-await me.dashboard.request_confirmation("Sales", "Send the sales?")
+await me.dashboard.request_confirmation("Sales", body="Send the sales?")
 """
 _ASK_FOR_A_DECLARED_ONE = """\
 costs = await work.create("Report the costs", done_when="costs.md is delivered.")
 harvest = await work.create("Report the harvest", done_when="harvest.md is delivered.")
-await costs.start()
-await harvest.start()
-card = me.dashboard.request_confirmation("Harvest", "Send the harvest?")
+card = me.dashboard.request_confirmation("Harvest", body="Send the harvest?")
 await harvest.update(waiting_for=card)
 await card
 """
-_ASK_FOR_NONE = "await me.dashboard.request_confirmation('Tea', 'Take a break?')"
+_ASK_FOR_NONE = "await me.dashboard.request_confirmation('Tea', body='Take a break?')"
 
 
 async def test_a_card_makes_the_task_it_was_asked_for_wait_on_the_person(
