@@ -81,6 +81,13 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
             return AppendReceipt.model_construct(message_ids=())
         return await submit(self, context_id, command, deadline=deadline)
 
+    forward = ContextConversationDispatcher.forward_held
+
+    async def unavailable(
+        self: ContextConversationDispatcher, context_id: ContextId
+    ) -> None:
+        raise RuntimeError("forwarding is unavailable")
+
     with DelegatedWorkInference(
         *("Noted.",) * 12, tasks={"log-the-entries": _LOGS}
     ) as inference:
@@ -89,6 +96,9 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
             "Log the entries", execute_python_turn("Hand it over.", _DELEGATES)
         )
         monkeypatch.setattr(ContextCommandAdmission, "submit_held", withheld)
+        # Reclaiming the settled helper hands its log over first; while that
+        # cannot happen, the helper stays open to hand it over later.
+        monkeypatch.setattr(ContextConversationDispatcher, "forward_held", unavailable)
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             workspace_id = await permitted_workspace_context(host)
@@ -128,17 +138,8 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
                 workspace.communication.stores_message(identity) for identity in logged
             )
         monkeypatch.setattr(ContextCommandAdmission, "submit_held", submit)
-        if forward_fails:
-            # Reclaiming the settled helper hands its log over first; while
-            # that cannot happen, the helper stays open to hand it over later.
-            async def unavailable(
-                self: ContextConversationDispatcher, context_id: ContextId
-            ) -> None:
-                raise RuntimeError("forwarding is unavailable")
-
-            monkeypatch.setattr(
-                ContextConversationDispatcher, "forward_held", unavailable
-            )
+        if not forward_fails:
+            monkeypatch.setattr(ContextConversationDispatcher, "forward_held", forward)
 
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
