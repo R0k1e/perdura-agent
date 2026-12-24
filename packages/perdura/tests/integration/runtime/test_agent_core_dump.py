@@ -204,8 +204,8 @@ async def _execute(
     monkeypatch: pytest.MonkeyPatch,
     *,
     responses: tuple[str, ...],
-    runtime: dict[str, object],
     task: str,
+    runtime: dict[str, object] | None = None,
 ) -> AsyncIterator[RunOutcome]:
     monkeypatch.setattr(
         application_host,
@@ -213,7 +213,7 @@ async def _execute(
         _builtin_packages_without_email,
     )
     async with scripted_inference(store_root, monkeypatch, responses):
-        _write_runtime_overlay(store_root, runtime)
+        _write_runtime_overlay(store_root, runtime or {})
         async with open_test_http_client(store_root) as client:
             yield await _run(client, task)
 
