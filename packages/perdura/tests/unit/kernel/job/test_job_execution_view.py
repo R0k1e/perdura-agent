@@ -171,8 +171,10 @@ async def test_run_list_keeps_each_execution_outcome_and_its_own_timeline():
         context_id,
         DashboardInferencePhase.SUCCEEDED,
     )
+    assert by_id[RunId("succeeded")].started_at == OccurredAt(2)
     assert by_id[RunId("succeeded")].settled_at == OccurredAt(5)
     assert by_id[RunId("failed")].phase is DashboardInferencePhase.FAILED
+    assert by_id[RunId("failed")].started_at == OccurredAt(6)
     assert by_id[RunId("failed")].settled_at == OccurredAt(7)
 
     detail = await queries.inference(_call(), context_id, RunId("succeeded"))
