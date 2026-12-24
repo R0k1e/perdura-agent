@@ -85,6 +85,9 @@ class _FrozenContextRuntime:
         self.state = state
         self.subscription = _SilentSubscription()
 
+    async def current(self, context_id: ContextId) -> ContextState:
+        return self.resident_state(context_id)
+
     def resident_state(self, context_id: ContextId) -> ContextState:
         if context_id != self.state.record.context_id:
             raise ValueError("Unknown Context")
@@ -93,6 +96,12 @@ class _FrozenContextRuntime:
     def subscribe(self, context_id: ContextId) -> _SilentSubscription:
         self.resident_state(context_id)
         return self.subscription
+
+
+class _UnopenedContextRuntime(_FrozenContextRuntime):
+    async def current(self, context_id: ContextId) -> ContextState:
+        await anyio.sleep_forever()
+        return self.resident_state(context_id)
 
 
 def _settled(phase: RunPhase) -> ContextState:
@@ -229,3 +238,21 @@ async def test_wait_returns_when_the_requested_phase_is_already_recorded(
             phase=phase,
         )
     assert runtime.subscription.closed
+
+
+@pytest.mark.anyio
+async def test_a_context_that_never_opens_fails_the_wait_at_its_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = _settled(RunPhase.SUCCEEDED)
+    runtime = _UnopenedContextRuntime(snapshot)
+    host = SimpleNamespace(services=SimpleNamespace(runtime=runtime))
+    monkeypatch.setattr(observation, "RUNTIME_OBSERVATION_BUDGET_SECONDS", 0.0)
+    with pytest.raises(AssertionError, match="did not open"):
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await wait_for_run_phase(
+                host,
+                context_id=str(snapshot.record.context_id),
+                run_id=str(snapshot.runs[-1].invocation.run_id),
+                phase=RunPhase.SUCCEEDED,
+            )
