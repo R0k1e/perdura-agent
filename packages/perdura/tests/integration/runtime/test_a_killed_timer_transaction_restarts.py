@@ -10,6 +10,7 @@ import aiosqlite
 import pytest
 from helpers.active_code_run import create_native_context
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_view import view_context
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.plugin.events import (
@@ -117,15 +118,17 @@ async def test_a_killed_timer_transaction_preserves_its_occurrence(
 ) -> None:
     owner = ContextId((await kill_host_at_cut(_timer_writer, tmp_path, cut)).decode())
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        initial = await reopened.contexts.snapshot(owner)
+        initial = await view_context(reopened.contexts, owner)
         if cut == "register-before":
-            assert initial.events.get(_SUBSCRIPTION) is None
-            assert initial.schedules.get(_FIRST) is None
+            assert _SUBSCRIPTION not in {
+                item.subscription.subscription_id for item in initial.subscriptions
+            }
+            assert _FIRST not in {item.schedule_id for item in initial.schedules}
         else:
-            assert initial.events.require(_SUBSCRIPTION).fire_count == int(
+            assert initial.subscription(_SUBSCRIPTION).fire_count == int(
                 cut == "fire-after"
             )
-            assert initial.schedules.require(_FIRST).phase is (
+            assert initial.schedule(_FIRST).phase is (
                 SchedulePhase.FIRED if cut == "fire-after" else SchedulePhase.PENDING
             )
         if cut.startswith("register"):
@@ -139,17 +142,16 @@ async def test_a_killed_timer_transaction_preserves_its_occurrence(
             owner, _FIRE, deadline=actor_test_deadline()
         )
         assert first == duplicate
-        recovered = await reopened.contexts.snapshot(owner)
-        assert recovered.events.require(_SUBSCRIPTION).fire_count == 1
-        assert recovered.schedules.require(_FIRST).phase is SchedulePhase.FIRED
-        renewal = recovered.schedules.require(_SECOND)
+        recovered = await view_context(reopened.contexts, owner)
+        assert recovered.subscription(_SUBSCRIPTION).fire_count == 1
+        assert recovered.schedule(_FIRST).phase is SchedulePhase.FIRED
+        renewal = recovered.schedule(_SECOND)
         assert renewal.phase is SchedulePhase.PENDING
         assert renewal.due_at == OccurredAt(20)
         (occurrence,) = await reopened.contexts.read_after(
             owner, first.first_position - 1, limit=1
         )
         assert occurrence[2].meta.name == EVENT_FIRED
-        assert not recovered.steps
-        assert not recovered.code_runs.pending
-        assert not recovered.code_runs.running
-        assert not recovered.code_runs.settled
+        assert not recovered.open_code_runs
+        assert not recovered.running_code
+        assert not recovered.code_run_ends

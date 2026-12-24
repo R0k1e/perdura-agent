@@ -11,6 +11,7 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_store_completion,
 )
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -51,9 +52,7 @@ from perdura.infra.runtime.context_external_bootstrap import ExternalContextBoot
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
-from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
 from perdura.sdk import ChannelId as RemoteChannelId
@@ -139,9 +138,9 @@ async def test_dashboard_work_returns_and_answers_a_follow_up(
                 is not RunOutcomeStatus.PENDING,
                 what="the report completion and opening inference to settle",
             )
-            (code,) = opened.code_runs.settled
+            (code,) = opened.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-            (report,) = opened.work.items
+            (report,) = opened.work_items
             assert report.phase.value == "completed"
             assert [str(ref.message_id) for ref in report.refs] == [
                 inference.opening_id
@@ -151,12 +150,14 @@ async def test_dashboard_work_returns_and_answers_a_follow_up(
             assert outcome.output is None
             assert outcome.error is None
             follow_up = await converse(host, context_id, "Thank you")
-            followed = server.services.runtime.resident_state(ContextId(context_id))
-            inferences = inference_read_facts(followed)
+            followed = await view_context(
+                server.services.runtime, ContextId(context_id)
+            )
+            inferences = followed.inference_facts
             assert len(inferences) == 2
             assert str(inferences[-1].inference_id) == follow_up
             assert run_outcome(followed).status is RunOutcomeStatus.RETURNED
-            assert len(followed.code_runs.settled) == 1
+            assert len(followed.code_run_ends) == 1
         async with open_lane_host(root) as restarted:
             retained = await wait_for_store_completion(
                 restarted.store_root, RemoteContextId(context_id)
@@ -198,14 +199,14 @@ async def test_public_creation_is_an_idempotent_context_with_its_instructions(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: len(state.code_runs.settled) == 2
+                predicate=lambda state: len(state.code_run_ends) == 2
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the Public Context's JSON value and inference to settle",
             )
             assert all(
                 code.outcome is CodeRunOutcome.SUCCEEDED
-                for code in settled.code_runs.settled
-            ), settled.code_runs.settled
+                for code in settled.code_run_ends
+            ), settled.code_run_ends
             assert run_outcome(settled).status is not RunOutcomeStatus.PENDING, settled
             result = await wait_for_store_completion(
                 host.store_root, RemoteContextId(context_id)
@@ -280,22 +281,22 @@ async def test_public_creation_recovers_preparation_before_its_first_input(
                     if entry.intent.creation_preparation is not None
                 ]
                 child_id = child.intent.context_id
-                pending = host_server_state(host.app).services.runtime.resident_state(
-                    child_id
+                pending = await view_context(
+                    host_server_state(host.app).services.runtime, child_id
                 )
                 assert pending.record.creation_message_id is None
-                assert not inference_read_facts(pending)
+                assert not pending.inference_facts
                 assert inference.received_payloads == []
         async with open_lane_host(root) as recovered:
             outcome = await wait_for_store_completion(
                 recovered.store_root, RemoteContextId(child_id)
             )
             assert outcome.unwrap().output == 4
-            completed = host_server_state(
-                recovered.app
-            ).services.runtime.resident_state(child_id)
+            completed = await view_context(
+                host_server_state(recovered.app).services.runtime, child_id
+            )
             assert completed.record.creation_message_id is not None
-            assert len(inference_read_facts(completed)) == 1
+            assert len(completed.inference_facts) == 1
 
 
 def _agent_directory(host: LaneHost) -> list[JsonObject]:
@@ -334,13 +335,12 @@ async def test_a_personal_agent_replies_then_returns_in_one_block(
             snapshot = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.code_runs.settled)
+                predicate=lambda state: bool(state.code_run_ends)
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the reply CodeRun and its inference to settle",
             )
-            (code,) = snapshot.code_runs.settled
+            (code,) = snapshot.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-            assert not snapshot.steps
             channel = operator_channel_id(ContextId(context_id))
             messages = await host.http.get(
                 f"/api/v1/contexts/{context_id}/channels/{channel}/messages"
@@ -380,13 +380,12 @@ async def test_unread_local_output_still_holds_a_valueless_return(
             snapshot = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.code_runs.settled)
+                predicate=lambda state: bool(state.code_run_ends)
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the model to read local output and end its inference",
             )
-            (code,) = snapshot.code_runs.settled
+            (code,) = snapshot.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-            assert not snapshot.steps
             assert inference.request_count == 2
             payload = inference.received_payloads[-1]
             assert isinstance(payload, dict)
@@ -436,12 +435,12 @@ async def test_sdk_context_controls_queue_a_message_until_the_context_resumes(
                 context_id=context_id,
                 predicate=lambda state: any(
                     str(item.message_id) == str(message.message_id)
-                    for item in state.inbox.all_entries()
+                    for item in state.inputs
                 ),
                 what="the paused Context to commit the SDK message",
             )
             assert queued.record.paused
-            assert not inference_read_facts(queued)
+            assert not queued.inference_facts
             resumed = await host.sdk.contexts.resume(
                 owner,
                 PublicContextControlRequest(expected_revision=paused.control_revision),
@@ -451,13 +450,12 @@ async def test_sdk_context_controls_queue_a_message_until_the_context_resumes(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.code_runs.settled)
+                predicate=lambda state: bool(state.code_run_ends)
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the resumed Context to answer the SDK message",
             )
-            (code,) = settled.code_runs.settled
+            (code,) = settled.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-            assert not settled.steps
             stale = await host.sdk.contexts.cancel(
                 owner,
                 PublicContextControlRequest(expected_revision=initial.control_revision),
@@ -522,11 +520,11 @@ async def test_paused_inputs_queue_through_restart_until_context_resume(
             queued = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.inbox.all_entries()),
+                predicate=lambda snapshot: bool(snapshot.inputs),
                 what="the paused Context to retain its input",
             )
             assert queued.record.paused
-            assert not inference_read_facts(queued)
+            assert not queued.inference_facts
         async with open_lane_host(root) as host:
             state = await host.http.get(f"/ui-api/v1/contexts/{context_id}/state")
             assert state.status_code == 200, state.text
@@ -541,14 +539,13 @@ async def test_paused_inputs_queue_through_restart_until_context_resume(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
                 and run_outcome(snapshot).status is not RunOutcomeStatus.PENDING,
                 what="the resumed Context to answer queued input",
             )
-            (code,) = settled.code_runs.settled
+            (code,) = settled.code_run_ends
             assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-            assert not settled.steps
-            assert inference_read_facts(settled)[0].settled_at is not None
+            assert settled.inference_facts[0].settled_at is not None
             stale = await host.http.post(
                 f"/api/v1/contexts/{context_id}:cancel",
                 json={"expected_revision": initial_revision},
@@ -601,8 +598,8 @@ async def test_a_restarted_host_finishes_a_creation_from_its_stored_profile(
         ]
         child_id = entry.intent.context_id
     async with open_lane_host(root) as recovered:
-        state = host_server_state(recovered.app).services.runtime.resident_state(
-            child_id
+        state = await view_context(
+            host_server_state(recovered.app).services.runtime, child_id
         )
         assert state.record.creation_message_id is not None
         assert len(state.record.declarations.secret_bindings) == 1
@@ -655,11 +652,9 @@ await me.dashboard.send(json.dumps({
             server = host_server_state(host.app)
             parent_id = await permitted_personal_context(host)
             await converse(host, parent_id, "Open the field log")
-            opened = await server.services.runtime.context_snapshot(
-                ContextId(parent_id)
-            )
-            assert opened.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED, (
-                opened.code_runs.settled[0].traceback
+            opened = await view_context(server.services.runtime, ContextId(parent_id))
+            assert opened.code_run_ends[0].outcome is CodeRunOutcome.SUCCEEDED, (
+                opened.code_run_ends[0].traceback
             )
             (child_id,) = [
                 row["context_id"]
@@ -669,12 +664,12 @@ await me.dashboard.send(json.dumps({
             opening = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: bool(inference_read_facts(state))
+                predicate=lambda state: bool(state.inference_facts)
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the child's opening observation to settle before assigning work",
             )
-            assert not opening.work.items
-            assert not opening.code_runs.records
+            assert not opening.work_items
+            assert not opening.code_runs
             inference.enqueue_for(
                 child_route,
                 code_tool_turn(
@@ -697,29 +692,29 @@ await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")]
             child = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(inference_read_facts(state)) == 2
+                predicate=lambda state: len(state.inference_facts) == 2
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the child to register its timer and submit setup",
             )
-            assert len(child.code_runs.settled) == 1
-            assert child.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED, (
-                child.code_runs.settled[0].traceback
+            assert len(child.code_run_ends) == 1
+            assert child.code_run_ends[0].outcome is CodeRunOutcome.SUCCEEDED, (
+                child.code_run_ends[0].traceback
             )
-            assert len(child.results.versions) == 2
+            assert len(child.results) == 2
             parent = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(inference_read_facts(state)) == 3
+                predicate=lambda state: len(state.inference_facts) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the parent to delegate and read precisely one setup result notification",
             )
-            assert len(parent.code_runs.settled) == 3
-            for code in parent.code_runs.settled:
+            assert len(parent.code_run_ends) == 3
+            for code in parent.code_run_ends:
                 assert code.outcome is CodeRunOutcome.SUCCEEDED, (
                     code.traceback or code.detail
                 )
-            assert len(inbox_entries_named(parent, DELEGATION_SETTLED)) == 1
-            assert not inbox_entries_named(parent, CONTEXT_RESULT_DELIVERED)
+            assert len(parent.inputs_named(DELEGATION_SETTLED)) == 1
+            assert not parent.inputs_named(CONTEXT_RESULT_DELIVERED)
             setup_events = (
                 await host.http.get(f"/ui-api/v1/contexts/{child_id}/events")
             ).json()
@@ -771,30 +766,30 @@ await me.dashboard.send("Updated setup observed")""",
             observed = await wait_for_context_state(
                 server,
                 context_id=parent_id,
-                predicate=lambda state: len(inference_read_facts(state)) == 5
+                predicate=lambda state: len(state.inference_facts) == 5
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="exactly two delegation result notifications among the parent's five inferences",
             )
-            assert len(observed.code_runs.settled) == 5
+            assert len(observed.code_run_ends) == 5
             assert all(
                 code.outcome is CodeRunOutcome.SUCCEEDED
-                for code in observed.code_runs.settled
-            ), observed.code_runs.settled
-            assert len(inbox_entries_named(observed, DELEGATION_SETTLED)) == 2
-            assert not inbox_entries_named(observed, CONTEXT_RESULT_DELIVERED)
+                for code in observed.code_run_ends
+            ), observed.code_run_ends
+            assert len(observed.inputs_named(DELEGATION_SETTLED)) == 2
+            assert not observed.inputs_named(CONTEXT_RESULT_DELIVERED)
             revised = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: len(inference_read_facts(state)) == 3
+                predicate=lambda state: len(state.inference_facts) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the child to finish both delegated tasks",
             )
-            assert len(revised.code_runs.settled) == 2
+            assert len(revised.code_run_ends) == 2
             assert all(
                 code.outcome is CodeRunOutcome.SUCCEEDED
-                for code in revised.code_runs.settled
-            ), revised.code_runs.settled
-            assert len(revised.results.versions) == 3
+                for code in revised.code_run_ends
+            ), revised.code_run_ends
+            assert len(revised.results) == 3
             messages = (
                 await host.http.get(
                     f"/api/v1/contexts/{parent_id}/channels/{operator_channel_id(ContextId(parent_id))}/messages"
@@ -945,36 +940,35 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
             workspace_opening = await wait_for_context_state(
                 server,
                 context_id=str(workspace_id),
-                predicate=lambda state: bool(inference_read_facts(state))
+                predicate=lambda state: bool(state.inference_facts)
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the Workspace's opening observation to create its worker",
             )
-            assert not workspace_opening.work.items
+            assert not workspace_opening.work_items
             (worker_id,) = runtime.state.contexts.descendant_context_ids(workspace_id)
             worker_opening = await wait_for_context_state(
                 server,
                 context_id=str(worker_id),
-                predicate=lambda state: bool(inference_read_facts(state))
+                predicate=lambda state: bool(state.inference_facts)
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the worker's opening observation to settle before assignment",
             )
-            assert not worker_opening.work.items
-            assert not worker_opening.code_runs.records
+            assert not worker_opening.work_items
+            assert not worker_opening.code_runs
             await post_directed_message(host, personal, "Check role boundaries")
             final = await wait_for_context_state(
                 server,
                 context_id=personal,
-                predicate=lambda state: len(inference_read_facts(state)) == 3
+                predicate=lambda state: len(state.inference_facts) == 3
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="Personal to observe precisely one delegated workspace result notification",
             )
-            assert len(final.code_runs.settled) == 3
+            assert len(final.code_run_ends) == 3
             assert all(
-                code.outcome is CodeRunOutcome.SUCCEEDED
-                for code in final.code_runs.settled
-            ), final.code_runs.settled
-            assert len(inbox_entries_named(final, DELEGATION_SETTLED)) == 1
-            assert not inbox_entries_named(final, CONTEXT_RESULT_DELIVERED)
+                code.outcome is CodeRunOutcome.SUCCEEDED for code in final.code_run_ends
+            ), final.code_run_ends
+            assert len(final.inputs_named(DELEGATION_SETTLED)) == 1
+            assert not final.inputs_named(CONTEXT_RESULT_DELIVERED)
             directory = _agent_directory(host)
             (workspace_row,) = [
                 row for row in directory if row["parent_context_id"] == personal
@@ -988,24 +982,23 @@ await checks.complete(result='checked', title='Shared-file check', files=[str(me
                 server,
                 context_id=str(workspace_row["context_id"]),
                 # Opening, the delegated task, the idle reminder and the result.
-                predicate=lambda state: len(inference_read_facts(state)) == 4
+                predicate=lambda state: len(state.inference_facts) == 4
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="Workspace to observe precisely one delegated worker result notification",
             )
             worker = await wait_for_context_state(
                 server,
                 context_id=str(worker_row["context_id"]),
-                predicate=lambda state: len(inference_read_facts(state)) == 2
+                predicate=lambda state: len(state.inference_facts) == 2
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="worker to deliver its delegated check",
             )
-            assert len(inbox_entries_named(workspace_state, DELEGATION_SETTLED)) == 1
-            assert not inbox_entries_named(workspace_state, CONTEXT_RESULT_DELIVERED)
+            assert len(workspace_state.inputs_named(DELEGATION_SETTLED)) == 1
+            assert not workspace_state.inputs_named(CONTEXT_RESULT_DELIVERED)
             for state, count in ((workspace_state, 3), (worker, 1)):
-                assert len(state.code_runs.settled) == count
+                assert len(state.code_run_ends) == count
                 assert all(
                     code.outcome is CodeRunOutcome.SUCCEEDED
-                    for code in state.code_runs.settled
-                ), state.code_runs.settled
-                assert not state.steps
+                    for code in state.code_run_ends
+                ), state.code_run_ends
             assert inference.request_count == 16

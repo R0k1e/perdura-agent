@@ -21,6 +21,7 @@ from helpers.attached_im_chat import (
     chat_activation_turns,
     set_rules,
 )
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -64,8 +65,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferencePhase,
 )
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -140,22 +139,22 @@ def _start_download(url: str) -> str:
     return f"download = web.download({url!r})\nawait download.state()\n"
 
 
-def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
+def _cards(state: ContextView) -> tuple[PostedCommunicationMessage, ...]:
     return tuple(
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and message.content.request.waits_for_decision
     )
 
 
-def _waiting(state: ContextState):
+def _waiting(state: ContextView):
     """The unsettled sends of code that asked for their approval."""
 
     return tuple(
         operation
-        for operation in state.current_operations.operations
+        for operation in state.recent_operations
         if operation.request.name == ChannelOperation.SEND.value
         and operation.run_id is None
         and operation.phase is OperationPhase.REQUEST_COMMITTED
@@ -180,12 +179,12 @@ def _send_outcomes(settled: CodeRunSettlement) -> tuple[OperationOutcome | None,
     )
 
 
-def _send_call(state: ContextState) -> OperationRecord:
+def _send_call(state: ContextView) -> OperationRecord:
     """The one send the code of this Context asked for."""
 
     (operation,) = (
         item
-        for item in state.operations.operations
+        for item in state.operations
         if item.request.name == ChannelOperation.SEND.value and item.run_id is None
     )
     return operation
@@ -211,13 +210,13 @@ class _Chat:
         """Have a Host that just started load the Context, as any reader does."""
 
         runtime = host_server_state(self.host.app).services.runtime
-        await runtime.contexts.current(ContextId(self.chat.context_id))
+        await view_context(runtime.contexts, ContextId(self.chat.context_id))
 
     async def ask(self, marker: str, code: str) -> None:
         self.inference.answer_when(marker, execute_python_turn("Run it.", code))
         await post_directed_message(self.host, self.chat.context_id, marker)
 
-    async def wait(self, predicate, what: str) -> ContextState:
+    async def wait(self, predicate, what: str) -> ContextView:
         return await wait_for_context_state(
             host_server_state(self.host.app),
             context_id=self.chat.context_id,
@@ -234,15 +233,14 @@ class _Chat:
 
     async def settled(self, count: int) -> CodeRunSettlement:
         state = await self.wait(
-            lambda current: len(current.code_runs.settled) >= _ATTACHING + count
-            and not current.code_runs.pending
+            lambda current: len(current.code_run_ends) >= _ATTACHING + count
+            and not current.open_code_runs
             and all(
-                fact.phase in SETTLED_RUN_PHASES
-                for fact in inference_read_facts(current)
+                fact.phase in SETTLED_RUN_PHASES for fact in current.inference_facts
             ),
             f"CodeRun {count} and its request to end",
         )
-        return state.code_runs.settled[_ATTACHING + count - 1]
+        return state.code_run_ends[_ATTACHING + count - 1]
 
     async def answer(
         self,
@@ -303,12 +301,11 @@ class _Chat:
 
         runtime = host_server_state(self.host.app).services.runtime
         # A Host that just started opens the Context here.
-        await runtime.contexts.snapshot(ContextId(self.chat.context_id))
+        await view_context(runtime.contexts, ContextId(self.chat.context_id))
         state = await self.wait(
             lambda current: _send_call(current).phase is OperationPhase.SETTLED
             and all(
-                fact.phase in SETTLED_RUN_PHASES
-                for fact in inference_read_facts(current)
+                fact.phase in SETTLED_RUN_PHASES for fact in current.inference_facts
             ),
             "the code's call to end",
         )
@@ -322,15 +319,12 @@ class _Chat:
                 _reads(item, call.terminal_message_id)
                 and item.lifecycle is not None
                 and item.lifecycle.phase is not InferencePhase.QUEUED
-                for item in current.code_runs.admissions
+                for item in current.inferences
             ),
             "an inference to read how the call ended",
         )
         assert (
-            sum(
-                _reads(item, call.terminal_message_id)
-                for item in state.code_runs.admissions
-            )
+            sum(_reads(item, call.terminal_message_id) for item in state.inferences)
             == 1
         )
         told = [
@@ -345,8 +339,8 @@ class _Chat:
 
         runtime = host_server_state(self.host.app).services.runtime
         context = ContextId(self.chat.context_id)
-        state = await runtime.contexts.current(context)
-        (claim,) = state.code_runs.running
+        state = await view_context(runtime.contexts, context)
+        (claim,) = state.running_code
         command_id = CommandId(f"cancel-{claim.code_run_id}")
         await runtime.contexts.submit(
             context,
@@ -386,11 +380,11 @@ class _Chat:
         state = await self.wait(lambda _: True, "the answered card")
         answers = {
             message.message_id
-            for message in state.communication.all_messages()
+            for message in state.messages
             if message.reply_to == card.message_id
         }
         assert len(answers) == 1
-        origins = (item.communication_origin for item in state.code_runs.admissions)
+        origins = (item.communication_origin for item in state.inferences)
         assert not any(
             origin is not None and origin.message_id in answers for origin in origins
         )
@@ -479,7 +473,7 @@ async def _chat(
         yield chat
 
 
-def _rules_of_answers(state: ContextState) -> tuple[ObjectPermissionRule, ...]:
+def _rules_of_answers(state: ContextView) -> tuple[ObjectPermissionRule, ...]:
     return tuple(
         rule
         for rule in state.record.declarations.permissions.rules
@@ -545,13 +539,13 @@ async def test_an_approval_code_asked_for_itself_admits_its_next_call_only(
         state = await chat.wait(
             lambda current: any(
                 isinstance(message.content, InteractionRequestContent)
-                for message in current.communication.all_messages()
+                for message in current.messages
             ),
             "the code's own question",
         )
         (question,) = (
             message
-            for message in state.communication.all_messages()
+            for message in state.messages
             if isinstance(message.content, InteractionRequestContent)
         )
         await chat.decide(question, "approve")
@@ -567,7 +561,7 @@ async def test_an_approval_code_asked_for_itself_admits_its_next_call_only(
         assert call.authorization is not None
         (card_id,) = call.authorization.request_message_ids
         assert card_id != question.message_id
-        await chat.decide(second.communication.posted_message(card_id), "deny")
+        await chat.decide(second.message(card_id), "deny")
         ended = await chat.settled(1)
         assert ended.value_excerpt == "'refused'", ended.traceback
         assert chat.sent() == 1
@@ -655,9 +649,9 @@ async def test_the_person_who_asked_in_the_chat_is_asked_there(
         # An inference that answers two people names no single requester.
         await chat.wait(
             lambda state: all(
-                fact.phase in SETTLED_RUN_PHASES for fact in inference_read_facts(state)
+                fact.phase in SETTLED_RUN_PHASES for fact in state.inference_facts
             )
-            and all(item.claimed_by is not None for item in state.inbox.all_entries()),
+            and all(item.claimed_by is not None for item in state.inputs),
             "the operator's own message to be answered",
         )
         await chat.transport.message("ask-from-the-chat", "send-it")
@@ -717,7 +711,7 @@ async def test_an_approval_continues_the_call_of_code_that_ended(
         assert await chat.card_state(card) == "answered"
         state = await chat.wait(lambda _: True, "the code that ran")
         # The model was told; it was not asked to run the code again.
-        assert len(state.code_runs.settled) == _ATTACHING + 2
+        assert len(state.code_run_ends) == _ATTACHING + 2
         assert chat.sent() == 1
 
 
@@ -837,7 +831,7 @@ async def test_an_approval_sends_the_file_the_ended_code_named(
         state = await chat.wait(lambda _: True, "the message")
         (sent,) = (
             message
-            for message in state.communication.all_messages()
+            for message in state.messages
             if getattr(message.content, "text", None) == _FROM_CODE
         )
         (attached,) = sent.attachments
@@ -860,7 +854,7 @@ async def test_a_call_still_sends_when_only_its_await_was_cancelled(
         await chat.wait(
             lambda state: any(
                 getattr(message.content, "text", None) == "stopped waiting"
-                for message in state.communication.all_messages()
+                for message in state.messages
             ),
             "the code to go on without the call",
         )

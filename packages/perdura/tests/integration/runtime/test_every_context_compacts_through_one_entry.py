@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -31,7 +32,6 @@ from helpers.queued_inference import (
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.context_sections import BUDGET_REASON_PREFIX
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -121,14 +121,12 @@ def _maintenance_reasons(inference: QueuedInferenceServer) -> list[str]:
     ]
 
 
-def _settled_pages(state: ContextState, pages: int) -> bool:
+def _settled_pages(state: ContextView, pages: int) -> bool:
     return (
-        sum(
-            item.outcome is CodeRunOutcome.SUCCEEDED for item in state.code_runs.settled
-        )
+        sum(item.outcome is CodeRunOutcome.SUCCEEDED for item in state.code_run_ends)
         == pages
-        and not state.code_runs.pending
-        and not state.code_runs.running
+        and not state.open_code_runs
+        and not state.running_code
     )
 
 
@@ -139,7 +137,7 @@ async def _keep_pages(
     *,
     pages: int,
     context_window: int | None,
-) -> ContextState:
+) -> ContextView:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     await write_scripted_models(
         root, inference.port, (ScriptedModel(context_window=context_window),)
@@ -205,7 +203,7 @@ async def test_a_tail_over_the_window_leaves_the_prompt_and_asks_for_maintenance
     assert _page_marker(0) not in last, str(shape)
     # A later page took its place.
     assert any(_page_marker(index) in last for index in range(1, _PAGES)), str(shape)
-    assert any(_page_marker(0) in entry.text for entry in state.context_sections.tail)
+    assert any(_page_marker(0) in entry.text for entry in state.sections.tail)
     assert any(
         f"{BUDGET_REASON_PREFIX}: " in text and "tail entries did not fit" in text
         for text in reasons
@@ -299,16 +297,16 @@ async def test_native_maintenance_keeps_an_unprinted_value_in_current_state(
                     item.maintenance
                     and item.lifecycle is not None
                     and item.lifecycle.phase is not InferencePhase.QUEUED
-                    for item in state.code_runs.admissions
+                    for item in state.inferences
                 ),
                 what="Maintenance to publish its revision",
             )
             assert [
                 item.lifecycle.phase
-                for item in maintained.code_runs.admissions
+                for item in maintained.inferences
                 if item.maintenance and item.lifecycle is not None
             ] == [InferencePhase.SUCCEEDED]
-            sections = maintained.context_sections
+            sections = maintained.sections
             assert sections.head.maintenance is None
             assert sections.head.published_version > 0
             assert [entry.text for entry in sections.history] == [summary]
@@ -346,13 +344,13 @@ async def test_native_maintenance_keeps_an_unprinted_value_in_current_state(
             )
 
             await converse(host, context, "Check the held value")
-            checked = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context)
+            checked = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context)
             )
-            latest = checked.code_runs.settled[-1]
+            latest = checked.code_run_ends[-1]
             assert latest.outcome is CodeRunOutcome.SUCCEEDED
             assert latest.value_excerpt == "True"
-            sections = checked.context_sections
+            sections = checked.sections
             assert [entry.text for entry in sections.history] == [summary]
             assert all(
                 token not in entry.text

@@ -159,7 +159,7 @@ for index in range({_BIG_BYTES} // size):
     )
 
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
-    (bound,) = run.state.code_runs.settled
+    (bound,) = run.state.code_run_ends
     assert bound.outcome is CodeRunOutcome.SUCCEEDED, bound
     manifests = _manifests(run)
     assert manifests

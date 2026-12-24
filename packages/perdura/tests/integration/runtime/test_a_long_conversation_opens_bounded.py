@@ -92,13 +92,13 @@ async def test_a_long_conversation_opens_bounded_and_reads_old_messages(
             complete = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: not state.delivery.unsettled(),
+                predicate=lambda state: not state.open_deliveries,
                 what="every posted Message to be delivered",
             )
             before = await _history(host, personal_id)
     logged = {
         message.content.text: message
-        for message in complete.communication.all_messages()
+        for message in complete.messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("log entry ")
     }
@@ -114,15 +114,11 @@ async def test_a_long_conversation_opens_bounded_and_reads_old_messages(
             assert isinstance(current, CurrentContextState)
             communication = current.communication
             assert not communication.is_complete
-            assert communication.message_count == len(
-                complete.communication.all_messages()
-            )
+            assert communication.message_count == len(complete.messages)
             # Each of the two Channels holds its recent Messages, and what
             # the person has not read yet; nothing near the whole log.
             assert len(communication.messages) < 4 * RECENT_MESSAGES_PER_CHANNEL
-            assert communication.latest_message() == (
-                complete.communication.latest_message()
-            )
+            assert communication.latest_message() == (complete.messages[-1])
             with pytest.raises(MessageNotLoaded):
                 communication.find_message(oldest.message_id)
             assert runtime.contexts.history_loads(context) == 0

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.streaming_origin import EchoOrigin
@@ -103,7 +104,7 @@ class _CurrentLineage:
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         nodes = []
         while context_id is not None:
-            record = (await self.runtime.snapshot(context_id)).record
+            record = (await view_context(self.runtime, context_id)).record
             nodes.append(record)
             context_id = record.parent_context_id
         return ContextLineage(

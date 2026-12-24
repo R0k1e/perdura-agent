@@ -13,6 +13,7 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -27,7 +28,6 @@ from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
     ContextCreateRequest,
@@ -84,21 +84,21 @@ await other.unsubscribe()""",
     )
 
 
-def _agent_subscriptions(state: ContextState) -> list[EventSubscriptionRecord]:
+def _agent_subscriptions(state: ContextView) -> list[EventSubscriptionRecord]:
     return [
         record
-        for record in state.events.subscriptions
+        for record in state.subscriptions
         if record.subscription.origin is EventSubscriptionOrigin.AGENT
     ]
 
 
-def _ready_with_one_cancelled(state: ContextState) -> bool:
+def _ready_with_one_cancelled(state: ContextView) -> bool:
     return sorted(record.status for record in _agent_subscriptions(state)) == sorted(
         (EventSubscriptionStatus.ACTIVE, EventSubscriptionStatus.CANCELLED)
-    ) and any(note.text == "The timers are ready." for note in state.code_runs.notes)
+    ) and any(note.text == "The timers are ready." for note in state.notes)
 
 
-def _next_firing_time(state: ContextState) -> float:
+def _next_firing_time(state: ContextView) -> float:
     (counted,) = (
         record.subscription.subscription_id
         for record in _agent_subscriptions(state)
@@ -106,7 +106,7 @@ def _next_firing_time(state: ContextState) -> float:
     )
     (pending,) = (
         schedule
-        for schedule in state.schedules.pending()
+        for schedule in state.pending_schedules
         if getattr(schedule.target, "subscription_id", None) == counted
     )
     return float(pending.due_at)
@@ -143,7 +143,7 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
                 predicate=_ready_with_one_cancelled,
                 what="the Agent to cancel one timer and end its inference",
             )
-            (subscribed,) = ready.code_runs.settled
+            (subscribed,) = ready.code_run_ends
             assert subscribed.outcome is CodeRunOutcome.SUCCEEDED, subscribed.traceback
             (counted,) = (
                 str(record.subscription.subscription_id)
@@ -155,8 +155,7 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: any(
-                    note.text == "The first timer fired."
-                    for note in state.code_runs.notes
+                    note.text == "The first timer fired." for note in state.notes
                 ),
                 what="the inference woken by the first firing to end",
             )
@@ -165,8 +164,7 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: any(
-                    note.text == "The last timer fired."
-                    for note in state.code_runs.notes
+                    note.text == "The last timer fired." for note in state.notes
                 ),
                 what="the inference woken by the last firing to end",
             )

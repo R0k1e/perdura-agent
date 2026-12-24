@@ -113,10 +113,10 @@ async def test_an_owner_fault_outside_the_loop_closes_its_code_residency(
             running = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=workspace,
-                predicate=lambda state: bool(state.code_runs.running),
+                predicate=lambda state: bool(state.running_code),
                 what="the code to run",
             )
-            (claim,) = running.code_runs.running
+            (claim,) = running.running_code
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await entered.wait()
             reject_commits(context_store_path(root, owner))

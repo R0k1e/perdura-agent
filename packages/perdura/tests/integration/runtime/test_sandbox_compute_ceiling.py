@@ -36,7 +36,6 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId as OwnerContextId
 from perdura.sdk import (
     Client,
@@ -179,8 +178,8 @@ async def _failed_code_detail(
     """The detail of the Context's one CodeRun that ended with `outcome`."""
 
     state = await read_test_context_state(store_root, OwnerContextId(context_id))
-    failed = [item for item in state.code_runs.settled if item.outcome is outcome]
-    assert len(failed) == 1, [item.outcome for item in state.code_runs.settled]
+    failed = [item for item in state.code_run_ends if item.outcome is outcome]
+    assert len(failed) == 1, [item.outcome for item in state.code_run_ends]
     return failed[0].detail
 
 
@@ -212,9 +211,7 @@ async def test_address_space_ceiling_names_itself_and_the_task_keeps_running(
 
             # The Task survived the exhausted Step: its next Steps ran in a sandbox that
             # still holds the address-space ceiling and no CPU ceiling at all.
-            assert (
-                context_execution_status(result.state) is ContextExecutionStatus.IDLE
-            ), result.error
+            assert result.state.status is ContextExecutionStatus.IDLE, result.error
             assert await read_written_json_object(
                 store_root,
                 ContextId(result.context_id),
@@ -280,9 +277,9 @@ async def test_cpu_ceiling_is_the_reported_cause_and_the_instance_keeps_serving(
             # Only the offending Task's own sandbox died. The next Task runs normally in
             # a sandbox that boots fresh with the same ceilings in force, and reserves
             # more address space than the opted-out ceiling would have allowed.
-            assert (
-                context_execution_status(recovered.state) is ContextExecutionStatus.IDLE
-            ), recovered.error
+            assert recovered.state.status is ContextExecutionStatus.IDLE, (
+                recovered.error
+            )
             assert await read_written_json_object(
                 store_root,
                 ContextId(recovered.context_id),
@@ -309,9 +306,7 @@ async def test_shipped_defaults_install_no_address_space_ceiling_and_keep_the_cp
         async with open_test_http_client(store_root) as client:
             result = await _run(client, "run one ordinary Step at shipped defaults")
 
-            assert (
-                context_execution_status(result.state) is ContextExecutionStatus.IDLE
-            ), result.error
+            assert result.state.status is ContextExecutionStatus.IDLE, result.error
             assert await read_written_json_object(
                 store_root,
                 ContextId(result.context_id),

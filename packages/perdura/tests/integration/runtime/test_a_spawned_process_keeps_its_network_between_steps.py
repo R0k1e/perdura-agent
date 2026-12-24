@@ -99,7 +99,7 @@ async def _completion(host: LaneHost, context_id: str) -> dict:
     ended = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: len(state.code_runs.settled) >= _CODE_RUNS
+        predicate=lambda state: len(state.code_run_ends) >= _CODE_RUNS
         and parked(state)
         and run_outcome(state).status is not RunOutcomeStatus.PENDING,
         what="the Agent's woken inference to end",

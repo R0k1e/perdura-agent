@@ -5,6 +5,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import view_context
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.instance_rows import views
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
@@ -94,7 +95,7 @@ async def provision(opened: NativeExternalRuns, owner: ContextId) -> None:
 async def settings_command(
     opened: NativeExternalRuns, owner: ContextId, key: str, model: str
 ) -> Command:
-    state = await opened.contexts.snapshot(owner)
+    state = await view_context(opened.contexts, owner)
     command_id = CommandId(key)
     return Command(
         command_id=command_id,
@@ -137,7 +138,7 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
     async with native_external_runs(tmp_path) as opened:
         await provision(opened, owner)
         await provision(opened, sibling)
-        before = await opened.contexts.snapshot(owner)
+        before = await view_context(opened.contexts, owner)
         command = await settings_command(
             opened, owner, "faulting-write", "never-committed"
         )
@@ -147,13 +148,13 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
                 owner, command, deadline=create_local_deadline(5)
             )
         with pytest.raises(ContextRuntimeUnavailableError) as unavailable:
-            await opened.contexts.snapshot(owner)
+            await view_context(opened.contexts, owner)
         assert isinstance(unavailable.value.__cause__, MessageLogOperationFailed)
         if cancel_owner_cleanup:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await cleanup_finished.wait()
             with pytest.raises(ContextRuntimeUnavailableError) as after_cleanup:
-                await opened.contexts.snapshot(owner)
+                await view_context(opened.contexts, owner)
             assert after_cleanup.value.__cause__ is unavailable.value.__cause__
         service = ContextLifecycleUseCases(
             opened.bootstrap.runtime, wait_timeout_seconds=1
@@ -177,7 +178,7 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
             sibling, sibling_command, deadline=create_local_deadline(5)
         )
         assert (
-            await opened.contexts.snapshot(sibling)
+            await view_context(opened.contexts, sibling)
         ).record.declarations.settings.default_model_id == "healthy-model"
         sibling_committed = True
         assert opened.instance.control_plane_fault is None
@@ -185,7 +186,7 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
     assert sibling_committed
     monkeypatch.setattr(SQLiteMessageLog, "close", original_close)
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        assert await reopened.contexts.snapshot(owner) == before
+        assert await view_context(reopened.contexts, owner) == before
         recovered_command = await settings_command(
             reopened, owner, "recovered-write", "recovered-model"
         )
@@ -193,10 +194,10 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
             owner, recovered_command, deadline=create_local_deadline(5)
         )
         assert (
-            await reopened.contexts.snapshot(owner)
+            await view_context(reopened.contexts, owner)
         ).record.declarations.settings.default_model_id == "recovered-model"
         assert (
-            await reopened.contexts.snapshot(sibling)
+            await view_context(reopened.contexts, sibling)
         ).record.declarations.settings.default_model_id == "healthy-model"
 
 
@@ -223,7 +224,7 @@ async def test_command_identity_conflict_keeps_the_owner_healthy(
                 owner, changed, deadline=create_local_deadline(5)
             )
         assert (
-            await opened.contexts.snapshot(owner)
+            await view_context(opened.contexts, owner)
         ).record.declarations.settings.default_model_id == "first-model"
         next_command = await settings_command(
             opened, owner, "next-command", "next-model"
@@ -232,7 +233,7 @@ async def test_command_identity_conflict_keeps_the_owner_healthy(
             owner, next_command, deadline=create_local_deadline(5)
         )
         assert (
-            await opened.contexts.snapshot(owner)
+            await view_context(opened.contexts, owner)
         ).record.declarations.settings.default_model_id == "next-model"
 
 
@@ -296,7 +297,7 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
             owner, context_command, deadline=create_local_deadline(5)
         )
         assert (
-            await opened.contexts.snapshot(owner)
+            await view_context(opened.contexts, owner)
         ).record.declarations.settings.default_model_id == "context-model"
     async with native_external_runs(tmp_path, recover=True) as reopened:
         assert reopened.instance.control_plane_fault is None
@@ -311,7 +312,7 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
             == "recovered-instance-model"
         )
         assert (
-            await reopened.contexts.snapshot(owner)
+            await view_context(reopened.contexts, owner)
         ).record.declarations.settings.default_model_id == "context-model"
 
 
@@ -325,14 +326,14 @@ async def test_ambient_lifetime_cancellation_still_closes_native_owners(
         with anyio.CancelScope() as lifetime:
             async with native_external_runs(tmp_path) as opened:
                 await provision(opened, owner)
-                before = await opened.contexts.snapshot(owner)
+                before = await view_context(opened.contexts, owner)
                 lifetime.cancel()
                 await anyio.sleep_forever()
                 continued_after_cancellation = True
         assert lifetime.cancelled_caught
     assert not continued_after_cancellation
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        assert await reopened.contexts.snapshot(owner) == before
+        assert await view_context(reopened.contexts, owner) == before
         command = await settings_command(
             reopened, owner, "after-ambient-cancellation", "recovered"
         )
@@ -340,7 +341,7 @@ async def test_ambient_lifetime_cancellation_still_closes_native_owners(
             owner, command, deadline=create_local_deadline(5)
         )
         assert (
-            await reopened.contexts.snapshot(owner)
+            await view_context(reopened.contexts, owner)
         ).record.declarations.settings.default_model_id == "recovered"
 
 
@@ -398,9 +399,9 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
     async with native_external_runs(tmp_path, recover=True) as reopened:
         ready = await reopened.provisioning.create(retained)
         assert ready.intent == retained
-        assert (await reopened.contexts.snapshot(owner)).record.context_id == owner
+        assert (await view_context(reopened.contexts, owner)).record.context_id == owner
         assert (
-            await reopened.contexts.snapshot(sibling)
+            await view_context(reopened.contexts, sibling)
         ).record.declarations.settings.default_model_id == "healthy"
 
 

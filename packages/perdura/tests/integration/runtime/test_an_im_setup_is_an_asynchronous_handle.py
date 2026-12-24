@@ -281,13 +281,13 @@ async def _run_setup_program(
                             and isinstance(
                                 operation.request.arguments.get("identity"), dict
                             )
-                            for operation in current.operations.operations
+                            for operation in current.operations
                         ),
                         what="the owner setup session to be admitted",
                     )
                 source = next(
                     operation
-                    for operation in pending.operations.operations
+                    for operation in pending.operations
                     if str(operation.request.name) == "im.setup.begin"
                     and isinstance(operation.request.arguments.get("identity"), dict)
                 )
@@ -357,24 +357,13 @@ async def _run_setup_program(
                     inference.enqueue_response(program)
                 await _release_when_started(login)
                 async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    observed = await wait_for_context_state(
+                    await wait_for_context_state(
                         host_server_state(app),
                         context_id=started.context_id,
                         predicate=lambda current: run_outcome(current).status
-                        is not RunOutcomeStatus.PENDING
-                        or any(
-                            step.terminal is not None
-                            and step.terminal.error is not None
-                            for step in current.steps
-                        ),
+                        is not RunOutcomeStatus.PENDING,
                         what="setup settlement to complete or record a refusal",
                     )
-                failures = [
-                    step.terminal.error
-                    for step in observed.steps
-                    if step.terminal is not None and step.terminal.error is not None
-                ]
-                assert failures == [], failures
                 result_page = await wait_for_store_completion(
                     store_root, SDKContextId(started.context_id)
                 )

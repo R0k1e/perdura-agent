@@ -20,6 +20,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.context_view import ContextView
 from helpers.host_context_observation import parked as inference_parked
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -35,8 +36,6 @@ from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.event_source_binding import FILE_SETTLE_SECONDS
 from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
@@ -111,27 +110,27 @@ class _ParkedContext(BaseModel):
     context_id: ContextId
 
 
-def _file_subscription(snapshot: ContextState, pattern: str) -> EventSubscriptionRecord:
+def _file_subscription(snapshot: ContextView, pattern: str) -> EventSubscriptionRecord:
     return next(
         record
-        for record in snapshot.events.subscriptions
+        for record in snapshot.subscriptions
         if isinstance(record.subscription.source, FileEventSource)
         and record.subscription.source.paths == (pattern,)
     )
 
 
-def _fire_count(snapshot: ContextState, pattern: str) -> int:
+def _fire_count(snapshot: ContextView, pattern: str) -> int:
     return _file_subscription(snapshot, pattern).fire_count
 
 
-def _latest(snapshot: ContextState) -> InferenceAdmission:
-    return max(snapshot.code_runs.admissions, key=lambda item: float(item.admitted_at))
+def _latest(snapshot: ContextView) -> InferenceAdmission:
+    return max(snapshot.inferences, key=lambda item: float(item.admitted_at))
 
 
-def _parked_on_inbox(snapshot: ContextState) -> bool:
-    if not inference_parked(snapshot) or inference_read_facts(snapshot)[
-        -1
-    ].phase is not (RunPhase.SUCCEEDED):
+def _parked_on_inbox(snapshot: ContextView) -> bool:
+    if not inference_parked(snapshot) or snapshot.inference_facts[-1].phase is not (
+        RunPhase.SUCCEEDED
+    ):
         return False
     return (
         _file_subscription(snapshot, _WAITED).status is EventSubscriptionStatus.ACTIVE

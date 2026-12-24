@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -75,7 +76,6 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     ScopedIMRuntimeSupervisor,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.weixin.adapter import (
     DEFAULT_WEIXIN_BASE_URL,
@@ -292,7 +292,7 @@ def controlled_qr_login(
     return signals
 
 
-def _lifecycle_operation(snapshot: ContextState) -> OperationRecord:
+def _lifecycle_operation(snapshot: ContextView) -> OperationRecord:
     matches = _lifecycle_operations(snapshot)
     if len(matches) != 1:
         raise AssertionError(
@@ -301,16 +301,16 @@ def _lifecycle_operation(snapshot: ContextState) -> OperationRecord:
     return matches[0]
 
 
-def _lifecycle_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
+def _lifecycle_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
     return tuple(
         operation
-        for operation in snapshot.operations.operations
+        for operation in snapshot.operations
         if operation.request.name == SyscallName("im.setup.lifecycle")
         and operation.request.arguments.get("kind") == "im_setup_lifecycle"
     )
 
 
-def _lifecycle_operation_or_none(snapshot: ContextState) -> OperationRecord | None:
+def _lifecycle_operation_or_none(snapshot: ContextView) -> OperationRecord | None:
     matches = _lifecycle_operations(snapshot)
     if len(matches) > 1:
         raise AssertionError(
@@ -319,22 +319,22 @@ def _lifecycle_operation_or_none(snapshot: ContextState) -> OperationRecord | No
     return matches[0] if matches else None
 
 
-def _source_step_has_ended(snapshot: ContextState, lifecycle: OperationRecord) -> bool:
+def _source_step_has_ended(snapshot: ContextView, lifecycle: OperationRecord) -> bool:
     source_id = lifecycle.request.arguments.get("source_operation_id")
     if not isinstance(source_id, str):
         return False
-    source = snapshot.operations.get(OperationId(source_id))
+    source = snapshot.find_operation(OperationId(source_id))
     if source is None or source.request.name != SyscallName("im.setup.begin"):
         return False
     if not isinstance(source.origin, CodeRunOperationOrigin):
         return False
     return any(
         item.claim.claim_id == source.origin.claim_message_id
-        for item in snapshot.code_runs.settled
+        for item in snapshot.code_run_ends
     )
 
 
-def _context_secret_binding(snapshot: ContextState, name: str):
+def _context_secret_binding(snapshot: ContextView, name: str):
     return next(
         (
             binding
@@ -371,7 +371,7 @@ async def _wait_for_initial_execution(
     await wait_for_context_state(
         state,
         context_id=created.context_id,
-        predicate=lambda current: bool(current.code_runs.admissions),
+        predicate=lambda current: bool(current.inferences),
         what="the initial inference admitted for Context creation",
     )
 
@@ -382,7 +382,7 @@ async def _wait_for_setup_source_step_end(state, started):
         state,
         context_id=started.context_id,
         predicate=lambda observed: (
-            observed.code_runs.active_inference() is None
+            observed.active_inference is None
             and (lifecycle := _lifecycle_operation_or_none(observed)) is not None
             and _source_step_has_ended(observed, lifecycle)
         ),
@@ -432,7 +432,7 @@ async def _start_pending_native_setup(
     *,
     task: str,
     idempotency_key: str,
-) -> tuple[ContextCreated, ContextState]:
+) -> tuple[ContextCreated, ContextView]:
     started = await _create_native_setup_context(
         client, task=task, idempotency_key=idempotency_key
     )
@@ -442,7 +442,9 @@ async def _start_pending_native_setup(
         async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             snapshot = await _wait_for_setup_source_step_end(state, started)
     except TimeoutError as error:
-        snapshot = state.services.runtime.resident_state(ContextId(started.context_id))
+        snapshot = await view_context(
+            state.services.runtime, ContextId(started.context_id)
+        )
         raise AssertionError(
             "native setup did not reach its waiting source-code state within "
             f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s; "
@@ -541,7 +543,7 @@ async def _read_context_permissions(
 
 
 async def _assert_context_profile_was_not_saved(
-    dashboard: httpx.AsyncClient, context_id: str, snapshot: ContextState
+    dashboard: httpx.AsyncClient, context_id: str, snapshot: ContextView
 ) -> None:
     config_response = await dashboard.get(
         f"/ui-api/v1/contexts/{context_id}/plugins/weixin/config"
@@ -632,8 +634,8 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                     async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await controlled_qr_login.waiting_for_confirmation.wait()
                 except TimeoutError as error:
-                    snapshot = state.services.runtime.resident_state(
-                        ContextId(started.context_id)
+                    snapshot = await view_context(
+                        state.services.runtime, ContextId(started.context_id)
                     )
                     raise AssertionError(
                         "controlled QR provider did not reach its confirmation wait "
@@ -647,7 +649,7 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                             state,
                             context_id=started.context_id,
                             predicate=lambda observed: (
-                                observed.code_runs.active_inference() is None
+                                observed.active_inference is None
                                 and (
                                     lifecycle := _lifecycle_operation_or_none(observed)
                                 )
@@ -657,8 +659,8 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                             what="the admitted setup source code to end while its lifecycle waits",
                         )
                 except TimeoutError as error:
-                    snapshot = state.services.runtime.resident_state(
-                        ContextId(started.context_id)
+                    snapshot = await view_context(
+                        state.services.runtime, ContextId(started.context_id)
                     )
                     raise AssertionError(
                         "setup source code did not end with its lifecycle waiting within "
@@ -672,7 +674,7 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                 raw_source_id = lifecycle.request.arguments["source_operation_id"]
                 assert isinstance(raw_source_id, str)
                 source_id = OperationId(raw_source_id)
-                source = snapshot.operations.require(source_id)
+                source = snapshot.operation(source_id)
                 assert source.request.name == SyscallName("im.setup.begin")
                 assert source.context_id == context_id
                 assert isinstance(source.origin, CodeRunOperationOrigin)
@@ -707,8 +709,8 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                             what="the IM setup lifecycle to commit its profile continuation",
                         )
                 except TimeoutError as error:
-                    snapshot = state.services.runtime.resident_state(
-                        ContextId(started.context_id)
+                    snapshot = await view_context(
+                        state.services.runtime, ContextId(started.context_id)
                     )
                     raise AssertionError(
                         "IM setup lifecycle did not settle after credentials were "
@@ -786,11 +788,11 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                 assert isinstance(
                     getattr(writer, "__self__", None), ContextPluginUseCases
                 )
-                before_replay = state.services.runtime.resident_state(context_id)
+                before_replay = await view_context(state.services.runtime, context_id)
                 await writer(*replay_args)
-                after_replay = state.services.runtime.resident_state(context_id)
+                after_replay = await view_context(state.services.runtime, context_id)
                 replayed = _lifecycle_operation(after_replay)
-                assert after_replay.log_position == before_replay.log_position
+                assert after_replay.position == before_replay.position
                 assert after_replay.record.revision == before_replay.record.revision
                 assert (
                     after_replay.record.declarations.secret_bindings
@@ -810,8 +812,8 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                             original_proof, account_identity="different-public-account"
                         ),
                     )
-                refused_replay = state.services.runtime.resident_state(context_id)
-                assert refused_replay.log_position == before_replay.log_position
+                refused_replay = await view_context(state.services.runtime, context_id)
+                assert refused_replay.position == before_replay.position
                 assert refused_replay.record == before_replay.record
 
 
@@ -854,13 +856,13 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
                     lifecycle.error and str(lifecycle.error.code),
                     lifecycle.error and lifecycle.error.developer.summary,
                 )
-                source = pending.operations.require(
+                source = pending.operation(
                     OperationId(lifecycle.request.arguments["source_operation_id"])
                 )
                 assert isinstance(source.origin, CodeRunOperationOrigin)
                 (source_code,) = (
                     item
-                    for item in pending.code_runs.settled
+                    for item in pending.code_run_ends
                     if item.claim.claim_id == source.origin.claim_message_id
                 )
                 # The code that began the setup ended with its sandbox process.
@@ -871,7 +873,7 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
                     ContextId(started.context_id),
                     context="Python residency before sandbox loss",
                 )
-                settled_before = len(pending.code_runs.settled)
+                settled_before = len(pending.code_run_ends)
                 wake = await client.channels.send_message(
                     PublicContextId(started.context_id),
                     ChannelId(started.channel_id),
@@ -884,9 +886,9 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
                 replacement = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda current: len(current.code_runs.settled)
+                    predicate=lambda current: len(current.code_run_ends)
                     > settled_before
-                    and current.code_runs.active_inference() is None,
+                    and current.active_inference is None,
                     what="fresh code to run after sandbox loss",
                 )
                 assert _lifecycle_operation(replacement).phase is (
@@ -1039,7 +1041,7 @@ async def test_native_setup_begin_uses_its_owned_setup_resource(
                 lifecycle = _lifecycle_operation(source_ended)
                 assert lifecycle.phase is OperationPhase.EXECUTING
                 assert _source_step_has_ended(source_ended, lifecycle)
-                inferences_before = len(source_ended.code_runs.admissions)
+                inferences_before = len(source_ended.inferences)
                 controlled_qr_login.credentials = WeixinQRCredentials(
                     account_id="weixin-account-approval-free",
                     token="approval-free-weixin-secret",
@@ -1109,9 +1111,11 @@ async def test_native_setup_begin_uses_its_owned_setup_resource(
                 # The setup's end has no awaiter, so it wakes no inference.
                 assert (
                     len(
-                        state.services.runtime.resident_state(
-                            ContextId(started.context_id)
-                        ).code_runs.admissions
+                        (
+                            await view_context(
+                                state.services.runtime, ContextId(started.context_id)
+                            )
+                        ).inferences
                     )
                     == inferences_before
                 )
@@ -1128,8 +1132,8 @@ async def test_native_setup_begin_uses_its_owned_setup_resource(
                             ),
                         )
                 except TimeoutError as error:
-                    closing_state = state.services.runtime.resident_state(
-                        ContextId(started.context_id)
+                    closing_state = await view_context(
+                        state.services.runtime, ContextId(started.context_id)
                     )
                     raise AssertionError(
                         "Context close did not finish after the approval-free setup "
@@ -1291,15 +1295,15 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                             len(_lifecycle_operations(observed)) == 2
                             and _lifecycle_operations(observed)[1].phase
                             is OperationPhase.EXECUTING
-                            and len(observed.code_runs.settled) >= 2
-                            and observed.code_runs.active_inference() is None
+                            and len(observed.code_run_ends) >= 2
+                            and observed.active_inference is None
                         ),
                         what="a new lifecycle admitted from the refresh source code",
                     )
                     first_lifecycle, refresh_lifecycle = _lifecycle_operations(
                         refreshed
                     )
-                    refresh_source = refreshed.operations.require(
+                    refresh_source = refreshed.operation(
                         OperationId(
                             refresh_lifecycle.request.arguments["source_operation_id"]
                         )
@@ -1376,8 +1380,8 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                         state,
                         context_id=started.context_id,
                         predicate=lambda observed: (
-                            len(observed.code_runs.settled) >= 3
-                            and observed.code_runs.active_inference() is None
+                            len(observed.code_run_ends) >= 3
+                            and observed.active_inference is None
                         ),
                         what="the refreshed settlement Handle to be read",
                     )
@@ -1429,8 +1433,8 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                         "weixin-account-refreshed"
                     )
 
-                before = state.services.runtime.resident_state(
-                    ContextId(started.context_id)
+                before = await view_context(
+                    state.services.runtime, ContextId(started.context_id)
                 )
                 continuation_writer, replay_args = continuations[0]
                 assert isinstance(
@@ -1438,15 +1442,15 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     ContextPluginUseCases,
                 )
                 await continuation_writer(*replay_args)
-                after = state.services.runtime.resident_state(
-                    ContextId(started.context_id)
+                after = await view_context(
+                    state.services.runtime, ContextId(started.context_id)
                 )
                 replayed = next(
                     operation
                     for operation in _lifecycle_operations(after)
                     if operation.operation_id == refresh_lifecycle.operation_id
                 )
-                assert after.log_position == before.log_position
+                assert after.position == before.position
                 assert after.record.revision == before.record.revision
                 assert (
                     after.record.declarations.secret_bindings
@@ -1465,10 +1469,10 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                 with pytest.raises(ContextAccessDenied) as stale_refusal:
                     await continuation_writer(*stale_callback_args)
                 assert type(stale_refusal.value) is ContextAccessDenied
-                after_stale_callback = state.services.runtime.resident_state(
-                    ContextId(started.context_id)
+                after_stale_callback = await view_context(
+                    state.services.runtime, ContextId(started.context_id)
                 )
-                assert after_stale_callback.log_position == after.log_position
+                assert after_stale_callback.position == after.position
                 assert after_stale_callback.record.revision == after.record.revision
                 assert (
                     after_stale_callback.record.declarations.secret_bindings
@@ -1487,8 +1491,8 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     state,
                     context_id=foreign_context.context_id,
                     predicate=lambda observed: (
-                        bool(observed.code_runs.settled)
-                        and observed.code_runs.active_inference() is None
+                        bool(observed.code_run_ends)
+                        and observed.active_inference is None
                     ),
                     what="the separate Context to end its inference and stay open",
                 )
@@ -1555,7 +1559,7 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                     async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await controlled_qr_login.waiting_for_confirmation.wait()
                 except TimeoutError as error:
-                    snapshot = state.services.runtime.resident_state(context_id)
+                    snapshot = await view_context(state.services.runtime, context_id)
                     raise AssertionError(
                         "controlled QR provider did not reach its confirmation wait "
                         f"within {RUNTIME_OBSERVATION_BUDGET_SECONDS}s; "
@@ -1568,7 +1572,7 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                             state,
                             context_id=str(context_id),
                             predicate=lambda observed: (
-                                observed.code_runs.active_inference() is None
+                                observed.active_inference is None
                                 and (
                                     lifecycle := _lifecycle_operation_or_none(observed)
                                 )
@@ -1581,7 +1585,7 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                             ),
                         )
                 except TimeoutError as error:
-                    snapshot = state.services.runtime.resident_state(context_id)
+                    snapshot = await view_context(state.services.runtime, context_id)
                     raise AssertionError(
                         "setup source code did not end with its lifecycle waiting within "
                         f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s; "
@@ -1596,8 +1600,10 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                 cancellation = await client.workspaces.archive(
                     PublicContextId(started.context_id),
                     PublicWorkspaceArchiveRequest(
-                        expected_revision=state.services.runtime.resident_state(
-                            ContextId(started.context_id)
+                        expected_revision=(
+                            await view_context(
+                                state.services.runtime, ContextId(started.context_id)
+                            )
                         ).record.revision
                     ),
                     wait_for_archived=True,
@@ -1634,7 +1640,7 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                             ),
                         )
                 except TimeoutError as error:
-                    snapshot = state.services.runtime.resident_state(context_id)
+                    snapshot = await view_context(state.services.runtime, context_id)
                     raise AssertionError(
                         "closed Context or setup lifecycle did not settle within "
                         f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s; "
@@ -1694,8 +1700,11 @@ async def test_native_context_setup_close_and_commit_race_is_serialized(
                     return await client.workspaces.archive(
                         PublicContextId(started.context_id),
                         PublicWorkspaceArchiveRequest(
-                            expected_revision=state.services.runtime.resident_state(
-                                ContextId(started.context_id)
+                            expected_revision=(
+                                await view_context(
+                                    state.services.runtime,
+                                    ContextId(started.context_id),
+                                )
                             ).record.revision
                         ),
                         wait_for_archived=True,
@@ -1803,8 +1812,8 @@ async def test_native_context_setup_refuses_instance_scope_before_provider_start
                 snapshot = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda observed: bool(observed.code_runs.settled)
-                    and observed.code_runs.active_inference() is None,
+                    predicate=lambda observed: bool(observed.code_run_ends)
+                    and observed.active_inference is None,
                     what="the code to report refusal of Instance-owned IM setup",
                 )
                 await inference.await_script_consumed()
@@ -1935,8 +1944,8 @@ async def test_provider_expiry_settles_native_context_setup_as_timed_out(
                             what="provider QR expiry to settle the setup lifecycle",
                         )
                 except TimeoutError as error:
-                    current = state.services.runtime.resident_state(
-                        ContextId(started.context_id)
+                    current = await view_context(
+                        state.services.runtime, ContextId(started.context_id)
                     )
                     raise AssertionError(
                         "provider expiry did not settle the setup lifecycle within "
@@ -1999,8 +2008,8 @@ async def test_restart_ends_a_pending_native_context_setup_with_its_cause(
                         what="startup recovery to settle the pending setup lifecycle",
                     )
             except TimeoutError as error:
-                current = restarted_state.services.runtime.resident_state(
-                    ContextId(context_id_text)
+                current = await view_context(
+                    restarted_state.services.runtime, ContextId(context_id_text)
                 )
                 raise AssertionError(
                     "Host restart did not settle the pending setup lifecycle within "
@@ -2395,8 +2404,8 @@ async def test_pending_setup_lifecycle_expires_without_a_settlement_handle(
                             what="the provider-expiry-based setup lifecycle deadline",
                         )
                 except TimeoutError as error:
-                    current = state.services.runtime.resident_state(
-                        ContextId(started.context_id)
+                    current = await view_context(
+                        state.services.runtime, ContextId(started.context_id)
                     )
                     raise AssertionError(
                         "pending setup lifecycle ignored its provider deadline; "
@@ -2409,7 +2418,7 @@ async def test_pending_setup_lifecycle_expires_without_a_settlement_handle(
                 assert not controlled_qr_login.credentials_ready.is_set()
                 assert not any(
                     operation.request.name == SyscallName("im.setup.settle")
-                    for operation in expired.operations.operations
+                    for operation in expired.operations
                 )
                 async with httpx.AsyncClient(
                     transport=transport,

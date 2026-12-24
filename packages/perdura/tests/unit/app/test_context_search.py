@@ -4,8 +4,8 @@ from collections.abc import Mapping
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from helpers.context_execution import bind_responsible, read_responsible
-from helpers.upgraded_history import upgraded_state
+from helpers.context_execution import bind_responsible
+from helpers.upgraded_history import upgraded_state, with_released_run
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context_operations import (
     ContextCaller,
@@ -32,9 +32,8 @@ from perdura.app.context_execution_port import (
 from perdura.app.context_host_operations import ContextHostOperations
 from perdura.app.context_search import ContextHistorySearch
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
@@ -50,7 +49,6 @@ from perdura.kernel.execution.runtime_context import (
     StepRuntimeContext,
 )
 from perdura.kernel.instance.context_provisioning import ContextDirectory
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
@@ -102,18 +100,7 @@ def _state(
         nodes=(state.record,) if parent is None else (parent, state.record)
     )
     for run_id in run_ids:
-        state = admit_run(
-            state,
-            RunInvocation(
-                context_id=context_id,
-                run_id=run_id,
-                operation_id=OperationId(str(run_id)),
-            ),
-            lineage,
-            configuration=resolve_context(lineage),
-            responsible=read_responsible(state),
-            system_recovery_ceiling=3,
-        )
+        state = with_released_run(state, run_id, lineage)
     steps: list[StepProjection] = []
     for index in range(count):
         step_id = StepId(

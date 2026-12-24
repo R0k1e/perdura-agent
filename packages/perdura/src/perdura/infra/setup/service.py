@@ -3,9 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
 from pathlib import Path
-from time import time
 from typing import Protocol
 
 import anyio
@@ -31,7 +29,6 @@ from perdura.app.config.scoped_settings import (
 )
 from perdura.app.config.service import ConfigService
 from perdura.app.gateway_session_use_cases import (
-    BackendGatewayCommandAccess,
     GatewayProfileActivationPort,
 )
 from perdura.app.messaging_credential_admission import VerifiedMessagingProfile
@@ -65,35 +62,8 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import LogPosition, OccurredAt, OperationId
+from perdura.primitive.identities import LogPosition, OperationId
 from perdura.primitive.setup_phase import SetupPhase
-
-
-@dataclass(frozen=True)
-class _GatewayCommandAccess(BackendGatewayCommandAccess):
-    """Bridge `SetupService`'s instance references to `BackendGatewayCommandAccess`.
-
-    `GatewaySessionUseCases` is the single kernel authority for gateway
-    profile/session commands; this adapter lets `SetupService` reuse it
-    without duplicating command submission.
-    """
-
-    instance_state: Callable[[], InstanceRows]
-    instance_commands: ActorRef[Command, AppendReceipt]
-    runtime_operation_timeout_seconds: float
-
-    @property
-    def state(self) -> InstanceRows:
-        return self.instance_state()
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(time())
-
-    async def submit_instance(self, command: Command) -> AppendReceipt:
-        return await self.instance_commands.ask(
-            command,
-            deadline=create_local_deadline(self.runtime_operation_timeout_seconds),
-        )
 
 
 class SetupPluginConfigPort(Protocol):

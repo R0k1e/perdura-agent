@@ -16,6 +16,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from helpers.bubblewrap_sources import record_launch_sources
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
@@ -636,12 +637,13 @@ async def test_own_page_browser_confinement_and_native_invocations(
                 )
                 model_calls = inference.request_count
                 await _verify_own_page_browser(base_url, token, fixture)
-                state = await host_server_state(app).services.runtime.snapshot(context)
-                assert not state.runs and not state.steps
+                state = await view_context(
+                    host_server_state(app).services.runtime, context
+                )
                 assert inference.request_count == model_calls
                 invocations = [
                     operation
-                    for operation in state.operations.operations
+                    for operation in state.operations
                     if operation.request.name == "shell.invocation"
                 ]
                 call_ids = set()
@@ -988,8 +990,6 @@ async def test_command_bridge_uses_the_exact_port_and_releases_the_app_slot(
                 },
             )
             assert bound.is_success, bound.text
-            runtime = host_server_state(app).services.runtime
-            before = await runtime.snapshot(ContextId(workspace))
             apps = await client.get(f"/ui-api/v1/contexts/{workspace}/applications")
             (application,) = apps.json()["items"]
             (port,) = application["bridge"]["ports"]
@@ -1053,9 +1053,6 @@ async def test_command_bridge_uses_the_exact_port_and_releases_the_app_slot(
                 response.json()["detail"]["detail"]["app_port_problem"]["code"]
                 == "response_too_large"
             )
-            after = await runtime.snapshot(ContextId(workspace))
-            assert after.runs == before.runs
-            assert after.steps == before.steps
 
 
 @pytest.mark.anyio
@@ -1075,7 +1072,7 @@ async def test_an_app_command_records_one_native_invocation_and_keeps_its_result
     async def recover_after_request(
         recovery: RecordedOperationRecovery, context_id: ContextId
     ) -> None:
-        state = await recovery.runtime.snapshot(context_id)
+        state = await view_context(recovery.runtime, context_id)
         if state.record.layer is not AgentRole.WORKSPACE:
             await catch_up(recovery, context_id)
             return
@@ -1182,13 +1179,11 @@ else:
                 )
 
                 runtime = host_server_state(app).services.runtime
-                state = await runtime.snapshot(context)
-                assert (
-                    len(state.runs) == len(state.steps) == inference.request_count == 0
-                )
+                state = await view_context(runtime, context)
+                assert inference.request_count == 0
                 invocations = [
                     operation
-                    for operation in state.operations.operations
+                    for operation in state.operations
                     if operation.request.name == "shell.invocation"
                 ]
                 assert len(invocations) == 3
@@ -1267,13 +1262,11 @@ async def test_a_list_button_records_one_workspace_invocation(
                 await _verify_template_frames(base_url, fixture, None)
 
                 runtime = host_server_state(app).services.runtime
-                state = await runtime.snapshot(context)
-                assert (
-                    len(state.runs) == len(state.steps) == inference.request_count == 0
-                )
+                state = await view_context(runtime, context)
+                assert inference.request_count == 0
                 invocations = [
                     operation
-                    for operation in state.operations.operations
+                    for operation in state.operations
                     if operation.request.name == "shell.invocation"
                 ]
                 assert len(invocations) == 2

@@ -6,6 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     personal_context_id,
@@ -25,7 +26,6 @@ from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import ContextId, MessageId
 
@@ -46,11 +46,11 @@ def _user_contents(payload: object) -> str:
     )
 
 
-def _sent_by_agent(state: ContextState) -> list[str]:
+def _sent_by_agent(state: ContextView) -> list[str]:
     endpoint = context_endpoint_id(state.record.context_id)
     return [
         str(getattr(message.content, "text", ""))
-        for message in state.communication.all_messages()
+        for message in state.messages
         if message.sender_endpoint_id == endpoint
     ]
 
@@ -78,11 +78,10 @@ async def test_a_later_inference_sees_the_names_an_earlier_code_run_wrote(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: snapshot.code_runs.namespace_view
-                is not None,
+                predicate=lambda snapshot: snapshot.namespace_view is not None,
                 what="the settled CodeRun's namespace view",
             )
-            (settled,) = state.code_runs.settled
+            (settled,) = state.code_run_ends
             await converse(host, context, "What is the total?")
             later = _user_contents(inference.received_payloads[-1])
             writer = f"{settled.claim.code_run_id} (Total the invoices)"
@@ -106,10 +105,10 @@ async def test_model_text_stays_with_the_agent_and_reaches_no_one(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.notes),
+                predicate=lambda snapshot: bool(snapshot.notes),
                 what="the inference's own note",
             )
-            assert [note.text for note in state.code_runs.notes] == [thought]
+            assert [note.text for note in state.notes] == [thought]
             assert thought not in _sent_by_agent(state)
             await converse(host, context, "Anything else?")
             assert thought in _user_contents(inference.received_payloads[-1])
@@ -142,17 +141,16 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             admitted = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.admissions),
+                predicate=lambda snapshot: bool(snapshot.inferences),
                 what="the Inference authority to be committed before provider response",
             )
-            (authority,) = admitted.code_runs.admissions
-            assert admitted.runs == ()
+            (authority,) = admitted.inferences
             assert authority.lifecycle is not None
             assert authority.lifecycle.phase is InferencePhase.QUEUED
             assert authority.lifecycle.terminal_message_id is None
             (input_record,) = (
                 item
-                for item in admitted.inbox.all_entries()
+                for item in admitted.inputs
                 if item.source_message_id == MessageId(str(asked))
             )
             assert input_record.claimed_by is not None
@@ -168,9 +166,9 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
                 authority.permission_goal_epoch == admitted.record.permission_goal_epoch
             )
             assert authority.configuration_ref == configuration_ref(
-                admitted.inference_configuration(authority.configuration_ref.sha256)
+                admitted.configuration_of(authority)
             )
-            assert not admitted.code_runs.records
+            assert not admitted.code_runs
             inference.load(
                 (
                     code_tool_turn(
@@ -183,22 +181,22 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                predicate=lambda snapshot: bool(snapshot.code_run_ends),
                 what="the CodeRun that sent the reply",
             )
-            (sent,) = state.code_runs.settled
+            (sent,) = state.code_run_ends
             assert sent.outcome is CodeRunOutcome.SUCCEEDED, (
                 sent.detail,
                 sent.traceback,
             )
             (question,) = [
                 message
-                for message in state.communication.all_messages()
+                for message in state.messages
                 if getattr(message.content, "text", None) == "What is six times seven?"
             ]
             (answer,) = [
                 message
-                for message in state.communication.all_messages()
+                for message in state.messages
                 if message.reply_to == question.message_id
             ]
             assert answer.channel_id == question.channel_id
@@ -209,12 +207,12 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda snapshot: any(
-                    note.text == "Sent." for note in snapshot.code_runs.notes
+                    note.text == "Sent." for note in snapshot.notes
                 )
-                and snapshot.code_runs.active_inference() is None,
+                and snapshot.active_inference is None,
                 what="the Inference to finish after sending its reply",
             )
-            (terminal,) = finished.code_runs.admissions
+            (terminal,) = finished.inferences
             assert (
                 terminal.model_copy(update={"lifecycle": authority.lifecycle})
                 == authority
@@ -222,28 +220,23 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
             assert terminal.lifecycle is not None
             assert terminal.lifecycle.phase is InferencePhase.SUCCEEDED
             assert (
-                terminal.lifecycle.terminal_message_id
-                == finished.code_runs.turns[-1].message_id
+                terminal.lifecycle.terminal_message_id == finished.turns[-1].message_id
             )
-            assert finished.runs == ()
-            (record,) = finished.code_runs.records
+            (record,) = finished.code_runs
             assert record.inference_id == authority.origin.operation_id
             assert record.run_id is None
             assert all(
                 turn.inference_id == authority.origin.operation_id
                 and turn.run_id is None
-                for turn in finished.code_runs.turns
+                for turn in finished.turns
             )
             requests = inference.request_count
         async with open_lane_host(tmp_path) as restarted:
-            recovered = await host_server_state(
-                restarted.app
-            ).services.runtime.contexts.current(ContextId(context))
-            assert (
-                recovered.code_runs.inference_admission(authority.origin.operation_id)
-                == terminal
+            recovered = await view_context(
+                host_server_state(restarted.app).services.runtime.contexts,
+                ContextId(context),
             )
-            assert recovered.runs == ()
+            assert recovered.find_inference(authority.origin.operation_id) == terminal
             assert inference.request_count == requests
         database = context_store_path(tmp_path, ContextId(context))
         with closing(

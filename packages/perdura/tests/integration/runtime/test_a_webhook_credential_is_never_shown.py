@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from helpers.config_service import build_test_secret_backend
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
@@ -157,7 +158,7 @@ report = {"endpoint": endpoint, "listed": listed}
         )
         secret_name = report["endpoint"]["secret"]["name"]
         runtime = host_server_state(app).services.runtime
-        context_state = await runtime.snapshot(context_id)
+        context_state = await view_context(runtime, context_id)
         binding = next(
             item
             for item in context_state.record.declarations.secret_bindings
@@ -241,7 +242,7 @@ async def test_ingress_limits_failed_auth_and_preserves_delivery_receipt_idempot
         )
         endpoint = report["endpoint"]
         runtime = host_server_state(app).services.runtime
-        state = await runtime.snapshot(context_id)
+        state = await view_context(runtime, context_id)
         binding = next(
             item
             for item in state.record.declarations.secret_bindings

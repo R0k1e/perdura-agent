@@ -6,6 +6,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -64,12 +65,11 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
                         wait_for_context_state,
                         state,
                         context_id=started.context_id,
-                        predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
-                        and snapshot.code_runs.active_inference() is None,
+                        predicate=lambda snapshot: bool(snapshot.inferences)
+                        and snapshot.active_inference is None,
                         what="the Context inference to conclude",
                     )
-                    assert execution_state.runs == ()
-                    (admission,) = execution_state.code_runs.admissions
+                    (admission,) = execution_state.inferences
                     assert admission.lifecycle is not None
                     assert admission.lifecycle.phase is InferencePhase.SUCCEEDED, (
                         admission.lifecycle
@@ -77,10 +77,12 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
 
                 assert len({run.context_id for run in started_runs}) == 2
                 execution_ids = {
-                    started.context_id: state.services.runtime.resident_state(
-                        ContextId(started.context_id)
+                    started.context_id: (
+                        await view_context(
+                            state.services.runtime, ContextId(started.context_id)
+                        )
                     )
-                    .code_runs.admissions[-1]
+                    .inferences[-1]
                     .origin.operation_id
                     for started in started_runs
                 }

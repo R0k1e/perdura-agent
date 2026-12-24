@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "sends-are-found-on-their-row"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member prepares the outbound sends of REQ-001 and REQ-003 of the change a-call-is-one-operation."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the authorization recorded in the change a-call-is-one-operation, which names outbound sends; this record narrows that scope and adds none. Drafts of the code were written in a clone before this record was committed."
+
+[change.contract]
+version = 1
+approved_base = "744f6835fa2540fcda340e87c6227f8ba46e24af" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An outbound send can be stored as one Operation row of its Message, with its recipient and its attempts."
+acceptance = ["A row with a recipient and without a Message as its origin is refused, and the reverse too.", "What code reads of an Operation does not show the recipient record."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An incoming reply, first message or setup person finds its send or its IM activation with one lookup."
+acceptance = ["A reply finds the Message whose receipt it names.", "A first message finds the newest activation of its channel or person, also when that one was cancelled."]
+
+[change.contract.autonomy]
+allowed = ["Add the row field, its lookups and the functions that read them"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Add the row field with its lookups and prove them on stored rows."

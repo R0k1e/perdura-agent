@@ -5,13 +5,13 @@ from unittest.mock import MagicMock
 
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from helpers.dashboard_queries import dashboard_queries
 from helpers.long_context_history import LongContext, long_context
 from helpers.long_context_reads import LongContextStepReads
 from helpers.upgraded_history import upgraded_state
 from helpers.workspace_folders import workspace_folder_policy
 from perdura.api.http.dashboard.contexts import router
 from perdura.api.http.deps import get_application_services
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
@@ -52,7 +52,7 @@ def test_a_work_item_lists_each_execution_it_recorded_once():
             return ()
 
     reads = Reads(LongContext(state, fixture.log))
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         reads,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(reads, clock=lambda: OccurredAt(10)),

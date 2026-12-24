@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     permitted_workspace_context,
     personal_context_id,
@@ -29,8 +30,6 @@ from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -97,14 +96,10 @@ _CARDS: tuple[tuple[str, dict[str, object], dict[str, object]], ...] = (
 )
 
 
-def _quiet(state: ContextState) -> bool:
+def _quiet(state: ContextView) -> bool:
     """Nothing runs and every input has the consumer it will ever have."""
 
-    return (
-        not state.code_runs.pending
-        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
-        and all(item.claimed for item in state.inbox.all_entries())
-    )
+    return not state.open_code_runs and all(item.claimed for item in state.inputs)
 
 
 async def _conversation(host: LaneHost, context: str) -> dict[str, dict[str, object]]:
@@ -157,11 +152,11 @@ async def test_every_card_is_answered_and_its_conversation_loads_after_a_restart
                     server,
                     context_id=context,
                     predicate=lambda state, count=index + 1: len(_cards(state)) == count
-                    or len(state.code_runs.settled) == count,
+                    or len(state.code_run_ends) == count,
                     what=f"card {index} to be asked",
                 )
                 assert len(_cards(waiting)) == index + 1, [
-                    run.traceback or run.detail for run in waiting.code_runs.settled
+                    run.traceback or run.detail for run in waiting.code_run_ends
                 ]
                 request = _cards(waiting)[-1]
                 action = "respond" if "response" in answer else "respond-secret"
@@ -182,14 +177,12 @@ async def test_every_card_is_answered_and_its_conversation_loads_after_a_restart
                 settled = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state, count=index + 1: len(
-                        state.code_runs.settled
-                    )
+                    predicate=lambda state, count=index + 1: len(state.code_run_ends)
                     == count
                     and _quiet(state),
                     what=f"the code that asked card {index} to end",
                 )
-                run = settled.code_runs.settled[-1]
+                run = settled.code_run_ends[-1]
                 assert run.outcome is CodeRunOutcome.SUCCEEDED, (
                     run.traceback or run.detail
                 )
@@ -206,8 +199,8 @@ async def test_every_card_is_answered_and_its_conversation_loads_after_a_restart
                     assert claim["kind"] == "code"
             assert not {
                 str(origin.message_id)
-                for run in settled.runs
-                if (origin := run.invocation.communication_origin) is not None
+                for run in settled.inferences
+                if (origin := run.communication_origin) is not None
             }.intersection(answers)
 
         async with open_lane_host(tmp_path) as host:
@@ -272,10 +265,10 @@ async def test_a_message_sent_during_an_inference_names_what_took_it(
                 and (
                     any(
                         operation.request.name == AWAIT_MESSAGE_REPLY
-                        for operation in state.unsettled_operations()
+                        for operation in state.open_operations
                     )
                     if kind == "code"
-                    else any(not run.claimed_inline for run in state.code_runs.settled)
+                    else any(not run.claimed_inline for run in state.code_run_ends)
                 ),
                 what="the question to be asked",
             )
@@ -315,19 +308,19 @@ async def test_a_message_sent_during_an_inference_names_what_took_it(
             assert _deliveries((await _conversation(host, context))[reply]) == before
 
 
-def _cards(state: ContextState) -> list[MessageId]:
+def _cards(state: ContextView) -> list[MessageId]:
     return [
         message.message_id
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
     ]
 
 
-def _question(state: ContextState) -> str | None:
+def _question(state: ContextView) -> str | None:
     return next(
         (
             str(message.message_id)
-            for message in state.communication.all_messages()
+            for message in state.messages
             if getattr(message.content, "text", None) == "Which file?"
         ),
         None,

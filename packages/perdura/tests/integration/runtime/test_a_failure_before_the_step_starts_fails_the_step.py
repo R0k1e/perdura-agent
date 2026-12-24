@@ -133,7 +133,7 @@ async def test_a_failure_before_the_step_flow_fails_the_step_not_its_deadline(
     run = await _run(tmp_path, monkeypatch, _sabotage(sabotage))
 
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
-    prepared, victim, final = run.state.code_runs.settled
+    prepared, victim, final = run.state.code_run_ends
     assert prepared.outcome is CodeRunOutcome.SUCCEEDED, prepared
     assert victim.outcome in {
         CodeRunOutcome.FAILED,

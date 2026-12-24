@@ -38,8 +38,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.infra.persistence.context.layout import context_namespace_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -370,7 +368,7 @@ async def _file_tools_observation(
                 [name, status] for name, status in sorted(_tool_outcomes(steps))
             ]
             observation: JsonObject = {
-                "outcome": context_execution_status(result.state).value,
+                "outcome": result.state.status.value,
                 "error": None if result.error is None else result.error,
                 "report": report,
                 "tool_outcomes": tool_outcomes,
@@ -460,14 +458,13 @@ async def test_public_run_exercises_the_durable_memory_lifecycle(
             memory_success = await _run(client, "exercise durable memory lifecycle")
             context_id = ContextId(memory_success.context_id)
 
-            assert (
-                context_execution_status(memory_success.state)
-                is ContextExecutionStatus.IDLE
-            ), memory_success.error
+            assert memory_success.state.status is ContextExecutionStatus.IDLE, (
+                memory_success.error
+            )
             memory_state = await read_test_context_state(store_root, context_id)
             memory_runs = [
-                memory_state.code_runs.settlement(record.code_run_id)
-                for record in memory_state.code_runs.records
+                memory_state.code_run_end(record.code_run_id)
+                for record in memory_state.code_runs
             ]
             assert all(
                 item is not None and item.outcome is CodeRunOutcome.SUCCEEDED
@@ -593,9 +590,7 @@ async def test_invalid_code_fails_its_code_run_and_infers_again(
             result = await _run(client, "correct an invalid first model output")
             context_id = ContextId(result.context_id)
 
-            assert (
-                context_execution_status(result.state) is ContextExecutionStatus.IDLE
-            ), result.error
+            assert result.state.status is ContextExecutionStatus.IDLE, result.error
             assert result.output == {"corrected_after_invalid_output": True}
             # The invalid code, its correction, and the closing reply.
             assert inference.request_count == 3
@@ -634,9 +629,7 @@ async def test_completion_postamble_is_hidden_at_the_public_agent_boundary(
             )
             context_id = ContextId(result.context_id)
 
-            assert (
-                context_execution_status(result.state) is ContextExecutionStatus.IDLE
-            ), result.error
+            assert result.state.status is ContextExecutionStatus.IDLE, result.error
             assert result.output == {"greeted": True}
             # The code and the reply that closes the inference after it.
             assert inference.request_count == 2
@@ -661,7 +654,7 @@ async def test_provider_failure_terminalizes_without_agent_correction_turn(
             context_id = ContextId(result.context_id)
 
             assert result.error is not None
-            (fact,) = inference_read_facts(result.state)
+            (fact,) = result.state.inference_facts
             assert fact.phase is RunPhase.FAILED
             assert inference.request_count == 1
             # The provider request itself failed, so no code ran.

@@ -6,6 +6,7 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import PARK_PROGRAM, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -25,7 +26,6 @@ from perdura.infra.runtime.event_source_binding import (
     EventSourceBindingRuntime,
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -39,13 +39,10 @@ pytestmark = [
 ]
 
 
-def _parked(snapshot: ContextState) -> bool:
+def _parked(snapshot: ContextView) -> bool:
     """The opening code settled and its inference ended."""
 
-    return (
-        bool(snapshot.code_runs.settled)
-        and snapshot.code_runs.active_inference() is None
-    )
+    return bool(snapshot.code_run_ends) and snapshot.active_inference is None
 
 
 @pytest.mark.anyio
@@ -100,7 +97,9 @@ async def test_an_observer_failure_does_not_end_the_host_or_a_sibling(
                 )
                 assert created.status_code == 200, created.text
                 target = ContextId(created.json()["context_id"])
-                revision = state.services.runtime.resident_state(target).record.revision
+                revision = (
+                    await view_context(state.services.runtime, target)
+                ).record.revision
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await started.setdefault(target, anyio.Event()).wait()
                 changed = await http.patch(
@@ -204,7 +203,9 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
                     what="the Context creation execution to park",
                 )
                 target = owner
-                revision = state.services.runtime.resident_state(target).record.revision
+                revision = (
+                    await view_context(state.services.runtime, target)
+                ).record.revision
                 changed = await http.patch(
                     f"/ui-api/v1/contexts/{target}",
                     headers={"Idempotency-Key": "change:delayed-observer"},
@@ -216,7 +217,9 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
                 assert changed.status_code == 200, changed.text
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await entered.wait()
-                revision = state.services.runtime.resident_state(target).record.revision
+                revision = (
+                    await view_context(state.services.runtime, target)
+                ).record.revision
                 try:
                     closed = await http.post(
                         f"/api/v1/workspaces/{target}:archive",
@@ -398,9 +401,9 @@ async def test_residency_joins_plugin_preparation_with_a_context_owned_failure(
                 predicate=_parked,
                 what="the Context to hold its watch and park",
             )
-            (watched,) = watching.code_runs.settled
+            (watched,) = watching.code_run_ends
             assert watched.traceback is None, watched.traceback
-            assert watching.events.subscriptions
+            assert watching.subscriptions
 
         # The restarted Host holds no Plugin view: its residency prepares one.
         monkeypatch.setattr(ContextPluginRuntime, "ensure", ensure)
@@ -410,7 +413,7 @@ async def test_residency_joins_plugin_preparation_with_a_context_owned_failure(
             state = host_server_state(host.app)
             try:
                 revision = (
-                    await state.services.runtime.snapshot(target)
+                    await view_context(state.services.runtime, target)
                 ).record.revision
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     changed = await host.http.patch(
