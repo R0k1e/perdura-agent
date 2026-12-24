@@ -654,9 +654,6 @@ def build_trajectory_files(
             "(canonical/inference_prompts.jsonl)",
             "CodeRun submissions and settlements (canonical/code_runs.jsonl)",
             "WorkItems and their result versions (canonical/work_items.jsonl)",
-            "StepExecutionRecord",
-            "AgentPromptSnapshot (canonical/step_prompts.jsonl, "
-            "canonical/prompt_definitions.jsonl)",
             "Python value store (canonical/python_value_bodies.jsonl)",
             "Context usage projection",
             "Channel communication projection",
