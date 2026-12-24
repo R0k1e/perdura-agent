@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "agent-documents-name-paths-that-exist"
+
+[change.source]
+kind = "human_direction"
+summary = "The Agent's own documentation names a fetch() call and memory folders that no longer exist and does not say where code finds a file that a delegated task delivered. Three architecture pages describe guides beside a result, which nothing runs."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the scope of the core closure of 2026-12-25, which loses no user-visible feature. The scope and this task were relayed by the coordinating Agent; the implementing Agent did not see the approval itself."
+
+[change.contract]
+version = 1
+approved_base = "ca3bde2a74d3113472f807d8a129931e137e527d" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Agent's documentation says where code finds the files that a delegated task delivered, and names no call that does not exist."
+acceptance = ["Code that awaited a delegated task opens the delivered file in the documented way.", "No Agent document names fetch() on an Agent or a memory folder that does not exist."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The architecture pages describe no guide as running, and the listed constraints keep their force without naming one."
+acceptance = ["The passages state where the information stands now."]
+
+[change.contract.autonomy]
+allowed = ["Choose the wording and its place"]
+requires_confirmation = ["Any change of what a listed constraint forbids", "Any new call"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Correct the documents and open a delivered file in an integration test in the documented way."
