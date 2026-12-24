@@ -32,7 +32,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.app.interaction_use_cases import interaction_request_lifecycle
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.attention_queries import attention_summary
 from perdura.kernel.communication.channel_commands import MemberAdded
 from perdura.kernel.communication.endpoint_commands import EndpointRegistered
@@ -57,6 +56,7 @@ from perdura.kernel.communication.reducer import (
     reduce_communication,
 )
 from perdura.kernel.delivery.models import DeliveryState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,

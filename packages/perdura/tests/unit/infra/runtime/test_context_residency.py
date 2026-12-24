@@ -14,6 +14,7 @@ from helpers.context_execution import (
     read_responsible,
     responsible_descriptor,
 )
+from helpers.instance_rows import instance_rows, with_views
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context import ExecutionSettings
@@ -37,7 +38,6 @@ from perdura.infra.runtime.context_residency import (
 )
 from perdura.infra.runtime.stop_budget import HOST_STOP_CONTEXT_UNWIND_CEILING_SECONDS
 from perdura.kernel.actor.log_advance import ContextChanges
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.lifecycle_commands import (
@@ -144,7 +144,7 @@ class Ports:
                     opened_message_id=MessageId(f"open-{raw}"),
                 )
             )
-        self.instance = InstanceState(
+        self.instance = instance_rows(
             settings=InstanceSettingsState(),
             contexts=ContextDirectory(
                 personal_context_id=ContextId("root"), entries=tuple(entries)
@@ -814,10 +814,9 @@ async def test_an_open_child_agent_is_asked_for_reclaim_at_every_advance() -> No
         else entry
         for entry in ports.instance.contexts.entries
     )
-    ports.instance = ports.instance.model_copy(
-        update={
-            "contexts": ports.instance.contexts.model_copy(update={"entries": entries})
-        }
+    ports.instance = with_views(
+        ports.instance,
+        contexts=ports.instance.contexts.model_copy(update={"entries": entries}),
     )
     coordinator = ports.coordinator()
     await coordinator.reconcile()

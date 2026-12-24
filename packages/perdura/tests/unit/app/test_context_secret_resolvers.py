@@ -14,10 +14,10 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import CommandId, ContextId, SecretName

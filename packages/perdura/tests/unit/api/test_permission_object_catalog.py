@@ -24,13 +24,13 @@ from perdura.api.http.deps import get_application_services
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, OperationId
 
 pytestmark = pytest.mark.anyio

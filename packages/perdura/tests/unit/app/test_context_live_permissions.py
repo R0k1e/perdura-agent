@@ -33,9 +33,9 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ContextId, OperationId
 

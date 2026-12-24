@@ -56,8 +56,8 @@ from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId, RunId
 

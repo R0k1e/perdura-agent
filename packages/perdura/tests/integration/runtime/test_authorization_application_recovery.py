@@ -32,7 +32,6 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
 )
 from perdura.bootstrap.application_host import ShutdownClock
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
@@ -47,6 +46,7 @@ from perdura.kernel.communication.queries import (
     interaction_response_for,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,

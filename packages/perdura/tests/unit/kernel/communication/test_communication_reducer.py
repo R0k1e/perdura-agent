@@ -28,7 +28,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.attention_queries import (
     AttentionKind,
     attention_for,
@@ -63,6 +62,7 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,

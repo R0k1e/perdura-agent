@@ -59,7 +59,6 @@ from perdura.infra.plugin.message_definition_package import (
     ResourcePluginPackageReader,
     StoredPluginMessageDeclarationReader,
 )
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
@@ -69,8 +68,6 @@ from perdura.infra.runtime.context_artifacts import build_context_message_artifa
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.actor.instance_current_state import plan_initial_instance_state
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import opening_communication_facts
 from perdura.kernel.communication.reducer import (
     CommunicationState,
@@ -97,6 +94,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueSlot,
 )
 from perdura.kernel.instance.definitions import build_instance_message_definitions
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
@@ -106,7 +104,7 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.messaging.idempotency import derive_resource_id
 from perdura.kernel.resource.commands import RegisterResource, decide_register_resource
 from perdura.kernel.resource.messages import reduce_resource_message
-from perdura.kernel.resource.models import ResourceRecord, ResourceScope
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.kernel.run.commands import RunReturn, RunWait
 from perdura.kernel.run.messages import (
     RUN_STARTED,
@@ -159,14 +157,11 @@ async def _persist_context_with_file_shown(
     instance_definitions, _ = compose_effective_message_definition_registry(
         build_instance_message_definitions()
     )
-    instance_log = await SQLiteMessageLog.create_exclusive(
+    instance_log = await SQLiteMessageLog.open(
         instance_message_log_path(instance_dir),
         definitions=instance_definitions,
         scope=MessageScope.INSTANCE,
         owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
-        initial_plan=plan_initial_instance_state(
-            ActorStateOwnerId(str(LOCAL_INSTANCE_ID))
-        ),
     )
     await instance_log.close()
     descriptor = responsible_descriptor(CTX)
@@ -358,9 +353,7 @@ async def _persist_context_with_file_shown(
         }
     )
     reader = ResourcePluginPackageReader(
-        state_selector=instance_resource_state,
-        store=ContentAddressedResourceStore(instance_resources_root(instance_dir)),
-        scope=ResourceScope.INSTANCE,
+        ContentAddressedResourceStore(instance_resources_root(instance_dir))
     )
     packages = builtin_plugin_package_snapshot()
     builtin = load_builtin_plugin_message_artifacts(

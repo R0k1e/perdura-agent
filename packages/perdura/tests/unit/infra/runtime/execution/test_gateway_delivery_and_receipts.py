@@ -19,6 +19,11 @@ from helpers.context_execution import responsible_descriptor
 from helpers.email_delivery import email_delivery_credentials
 from helpers.gateway_identity import NoGatewaySpecReads
 from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
+from helpers.instance_rows import (
+    instance_receipt,
+    instance_rows,
+    run_command,
+)
 from helpers.instance_state import build_empty_instance_settings
 from helpers.json_narrowing import as_dict, as_list
 from helpers.long_context_history import long_context
@@ -129,7 +134,6 @@ from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     DirectDeliveryTarget,
@@ -187,14 +191,7 @@ from perdura.kernel.delivery.reducer import (
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
-from perdura.kernel.instance.gateways import (
-    InstanceGatewayState,
-    RegisterEmailConnection,
-    SetEmailBinding,
-    decide_register_email_connection,
-    decide_set_email_binding,
-    reduce_gateway_message,
-)
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
@@ -1186,36 +1183,20 @@ async def test_unread_email_exposes_summary_and_locator_without_the_body() -> No
 
 @dataclass
 class _EmailInstanceRuntime(BackendGatewayCommandAccess):
-    instance_state: InstanceState = field(
-        default_factory=lambda: InstanceState(settings=build_empty_instance_settings())
+    instance_state: InstanceRows = field(
+        default_factory=lambda: instance_rows(settings=build_empty_instance_settings())
     )
-    committed: list[object] = field(default_factory=list)
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance_state
 
     def command_time(self) -> OccurredAt:
         return OccurredAt(4.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        gateways = self.instance_state.gateways
-        if isinstance(data, RegisterEmailConnection):
-            message = decide_register_email_connection(data, gateways)
-        elif isinstance(data, SetEmailBinding):
-            message = decide_set_email_binding(data, gateways)
-        else:
-            raise AssertionError(f"unexpected command; name={command.name!r}")
-        self.committed.append(message)
-        self.instance_state = self.instance_state.model_copy(
-            update={"gateways": reduce_gateway_message(gateways, message)}
-        )
-        return AppendReceipt(
-            first_position=LogPosition(1),
-            last_position=LogPosition(1),
-            message_ids=(MessageId(str(message.meta.id)),),
-        )
+        self.instance_state, facts = run_command(self.instance_state, command.data)
+        return instance_receipt(self.instance_state, facts)
 
 
 @pytest.mark.anyio
@@ -1250,15 +1231,8 @@ async def test_durable_owner_resolution_routes_email_after_restart() -> None:
         operation_id=OperationId("op-bind"),
     )
 
-    replayed = InstanceGatewayState()
-    for message in runtime.committed:
-        replayed = reduce_gateway_message(replayed, message)
     after_restart = EmailConnectionUseCases(
-        _EmailInstanceRuntime(
-            instance_state=InstanceState(
-                settings=build_empty_instance_settings(), gateways=replayed
-            ),
-        )
+        _EmailInstanceRuntime(instance_state=runtime.state)
     )
 
     bindings = after_restart.bindings(connection_id=connection.connection_id)

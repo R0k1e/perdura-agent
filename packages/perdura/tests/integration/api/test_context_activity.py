@@ -51,7 +51,7 @@ from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success

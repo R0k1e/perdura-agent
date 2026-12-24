@@ -32,11 +32,11 @@ from perdura.infra.runtime.sandbox.filesystem_launch_lease import (
     NativeFilesystemLaunchLease,
 )
 from perdura.infra.runtime.sandbox.task_session_namespaces import TaskSessionNamespaces
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceBinding,
     FilesystemSourceRegistry,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,

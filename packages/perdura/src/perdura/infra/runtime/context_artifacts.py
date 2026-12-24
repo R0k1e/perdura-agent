@@ -15,7 +15,6 @@ from perdura.infra.plugin.message_definition_package import (
     ScopedPluginPackageReader,
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
@@ -30,6 +29,7 @@ from perdura.kernel.context.visibility_catalog import (
     install_context_message_visibility,
 )
 from perdura.kernel.delivery.definitions import DeliveryPolicyResolver
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
     CommittedMessageDefinitionInstaller,
@@ -56,7 +56,7 @@ class ContextMessageArtifacts:
 
 def build_context_message_artifacts(
     *,
-    instance_state: Callable[[], InstanceState],
+    instance_state: Callable[[], InstanceRows],
     instance_package_reader: ScopedPluginPackageReader,
     message_declarations: PluginMessageDeclarationReader,
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
@@ -87,7 +87,7 @@ def build_context_message_artifacts(
 
 @dataclass(frozen=True)
 class NativeContextArtifactsFactory:
-    instance_state: Callable[[], InstanceState]
+    instance_state: Callable[[], InstanceRows]
     instance_package_reader: ScopedPluginPackageReader
     message_declarations: PluginMessageDeclarationReader
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity]

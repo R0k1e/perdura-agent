@@ -26,11 +26,9 @@ from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_REVISION,
 )
 from perdura.infra.persistence.structure_digests import (
+    INSTANCE_ROW_STRUCTURES,
     PERSISTED_STRUCTURES,
     PersistedStructure,
-)
-from perdura.kernel.actor.instance_state_contracts import (
-    INSTANCE_PARTITION_CONTRACTS,
 )
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.partitions.catalog import CONTEXT_PARTITION_CONTRACTS
@@ -43,6 +41,7 @@ from perdura.kernel.execution.python_value import (
     PYTHON_VALUE_FORMAT_REVISION,
 )
 from perdura.kernel.instance.definitions import instance_message_definitions
+from perdura.kernel.instance.rows import INSTANCE_KINDS
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.payload_digest import structure_digest
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS
@@ -317,9 +316,6 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura-abi/src/perdura/abi/tool/async_result.py",
     "packages/perdura-abi/src/perdura/abi/tool/handle_ready.py",
     "packages/perdura-abi/src/perdura/abi/tool/results.py",
-    "packages/perdura/src/perdura/kernel/actor/instance_current_state.py",
-    "packages/perdura/src/perdura/kernel/actor/instance_state_contracts.py",
-    "packages/perdura/src/perdura/kernel/actor/state.py",
     "packages/perdura/src/perdura/kernel/communication/interaction_commands.py",
     "packages/perdura/src/perdura/kernel/communication/messages.py",
     "packages/perdura/src/perdura/kernel/communication/models.py",
@@ -377,13 +373,14 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/inbox/frame.py",
     "packages/perdura/src/perdura/kernel/inbox/models.py",
     "packages/perdura/src/perdura/kernel/instance/context_provisioning.py",
-    "packages/perdura/src/perdura/kernel/instance/context_provisioning_definitions.py",
+    "packages/perdura/src/perdura/kernel/instance/context_provisioning_commands.py",
     "packages/perdura/src/perdura/kernel/instance/dashboard_seen.py",
     "packages/perdura/src/perdura/kernel/instance/gateway_profile_generations.py",
     "packages/perdura/src/perdura/kernel/instance/gateways.py",
     "packages/perdura/src/perdura/kernel/instance/plugin_catalog.py",
     "packages/perdura/src/perdura/kernel/instance/plugin_messages.py",
     "packages/perdura/src/perdura/kernel/instance/plugins.py",
+    "packages/perdura/src/perdura/kernel/instance/rows.py",
     "packages/perdura/src/perdura/kernel/instance/run_manifest.py",
     "packages/perdura/src/perdura/kernel/instance/settings_models.py",
     "packages/perdura/src/perdura/kernel/instance/setup.py",
@@ -396,6 +393,7 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/messaging/actor_state_partitions.py",
     "packages/perdura/src/perdura/kernel/messaging/actor_state_planning.py",
     "packages/perdura/src/perdura/kernel/messaging/payload_digest.py",
+    "packages/perdura/src/perdura/kernel/messaging/rows.py",
     "packages/perdura/src/perdura/kernel/plugin_activation.py",
     "packages/perdura/src/perdura/kernel/plugin_configuration.py",
     "packages/perdura/src/perdura/kernel/operation/records.py",
@@ -1213,6 +1211,7 @@ def validate_persisted_structures(
     structures: Mapping[ActorStatePartition | MessageName, PersistedStructure] = (
         PERSISTED_STRUCTURES
     ),
+    rows: Mapping[str, PersistedStructure] = INSTANCE_ROW_STRUCTURES,
 ) -> tuple[str, ...]:
     """Require every partition's and core Message's declared shape to match the tree.
 
@@ -1231,10 +1230,17 @@ def validate_persisted_structures(
     """
 
     errors: list[str] = []
-    for contract in (
-        *INSTANCE_PARTITION_CONTRACTS,
-        *CONTEXT_PARTITION_CONTRACTS,
-    ):
+    for kind in INSTANCE_KINDS:
+        declared = rows.get(kind.name)
+        actual_digest = structure_digest(kind.body)
+        if declared is None or declared.digest != actual_digest:
+            errors.append(
+                "a stored row changed shape without a reviewed declaration; "
+                f"kind={kind.name!r} "
+                f"declared={None if declared is None else declared.digest} "
+                f"actual={actual_digest}"
+            )
+    for contract in CONTEXT_PARTITION_CONTRACTS:
         declared = structures.get(contract.partition)
         if declared is None:
             errors.append(

@@ -38,9 +38,9 @@ from perdura.infra.plugin.package_archive import (
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
@@ -142,7 +142,7 @@ class _Releases:
                 self.feishu.close()
 
 
-def _instance(host: LaneHost) -> InstanceState:
+def _instance(host: LaneHost) -> InstanceRows:
     return host_server_state(host.app).services.runtime.state
 
 

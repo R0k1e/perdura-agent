@@ -38,13 +38,12 @@ from perdura.infra.plugin.package_archive import (
     read_plugin_package_contents,
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.inference_admission import InferenceAdmitted
 from perdura.kernel.context.inference_reading import active_execution_configurations
 from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.plugin_commands import ContextPluginBound
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.instance.plugin_messages import InstancePluginBound
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.definition_installation import (
     ValidatedMessageDefinitionPublication,
 )
@@ -56,9 +55,7 @@ from perdura.kernel.messaging.definition_publication_names import (
     INFERENCE_ADMITTED,
     RUN_ADMITTED,
 )
-from perdura.kernel.resource.definitions import ResourceStateSelector
 from perdura.kernel.resource.errors import ResourceCorrupt
-from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import (
     PluginContentDigest,
@@ -156,39 +153,23 @@ class ScopedPluginPackageReader(Protocol):
     def read_verified(
         self,
         resource_id: ResourceId,
-        state: BaseModel,
+        catalog: InstanceRows,
     ) -> VerifiedPluginPackage: ...
 
 
 @dataclass(frozen=True)
 class ResourcePluginPackageReader:
-    """Resolve Resource identity from Actor state, then read exact CAS bytes."""
+    """Read the exact bytes of one package the Instance Catalog holds."""
 
-    state_selector: ResourceStateSelector
     store: ContentAddressedResourceStore
-    scope: ResourceScope
-
-    def __post_init__(self) -> None:
-        if not callable(self.state_selector):
-            raise TypeError(
-                "ResourcePluginPackageReader requires a ResourceState selector"
-            )
-        if not isinstance(self.store, ContentAddressedResourceStore):
-            raise TypeError(
-                "ResourcePluginPackageReader requires a content-addressed store"
-            )
 
     def read_verified(
-        self,
-        resource_id: ResourceId,
-        state: BaseModel,
+        self, resource_id: ResourceId, catalog: InstanceRows
     ) -> VerifiedPluginPackage:
-        resource_state = self.state_selector(state, self.scope)
-        record = resource_state.require(resource_id)
-        content = self.store.read(record)
+        record = catalog.resources.require(resource_id)
         return VerifiedPluginPackage(
             resource_id=resource_id,
-            content=content,
+            content=self.store.read(record),
             content_digest=str(record.digest),
         )
 
@@ -227,7 +208,7 @@ class PinnedPluginMessageDefinitionPublicationLoader:
         reader: ScopedPluginPackageReader,
         builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
         *,
-        instance_catalog: Callable[[], InstanceState] | None = None,
+        instance_catalog: Callable[[], InstanceRows],
         declarations: PluginMessageDeclarationReader | None = None,
     ) -> None:
         if not isinstance(reader, ScopedPluginPackageReader):
@@ -302,7 +283,7 @@ class PinnedPluginMessageDefinitionPublicationLoader:
                 for item in configuration.plugins
                 if item.binding is not None
             )
-            catalog = self._catalog_for(context) if bindings else None
+            catalog = self._instance_catalog()
             pins = tuple(
                 _context_catalog_pin(
                     binding.name,
@@ -317,7 +298,7 @@ class PinnedPluginMessageDefinitionPublicationLoader:
                 )
             )
         else:
-            catalog = self._catalog_for(state)
+            catalog = self._instance_catalog()
             pin = _publication_pin(
                 message,
                 state,
@@ -325,9 +306,7 @@ class PinnedPluginMessageDefinitionPublicationLoader:
                 instance_catalog=catalog,
             )
             pins = () if pin is None else (pin,)
-        artifacts = await self._publication_artifacts(
-            pins, state if catalog is None else catalog
-        )
+        artifacts = await self._publication_artifacts(pins, catalog)
         return LoadedMessageDefinitionPublication(
             message=message,
             definitions=artifacts.definitions,
@@ -340,13 +319,13 @@ class PinnedPluginMessageDefinitionPublicationLoader:
     ) -> CurrentMessageDefinitionArtifacts:
         """Load packages required by current bindings and nonterminal Runs."""
 
-        catalog = self._catalog_for(state)
+        catalog = self._instance_catalog()
         pins = _current_definition_pins(
             state, self._builtin_names, instance_catalog=catalog
         )
         artifacts = await self._publication_artifacts(
             pins,
-            state if catalog is None else catalog,
+            catalog,
             recovered_context=state if isinstance(state, ContextState) else None,
         )
         return CurrentMessageDefinitionArtifacts(
@@ -357,7 +336,7 @@ class PinnedPluginMessageDefinitionPublicationLoader:
     async def _publication_artifacts(
         self,
         pins: tuple[_PublicationPin, ...],
-        state: BaseModel,
+        catalog: InstanceRows,
         *,
         recovered_context: ContextState | None = None,
     ) -> LoadedPluginMessageArtifacts:
@@ -366,13 +345,13 @@ class PinnedPluginMessageDefinitionPublicationLoader:
         # One worker owns the publication's existing CAS I/O and any cold
         # declaration admission. Cancellation waits for that work to finish.
         return await to_thread.run_sync(
-            self._batch_artifacts, pins, state, recovered_context
+            self._batch_artifacts, pins, catalog, recovered_context
         )
 
     def _batch_artifacts(
         self,
         pins: tuple[_PublicationPin, ...],
-        state: BaseModel,
+        catalog: InstanceRows,
         recovered_context: ContextState | None,
     ) -> LoadedPluginMessageArtifacts:
         if recovered_context is not None:
@@ -388,7 +367,7 @@ class PinnedPluginMessageDefinitionPublicationLoader:
         presentations: list[MessagePresentationRegistration] = []
         for pin in pins:
             loaded_definitions, loaded_presentations = self._package_artifacts(
-                pin, state
+                pin, catalog
             )
             definitions.extend(loaded_definitions)
             presentations.extend(loaded_presentations)
@@ -396,19 +375,10 @@ class PinnedPluginMessageDefinitionPublicationLoader:
             definitions=tuple(definitions), presentations=tuple(presentations)
         )
 
-    def _catalog_for(self, state: BaseModel) -> InstanceState | None:
-        if not isinstance(state, ContextState):
-            return None
-        if self._instance_catalog is None:
-            raise PluginDefinitionPackageError(
-                "Context definition loading requires the Instance Catalog capability"
-            )
-        return self._instance_catalog()
-
     def _package_artifacts(
         self,
         pin: _PublicationPin,
-        state: BaseModel,
+        catalog: InstanceRows,
     ) -> tuple[
         tuple[MessageDefinition, ...],
         tuple[MessagePresentationRegistration, ...],
@@ -421,7 +391,7 @@ class PinnedPluginMessageDefinitionPublicationLoader:
         """
 
         try:
-            package = self._reader.read_verified(pin.package_id, state)
+            package = self._reader.read_verified(pin.package_id, catalog)
         except ResourceCorrupt as error:
             logger.warning(
                 "[plugin-content] A pinned Plugin package cannot be read; it "
@@ -503,7 +473,7 @@ def _publication_pin(
     state: BaseModel,
     builtin_names: frozenset[PluginName],
     *,
-    instance_catalog: InstanceState | None = None,
+    instance_catalog: InstanceRows | None = None,
 ) -> _PublicationPin | None:
     if isinstance(message.data, ContextPluginBound):
         payload = revalidate_closed_frozen_model(
@@ -532,39 +502,9 @@ def _publication_pin(
             payload.binding.content_digest,
             instance_catalog,
         )
-    if isinstance(message.data, InstancePluginBound):
-        payload = revalidate_closed_frozen_model(
-            message.data,
-            model_type=InstancePluginBound,
-            location="message_definition_package._publication_pin.instance",
-        )
-        instance_state = require_closed_frozen_model_instance(
-            state,
-            model_type=InstanceState,
-            location="message_definition_package._publication_pin.instance_state",
-        )
-        package = instance_state.plugins.package(payload.name, payload.version)
-        if package is None:
-            return None
-        if package.content_digest != payload.content_digest:
-            raise PluginDefinitionPackageError(
-                "message_definition_package._publication_pin requires the exact "
-                "Catalog package before Backend binding; "
-                f"name={payload.name!r} version={payload.version!r} "
-                f"content_digest={payload.content_digest!r}"
-            )
-        return _PublicationPin(
-            name=payload.name,
-            package_id=package.package_id,
-            content_digest=str(payload.content_digest),
-            manifest=package.manifest,
-            definition_refs=package.manifest.definitions,
-            scope=MessageScope.INSTANCE,
-            workspace_authored=package.admitted_for is not None,
-        )
     raise PluginDefinitionPackageError(
         "message_definition_package._publication_pin expected an exact "
-        "instance.plugin_bound or context.plugin_bound payload; "
+        "context.plugin_bound payload; "
         f"message_id={message.meta.id!r} payload={type(message.data).__qualname__}"
     )
 
@@ -573,7 +513,7 @@ def _current_definition_pins(
     state: BaseModel,
     builtin_names: frozenset[PluginName],
     *,
-    instance_catalog: InstanceState | None = None,
+    instance_catalog: InstanceRows | None = None,
 ) -> tuple[_PublicationPin, ...]:
     if isinstance(state, ContextState):
         current: set[tuple[PluginName, PluginVersion, PluginContentDigest]] = set()
@@ -606,27 +546,9 @@ def _current_definition_pins(
         if missing:
             raise ContextDefinitionPinUnavailable(tuple(missing))
         return tuple(pins)
-    if isinstance(state, InstanceState):
-        pins: list[_PublicationPin] = []
-        for binding in state.plugins.bindings:
-            package = state.plugins.package(binding.name, binding.version)
-            if package is None or package.content_digest != binding.content_digest:
-                continue
-            pins.append(
-                _PublicationPin(
-                    name=binding.name,
-                    package_id=package.package_id,
-                    content_digest=str(binding.content_digest),
-                    manifest=package.manifest,
-                    definition_refs=package.manifest.definitions,
-                    scope=MessageScope.INSTANCE,
-                    workspace_authored=package.admitted_for is not None,
-                )
-            )
-        return tuple(pins)
     raise PluginDefinitionPackageError(
         "message_definition_package._current_definition_pins: expected "
-        f"InstanceState or ContextState; actual={type(state).__qualname__}"
+        f"ContextState; actual={type(state).__qualname__}"
     )
 
 
@@ -634,7 +556,7 @@ def _resolves_to_no_package(
     name: PluginName,
     version: PluginVersion,
     builtin_names: frozenset[PluginName],
-    catalog: InstanceState | None,
+    catalog: InstanceRows | None,
 ) -> bool:
     """A pin nothing in the running Host answers installs no definitions.
 
@@ -651,7 +573,7 @@ def _context_catalog_pin(
     name: PluginName,
     version: PluginVersion,
     digest: PluginContentDigest,
-    catalog: InstanceState | None,
+    catalog: InstanceRows | None,
 ) -> _PublicationPin:
     if catalog is None:
         raise PluginDefinitionPackageError("Context pin requires its Instance Catalog")

@@ -64,7 +64,6 @@ from perdura.cli.composition import trajectory
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import (
     opening_communication_facts,
     operator_channel_id,
@@ -100,6 +99,7 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.run_manifest import RunContextBounds, project_run_manifest
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState

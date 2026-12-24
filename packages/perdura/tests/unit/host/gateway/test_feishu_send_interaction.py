@@ -23,7 +23,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.feishu.adapter import (
     FeiShuAdapter,
     build_approval_card,

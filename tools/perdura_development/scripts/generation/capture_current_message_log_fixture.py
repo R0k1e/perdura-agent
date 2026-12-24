@@ -55,7 +55,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HostFilesystemResources,
     walk_anchored,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import opening_communication_facts
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.communication.reducer import (
@@ -71,6 +70,7 @@ from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,

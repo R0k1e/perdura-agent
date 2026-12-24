@@ -6,6 +6,7 @@ import anyio
 import pytest
 from helpers.context_execution import responsible_descriptor
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.instance_rows import views
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.queued_inference import scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -310,7 +311,7 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
         ).record.declarations.settings.default_model_id == "context-model"
     async with native_external_runs(tmp_path, recover=True) as reopened:
         assert reopened.instance.control_plane_fault is None
-        assert reopened.instance.state == before
+        assert views(reopened.instance.state) == views(before)
         await reopened.instance.submit_instance(
             instance_settings_command(
                 reopened, "instance-after-restart", "recovered-instance-model"

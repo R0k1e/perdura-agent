@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.instance_rows import views
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message import (
@@ -95,7 +96,7 @@ async def test_context_provisioning_and_opened_fact_survive_recovery(
         assert await first.provisioning.create(intent) == ready
 
     async with native_external_runs(tmp_path, recover=True) as restarted:
-        assert restarted.instance.state == instance_state
+        assert views(restarted.instance.state) == views(instance_state)
         assert await restarted.provisioning.create(intent) == ready
         assert await restarted.contexts.snapshot(owner) == state
         assert (await restarted.contexts.snapshot(owner)).runs == ()

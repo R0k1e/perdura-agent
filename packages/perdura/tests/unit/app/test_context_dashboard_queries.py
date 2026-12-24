@@ -7,6 +7,7 @@ import pytest
 from helpers.communication_state import complete_communication
 from helpers.context_execution import bind_responsible, responsible_descriptor
 from helpers.file_watch_authority import prepared_host_watch_source
+from helpers.instance_rows import after_commands, instance_rows
 from helpers.long_context_history import long_context, personal_run_naming_history
 from helpers.upgraded_history import upgraded_state
 from helpers.work_result_facts import recorded_result
@@ -111,9 +112,8 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.instance.dashboard_seen import (
     DashboardSeenRecord,
-    DashboardSeenRecorded,
     InstanceDashboardSeenState,
-    reduce_dashboard_seen,
+    RecordDashboardSeen,
 )
 from perdura.kernel.resource.models import (
     ByteCount,
@@ -861,17 +861,19 @@ async def test_an_application_is_unseen_until_its_revision_is_viewed():
         return (await queries.applications(call(), port.owner)).items[0].unseen
 
     assert await unseen()
-    seen["state"] = reduce_dashboard_seen(
-        seen["state"],
-        DashboardSeenRecorded(
+    seen["state"] = after_commands(
+        instance_rows(dashboard_seen=seen["state"]),
+        RecordDashboardSeen(
             record=DashboardSeenRecord(
                 kind=DashboardSeenKind.APPLICATION,
                 context_id=port.owner,
                 subject="reading-desk",
                 version=1,
-            )
+            ),
+            message_id=MessageId("reading-desk-seen"),
+            occurred_at=OccurredAt(1),
         ),
-    )
+    ).dashboard_seen
     assert not await unseen()
     revision["value"] = 2
     assert await unseen()

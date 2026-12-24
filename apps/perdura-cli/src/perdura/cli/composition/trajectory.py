@@ -25,9 +25,6 @@ from perdura.app.channel_use_cases import (
     addressable_channel_message_meta,
     channel_message_view,
 )
-from perdura.app.config.host_environment_defaults import (
-    discover_host_environment_defaults,
-)
 from perdura.cli.composition.trajectory_inferences import (
     NativeMessages,
     code_run_rows,
@@ -75,9 +72,8 @@ from perdura.infra.plugin.package_root_store import (
     PLUGIN_PACKAGES_AREA,
     PluginPackageRootStore,
 )
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.actor_state_recovery import recover_instance_state
+from perdura.infra.runtime.actor_state_recovery import read_instance_rows
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
     canonical_builtin_plugin_packages,
@@ -91,7 +87,6 @@ from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_s
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.queries import (
     context_operator_channel,
@@ -110,6 +105,7 @@ from perdura.kernel.execution.usage import (
     job_spend,
 )
 from perdura.kernel.instance.definitions import build_instance_message_definitions
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.run_manifest import (
     RUN_MANIFEST_RECORDED_NAME,
     RunManifestRecorded,
@@ -121,7 +117,6 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.operation.file_paths import (
     recorded_file_operations,
 )
-from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.vfs.policy.access_policy import FileOperationDirection
 from perdura.primitive.identities import (
     ContextId,
@@ -477,16 +472,11 @@ async def _load_context_current_state(
         validate_history=False,
     )
     try:
-        recovered_instance = await recover_instance_state(
-            instance_log, host_defaults=discover_host_environment_defaults()
-        )
-        instance = recovered_instance.state
+        instance = await read_instance_rows(instance_log)
     finally:
         await instance_log.close()
     reader = ResourcePluginPackageReader(
-        state_selector=instance_resource_state,
-        store=ContentAddressedResourceStore(instance_resources_root(instance_root)),
-        scope=ResourceScope.INSTANCE,
+        ContentAddressedResourceStore(instance_resources_root(instance_root))
     )
     message_packages = frozenset(
         str(package.manifest.name)

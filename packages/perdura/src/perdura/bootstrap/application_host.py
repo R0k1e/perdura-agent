@@ -200,7 +200,6 @@ from perdura.infra.persistence.fs.path_guard import resolve_confined_dashboard_a
 from perdura.infra.persistence.instance.generation_gate import InstanceStoreInspection
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
-    instance_resources_root,
 )
 from perdura.infra.persistence.instance.store_readiness import (
     hold_validated_instance_store,
@@ -229,21 +228,16 @@ from perdura.infra.plugin.mcp_oauth import InstalledPackageMcpOAuthAdapter
 from perdura.infra.plugin.message_definition_package import (
     BuiltinPluginPackageIdentity,
     LoadedPluginMessageArtifacts,
-    PinnedPluginMessageDefinitionPublicationLoader,
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
 )
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.package_root_store import (
     PLUGIN_PACKAGES_AREA,
     PluginPackageRootStore,
 )
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.open_file_limit import raise_open_file_limit
 from perdura.infra.process.process_broker import ProcessBroker, ProcessBrokerLost
 from perdura.infra.resource.dashboard_assets import DASHBOARD_ASSETS_DIR
-from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
     load_builtin_plugin_message_artifacts,
@@ -374,13 +368,12 @@ from perdura.infra.transport.remote_access.access import (
 )
 from perdura.infra.update_surface import RecentReleaseLookup, resolve_product_version
 from perdura.kernel.actor.log_advance import CombinedLogAdvanceObserver, LogAdvanceHub
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.profile_config import OTelConfig
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.resource.models import ResourceScope
 from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
 from perdura.primitive.object_identity import ObjectKind, new_object_id
 from pydantic import BaseModel
@@ -981,17 +974,6 @@ async def _open_validated_application_services_with_process_broker(
         registry=process_registry,
         capacity=effective_security.sandbox_spare_processes,
     )
-    instance_publication_loader = PinnedPluginMessageDefinitionPublicationLoader(
-        ResourcePluginPackageReader(
-            state_selector=instance_resource_state,
-            store=ContentAddressedResourceStore(
-                instance_resources_root(paths.instance_dir)
-            ),
-            scope=ResourceScope.INSTANCE,
-        ),
-        builtin_package_identities,
-        declarations=StoredPluginMessageDeclarationReader(package_roots),
-    )
     runtime_diagnostic_sink = BindableRuntimeDiagnosticSink()
     trace_capture_binding = BindableLocalTraceCapture()
     runtime_diagnostic_resources = ExitStack()
@@ -1053,7 +1035,6 @@ async def _open_validated_application_services_with_process_broker(
                 on_control_plane_fault=on_control_plane_fault,
                 instance_root=paths.instance_dir,
                 inspection=inspection,
-                instance_publication_loader=instance_publication_loader,
                 observer=CombinedLogAdvanceObserver(LogAdvanceObservation(), activity),
                 mailbox_capacity=bootstrap.runtime.mailbox_queue_maxsize,
                 runtime_operation_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,

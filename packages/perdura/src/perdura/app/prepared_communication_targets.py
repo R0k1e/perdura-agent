@@ -28,7 +28,6 @@ from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
 from perdura.app.secret_operations import SecretOperationPort
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -45,6 +44,7 @@ from perdura.kernel.communication.queries import channel_by_id, message_by_id
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,

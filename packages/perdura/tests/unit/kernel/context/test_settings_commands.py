@@ -30,7 +30,6 @@ from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_agent_settings import agent_settings_patch
 from perdura.app.context_permission_rules import materialize_permission_rules
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import (
@@ -50,6 +49,7 @@ from perdura.kernel.context.settings_commands import (
     ContextSettingsChanged,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import (
