@@ -24,12 +24,12 @@ from perdura.kernel.context.python_value_retention import (
     text_value_refs,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.value_commands import message_values
 from perdura.kernel.context.value_index import (
     ResultBodyValue,
     StoredValue,
     ValueIndex,
     ValueKind,
+    message_values,
 )
 from perdura.kernel.execution.models import (
     StepExecutionRecord,

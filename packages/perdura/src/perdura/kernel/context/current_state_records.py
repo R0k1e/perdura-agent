@@ -4,7 +4,7 @@ workspace grants."""
 from __future__ import annotations
 
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
-from perdura.primitive.identities import PluginName, SecretName
+from perdura.primitive.identities import OperationId, PluginName, SecretName
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -35,3 +35,14 @@ class ContextWorkspaceGrants(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     entries: tuple[AlwaysAllowEntry, ...] = Field(min_length=1)
+
+
+class SourceReaders(BaseModel):
+    """The Operations whose recorded reads of one external source count now."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: str = Field(min_length=1)
+    read_by: OperationId
+    # The last download that wrote or fetched it, which names where it came from.
+    downloaded_by: OperationId | None = None
