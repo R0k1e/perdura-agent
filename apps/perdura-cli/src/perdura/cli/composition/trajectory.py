@@ -9,13 +9,15 @@ import json
 import os
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
 from anyio import to_thread
 from perdura.abi.context import ContextExecutionStatus
+from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import OperationRecord, StepOperationOrigin
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.channel import (
@@ -107,11 +109,14 @@ from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueUnavailable,
 )
+from perdura.kernel.execution.step_decision import (
+    StepCompletionShape,
+    classify_step_completion,
+)
 from perdura.kernel.execution.usage import (
-    InferenceTotals,
     InferenceUsageRecord,
-    context_inference_totals,
     iter_inference_usage,
+    job_spend,
 )
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.run_manifest import (
@@ -177,21 +182,45 @@ def _json_line(value: object) -> bytes:
     )
 
 
+def _step_deviations(records: Iterable[InferenceUsageRecord]) -> Counter[str]:
+    """Why requests of retired Steps needed another call or another answer."""
+
+    deviations: Counter[str] = Counter()
+    for record in records:
+        deviations.update(
+            attempt.cause or attempt.code.value for attempt in record.prior_attempts
+        )
+        error = record.operation.error
+        if record.completion is not None:
+            shape = classify_step_completion(record.completion, mode=StepMode.NORMAL)
+            if shape is not StepCompletionShape.EXECUTE:
+                deviations[shape.value] += 1
+        elif error is not None:
+            details = error.details if isinstance(error.details, dict) else {}
+            stated = details.get("completion_shape")
+            deviations[stated if isinstance(stated, str) else str(error.code)] += 1
+    return deviations
+
+
 def _usage_payload(
     state: ContextState,
-    totals: InferenceTotals,
+    records: Iterable[InferenceUsageRecord],
     request_deviation_counts: Mapping[str, int],
 ) -> dict[str, object]:
-    deviations = dict(totals.deviation_counts)
-    for cause, count in request_deviation_counts.items():
-        deviations[cause] = deviations.get(cause, 0) + count
+    spend = job_spend(state)
+    deviations = _step_deviations(records)
+    deviations.update(request_deviation_counts)
     return {
-        **totals.usage.model_dump(mode="json"),
-        "request_count": totals.request_count,
-        "step_count": totals.step_count,
+        **spend.usage.model_dump(mode="json"),
+        "request_count": spend.model_calls,
+        "unmeasured_request_count": spend.unmeasured_calls,
+        "failed_requests": spend.failed.model_dump(mode="json"),
+        "step_count": sum(
+            step.terminal is not None for step in legacy_steps.retained_steps(state)
+        ),
         "inference_count": len({turn.inference_id for turn in state.code_runs.turns}),
         "code_run_count": len(state.code_runs.records),
-        "deviation_counts": deviations,
+        "deviation_counts": dict(deviations),
     }
 
 
@@ -983,7 +1012,7 @@ def build_trajectory_files(
         )
     usage = _usage_payload(
         state,
-        context_inference_totals(state, ContextId(context_id)),
+        usage_records.values(),
         request_deviations(state, native),
     )
     committed_by: Mapping[OperationId, CodeRunRecord] = operation_code_runs(state)
