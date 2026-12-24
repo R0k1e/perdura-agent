@@ -54,18 +54,19 @@ def host_files() -> Iterator[Path]:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="One fixed line is appended to a file of the test's own folder; nothing is installed.",
+    reason="mktemp creates one empty file in the test's own folder; nothing is installed.",
 )
-def _write_a_line(folder: Path) -> str:
+def _leave_a_mark(folder: Path) -> str:
+    # Each run leaves a file of its own. A shell would run any code, and such a
+    # program is never offered for good.
     return (
-        'await shell.external(["/bin/sh", "-c", "echo ran >> lines.txt"],'
-        f' justification="Write the line.", cwd={str(folder)!r})'
+        'await shell.external(["/usr/bin/mktemp", "ran.XXXXXX"],'
+        f' justification="Leave a mark.", cwd={str(folder)!r})'
     )
 
 
-def _lines(folder: Path) -> int:
-    written = folder / "lines.txt"
-    return len(written.read_text().splitlines()) if written.exists() else 0
+def _runs(folder: Path) -> int:
+    return len(list(folder.glob("ran.*")))
 
 
 def _is_answer(command: Command) -> bool:
@@ -77,7 +78,7 @@ def _is_entry(command: Command) -> bool:
 
 
 def _names_the_command(command: Command) -> bool:
-    return "lines.txt" in command.data.model_dump_json()
+    return "ran.XXXXXX" in command.data.model_dump_json()
 
 
 def _hold_between_the_two_writes(root: Path, connection: Connection, cut: str) -> None:
@@ -86,11 +87,11 @@ def _hold_between_the_two_writes(root: Path, connection: Connection, cut: str) -
     async def run(monkeypatch: pytest.MonkeyPatch) -> None:
         with AgentScript() as script:
             await configure_local_provider(root, script.port, monkeypatch)
-            script.when("Write it", _write_a_line(Path(cut)))
+            script.when("Leave a mark", _leave_a_mark(Path(cut)))
             async with open_lane_host(root) as host:
                 person = Person(host)
                 agent = await person.personal()
-                await person.write(agent, "Write it")
+                await person.write(agent, "Leave a mark")
                 [card] = await person.asked(agent)
                 record, save = (
                     ContextCommandAdmission.submit_held,
@@ -126,7 +127,7 @@ async def test_a_host_killed_while_it_stores_the_answer_still_runs_the_call(
     agent = (
         await kill_host_at_cut(_hold_between_the_two_writes, store, str(host_files))
     ).decode()
-    assert _lines(host_files) == 0
+    assert _runs(host_files) == 0
     with AgentScript() as script:
         await configure_local_provider(store, script.port, monkeypatch)
         async with open_lane_host(store) as host:
@@ -145,7 +146,7 @@ async def test_a_host_killed_while_it_stores_the_answer_still_runs_the_call(
 
             calls = await person.until(ended, "the command to end")
     assert [call[1] for call in calls] == ["succeeded"], calls
-    assert _lines(host_files) == 1
+    assert _runs(host_files) == 1
 
 
 async def test_an_answer_that_is_not_recorded_leaves_settings_as_they_were(
@@ -155,12 +156,12 @@ async def test_an_answer_that_is_not_recorded_leaves_settings_as_they_were(
 
     with AgentScript() as script:
         await configure_local_provider(tmp_path, script.port, monkeypatch)
-        script.when("Write it", _write_a_line(host_files))
+        script.when("Leave a mark", _leave_a_mark(host_files))
         async with open_lane_host(tmp_path) as host:
             person = Person(host)
             settings = host_server_state(host.app).services.runtime
             agent = await person.personal()
-            await person.write(agent, "Write it")
+            await person.write(agent, "Leave a mark")
             [card] = await person.asked(agent)
             record = ContextCommandAdmission.submit_held
             entries_at_the_refusal = []
@@ -191,13 +192,13 @@ async def test_an_answer_that_is_not_recorded_leaves_settings_as_they_were(
             assert [row["message_id"] for row in await person.cards(agent)] == [
                 card["message_id"]
             ]
-            assert _lines(host_files) == 0
+            assert _runs(host_files) == 0
 
             # The same request again is recorded, and the call runs once.
             assert await answer("answer") == 200
             assert settings.state.settings.always_allow == (entry,)
             await person.rests(agent)
-            assert _lines(host_files) == 1
+            assert _runs(host_files) == 1
 
             await person.change(
                 "PATCH",
@@ -224,7 +225,7 @@ async def test_a_save_and_a_removal_at_the_same_moment_both_stay(
 
     with AgentScript() as script:
         await configure_local_provider(tmp_path, script.port, monkeypatch)
-        script.when("Write it", _write_a_line(host_files))
+        script.when("Leave a mark", _leave_a_mark(host_files))
         async with open_lane_host(tmp_path) as host:
             person = Person(host)
             await person.change(
@@ -239,7 +240,7 @@ async def test_a_save_and_a_removal_at_the_same_moment_both_stay(
                 },
             )
             agent = await person.personal()
-            await person.write(agent, "Write it")
+            await person.write(agent, "Leave a mark")
             [card] = await person.asked(agent)
             settings = host_server_state(host.app).services.runtime
             store = InstanceLifecycle.submit_instance
@@ -276,4 +277,4 @@ async def test_a_save_and_a_removal_at_the_same_moment_both_stay(
             assert kept == _KEPT
             assert saved.kind is EscalationKind.SHELL_EXTERNAL
             await person.rests(agent)
-            assert _lines(host_files) == 1
+            assert _runs(host_files) == 1
