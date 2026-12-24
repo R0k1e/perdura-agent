@@ -13,9 +13,12 @@ none as far as this boundary knows, and what it answers decides.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Protocol
 
+from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.plugin.runtime_settings import McpTransport
 from perdura.abi.tool.results import KernelError
+from perdura.primitive.identities import ContextId
 
 
 class McpOAuthAuthorizationRequired(KernelError):
@@ -29,6 +32,40 @@ class McpOAuthAuthorizationRequired(KernelError):
             "the operator authorizes it from the server's entry in Dashboard "
             "Plugins, or adds its credential to the server's headers"
         )
+
+
+class McpOAuthRenewalUnavailable(OperationRefused):
+    """The sign-in still stands, but its token could not be renewed just now."""
+
+    def __init__(self, connect_id: str) -> None:
+        super().__init__(
+            "mcp: the sign-in token of this server ended, and its authorization "
+            "server did not renew it just now; no call ran. Connect again later. If this "
+            "stays, the operator signs in again from the server's entry in "
+            "Dashboard Plugins.",
+            details={"connect_id": connect_id},
+        )
+
+
+class McpSignIn(Protocol):
+    """The Host's owner of the tokens that an operator's sign-in obtained."""
+
+    async def renewed(
+        self,
+        *,
+        connect_id: str,
+        context_id: ContextId,
+        secret_names: frozenset[str],
+        token: str,
+        refused: bool,
+    ) -> str | None:
+        """The token this Context sends in place of `token`, or None to keep it.
+
+        `secret_names` are the references the server's configuration resolved;
+        a sign-in that stored its token under another name answers None. Without
+        `refused` the Host renews only a token that is about to end.
+        """
+        ...
 
 
 class McpOAuthTransportAuthorization:
@@ -95,5 +132,7 @@ class McpOAuthTransportAuthorization:
 
 __all__ = [
     "McpOAuthAuthorizationRequired",
+    "McpOAuthRenewalUnavailable",
     "McpOAuthTransportAuthorization",
+    "McpSignIn",
 ]

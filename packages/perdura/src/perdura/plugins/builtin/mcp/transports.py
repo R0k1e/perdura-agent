@@ -1,6 +1,6 @@
 """MCP client transport adapters for stdio, Streamable HTTP, and SSE."""
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,9 +18,14 @@ from perdura.abi.plugin.host_cli import (
     HostCliStdinPort,
     HostCliStdoutPort,
 )
-from perdura.abi.plugin.mcp_oauth import McpOAuthTransportAuthorization
+from perdura.abi.plugin.mcp_oauth import (
+    McpOAuthAuthorizationRequired,
+    McpOAuthRenewalUnavailable,
+    McpOAuthTransportAuthorization,
+)
 from perdura.abi.plugin.mcp_runtime import MCPRuntimeServerConfig
 from perdura.abi.plugin.runtime_settings import McpTransport
+from perdura.plugins.builtin.mcp.session_credentials import SessionCredentials
 from pydantic import ValidationError
 
 
@@ -125,6 +130,8 @@ def _raise_for_http_statuses(connect_id: str, failure: BaseException) -> None:
     if isinstance(failure, BaseExceptionGroup):
         for member in failure.exceptions:
             _raise_for_http_statuses(connect_id, member)
+    elif isinstance(failure, McpOAuthRenewalUnavailable):
+        raise failure
     elif isinstance(failure, httpx.HTTPStatusError):
         McpOAuthTransportAuthorization.raise_for_status(
             connect_id=connect_id,
@@ -165,12 +172,49 @@ def _request_guard(
     return {"request": [before_request]}
 
 
+class _RenewedAuthorization(httpx.Auth):
+    """Sends the session's current token, and once more after a 401.
+
+    A server that answers 401 has not acted on the request, so sending it again
+    repeats nothing. The client's request hooks run for the second one too.
+    """
+
+    def __init__(self, connect_id: str, credentials: SessionCredentials) -> None:
+        self._connect_id = connect_id
+        self._credentials = credentials
+
+    async def async_auth_flow(
+        self, request: httpx.Request
+    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        closing = request.method == "DELETE"
+        if not closing:
+            await self._credentials.renew(refused=False)
+        sent = self._credentials.token
+        request.headers["Authorization"] = f"Bearer {sent}"
+        response = yield request
+        if response.status_code != httpx.codes.UNAUTHORIZED or closing:
+            return
+        if self._credentials.token == sent:
+            try:
+                await self._credentials.renew(refused=True)
+            except McpOAuthRenewalUnavailable as unavailable:
+                self._credentials.end_session(unavailable)
+                raise
+        if self._credentials.token != sent:
+            request.headers["Authorization"] = f"Bearer {self._credentials.token}"
+            response = yield request
+            if response.status_code != httpx.codes.UNAUTHORIZED:
+                return
+        self._credentials.end_session(McpOAuthAuthorizationRequired(self._connect_id))
+
+
 @asynccontextmanager
 async def open_mcp_transport(
     config: MCPRuntimeServerConfig,
     *,
     host_cli_executor: HostCliExecutorPort | None = None,
     authorize: Callable[[], Awaitable[None]] | None = None,
+    credentials: SessionCredentials | None = None,
 ) -> AsyncIterator[McpTransportStreams]:
     """Open one MCP transport using the effective immutable launch config.
 
@@ -191,12 +235,18 @@ async def open_mcp_transport(
             "open_mcp_transport: HTTP config has no URL; "
             f"server={config.name!r} transport={config.transport.value!r}"
         )
+    renewed = (
+        None
+        if credentials is None or credentials.token is None
+        else _RenewedAuthorization(config.name, credentials)
+    )
     if config.transport is McpTransport.STREAMABLE_HTTP:
         timeout = httpx.Timeout(timeout_seconds)
         async with (
             _http_status_normalized(config.name),
             httpx.AsyncClient(
                 headers=dict(config.headers),
+                auth=renewed,
                 timeout=timeout,
                 event_hooks=_request_guard(authorize),
             ) as client,
@@ -226,6 +276,7 @@ async def open_mcp_transport(
             sse_client(
                 config.url,
                 headers=dict(config.headers),
+                auth=renewed,
                 timeout=timeout_seconds,
                 sse_read_timeout=timeout_seconds,
                 httpx_client_factory=guarded_client,

@@ -1,5 +1,6 @@
 """Host-side writes of one Context secret, beside the settings and Agent paths."""
 
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -13,6 +14,7 @@ from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionCommands
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
+from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
@@ -35,6 +37,14 @@ class ContextSnapshots(Protocol):
     async def snapshot(self, context_id: ContextId) -> ContextState: ...
 
     def new_deadline(self) -> LocalDeadline: ...
+
+
+class ContextConfigurations(Protocol):
+    def current_lineage(
+        self, context_id: ContextId
+    ) -> AbstractAsyncContextManager[ContextLineage]: ...
+
+    def resolve_lineage(self, lineage: ContextLineage) -> ResolvedContext: ...
 
 
 @dataclass(frozen=True)
@@ -116,6 +126,7 @@ class PersonalContextSecrets:
 
     coordinator: ContextAdmissionCoordinator
     writer: ContextSecretWriter
+    configurations: ContextConfigurations
 
     async def store(self, name: str, value: str, command_id: CommandId) -> None:
         async with self.coordinator.hold():
@@ -140,6 +151,21 @@ class PersonalContextSecrets:
         declared = (await self._personal()).record.declarations
         return any(item.name == name for item in declared.secret_bindings)
 
+    async def reaches(self, name: str, context_id: ContextId) -> bool:
+        """Whether `name` means the Personal secret to this Context.
+
+        It does not once the Context disabled the name or bound its own value.
+        """
+
+        async with self.configurations.current_lineage(context_id) as lineage:
+            personal = self.writer.instance.state.contexts.personal_context_id
+            return any(
+                item.name == name
+                and item.binding is not None
+                and item.origin.context_id == personal
+                for item in self.configurations.resolve_lineage(lineage).secrets
+            )
+
     async def _personal(self) -> ContextState:
         context_id = self.writer.instance.state.contexts.personal_context_id
         if context_id is None:
@@ -147,4 +173,9 @@ class PersonalContextSecrets:
         return await self.writer.contexts.snapshot(context_id)
 
 
-__all__ = ["ContextSecretWriter", "ContextSnapshots", "PersonalContextSecrets"]
+__all__ = [
+    "ContextConfigurations",
+    "ContextSecretWriter",
+    "ContextSnapshots",
+    "PersonalContextSecrets",
+]

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import anyio
 import httpx
 import pytest
 from perdura.abi.plugin.runtime_settings import McpTransport
@@ -17,6 +18,7 @@ from perdura.app.mcp_oauth_use_cases import (
 from perdura.infra.persistence.security.mcp_oauth_state import (
     JsonFileMcpOAuthStateStore,
 )
+from perdura.primitive.identities import ContextId
 
 _HOST = "http://127.0.0.1:8420"
 
@@ -51,15 +53,18 @@ class _Secrets:
     def __init__(self) -> None:
         self.writes: list[tuple[str, str]] = []
         self.values: dict[str, str] = {}
-        self.commands: list[object] = []
+        self.keys: list[object] = []
 
     async def store(self, name: str, value: str, command_id: object) -> None:
-        self.commands.append(command_id)
+        del command_id
         self.writes.append((name, value))
         self.values[name] = value
 
     async def holds(self, name: str) -> bool:
         return name in self.values
+
+    async def reaches(self, name: str, context_id: ContextId) -> bool:
+        return context_id != "disabled" and name in self.values
 
     async def write_instance_secret(
         self,
@@ -68,7 +73,8 @@ class _Secrets:
         plaintext: str,
         idempotency_key: object,
     ) -> object:
-        del runtime, idempotency_key
+        del runtime
+        self.keys.append(idempotency_key)
         self.writes.append((name, plaintext))
         self.values[name] = plaintext
         return object()
@@ -97,6 +103,7 @@ def _service(
     tmp_path: Path,
     transport: httpx.AsyncBaseTransport,
     descriptor: McpOAuthServerDescriptor | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> tuple[McpOAuthApplicationService, _Resolver, _Secrets]:
     resolver = _Resolver(descriptor or _descriptor())
     secrets = _Secrets()
@@ -112,6 +119,7 @@ def _service(
             secrets=secrets,
             access_tokens=secrets,
             client_factory=build_client,
+            clock=clock or (lambda: 100.0),
         ),
         resolver,
         secrets,
@@ -223,7 +231,8 @@ async def test_callback_exchanges_code_stores_opaque_grant_and_binds_header(
     assert result.access_token_present is True
     assert secrets.writes == [
         (secrets.writes[0][0], "access-token"),
-        (secrets.writes[1][0], "refresh-token"),
+        (secrets.writes[1][0], "access-token"),
+        (secrets.writes[2][0], "refresh-token"),
     ]
     assert resolver.bound == [
         ("linear/cloud", OpaqueSecretRef(name=secrets.writes[0][0]))
@@ -285,7 +294,7 @@ async def test_stdio_is_not_an_oauth_server(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_refresh_replaces_access_secret_without_changing_grant_identity(
+async def test_refresh_keeps_the_new_token_with_the_host(
     tmp_path: Path,
 ) -> None:
     service, resolver, secrets = _service(tmp_path, _transport(_metadata_responses))
@@ -308,10 +317,11 @@ async def test_refresh_replaces_access_secret_without_changing_grant_identity(
     result = await service.refresh(_Runtime(), "linear/cloud")
 
     assert result.status == "authorized"
-    assert secrets.writes[-2][0] == before
     await service.refresh(_Runtime(), "linear/cloud")
+    # The Agent's secret stays: changing it would replace its live Plugins.
+    assert [name for name, _ in secrets.writes].count(before) == 1
     # Each refresh is its own write: a repeated key would keep the older token.
-    assert len(set(secrets.commands)) == len(secrets.commands) == 3
+    assert len(secrets.keys) == len(set(secrets.keys)) == 6
     assert resolver.bound[-1] == ("linear/cloud", OpaqueSecretRef(name=before))
 
 
@@ -383,3 +393,79 @@ async def test_invalid_grant_removes_authorization_and_projects_needs_authorizat
     assert (await service.status(_Runtime(), "linear/cloud")).status == (
         "needs_authorization"
     )
+
+
+@pytest.mark.asyncio
+async def test_renewal_answers_only_the_sign_in_and_context_it_belongs_to(
+    tmp_path: Path,
+) -> None:
+    now = [100.0]
+    refreshed: list[str] = []
+
+    def answers(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/token":
+            return _metadata_responses(request)
+        refreshed.append(request.content.decode())
+        return httpx.Response(
+            200,
+            json={
+                "access_token": f"access-{len(refreshed)}",
+                "refresh_token": f"refresh-{len(refreshed)}",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+            },
+            request=request,
+        )
+
+    service, _, secrets = _service(tmp_path, _transport(answers), clock=lambda: now[0])
+    start = await service.begin(
+        _Runtime(),
+        "linear/cloud",
+        scopes=(),
+        client=ClientRegistration(client_id="linear-client"),
+        host_url=_HOST,
+    )
+    await service.callback(
+        _Runtime(),
+        state=_state(start.authorization_url),
+        code="authorization-code",
+        issuer="https://issuer.example.test",
+        host_url=_HOST,
+    )
+    name = secrets.writes[0][0]
+
+    async def renewed(
+        token: str,
+        *,
+        refused: bool = True,
+        context: str = "agent",
+        names: frozenset[str] = frozenset({name}),
+    ) -> str | None:
+        return await service.renewed(
+            _Runtime(),
+            connect_id="linear/cloud",
+            context_id=ContextId(context),
+            secret_names=names,
+            token=token,
+            refused=refused,
+        )
+
+    # A server configured with another secret, or a Context without this one.
+    assert await renewed("access-1", names=frozenset({"other"})) is None
+    assert await renewed("access-1", context="disabled") is None
+    assert await renewed("access-1", refused=False) is None
+    assert len(refreshed) == 1
+
+    answered: list[str | None] = []
+
+    async def refused_once() -> None:
+        answered.append(await renewed("access-1"))
+
+    async with anyio.create_task_group() as callers:
+        for _ in range(4):
+            callers.start_soon(refused_once)
+    assert answered == ["access-2"] * 4
+    assert len(refreshed) == 2
+
+    now[0] += 3600 - 60
+    assert await renewed("access-2", refused=False) == "access-3"
