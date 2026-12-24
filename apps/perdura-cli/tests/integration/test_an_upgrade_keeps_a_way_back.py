@@ -18,6 +18,7 @@ import inspect
 import json
 import os
 import shlex
+import shutil
 import socket
 import sqlite3
 import sys
@@ -31,6 +32,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import anyio
+import portalocker
 import pytest
 from helpers.first_version_store import (
     remove_grounded_write_projection,
@@ -46,9 +48,7 @@ from helpers.subprocess_environment import (
 from perdura import __main__ as cli_entrypoint
 from perdura.abi.execution.process_environment import PERDURA_DASHBOARD_PORT_ENV
 from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
-from perdura.cli import app as cli
 from perdura.cli import version_switch
-from perdura.cli.composition import status as cli_status
 from perdura.cli.composition import update as cli_update
 from perdura.cli.version_switch import PREVIOUS_VERSION_REF
 from perdura.contracts.update_surface import ProductUpdateStatus
@@ -285,12 +285,13 @@ def _recorded_previous_version(checkout: Path) -> str | None:
     return completed.stdout.decode().strip() or None
 
 
-@pytest.fixture
-def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFixture:
-    origin = tmp_path / "origin.git"
-    _git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main", str(origin))
-    publisher = tmp_path / "publisher"
-    _git(tmp_path, "clone", "--quiet", str(origin), str(publisher))
+def _build_source_template(root: Path) -> str:
+    """An installed checkout, its publisher and an Instance that has started once."""
+
+    origin = root / "origin.git"
+    _git(root, "init", "--quiet", "--bare", "--initial-branch=main", str(origin))
+    publisher = root / "publisher"
+    _git(root, "clone", "--quiet", str(origin), str(publisher))
     old_revision = _commit(
         publisher,
         {
@@ -301,8 +302,8 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         },
         "Old build",
     )
-    checkout = tmp_path / "checkout"
-    _git(tmp_path, "clone", "--quiet", str(origin), str(checkout))
+    checkout = root / "checkout"
+    _git(root, "clone", "--quiet", str(origin), str(checkout))
     anyio.run(
         partial(
             anyio.run_process,
@@ -311,7 +312,7 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         )
     )
 
-    instance = tmp_path / "instance"
+    instance = root / "instance"
     returncode, _stdout, stderr = _run_perdura(
         instance,
         "settings",
@@ -320,8 +321,6 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         str(_OBSERVATION_WINDOW_CEILING),
     )
     assert returncode == 0, stderr
-    port = str(reserve_local_port())
-    monkeypatch.setenv(PERDURA_DASHBOARD_PORT_ENV, port)
     # The first start creates the Personal Context, so every switch below has
     # a Context to open.
     returncode, stdout, stderr = _run_perdura(
@@ -329,12 +328,54 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         "start",
         "--no-open",
         "--check-and-stop",
-        environment=host_subprocess_environment(PERDURA_DASHBOARD_PORT=port),
+        environment=host_subprocess_environment(
+            PERDURA_DASHBOARD_PORT=str(reserve_local_port())
+        ),
     )
     assert returncode == 0, stderr
     assert json.loads(stdout.splitlines()[-1])["opened"]
-    monkeypatch.setattr(cli, "__file__", str(checkout / "apps/perdura-cli/app.py"))
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    return old_revision
+
+
+@pytest.fixture(scope="session")
+def source_template(
+    tmp_path_factory: pytest.TempPathFactory, testrun_uid: str
+) -> tuple[Path, str]:
+    """The template every worker of this run copies, built by the first to ask."""
+
+    base = tmp_path_factory.getbasetemp()
+    if base.name.startswith("popen-gw"):
+        base = base.parent
+    root = base / f"upgrade-template-{testrun_uid}"
+    revision = root / "old-revision"
+    with portalocker.Lock(
+        f"{root}.lock", mode="a", timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
+    ):
+        if not revision.is_file():
+            shutil.rmtree(root, ignore_errors=True)
+            root.mkdir()
+            revision.write_text(_build_source_template(root))
+    return root, revision.read_text()
+
+
+@pytest.fixture
+def source_fixture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source_template: tuple[Path, str],
+) -> SourceFixture:
+    template, old_revision = source_template
+    shutil.copytree(template, tmp_path, symlinks=True, dirs_exist_ok=True)
+    publisher = tmp_path / "publisher"
+    checkout = tmp_path / "checkout"
+    for clone in (publisher, checkout):
+        _git(clone, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
+    instance = tmp_path / "instance"
+    monkeypatch.setenv(PERDURA_DASHBOARD_PORT_ENV, str(reserve_local_port()))
+    monkeypatch.setattr(
+        cli_update, "__file__", str(checkout / "apps/perdura-cli/app.py")
+    )
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
         "build_cli_product_update_summary",

@@ -9,12 +9,14 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 
 import httpx
+import typer
 from perdura.cli.composition.status_snapshot import (
     CliStatusSnapshot,
     read_cli_status_snapshot,
 )
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.contracts.config.models import RuntimeCheckResult
+from perdura.contracts.dashboard.access import DEFAULT_DASHBOARD_PORT
 from perdura.infra.process.process_liveness import capture_process_identity
 from perdura.infra.runtime.host_restart import (
     HostRestart,
@@ -32,6 +34,17 @@ from perdura.infra.setup.runtime_checks import instance_store_check
 from perdura.infra.transport.remote_access.access import (
     LOCALHOST_IPV4,
     dashboard_ui_url,
+)
+
+PATHS_PORT_OPTION = typer.Option(
+    None,
+    "--port",
+    help=f"Port to use when rendering the dashboard URL. Defaults to the running Host's port, else PERDURA_DASHBOARD_PORT, else {DEFAULT_DASHBOARD_PORT}.",
+)
+STATUS_JSON_OPTION = typer.Option(
+    False,
+    "--json",
+    help="Print the full status as one JSON object instead of the summary.",
 )
 
 
@@ -115,7 +128,11 @@ def _host_restart(
     return host_restart_of(instance_dir, capture_process_identity(holder.pid))
 
 
-def run_status(*, port: int | None, json_output: bool) -> int:
+def status_command(
+    port: int | None = PATHS_PORT_OPTION,
+    json_output: bool = STATUS_JSON_OPTION,
+) -> int:
+    """Print a short summary of this Instance and its Host."""
     snapshot = read_cli_status_snapshot(port=port)
     paths = snapshot.paths
     holder = snapshot.ownership.holder

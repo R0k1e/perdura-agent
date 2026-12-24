@@ -31,17 +31,14 @@ from perdura.abi.runtime_diagnostics import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import BoundaryProblem, NotFoundBoundaryError
 from perdura.app.diagnostics_queries import DiagnosticsQueries
-from perdura.cli.commands.observe import (
+from perdura.cli.composition import observe_commands
+from perdura.cli.composition.observe_commands import (
     context_command,
     observe_app,
     trace_command,
     usage_command,
 )
-from perdura.cli.context import (
-    CliCompositionReference,
-    CliDependencies,
-    CliProviderDependencies,
-)
+from perdura.cli.context import CliDependencies, CliProviderDependencies
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
@@ -422,18 +419,6 @@ def _context_payload() -> JsonObject:
 _TEST_INSTANCE_ROOT = Path("/tmp/perdura-observe-test-instance")
 
 
-class _RecordedCompositions:
-    def __init__(self, scope):
-        self.scope = scope
-
-    def resolve[Composition](
-        self, reference: CliCompositionReference[Composition]
-    ) -> Composition:
-        if isinstance(self.scope, reference.interface):
-            return self.scope
-        raise AssertionError(f"Unexpected composition {reference}")
-
-
 class _UnusedApplicationFactory:
     def open(self, **kwargs):
         raise AssertionError("Recorded observation opened the execution Host")
@@ -442,7 +427,10 @@ class _UnusedApplicationFactory:
         raise AssertionError("Recorded observation opened the settings writer")
 
 
-def _cli_dependencies(factory: _RecordedServicesScope) -> CliDependencies:
+def _cli_dependencies(
+    monkeypatch: pytest.MonkeyPatch, factory: _RecordedServicesScope
+) -> CliDependencies:
+    monkeypatch.setattr(observe_commands, "open_recorded_diagnostics", factory)
     return CliDependencies(
         build_provider_dependencies=_unused_provider_dependencies,
         application_factory=_UnusedApplicationFactory(),
@@ -450,7 +438,6 @@ def _cli_dependencies(factory: _RecordedServicesScope) -> CliDependencies:
         instance_explicit=False,
         remote_client_factory=_UnusedRemoteClientFactory(),
         backend_server_state=build_local_only_backend_server_state(),
-        compositions=_RecordedCompositions(factory),
     )
 
 
@@ -480,10 +467,12 @@ class _RecordedServicesScope:
 
 
 @pytest.mark.asyncio
-async def test_open_and_dispatch_returns_the_recorded_context_view(capsys) -> None:
+async def test_open_and_dispatch_returns_the_recorded_context_view(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     services = _services()
     factory = _RecordedServicesScope(services)
-    dependencies = _cli_dependencies(factory)
+    dependencies = _cli_dependencies(monkeypatch, factory)
 
     exit_code = await anyio.to_thread.run_sync(
         lambda: context_command(
@@ -495,6 +484,7 @@ async def test_open_and_dispatch_returns_the_recorded_context_view(capsys) -> No
 
 
 def test_run_observability_query_prints_only_the_json_result_to_stdout(
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """`cli_output_contract`: stdout carries exactly one JSON result; no
@@ -502,7 +492,7 @@ def test_run_observability_query_prints_only_the_json_result_to_stdout(
 
     services = _services()
     factory = _RecordedServicesScope(services)
-    dependencies = _cli_dependencies(factory)
+    dependencies = _cli_dependencies(monkeypatch, factory)
 
     exit_code = context_command(
         _RootContext(dependencies), context_id=str(LONG_CONTEXT_ID)
@@ -516,6 +506,7 @@ def test_run_observability_query_prints_only_the_json_result_to_stdout(
 
 
 def test_run_observability_query_reports_failure_on_stderr_with_empty_stdout(
+    monkeypatch: pytest.MonkeyPatch,
     capsys,
 ) -> None:
     services = _services()
@@ -526,7 +517,7 @@ def test_run_observability_query_reports_failure_on_stderr_with_empty_stdout(
         )
     )
     dependencies = _cli_dependencies(
-        _RecordedServicesScope(Services(diagnostics, services.provider))
+        monkeypatch, _RecordedServicesScope(Services(diagnostics, services.provider))
     )
     exit_code = context_command(
         _RootContext(dependencies), context_id=str(LONG_CONTEXT_ID)
@@ -548,10 +539,11 @@ class _RootContext:
 
 
 def test_context_command_reads_the_context_totals(
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = _services()
-    dependencies = _cli_dependencies(_RecordedServicesScope(services))
+    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
 
     exit_code = context_command(
         _RootContext(dependencies),
@@ -564,10 +556,11 @@ def test_context_command_reads_the_context_totals(
 
 
 def test_usage_command_reads_the_context_totals(
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = _services()
-    dependencies = _cli_dependencies(_RecordedServicesScope(services))
+    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
 
     exit_code = usage_command(
         _RootContext(dependencies),
@@ -581,10 +574,11 @@ def test_usage_command_reads_the_context_totals(
 
 
 def test_trace_command_wires_trace_id_into_the_query(
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = _services()
-    dependencies = _cli_dependencies(_RecordedServicesScope(services))
+    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
 
     exit_code = trace_command(
         _RootContext(dependencies),
@@ -601,10 +595,10 @@ def test_trace_command_wires_trace_id_into_the_query(
     assert printed[0]["code_run_id"] == "step-0"
 
 
-def test_observe_cli_projects_context_usage_and_trace_without_execution_selectors() -> (
-    None
-):
-    dependencies = _cli_dependencies(_RecordedServicesScope(_services()))
+def test_observe_cli_projects_context_usage_and_trace_without_execution_selectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(_services()))
     runner = CliRunner()
     for command, selection in (
         ("context", []),
