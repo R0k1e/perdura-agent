@@ -106,6 +106,7 @@ from perdura.kernel.context.partitions.declaration import (
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
     CONTEXT_PLUGIN_DISABLEMENT,
+    CONTEXT_SECRET_BINDING,
 )
 from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
 from perdura.kernel.context.partitions.legacy_execution import (
@@ -125,6 +126,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
     actor_state_record_key,
@@ -554,6 +556,28 @@ class ContextSupervisor:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error
             return metadata
+
+    async def read_secret_bindings(
+        self, context_id: ContextId
+    ) -> tuple[InstanceSecretBinding, ...]:
+        """Read the committed secret bindings without opening the Context's owner.
+
+        A failure is the caller's alone: it leaves the Context available.
+        """
+        entry = self._entry(context_id)
+        materialization = await to_thread.run_sync(
+            partial(
+                read_current_state_partitions,
+                context_store_path(self._instance_root, context_id),
+                scope=MessageScope.CONTEXT,
+                partitions=(
+                    CONTEXT_METADATA.partition,
+                    CONTEXT_SECRET_BINDING.partition,
+                ),
+            )
+        )
+        require_context_metadata_owner(read_context_metadata(materialization), entry)
+        return CONTEXT_SECRET_BINDING.payloads(materialization)
 
     async def read_current_operation(
         self, context_id: ContextId, operation_id: OperationId
