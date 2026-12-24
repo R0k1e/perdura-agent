@@ -142,9 +142,14 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
                 and parked(state),
                 what="the file to wake the Agent",
             )
-            firing = inference.received_payloads[asked]
+            # The WorkItem the Task left may remind the Agent too; the file's
+            # firing is the first request that names the file.
+            firing = next(
+                request
+                for request in inference.received_payloads[asked:]
+                if _reads(request, "order.txt")
+            )
             assert _reads(firing, _TEXT)
-            assert _reads(firing, "order.txt")
             told = woken.code_runs.settled[-1]
             assert told.decision is not None and told.decision.reason == _TEXT
             await post_directed_message(host, context, "Are you there?")
