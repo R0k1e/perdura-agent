@@ -6,8 +6,7 @@
 .product-section-body:empty { display: none; }
 .product-section-heading { align-items: baseline; }
 .product-section-title { min-width: 0; }
-.product-section-title > :is(h2, h3),
-.product-subsection-heading { font-size: var(--role-section-title-size); line-height: 1.5; font-weight: var(--weight-semibold); }
+.product-section-title > :is(h2, h3) { font-size: var(--role-section-title-size); line-height: 1.5; font-weight: var(--weight-semibold); }
 .product-section-body > p { line-height: 1.7; }
 
 .page-head { flex: none; min-width: 0; }
@@ -24,7 +23,6 @@
 .page-head-reason code { font-family: var(--font-mono); font-size: var(--role-code-size); }
 .page-head-meta { display: flex; flex-wrap: wrap; }
 .page-head-meta > span + span::before { content: "·"; }
-.product-subsection-heading { margin: 0; padding: var(--spacing-loose) 0 var(--spacing-normal); }
 .page-head { padding-bottom: var(--section-gap); }
 .page-head-status { margin: 0; padding: var(--spacing-tight) 0 0; }
 .page-head-meta > span + span::before { padding-inline: var(--spacing-normal); }
