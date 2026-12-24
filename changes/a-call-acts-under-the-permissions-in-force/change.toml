@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-call-acts-under-the-permissions-in-force"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: establish whether callers of the current file policy can act on an earlier one, and fix an access that should have been refused."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized having the permission in force at the moment of an access decide it, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A call that waited reads its files and starts its process under the permissions in force at that moment."
+acceptance = ["A file blocked while a send waits for its card is not read or sent, and the call says why.", "A file blocked while the sources of Context entries are compared is not read.", "A command approved after the sandbox was turned on does not run outside it.", "A permission widened during the wait does not make the call fail.", "The card settles once and does not stay open."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the current permission is read", "Extend shared test doubles"]
+requires_confirmation = ["A change of what an approval card grants", "A storage format change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce each access under an earlier permission, then read the permission where the access happens."
