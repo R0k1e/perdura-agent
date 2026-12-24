@@ -479,7 +479,10 @@ class ContextSupervisor:
             self._require_available(context_id)
             existing = self._owners.get(context_id)
             if existing is not None:
-                return existing
+                if not self._stops[context_id].is_set():
+                    return existing
+                # Its release gave up waiting for a slow close.
+                await self._close_owner_held(context_id)
             try:
                 return await group.start(self._serve_owner, entry)
             except Exception as error:

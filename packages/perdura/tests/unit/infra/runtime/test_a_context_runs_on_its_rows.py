@@ -21,13 +21,16 @@ from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
 )
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.infra.runtime import context_supervisor
 from perdura.infra.runtime.context_supervisor import (
     ContextActorArtifacts,
     ContextSupervisor,
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
+from perdura.kernel.context import actor as context_actor
 from perdura.kernel.context.command_table import context_commands
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
@@ -49,6 +52,8 @@ from perdura.primitive.identities import (
 
 STARTED = 1_000_000.0
 DAY = 86_400.0
+# A close this file makes slow outlasts a wait this short.
+_SHORT = 0.3
 
 
 def _any_packages(_rows: RowReader) -> None:
@@ -64,6 +69,7 @@ class _Host:
     """The Instance's directory of one Context, and a supervisor over it."""
 
     root: Path
+    shutdown_timeout_seconds: float = 5
     entry: ContextDirectoryEntry = field(
         default_factory=lambda: ContextDirectoryEntry(
             intent=ContextProvisioningIntent(
@@ -103,7 +109,7 @@ class _Host:
             clock=lambda: OccurredAt(STARTED),
             mailbox_capacity=8,
             command_timeout_seconds=5,
-            shutdown_timeout_seconds=5,
+            shutdown_timeout_seconds=self.shutdown_timeout_seconds,
             diagnostics=BindableRuntimeDiagnosticSink(),
         )
         async with contexts.running():
@@ -257,3 +263,69 @@ async def test_opening_discards_only_what_an_earlier_host_abandoned(tmp_path) ->
     assert store.read_content(abandoned.digest) is None
     assert store.read_content(again.digest) == b"put again"
     assert store.read_content(fresh.digest) == b"fresh"
+
+
+async def test_a_command_whose_caller_gave_up_still_keeps_the_owner(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _Host(tmp_path)
+    started, finish = anyio.Event(), anyio.Event()
+    execute = context_actor.execute_command
+
+    async def slow(*asked):
+        started.set()
+        await finish.wait()
+        return await execute(*asked)
+
+    async with host.running() as contexts:
+        await _send(contexts, _control(ContextControlAction.PAUSE, "pause"))
+        monkeypatch.setattr(context_actor, "execute_command", slow)
+        async with anyio.create_task_group() as group:
+
+            async def asks() -> None:
+                await _send(contexts, _control(ContextControlAction.RESUME, "resume"))
+
+            group.start_soon(asks)
+            await started.wait()
+            group.cancel_scope.cancel()
+            with anyio.CancelScope(shield=True):
+                released = await _release_soon(contexts)
+                finish.set()
+        monkeypatch.setattr(context_actor, "execute_command", execute)
+        assert released is False
+        await _send(contexts, _control(ContextControlAction.PAUSE, "pause-again"))
+
+
+async def _release_soon(contexts) -> bool | None:
+    with anyio.move_on_after(1):
+        return await contexts.release(CONTEXT)
+    return None
+
+
+@pytest.mark.parametrize("owner_waits_too", [False, True])
+async def test_a_store_that_closes_slowly_opens_for_the_next_command(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, owner_waits_too: bool
+) -> None:
+    """The supervisor's wait may end before the owner's, or both may end."""
+
+    host = _Host(tmp_path, _SHORT if owner_waits_too else 5)
+    close = SQLiteMessageLog.close
+
+    async def slow(self) -> None:
+        with anyio.CancelScope(shield=True):
+            await anyio.sleep(3 * _SHORT)
+            await close(self)
+
+    async with host.running() as contexts:
+        assert await contexts.release(CONTEXT)
+        await _send(contexts, _control(ContextControlAction.PAUSE, "pause"))
+        monkeypatch.setattr(
+            context_supervisor, "unwind_seconds", lambda _clock, _limit: _SHORT
+        )
+        monkeypatch.setattr(SQLiteMessageLog, "close", slow)
+        with pytest.raises(ContextRuntimeUnavailableError):
+            await contexts.release(CONTEXT)
+        monkeypatch.setattr(SQLiteMessageLog, "close", close)
+        await anyio.sleep(6 * _SHORT)
+        await _send(contexts, _control(ContextControlAction.RESUME, "resume"))
+        assert not (await contexts.now(CONTEXT)).record.paused
