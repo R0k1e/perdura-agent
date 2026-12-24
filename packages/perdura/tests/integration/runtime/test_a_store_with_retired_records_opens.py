@@ -73,6 +73,12 @@ def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
     )
 
 
+def _native_inference_count(state: ContextState) -> int:
+    """How many Inferences this build ran; the converted one asked nothing."""
+
+    return sum(1 for item in _inferences(state) if item.origin.run_id is None)
+
+
 def _reads_its_last_settlement(state: ContextState) -> bool:
     """Whether the latest inference read the latest CodeRun's settlement."""
 
@@ -134,16 +140,23 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
             asked = inference.request_count
             workspace = context_workspace_root(root, context)
             (workspace / "order.txt").write_text("new")
+            # The WorkItem the Task left may remind the Agent too, and the
+            # firing waits while that Inference runs: the Agent has heard the
+            # file once a request names it and the Context parks after it. Each
+            # native Inference asks once, so a state that holds one for every
+            # request is not older than the last request.
             woken = await wait_for_context_state(
                 server,
                 context_id=context,
                 predicate=lambda state: _agent_subscriptions(state)["file"][0] == 1
-                and len(_inferences(state)) > len(_inferences(opened))
+                and _native_inference_count(state) == inference.request_count
+                and any(
+                    _reads(request, "order.txt")
+                    for request in inference.received_payloads[asked:]
+                )
                 and parked(state),
                 what="the file to wake the Agent",
             )
-            # The WorkItem the Task left may remind the Agent too; the file's
-            # firing is the first request that names the file.
             firing = next(
                 request
                 for request in inference.received_payloads[asked:]
