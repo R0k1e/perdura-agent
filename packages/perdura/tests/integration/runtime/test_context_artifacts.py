@@ -20,7 +20,6 @@ from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactor
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
@@ -139,7 +138,6 @@ async def test_real_resource_admission_and_restart_use_native_context_artifacts(
     artifacts = NativeContextArtifactsFactory(
         skill_is_effective=lambda run, plugin, name: False,
         delivery_policies=fixture_delivery_policy,
-        execution_config=ExecutionConfig(runtime_operation_timeout_seconds=5),
         instance_state=lambda: instance,
         builtin_names=frozenset(),
         resource_dependencies=ResourceCommandDependencies(

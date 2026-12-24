@@ -178,7 +178,8 @@ async def test_current_writer_roundtrip_and_reopen_keep_file_timer_and_actual_ca
     assert file.filesystem_source.identity.owner_context_id == CONTEXT_ID
     assert file.filesystem_source.identity.path == "/workspace/watched"
     assert file.filesystem_source.requested_identity == file.filesystem_source.identity
-    assert file.registered_by_run_id in {run.invocation.run_id for run in restored.runs}
+    assert restored.runs == ()
+    assert file.registered_by_run_id is None
     assert isinstance(timer.source, TimerAtSource)
     assert timer.filesystem_source is None
     [rule] = restored.record.declarations.permissions.rules

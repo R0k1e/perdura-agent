@@ -196,7 +196,7 @@ async def _write_context_scope_configuration(tmp_path: Path) -> _ContextWrite:
     service, runtime, backend, _materializer = _harness(tmp_path, agent=True)
     caller = ContextCaller(
         context_id=ContextId("leaf"),
-        run_id=RunId("agent"),
+        run_id=None,
         operation_id=OperationId("configure"),
     )
     await service.configure_agent(

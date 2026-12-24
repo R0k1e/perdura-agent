@@ -2,8 +2,8 @@
 
 import pytest
 from helpers.context_definitions import context_commands
-from helpers.declared_waker_fixtures import CONTEXT_ID, RUN_ID
 from helpers.native_approval_contracts import resolve_native_approval
+from helpers.native_work import CONTEXT_ID
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
@@ -47,7 +47,6 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import ContextId, InstanceId, MessageId, OccurredAt
 
 _FILE = PermissionRequirement(
@@ -111,7 +110,7 @@ def test_task_approval_does_not_grant_file_network_or_plugin_authority():
     assert decision.missing == (_PLUGIN,)
     assert decision.asks[0].kind is EscalationKind.PLUGIN_CHANGE
     assert decision.denied == ()
-    assert run_by_id(result.after, RUN_ID) == run_by_id(result.before, RUN_ID)
+    assert result.after.code_runs == result.before.code_runs
     later = _decide(ContextLineage(nodes=(owner,)))
     assert later.allowed == (_FILE, _NETWORK)
     child = _child_of(owner)
@@ -209,7 +208,7 @@ def test_positive_answers_cannot_authorize_a_later_goal(decision):
     )
     answer = ResolveInteraction(
         context_id=CONTEXT_ID,
-        run_id=RUN_ID,
+        run_id=None,
         channel_id=operator_channel_id(CONTEXT_ID),
         sender_endpoint_id=dashboard_endpoint_id(CONTEXT_ID),
         request_message_id=MessageId("approval-request"),
@@ -454,7 +453,7 @@ def test_an_account_approval_stores_a_task_rule_on_the_requesting_context():
     account = _account()
     stronger = _account(PermissionLevel.READ_WRITE)
     result = resolve_native_approval(
-        ApprovalDecision.APPROVE, (_account_request(account, _FILE),)
+        ApprovalDecision.TASK, (_account_request(account, _FILE),)
     )
     rules = result.after.record.declarations.permissions.rules
     assert len(rules) == 1
@@ -484,6 +483,13 @@ def test_an_account_approval_stores_a_task_rule_on_the_requesting_context():
     expired = _decide(ContextLineage(nodes=(later,)), (account,))
     assert expired.missing == (account,)
     assert expired.allowed == ()
+
+
+def test_an_account_approved_once_leaves_no_rule():
+    result = resolve_native_approval(
+        ApprovalDecision.APPROVE, (_account_request(_account()),)
+    )
+    assert result.after.record.declarations == result.before.record.declarations
 
 
 def test_an_always_account_approval_is_a_continuing_rule():
