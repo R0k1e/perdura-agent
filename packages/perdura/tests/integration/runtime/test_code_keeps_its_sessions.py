@@ -274,9 +274,12 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
             code_tool_turn(
                 "Open and wait.",
                 "import asyncio\n"
+                "from pathlib import Path\n"
                 "async def hold():\n"
                 "    session = await shell.new_session()\n"
-                "    await asyncio.sleep(20)\n"
+                "    Path(me.agentdir, 'holding').touch()\n"
+                "    while not Path(me.agentdir, 'release').exists():\n"
+                "        await asyncio.sleep(0.1)\n"
                 "    return str(await session.spawn(['echo', 'alive']))\n"
                 "await hold()",
                 background=True,
@@ -301,6 +304,9 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
             sessions = _session_shells() - before
             assert len(sessions) == 1
             assert all(process.is_running() for process in sessions)
+            # The sibling has settled; only now may the holder use its session.
+            (holding,) = tmp_path.glob("contexts/*/shared/holding")
+            holding.with_name("release").touch()
             finished = await conversation.wait(
                 lambda current: len(current.code_runs.settled) >= 2,
                 "the code holding the session to finish",
