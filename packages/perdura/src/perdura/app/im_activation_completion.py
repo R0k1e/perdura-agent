@@ -43,6 +43,7 @@ from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
 )
+from perdura.kernel.operation.outbound_rows import AwaitedPerson
 from perdura.primitive.identities import CommandId, OccurredAt
 
 
@@ -103,7 +104,12 @@ async def im_activation_completion(
                     )
                 session_id = receipt.im_conversation_id
                 channel_id = await bind_setup_conversation(
-                    runtime, state, operation, target, session_id
+                    runtime,
+                    state.record.context_id,
+                    AwaitedPerson(
+                        operation.operation_id, correlation.message_id, target
+                    ),
+                    session_id,
                 )
             elif (
                 delivery.error_category

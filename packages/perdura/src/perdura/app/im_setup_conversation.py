@@ -1,26 +1,28 @@
 """Bind only a provider-proven conversation of an authorized setup person."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
 from perdura.app.im_session_attachment import attach_im_session
-from perdura.kernel.communication.messages import (
-    ImDeliveryTarget,
-    PreparedAccountDeliveryBinding,
-)
+from perdura.kernel.communication.messages import PreparedAccountDeliveryBinding
 from perdura.kernel.communication.models import ImEndpointDescriptor
-from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.primitive.identities import ChannelId, CommandId, ContextId, OccurredAt
+from perdura.kernel.operation.outbound_rows import AwaitedPerson
+from perdura.primitive.identities import (
+    ChannelId,
+    CommandId,
+    ContextId,
+    OccurredAt,
+    OperationId,
+)
 
 
-class SetupConversationRuntime(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+class SetupConversationRuntime(ContextReads, Protocol):
     def new_deadline(self) -> LocalDeadline: ...
     def command_time(self) -> OccurredAt: ...
     async def submit(
@@ -32,15 +34,17 @@ class SetupConversationRuntime(Protocol):
 class SetupConversationAttachment:
     runtime: SetupConversationRuntime
     context_id: ContextId
-    operation: OperationRecord
+    operation_id: OperationId
     conversation_id: str
 
-    async def communication(self) -> CommunicationState:
-        return (await self.runtime.snapshot(self.context_id)).communication
+    async def read[AnswerT](
+        self, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.runtime.read(self.context_id, question)
 
     def command_id(self, operation: str) -> CommandId:
         return CommandId(
-            f"im-activation:{self.operation.operation_id}:{self.conversation_id}:{operation}"
+            f"im-activation:{self.operation_id}:{self.conversation_id}:{operation}"
         )
 
     def clock(self) -> OccurredAt:
@@ -54,19 +58,19 @@ class SetupConversationAttachment:
 
 async def bind_setup_conversation(
     runtime: SetupConversationRuntime,
-    state: ContextState,
-    operation: OperationRecord,
-    target: ImDeliveryTarget,
+    context_id: ContextId,
+    awaited: AwaitedPerson,
     conversation_id: str,
 ) -> ChannelId:
     """The send receipt or exact incoming sender establishes this association."""
+    target = awaited.target
     if not target.setup_person or not isinstance(
         target.binding, PreparedAccountDeliveryBinding
     ):
         raise ValueError("Setup binding requires its exact prepared account and person")
     return await attach_im_session(
         SetupConversationAttachment(
-            runtime, state.record.context_id, operation, conversation_id
+            runtime, context_id, awaited.operation_id, conversation_id
         ),
         descriptor=ImEndpointDescriptor(
             kind=EndpointKind.IM,
@@ -74,11 +78,11 @@ async def bind_setup_conversation(
             connection=target.binding.account.profile_name,
             session=conversation_id,
             name=target.binding.account.profile_name,
-            owner_context_id=state.record.context_id,
+            owner_context_id=context_id,
             profile_id=target.profile_id,
             profile_owner=target.profile_owner,
             setup_person=target.setup_person,
             setup_account=target.binding.account,
         ),
-        member_endpoint_id=context_endpoint_id(state.record.context_id),
+        member_endpoint_id=context_endpoint_id(context_id),
     )

@@ -3,21 +3,17 @@
 from pathlib import Path
 
 import pytest
-from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.context_store import ContextStore, open_context_store
 from helpers.conversation_rows import CHAT, code_call
+from helpers.message_sends import message_send
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
-    MessageOperationOrigin,
     OperationOutcome,
     OperationPhase,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
-    SyscallName,
-    SyscallRequest,
-    SyscallResult,
 )
-from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.gateway import GatewayProfileId, IMAccountPermissionIdentity
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
@@ -28,8 +24,6 @@ from perdura.kernel.communication.messages import (
 )
 from perdura.kernel.delivery.models import (
     GreetedActivation,
-    OutboundDelivery,
-    ProviderReceipt,
 )
 from perdura.kernel.operation.outbound_rows import (
     Activation,
@@ -86,44 +80,17 @@ def _send(
 ) -> NativeOperationRecord:
     """The send of one Message, delivered once it has a receipt."""
 
-    return NativeOperationRecord(
-        operation_id=OperationId(f"send-{message}"),
-        context_id=CONTEXT,
-        run_id=None,
-        origin=MessageOperationOrigin(message_id=MessageId(message)),
-        request=SyscallRequest(
-            name=SyscallName("message.deliver"),
-            arguments={},
-            result_authority=MessageAuthority.RUNTIME,
+    return message_send(
+        message,
+        target=target or _target(),
+        activation=None
+        if activation is None
+        else GreetedActivation(
+            operation_id=OperationId(f"call-{activation}"),
+            profile_name="work",
+            channel_id=channel_id,
         ),
-        request_message_id=MessageId(f"send-{message}:requested"),
-        requested_at=OccurredAt(1.0),
-        deadline_at=None,
-        phase=OperationPhase.REQUEST_COMMITTED
-        if receipt is None
-        else OperationPhase.SETTLED,
-        outcome=None if receipt is None else OperationOutcome.SUCCEEDED,
-        result=None
-        if receipt is None
-        else SyscallResult(
-            value=ProviderReceipt(receipt_id=receipt).model_dump(mode="json")
-        ),
-        terminal_message_id=None
-        if receipt is None
-        else MessageId(f"send-{message}:settled"),
-        terminal_at=None if receipt is None else OccurredAt(2.0),
-        host_handle_source_operation_id=None,
-        delivery=OutboundDelivery(
-            endpoint_id=CHAT,
-            provider_target=target or _target(),
-            activation=None
-            if activation is None
-            else GreetedActivation(
-                operation_id=OperationId(f"call-{activation}"),
-                profile_name="work",
-                channel_id=channel_id,
-            ),
-        ),
+        receipt=receipt,
     )
 
 

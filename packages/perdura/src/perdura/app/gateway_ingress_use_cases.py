@@ -6,13 +6,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from email.utils import formataddr
 from hashlib import sha256
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.plugin.channel import OperationCommunicationOrigin
 from perdura.abi.plugin.email import EmailAddress, EmailEvent
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -33,7 +32,6 @@ from perdura.abi.plugin.gateway import (
     InboundEventRefused,
     gateway_profile_id,
 )
-from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
@@ -47,7 +45,6 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.authorization_review import (
     plan_ancestor_reviews,
     recorded_ancestor_digest,
@@ -63,11 +60,12 @@ from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.reclaimed_workspace_reopening import deliver_to_workspace, reaching
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.source_supervision import state_source_failure
-from perdura.kernel.communication.channel_commands import ADD_MEMBER, AddChannelMember
-from perdura.kernel.communication.command_support import (
-    activation_owned_message_command_id,
-    setup_person_greeting_identity,
+from perdura.kernel.communication.card_queries import (
+    approval_refusal,
+    code_waits_on_card,
 )
+from perdura.kernel.communication.channel_commands import ADD_MEMBER, AddChannelMember
+from perdura.kernel.communication.channel_rows import endpoint_row, is_member
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
     RegisterEndpoint,
@@ -75,17 +73,13 @@ from perdura.kernel.communication.endpoint_commands import (
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     ResolveInteraction,
-    approval_answer_is_current,
-    code_waits_on_card,
 )
+from perdura.kernel.communication.interaction_rows import require_answer_is_current
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
 )
-from perdura.kernel.communication.messages import (
-    ImDeliveryTarget,
-    PreparedAccountDeliveryBinding,
-)
+from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     EmailEndpointDescriptor,
@@ -96,9 +90,9 @@ from perdura.kernel.communication.models import (
     MessageAddressing,
     MessageContent,
     MessageContentKind,
+    PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.communication.reducer import CommunicationTransitionError
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.source_failure import (
@@ -109,13 +103,14 @@ from perdura.kernel.context.events.source_failure import (
     SourceKind,
     bounded_source_text,
 )
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permission_match import object_covers
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     record_answer_grants,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.rows import ENDPOINT, MEMBERSHIP, MESSAGE, context_of
 from perdura.kernel.instance.im_discovery import RESERVE_IM_DISCOVERY
 from perdura.kernel.instance.im_discovery_models import (
     IMDiscoveryRecord,
@@ -133,7 +128,13 @@ from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     PositionedMessage,
 )
-from perdura.kernel.operation.handle_identity import handle_public_identity
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.outbound_rows import (
+    AwaitedPerson,
+    activation_awaiting_person,
+    delivered_message,
+    latest_activation,
+)
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
@@ -157,10 +158,10 @@ class _Submit(Protocol):
     ) -> AppendReceipt: ...
 
 
-class CommunicationIngressRuntime(BackendGatewayCommandAccess, Protocol):
+class CommunicationIngressRuntime(BackendGatewayCommandAccess, ContextReads, Protocol):
     def context_ids(self) -> tuple[ContextId, ...]: ...
 
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
 
     def new_deadline(self) -> LocalDeadline: ...
 
@@ -207,6 +208,30 @@ class _IMDiscoveryAdmission:
     channel_id: ChannelId | None = None
     pending_operation: OperationId | None = None
     receipt: CommandCommitReceipt | None = None
+
+
+class _Card(NamedTuple):
+    """The approval an event answers, as its Context holds it now."""
+
+    message_id: MessageId
+    content: InteractionRequestContent
+    request: ApprovalRequest
+    answer: PostedCommunicationMessage | None
+    asked_by_code: bool
+
+
+class _Arrival(NamedTuple):
+    """What an event answers in the Context it reaches, before it is there."""
+
+    reply_to: MessageId | None
+    card: _Card | None
+
+
+class _AnswerSource(NamedTuple):
+    """Whether the sender may edit rules above this Context, and what stops it."""
+
+    sender_owns_context: bool
+    refusal: str | None
 
 
 _CONTROL_COMMAND_PREFIX = "/"
@@ -540,7 +565,7 @@ class CommunicationIngressService:
                 return await self._admit_discovery(record, context_id)
 
             async def deliver(
-                admitted: _IMDiscoveryAdmission | None, _restored: ContextState | None
+                admitted: _IMDiscoveryAdmission | None, _restored: ContextNow | None
             ) -> None:
                 if admitted is None:
                     return
@@ -592,26 +617,16 @@ class CommunicationIngressService:
         if len(routes) != 1 or routes[0][0] != requested_context:
             return None, None
         context_id, channel_id = routes[0]
-        state = await self._runtime.snapshot(context_id)
-        activations = tuple(
-            operation
-            for operation in state.operations.operations
-            if operation.request.name == IMOperation.ACTIVATION.value
-            and isinstance(
-                (identity := handle_public_identity(operation)), IMActivationIdentity
-            )
-            and identity.delivery is not None
-            and identity.platform == header.account.platform
-            and identity.name == header.account.profile_name
-            and (
-                identity.delivery.channel_id == str(channel_id)
-                or (
-                    identity.delivery.setup_person
-                    and identity.delivery.setup_person == header.sender_id
-                )
-            )
+        activation = await self._runtime.read(
+            context_id,
+            lambda rows: latest_activation(
+                rows,
+                platform=header.account.platform,
+                name=header.account.profile_name,
+                channel_id=channel_id,
+                sender_id=header.sender_id,
+            ),
         )
-        activation = activations[-1] if activations else None
         if activation is not None and activation.outcome is OperationOutcome.CANCELLED:
             return None, None
         return _IMDiscoveryAdmission(
@@ -667,78 +682,29 @@ class CommunicationIngressService:
         self, profile: GatewayProfile, event: IMEvent
     ) -> None:
         """Preserve the exact setup person's first message under recorded authority."""
-        if (
-            event.chat_type is not IMChatType.DIRECT
-            or not event.sender_id
-            or event.source_account_identity is None
-        ):
+        account = event.source_account_identity
+        person_id = event.sender_id
+        if event.chat_type is not IMChatType.DIRECT or not person_id or account is None:
             return
-        candidates = []
+        waiting: list[tuple[ContextId, AwaitedPerson]] = []
         for context_id in self._candidate_context_ids():
-            state = await self._runtime.snapshot(context_id)
-            for record in state.delivery.deliveries:
-                target = record.provider_target
-                if (
-                    not isinstance(target, ImDeliveryTarget)
-                    or not isinstance(target.binding, PreparedAccountDeliveryBinding)
-                    or not target.setup_person
-                    or target.setup_person != event.sender_id
-                    or target.binding.account.account_identity
-                    != event.source_account_identity.principal
-                    or target.binding.account.service_identity
-                    != event.source_account_identity.service
-                    or target.profile_id != profile.profile_id
-                    or target.profile_owner != profile.owner
-                    or target.provider != profile.platform
-                ):
-                    continue
-                waiting = []
-                for operation in state.operations.operations:
-                    if operation.outcome is not None:
-                        continue
-                    if operation.request.name == IMOperation.ACTIVATION.value:
-                        identity = handle_public_identity(operation)
-                        if (
-                            isinstance(identity, IMActivationIdentity)
-                            and identity.delivery is not None
-                            and identity.delivery.message_id == record.message_id
-                        ):
-                            waiting.append(operation)
-                    elif (
-                        operation.request.name == IMOperation.ACTIVATE_FOR_CONTEXT.value
-                    ):
-                        # The queued send can run before its Handle submission. Its exact
-                        # source operation already admitted this person and binding.
-                        message = state.communication.find_message(record.message_id)
-                        if message is None:
-                            continue
-                        if operation.run_id is None:
-                            owns = message.message_id == derive_message_id(
-                                activation_owned_message_command_id(
-                                    context_id,
-                                    operation.operation_id,
-                                    message.channel_id,
-                                    setup_person_greeting_identity(0),
-                                ),
-                                0,
-                            )
-                        else:
-                            owns = (
-                                isinstance(message.origin, OperationCommunicationOrigin)
-                                and message.origin.operation_id
-                                == operation.operation_id
-                            )
-                        if owns:
-                            waiting.append(operation)
-                if waiting:
-                    candidates.append((state, waiting[0], target))
-        owners = {state.record.context_id for state, _operation, _target in candidates}
-        if len(owners) != 1:
+            awaited = await self._runtime.read(
+                context_id,
+                lambda rows: activation_awaiting_person(
+                    rows,
+                    profile_id=profile.profile_id,
+                    profile_owner=profile.owner,
+                    platform=profile.platform,
+                    account=account,
+                    person_id=person_id,
+                ),
+            )
+            if awaited is not None:
+                waiting.append((context_id, awaited))
+        if len(waiting) != 1:
             return
-        state, operation, target = candidates[0]
-        await bind_setup_conversation(
-            self._runtime, state, operation, target, event.chat_id
-        )
+        context_id, awaited = waiting[0]
+        await bind_setup_conversation(self._runtime, context_id, awaited, event.chat_id)
 
     async def ingest(
         self,
@@ -795,11 +761,10 @@ class CommunicationIngressService:
         same provisioning outbound mail already performs for its recipients.
         """
 
-        communication = (await self._runtime.snapshot(context_id)).communication
         message_id = derive_message_id(
             derive_ingress_command_id(envelope.idempotency_key, POST_MESSAGE), 0
         )
-        if message_by_id(communication, message_id) is not None:
+        if await self._runtime.read(context_id, lambda rows: _posted(rows, message_id)):
             return CommunicationIngressResult(
                 endpoint_id=envelope.endpoint_id,
                 route_count=1,
@@ -822,10 +787,12 @@ class CommunicationIngressService:
         context_id: ContextId,
         channel_id: ChannelId,
     ) -> None:
-        state = (await self._runtime.snapshot(context_id)).communication
-        known = any(
-            item.endpoint.endpoint_id == envelope.endpoint_id
-            for item in state.endpoints
+        known, member = await self._runtime.read(
+            context_id,
+            lambda rows: (
+                rows.get(ENDPOINT, str(envelope.endpoint_id)) is not None,
+                is_member(rows, channel_id, envelope.endpoint_id),
+            ),
         )
         if not known:
             await self._submit_ingress_command(
@@ -844,8 +811,7 @@ class CommunicationIngressService:
                     occurred_at=envelope.occurred_at,
                 ),
             )
-        state = (await self._runtime.snapshot(context_id)).communication
-        if not state.is_member(channel_id, envelope.endpoint_id):
+        if not member:
             await self._submit_ingress_command(
                 context_id,
                 envelope,
@@ -879,10 +845,12 @@ class CommunicationIngressService:
         for context_id in self._candidate_context_ids():
             if context_id in found:
                 continue
-            state = await self._runtime.snapshot(context_id)
-            if any(
-                _endpoint_of(membership.endpoint_id, profile)
-                for membership in state.communication.memberships
+            if await self._runtime.read(
+                context_id,
+                lambda rows: any(
+                    _endpoint_of(membership.endpoint_id, profile)
+                    for membership in rows.all(MEMBERSHIP)
+                ),
             ):
                 found.append(context_id)
         return tuple(found)
@@ -926,38 +894,10 @@ class CommunicationIngressService:
             else self._candidate_context_ids()
         )
         for context_id in candidates:
-            state = await self._runtime.snapshot(context_id)
-            endpoint = next(
-                (
-                    row.endpoint
-                    for row in state.communication.endpoints
-                    if row.endpoint.endpoint_id == endpoint_id
-                ),
-                None,
+            channels = await self._runtime.read(
+                context_id, lambda rows: _routed_channels(rows, endpoint_id, account)
             )
-            if (
-                endpoint is not None
-                and isinstance(endpoint.descriptor, ImEndpointDescriptor)
-                and endpoint.descriptor.session is None
-                and endpoint.descriptor.setup_person
-            ):
-                continue
-            if account is not None and (
-                endpoint is None
-                or not isinstance(endpoint.descriptor, ImEndpointDescriptor)
-                or endpoint.descriptor.setup_account != account
-                or endpoint.descriptor.profile_owner != account.owner
-                or endpoint.descriptor.profile_id
-                != gateway_profile_id(
-                    account.owner, account.platform, account.profile_name
-                )
-            ):
-                continue
-            routes.extend(
-                (context_id, membership.channel_id)
-                for membership in state.communication.memberships
-                if membership.endpoint_id == endpoint_id
-            )
+            routes.extend((context_id, channel_id) for channel_id in channels)
         return tuple(routes)
 
     async def _submit_ingress_command(
@@ -1001,7 +941,7 @@ class CommunicationIngressService:
             )
 
         async def deliver(
-            _admitted: None, _restored: ContextState | None
+            _admitted: None, _restored: ContextNow | None
         ) -> CommunicationIngressResult:
             return await self._commit_with(
                 envelope,
@@ -1039,17 +979,22 @@ class CommunicationIngressService:
                 route_count=1,
                 submitted_effect_count=0,
             )
-        context_state = await self._runtime.snapshot(context_id)
         message_id = derive_message_id(
             derive_ingress_command_id(envelope.idempotency_key, POST_MESSAGE), 0
         )
-        if message_by_id(context_state.communication, message_id) is not None:
+        arrival = await self._runtime.read(
+            context_id,
+            lambda rows: (
+                None if _posted(rows, message_id) else _arrival(rows, envelope)
+            ),
+        )
+        if arrival is None:
             return CommunicationIngressResult(
                 endpoint_id=envelope.endpoint_id,
                 route_count=1,
                 submitted_effect_count=0,
             )
-        reply_to = _reply_to(context_state, envelope)
+        reply_to, card = arrival
         addressing = _addressing(envelope, reply_to)
         content = envelope.content
         answered_grants: (
@@ -1064,31 +1009,19 @@ class CommunicationIngressService:
         if isinstance(content, InteractionResponseContent) and isinstance(
             content.response, ApprovalResponse
         ):
-            request_message = (
-                None
-                if reply_to is None
-                else message_by_id(context_state.communication, reply_to)
-            )
-            if (
-                request_message is None
-                or not isinstance(request_message.content, InteractionRequestContent)
-                or not isinstance(request_message.content.request, ApprovalRequest)
-                or envelope.attachments
-            ):
+            if card is None or envelope.attachments:
                 raise InboundEventRefused(
                     InboundEventRefusalKind.MALFORMED_RESPONSE,
                     "An approval response requires its canonical approval request and no attachments",
                     request_reference=_request_reference(envelope),
                 )
-            request = request_message.content.request
+            request = card.request
             response = content.response
             if envelope.review_shown_rules:
                 command_id = derive_ingress_command_id(
                     envelope.idempotency_key, RESOLVE_INTERACTION
                 )
-                answered = interaction_response_for(
-                    context_state.communication, request_message.message_id
-                )
+                answered = card.answer
                 if (
                     answered is not None
                     and answered.message_id == derive_message_id(command_id, 0)
@@ -1112,8 +1045,7 @@ class CommunicationIngressService:
                     request_reference=_request_reference(envelope),
                 ) from error
             if sandbox_entries and not (
-                response.decision is ApprovalDecision.APPROVE
-                and code_waits_on_card(context_state, request_message.message_id)
+                response.decision is ApprovalDecision.APPROVE and card.asked_by_code
             ):
                 grants = self._approval_grants
                 if grants is None:
@@ -1137,10 +1069,10 @@ class CommunicationIngressService:
                 name=RESOLVE_INTERACTION,
                 data=ResolveInteraction(
                     context_id=context_id,
-                    run_id=request_message.content.run_id,
+                    run_id=card.content.run_id,
                     channel_id=channel_id,
                     sender_endpoint_id=envelope.endpoint_id,
-                    request_message_id=request_message.message_id,
+                    request_message_id=card.message_id,
                     response_message_id=derive_message_id(command_id, 0),
                     response=content.response,
                     policy_message_ids=tuple(
@@ -1178,28 +1110,15 @@ class CommunicationIngressService:
             if pending_operation is None and isinstance(
                 command.data, ResolveInteraction
             ):
-                if isinstance(command.data.response, ApprovalResponse):
-                    approval_answer_is_current(command.data, context_state)
-                descriptor = context_state.communication.endpoint(
-                    envelope.endpoint_id
-                ).endpoint.descriptor
-                posted = message_by_id(
-                    context_state.communication, command.data.request_message_id
+                answer = command.data
+                source = await self._runtime.read(
+                    context_id, lambda rows: _answer_source(rows, answer, card)
                 )
-                asked = (
-                    posted.content
-                    if posted is not None
-                    and isinstance(posted.content, InteractionRequestContent)
-                    else None
-                )
-                card = None if asked is None else asked.request
                 if (
-                    isinstance(command.data.response, ApprovalResponse)
-                    and command.data.response.rule_changes
-                    and isinstance(descriptor, ImEndpointDescriptor)
-                    and descriptor.owner_context_id == context_id
-                    and asked is not None
-                    and isinstance(card, ApprovalRequest)
+                    card is not None
+                    and isinstance(answer.response, ApprovalResponse)
+                    and answer.response.rule_changes
+                    and source.sender_owns_context
                 ):
 
                     async def applied_digest(
@@ -1218,16 +1137,16 @@ class CommunicationIngressService:
                         )
 
                     planned = await plan_ancestor_reviews(
-                        requesting=context_state,
-                        request=card,
-                        response=command.data.response,
+                        requesting_id=context_id,
+                        source_refusal=source.refusal,
+                        request=card.request,
+                        response=answer.response,
                         sender_endpoint_id=envelope.endpoint_id,
-                        request_message_id=command.data.request_message_id,
-                        response_message_id=command.data.response_message_id,
+                        request_message_id=answer.request_message_id,
+                        response_message_id=answer.response_message_id,
                         occurred_at=envelope.occurred_at,
                         snapshot=self._runtime.snapshot,
-                        run_id=command.data.run_id,
-                        subscription_id=asked.subscription_id,
+                        subscription_id=card.content.subscription_id,
                         applied_digest=applied_digest,
                     )
             if pending_operation is not None:
@@ -1350,6 +1269,77 @@ class CommunicationIngressService:
         return tuple(records)
 
 
+def _posted(rows: RowReader, message_id: MessageId) -> bool:
+    return rows.get(MESSAGE, str(message_id)) is not None
+
+
+def _arrival(rows: RowReader, envelope: NormalizedIngressEnvelope) -> _Arrival:
+    reply_to = _reply_to(rows, envelope)
+    asked = None if reply_to is None else rows.get(MESSAGE, str(reply_to))
+    if (
+        asked is None
+        or not isinstance(asked.content, InteractionRequestContent)
+        or not isinstance(asked.content.request, ApprovalRequest)
+    ):
+        return _Arrival(reply_to, None)
+    return _Arrival(
+        reply_to,
+        _Card(
+            message_id=asked.message_id,
+            content=asked.content,
+            request=asked.content.request,
+            answer=response_to(rows, asked.message_id),
+            asked_by_code=code_waits_on_card(rows, asked.message_id),
+        ),
+    )
+
+
+def _answer_source(
+    rows: ContextRows, answer: ResolveInteraction, card: _Card | None
+) -> _AnswerSource:
+    """Refuse an approval that cannot commit before a rule above is edited."""
+
+    if isinstance(answer.response, ApprovalResponse):
+        require_answer_is_current(rows, answer)
+    descriptor = endpoint_row(rows, answer.sender_endpoint_id).endpoint.descriptor
+    return _AnswerSource(
+        sender_owns_context=isinstance(descriptor, ImEndpointDescriptor)
+        and descriptor.owner_context_id == answer.context_id,
+        refusal=None
+        if card is None
+        else approval_refusal(rows, context_of(rows), card.content, card.message_id),
+    )
+
+
+def _routed_channels(
+    rows: RowReader,
+    endpoint_id: EndpointId,
+    account: MessagingAccountPermissionObject | None,
+) -> tuple[ChannelId, ...]:
+    """The Channels of this Context that an event of the endpoint belongs in."""
+
+    held = rows.get(ENDPOINT, str(endpoint_id))
+    descriptor = None if held is None else held.endpoint.descriptor
+    if (
+        isinstance(descriptor, ImEndpointDescriptor)
+        and descriptor.session is None
+        and descriptor.setup_person
+    ):
+        return ()
+    if account is not None and (
+        not isinstance(descriptor, ImEndpointDescriptor)
+        or descriptor.setup_account != account
+        or descriptor.profile_owner != account.owner
+        or descriptor.profile_id
+        != gateway_profile_id(account.owner, account.platform, account.profile_name)
+    ):
+        return ()
+    return tuple(
+        membership.channel_id
+        for membership in rows.where(MEMBERSHIP, "endpoint", str(endpoint_id))
+    )
+
+
 def _endpoint_of(endpoint_id: EndpointId, profile: GatewayProfile) -> bool:
     parsed = parse_endpoint_id(str(endpoint_id))
     return (
@@ -1363,7 +1353,7 @@ def _endpoint_of(endpoint_id: EndpointId, profile: GatewayProfile) -> bool:
 async def _shown_rule_review(
     request: ApprovalRequest,
     response: ApprovalResponse,
-    snapshot: Callable[[ContextId], Awaitable[ContextState]],
+    snapshot: Callable[[ContextId], Awaitable[ContextNow]],
 ) -> ApprovalResponse:
     """Translate the native card's explicit rule action into canonical edits."""
     if not request.blocks or not request.waits_for_decision or not request.allow_always:
@@ -1372,7 +1362,7 @@ async def _shown_rule_review(
             "This request does not offer a continuing rule review",
         )
     changes: list[ApprovalRuleChange] = []
-    writers: dict[ContextId, ContextState] = {}
+    writers: dict[ContextId, ContextNow] = {}
     for block in request.blocks:
         writer = writers.get(block.writer_context_id)
         if writer is None:
@@ -1521,7 +1511,7 @@ def _addressing(
 
     The protocol already said what its own framing shows. The one fact it could
     not see is that the message replies to something the runtime itself sent,
-    because that lives in the Job's delivery records — and in every chat that
+    because that lives in the sends of this Context — and in every chat that
     is exactly how a person addresses an author without naming them again.
     """
 
@@ -1533,13 +1523,13 @@ def _addressing(
 
 
 def _reply_to(
-    state: ContextState,
+    rows: RowReader,
     envelope: NormalizedIngressEnvelope,
 ) -> MessageId | None:
-    parent_id = envelope.interaction_parent or _delivered_message_id(state, envelope)
+    parent_id = envelope.interaction_parent or _delivered_message_id(rows, envelope)
     if not isinstance(envelope.content, InteractionResponseContent):
         return parent_id
-    parent = None if parent_id is None else state.communication.find_message(parent_id)
+    parent = None if parent_id is None else rows.get(MESSAGE, str(parent_id))
     if parent is None or not isinstance(parent.content, InteractionRequestContent):
         raise InboundEventRefused(
             InboundEventRefusalKind.UNKNOWN_REQUEST,
@@ -1562,50 +1552,20 @@ def _request_reference(envelope: NormalizedIngressEnvelope) -> str:
 
 
 def _delivered_message_id(
-    state: ContextState,
+    rows: RowReader,
     envelope: NormalizedIngressEnvelope,
 ) -> MessageId | None:
     """The Message this Job delivered as the provider message the event names.
 
-    The delivery record's provider receipt is the one place a provider message
+    The provider receipt of a send is the one place a provider message
     id meets a canonical MessageId, so a reply and a press on a card resolve
     their target here and nowhere else.
     """
 
-    return _delivered_outbound_message_id(
-        state,
-        endpoint_id=envelope.endpoint_id,
-        provider_reply=envelope.provider_reply_to_message_id,
-    )
-
-
-def _delivered_outbound_message_id(
-    state: ContextState,
-    *,
-    endpoint_id: EndpointId,
-    provider_reply: str | None,
-) -> MessageId | None:
-    """Map one provider receipt onto the canonical outbound Message this Job sent."""
-
+    provider_reply = envelope.provider_reply_to_message_id
     if provider_reply is None:
         return None
-    matches = tuple(
-        record
-        for record in state.delivery.deliveries
-        if record.endpoint_id == endpoint_id
-        and record.phase is DeliveryPhase.SUCCEEDED
-        and record.provider_receipt is not None
-        and record.provider_receipt.receipt_id == provider_reply
-    )
-    if len(matches) > 1:
-        raise RuntimeError(
-            "CommunicationIngressService provider reply parent is ambiguous; "
-            f"endpoint_id={endpoint_id!r} "
-            f"receipt_id={provider_reply!r}"
-        )
-    if not matches:
-        return None
-    return matches[0].message_id
+    return delivered_message(rows, envelope.endpoint_id, provider_reply)
 
 
 __all__ = [
