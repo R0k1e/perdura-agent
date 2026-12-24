@@ -37,7 +37,7 @@ import sys
 
 sys.path.insert(0, sys.argv[1])
 
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from perdura.abi.notice.message import MessageAuthority, MessageSourceKind, RuntimeMessageSource
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.execution.models import AttemptOrdinal, StepOutput, StepTerminal, StepTerminalKind

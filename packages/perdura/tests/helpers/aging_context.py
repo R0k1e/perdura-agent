@@ -39,7 +39,6 @@ from perdura.infra.persistence.message_log.run_configuration import (
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.code_run_definitions import (
     END_INFERENCE,
@@ -365,7 +364,6 @@ async def open_aging_context(
     definitions = aging_definitions()
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
-        ExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=definitions,
         skill_is_effective=no_effective_skills,
         delivery_policies=fixture_delivery_policy,

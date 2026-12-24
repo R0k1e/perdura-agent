@@ -121,7 +121,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import context_operator_channel
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.authorization import STALE_SETUP_REFUSAL
 from perdura.kernel.context.definitions import context_command_definitions
@@ -387,7 +386,6 @@ class HostDeliveryRuntime:
 
 async def queue_email(host, route, selection, message, policy, *, attachments=()):
     definitions = context_command_definitions(
-        ExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=context_message_registry(),
         skill_is_effective=no_effective_skills,
         delivery_policies=lambda provider, *, state, target: policy,

@@ -48,7 +48,6 @@ from perdura.infra.plugin.context_package_materialization import (
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import (
@@ -84,7 +83,7 @@ from perdura.primitive.identities import (
 )
 
 from helpers.config_service import build_test_config_service
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.instance_state import build_empty_instance_state
 from helpers.process_scratch import process_scratch_for_tests
@@ -179,12 +178,7 @@ class _Runtime:
         self.receipts: dict[CommandId, CommandCommitReceipt] = {}
         self.committed_messages = {}
         self.message_owners = {}
-        self.definitions = {
-            str(item.name): item
-            for item in context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=5)
-            )
-        }
+        self.definitions = {str(item.name): item for item in context_commands()}
         self.command_registry = CommandDefinitionRegistry()
         for definition in self.definitions.values():
             self.command_registry.register(definition)

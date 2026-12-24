@@ -19,7 +19,6 @@ from perdura.kernel.context.message_migrations import (
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
-    FingerprintProjector,
     default_fingerprint_projector,
 )
 from perdura.kernel.messaging.definition_installation import (
@@ -68,13 +67,6 @@ from perdura.kernel.syscall.messages import (
     reduce_syscall_message,
 )
 from perdura.kernel.syscall.readiness import attach_terminal_readiness
-from perdura.kernel.syscall.step_decision_command import (
-    RECORD_STEP_DECISION_REQUEST,
-    RecordStepDecisionRequest,
-    StepDecisionRequestFingerprint,
-    decide_record_step_decision_request,
-    project_step_decision_request_fingerprint,
-)
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import PluginName, RunId
 from pydantic import BaseModel
@@ -87,7 +79,7 @@ class SyscallStateSelector(Protocol):
 class ActiveOperationOriginValidator(Protocol):
     def __call__(
         self,
-        command: RecordSyscallRequest | RecordStepDecisionRequest,
+        command: RecordSyscallRequest,
         state: BaseModel,
     ) -> bool: ...
 
@@ -152,14 +144,6 @@ class _Decision:
             ),
         )
         selected = self.dependencies.state_selector(state)
-        if isinstance(command, RecordStepDecisionRequest):
-            return decide_record_step_decision_request(
-                command,
-                selected,
-                origin_is_active=self.dependencies.active_origin_validator(
-                    command, state
-                ),
-            )
         if isinstance(command, RecordSyscallRequest):
             return decide_record_request(
                 command,
@@ -471,12 +455,6 @@ def syscall_command_definitions(
             None,
         ),
         (
-            RECORD_STEP_DECISION_REQUEST,
-            RecordStepDecisionRequest,
-            (SYSCALL_REQUESTED,),
-            None,
-        ),
-        (
             RECORD_SYSCALL_AUTHORIZATION,
             RecordSyscallAuthorization,
             (SYSCALL_AUTHORIZATION_NOTED,),
@@ -544,26 +522,13 @@ def syscall_command_definitions(
             name=name,
             actor_scope=ActorScope.CONTEXT,
             input_model=input_model,
-            fingerprint_projector=_fingerprint_projector(input_model),
+            fingerprint_projector=default_fingerprint_projector(input_model),
             authorizer=_Authorizer(dependencies.state_selector),
             decision=_Decision(input_model, dependencies),
             emitted_message_names=emitted,
             dynamic_emitted_message_policy=dynamic_policy,
         )
         for name, input_model, emitted, dynamic_policy in specifications
-    )
-
-
-def _fingerprint_projector(input_model: type[BaseModel]) -> FingerprintProjector:
-    """The decision request names its retained body's digest; every other
-    command projects its whole input."""
-
-    if input_model is not RecordStepDecisionRequest:
-        return default_fingerprint_projector(input_model)
-    return FingerprintProjector(
-        projection_model=StepDecisionRequestFingerprint,
-        covered_input_fields=tuple(RecordStepDecisionRequest.model_fields),
-        project=project_step_decision_request_fingerprint,
     )
 
 

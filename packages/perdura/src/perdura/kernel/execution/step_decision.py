@@ -10,7 +10,6 @@ from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import SyscallName
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.kernel.execution.step_sentences import (
-    AgentSentence,
     StepSentence,
     step_sentence,
 )
@@ -126,24 +125,6 @@ def classify_step_completion(
             return StepCompletionShape.EXECUTE_FIRST_OF_MANY
         return StepCompletionShape.EXECUTE
     return StepCompletionShape.NO_CALL
-
-
-def unexecuted_call_notice(
-    completion: ModelCompletion, *, mode: StepMode
-) -> AgentSentence | None:
-    """The result's statement about calls this completion did not execute."""
-
-    if mode is StepMode.COMPRESSION:
-        return None
-    if (
-        classify_step_completion(completion, mode=mode)
-        is not StepCompletionShape.EXECUTE_FIRST_OF_MANY
-    ):
-        return None
-    return step_sentence(
-        StepSentence.SEVERAL,
-        n=len(completion.tool_calls) + len(completion.additional_calls) - 1,
-    )
 
 
 def executed_call(completion: ModelCompletion) -> ModelToolCall | None:
@@ -293,5 +274,4 @@ __all__ = [
     "classify_step_completion",
     "executed_call",
     "parse_agent_completion",
-    "unexecuted_call_notice",
 ]

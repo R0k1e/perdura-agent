@@ -7,7 +7,6 @@ Context at a scheduling boundary. Every reader asks here.
 from __future__ import annotations
 
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
@@ -18,8 +17,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunStillRunning,
 )
-from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
-from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.skill.commands import (
     RUN_SKILL_ACTIVATED,
@@ -43,11 +40,9 @@ from perdura.kernel.operation.handle_ready import (
     decode_handle_ready,
     restates_a_settlement,
 )
-from perdura.kernel.run.final_failure import steps_ended
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId
 
-_REOPENS_ENDED_STEPS = frozenset({MESSAGE_POSTED, CONTEXT_METADATA_CHANGED})
 _ENDED_EXECUTION_PHASES = frozenset(
     {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}
 )
@@ -75,15 +70,6 @@ def context_input_wakes(
     if name in CALL_END_MESSAGE_NAMES:
         # Only a call nobody awaited any more became an input of its own.
         return input_wakes(InboxInputKind.UNAWAITED_RESULT)
-    if (
-        name in SOURCE_FAILURE_MESSAGE_NAMES
-        and name not in _REOPENS_ENDED_STEPS
-        and steps_ended(state)
-    ):
-        # A report of the ended Run's own calls, or of a source's health, is
-        # read with the next input. A connection that keeps failing would
-        # otherwise start a Run for every failure.
-        return False
     if name in (RUN_SKILL_ACTIVATED, RUN_SKILL_DEACTIVATED):
         # A Run's admission activates the Skills it carries on, and that Run
         # reads them in its prompt. Only a change inside a running Step chain
