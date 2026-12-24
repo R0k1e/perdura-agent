@@ -8,6 +8,7 @@ import pytest
 from helpers.long_context_history import long_context
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
     PermissionLevel,
@@ -15,12 +16,12 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
-from perdura.infra.runtime.context_live_permissions import RunLivePermissions
+from perdura.infra.runtime.context_live_permissions import CodeRunLivePermissions
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.run.models import RunRecord
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, InstanceId
 
 
@@ -36,14 +37,34 @@ class _Lineage:
 
 
 @dataclass
+class _Contexts:
+    state: ContextState
+
+    async def snapshot(self, context_id: ContextId) -> ContextState:
+        assert context_id == self.state.record.context_id
+        return self.state
+
+
+@dataclass
+class _Configurations:
+    coordinator: ContextAdmissionCoordinator
+
+    async def configuration_for_held(self, state: ContextState) -> ContextState:
+        self.coordinator.require_held()
+        return state
+
+
+@dataclass
 class _Projection(CurrentRunFilesystem):
     coordinator: ContextAdmissionCoordinator
     projection: ContextFilesystemProjection
     refreshes: int = 0
 
-    async def projection_held(self, run: RunRecord) -> ContextFilesystemProjection:
+    def context_projection_held(
+        self, configuration: ContextState
+    ) -> ContextFilesystemProjection:
         self.coordinator.require_held()
-        assert run.invocation.context_id == self.projection.context_id
+        assert configuration.record.context_id == self.projection.context_id
         self.refreshes += 1
         return self.projection
 
@@ -59,7 +80,6 @@ async def test_live_permission_resolution_uses_one_admission_hold(
     tmp_path: Path, already_held: bool
 ) -> None:
     state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    run = state.runs[-1]
     coordinator = ContextAdmissionCoordinator()
     projection = _Projection(
         coordinator,
@@ -67,14 +87,17 @@ async def test_live_permission_resolution_uses_one_admission_hold(
             workspace_namespace=FilesystemNamespace.HOST,
             user_namespace=FilesystemNamespace.HOST,
             context_id=state.record.context_id,
-            run_id=run.invocation.run_id,
+            run_id=None,
             workdir=tmp_path,
             shared_root=tmp_path / "shared",
             user_root=tmp_path / "user",
         ),
     )
-    live = RunLivePermissions(
-        run,
+    live = CodeRunLivePermissions(
+        state.record.context_id,
+        RequestFlags(),
+        _Contexts(state),
+        _Configurations(coordinator),
         ContextLivePermissions(
             state.record.context_id, _Lineage(state.record, coordinator)
         ),
