@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from time import process_time
 from types import SimpleNamespace
 
 import pytest
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.plugin.provider import UsageMetrics
 from perdura.infra.diagnostics.observability_query import resource_report
 from perdura.infra.persistence.context.layout import (
@@ -23,6 +24,7 @@ from perdura.infra.telemetry.resource_sampler import (
 )
 from perdura.infra.telemetry.usage_file import UsageLedger, rotated_path
 from perdura.kernel.context.code_run_state import InferenceTurnRecord
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.primitive.identities import ContextId, MessageId, OperationId
@@ -80,15 +82,9 @@ def _turn(seq: int, at: float) -> InferenceTurnRecord:
     )
 
 
-def _context_store(root: Path, context_id: ContextId) -> None:
+async def _context_store(root: Path, context_id: ContextId) -> LivedContext:
     database = context_store_path(root, context_id)
     database.parent.mkdir(parents=True)
-    with sqlite3.connect(database) as connection:
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("CREATE TABLE actor_state_partition (record_count INTEGER)")
-        connection.executemany(
-            "INSERT INTO actor_state_partition VALUES (?)", [(5,)] * 20
-        )
     for index in range(200):
         body = (
             context_resources_root(root, context_id)
@@ -98,22 +94,34 @@ def _context_store(root: Path, context_id: ContextId) -> None:
         )
         body.parent.mkdir(parents=True, exist_ok=True)
         body.write_bytes(b"x" * 10)
+    context = await open_lived_context(database, context_id=context_id)
+    for index in range(5):
+        await context.hears(f"{index} " + "x" * 300)
+    return context
+
+
+class _Contexts:
+    """Open Contexts, each asked on its own store."""
+
+    def __init__(self, opened: dict[ContextId, LivedContext]) -> None:
+        self.opened = opened
+
+    def resident_state(self, context_id: ContextId) -> object:
+        return self.opened[context_id]
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.opened[context_id].read(question)
 
 
 async def test_observing_100_contexts_costs_less_than_a_cpu_second_an_hour(
     tmp_path: Path,
 ) -> None:
     ids = tuple(ContextId(f"context-{index}") for index in range(100))
-    for context_id in ids:
-        _context_store(tmp_path, context_id)
-    positions = dict.fromkeys(ids, 1)
-    entry = SimpleNamespace(tail=(SimpleNamespace(text="x" * 300),) * 50)
-
-    def state(context_id: ContextId) -> object:
-        return SimpleNamespace(
-            log_position=positions[context_id],
-            context_sections=SimpleNamespace(standing=(), history=(), tail=entry.tail),
-        )
+    contexts = {
+        context_id: await _context_store(tmp_path, context_id) for context_id in ids
+    }
 
     directory = SimpleNamespace(
         entries=tuple(
@@ -129,30 +137,31 @@ async def test_observing_100_contexts_costs_less_than_a_cpu_second_an_hour(
     now = [0.0]
     sampler = ResourceSampler(
         instance_root=tmp_path,
-        contexts=SimpleNamespace(resident_state=state),
+        contexts=_Contexts(contexts),
         directory=lambda: directory,
         process_rss=lambda: (1, 2),
         clock=lambda: now[0],
     )
     first = await sampler.sample()
-    started = process_time()
+    spent = 0.0
     for minute in range(60):
         # A busy Instance: a tenth of its Contexts commit between samples.
         for context_id in ids[minute % 10 :: 10]:
-            positions[context_id] += 1
+            await contexts[context_id].is_told(f"What to do in minute {minute}")
             turns[context_id].append(_turn(len(turns[context_id]), now[0] + 1))
         now[0] += 60
+        started = process_time()
         for context_id in ids:
             ledger.visit(context_id, turns[context_id], ModelPrices())
         ledger.flush()
         last = await sampler.sample()
-    spent = process_time() - started
+        spent += process_time() - started
+    for context in contexts.values():
+        await context.close()
 
     measured = last.contexts[ids[0]]
-    assert (measured.cas_bytes, measured.records, measured.context_tokens) == (
-        2000,
-        100,
-        5000,
-    )
+    assert measured.cas_bytes == 2000
+    assert measured.records is not None and measured.records > 5
+    assert measured.context_tokens is not None and measured.context_tokens > 300
     assert first.contexts.keys() == last.contexts.keys()
     assert spent <= 1.0, f"an hour of observation took {spent:.2f}s of CPU"

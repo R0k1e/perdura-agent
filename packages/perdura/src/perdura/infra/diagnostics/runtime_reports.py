@@ -19,7 +19,10 @@ from perdura.kernel.context.code_run_definitions import (
     INFERENCE_ENDED,
     InferenceEnded,
 )
-from perdura.kernel.context.maintenance_effect import maintenance_runs
+from perdura.kernel.context.maintenance_report import (
+    maintenance_runs,
+    maintenance_settlements,
+)
 from perdura.kernel.context.wake_ledger import (
     LoggedMessage,
     WakeLedger,
@@ -27,6 +30,7 @@ from perdura.kernel.context.wake_ledger import (
     wake_ledger,
     wake_message_ids,
 )
+from perdura.kernel.execution.usage import recorded_requests
 from perdura.primitive.identities import ContextId
 
 
@@ -58,14 +62,20 @@ def wake_report(
 
     ledgers: list[WakeLedger] = []
     for _, store in _stores(instance_root, context_ids, since):
-        state = store.read_state()
-        messages = {
-            message_id: LoggedMessage(record.message_name, record.data)
-            for message_id, record in store.read_records(
-                wake_message_ids(state)
-            ).items()
-        }
-        ledgers.append(wake_ledger(state, messages, since=since))
+        ledgers.append(
+            store.read_beside_messages(
+                wake_message_ids,
+                lambda rows, logged: wake_ledger(
+                    rows,
+                    {
+                        message_id: LoggedMessage(record.message_name, record.data)
+                        for message_id, record in logged.items()
+                    },
+                    recorded_requests(rows),
+                    since=since,
+                ),
+            )
+        )
     rows = sorted(
         (row for ledger in ledgers for row in ledger.rows),
         key=lambda row: float(row.admitted_at),
@@ -91,29 +101,30 @@ def maintenance_report(
 
     rows: list[tuple[float, dict[str, object]]] = []
     for context_id, store in _stores(instance_root, context_ids, since):
-        state = store.read_state()
-        settlements = tuple(
-            identity
-            for admission in state.code_runs.admissions
-            if admission.maintenance
-            and admission.lifecycle is not None
-            and (identity := admission.lifecycle.terminal_message_id) is not None
+        runs = store.read_beside_messages(
+            maintenance_settlements,
+            lambda held, logged: maintenance_runs(
+                held,
+                {
+                    message_id: effect
+                    for message_id, record in logged.items()
+                    if record.message_name == INFERENCE_ENDED
+                    and (
+                        effect := InferenceEnded.model_validate(
+                            record.data
+                        ).maintenance_effect
+                    )
+                    is not None
+                },
+                since=since,
+            ),
         )
-        effects = {
-            message_id: effect
-            for message_id, record in store.read_records(settlements).items()
-            if record.message_name == INFERENCE_ENDED
-            and (
-                effect := InferenceEnded.model_validate(record.data).maintenance_effect
-            )
-            is not None
-        }
         rows.extend(
             (
                 float(run.admitted_at),
                 {"context_id": str(context_id), **run.model_dump(mode="json")},
             )
-            for run in maintenance_runs(state, effects, since=since)
+            for run in runs
         )
     rows.sort(key=lambda item: item[0])
     return validate_json_object_projection(

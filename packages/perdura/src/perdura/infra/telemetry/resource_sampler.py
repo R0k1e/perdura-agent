@@ -43,7 +43,10 @@ from perdura.infra.telemetry.usage_file import (
 )
 from perdura.kernel.actor.log_advance import ContextChangeSubscription
 from perdura.kernel.context.maintenance_effect import context_tokens
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.rows import context_of
+from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -150,9 +153,7 @@ def _record_count(database: Path) -> int | None:
             f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=0.1
         )
         try:
-            row = connection.execute(
-                "SELECT SUM(record_count) FROM actor_state_partition"
-            ).fetchone()
+            row = connection.execute("SELECT COUNT(*) FROM object").fetchone()
         finally:
             connection.close()
     except (OSError, sqlite3.Error):
@@ -193,8 +194,8 @@ def _directory_bytes(path: str) -> int:
         )
 
 
-class ResidentContexts(Protocol):
-    def resident_state(self, context_id: ContextId) -> ContextState: ...
+class ResidentContexts(ContextReads, Protocol):
+    def resident_state(self, context_id: ContextId) -> ContextNow: ...
 
     def subscribe_changes(self) -> ContextChangeSubscription: ...
 
@@ -209,7 +210,7 @@ def ready_context_ids(directory: ContextDirectory) -> tuple[ContextId, ...]:
 
 def resident_state(
     contexts: ResidentContexts, context_id: ContextId
-) -> ContextState | None:
+) -> ContextNow | None:
     """The open Context's held state; None when it is not open. Loads nothing."""
     try:
         return contexts.resident_state(context_id)
@@ -222,6 +223,19 @@ class _Open:
     context_id: ContextId
     position: int
     context_tokens: int
+
+
+def _opened(rows: ContextRows, last: _Open | None) -> _Open:
+    """What an open Context holds now; its sections are read if it committed."""
+
+    position = int(rows.position)
+    if last is not None and last.position == position:
+        return last
+    return _Open(
+        context_id=context_of(rows).context_id,
+        position=position,
+        context_tokens=context_tokens(read_sections(rows)),
+    )
 
 
 class ResourceSampler:
@@ -242,6 +256,7 @@ class ResourceSampler:
         self._content = _ContentSizes()
         self._measured: dict[ContextId, tuple[int, int, int | None]] = {}
         self._closed_sampled_at: dict[ContextId, float] = {}
+        self._opened: dict[ContextId, _Open] = {}
 
     async def sample(self, *, include_closed: bool = True) -> ResourceSample:
         """Measure now; a sample that is not kept leaves closed Contexts out."""
@@ -259,12 +274,11 @@ class ResourceSampler:
                     closed.append(context_id)
                 continue
             opened.append(
-                _Open(
-                    context_id,
-                    int(state.log_position),
-                    context_tokens(state.context_sections),
+                await self._contexts.read(
+                    context_id, partial(_opened, last=self._opened.get(context_id))
                 )
             )
+        self._opened = {item.context_id: item for item in opened}
         return await to_thread.run_sync(
             partial(self._measure, at, tuple(opened), tuple(closed))
         )

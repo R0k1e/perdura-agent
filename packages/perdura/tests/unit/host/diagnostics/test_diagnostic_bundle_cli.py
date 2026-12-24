@@ -78,9 +78,7 @@ def test_run_diagnosis_uses_only_canonical_durable_inputs(tmp_path: Path) -> Non
             for line in archive.read("messages.jsonl").decode("utf-8").splitlines()
         ]
     assert [message["message"]["message_name"] for message in messages] == [
-        "run.admitted",
-        "run.started",
-        "run.opening_brief",
+        "inference.admitted"
     ]
     assert {message["context_id"] for message in messages} == {"job-1"}
     runtime_evidence = _read_json(output, "runtime-evidence.json")
@@ -197,6 +195,6 @@ def test_subtree_builder_exports_descendants_and_excludes_the_sibling(
     }
     encoded = "\n".join(json.dumps(message) for message in messages)
     assert "context.closed" in encoded
-    assert tree.operation_id in encoded
+    assert tree.failure_message_id in encoded
     assert tree.grandchild_run_id in encoded
     assert tree.sibling not in encoded

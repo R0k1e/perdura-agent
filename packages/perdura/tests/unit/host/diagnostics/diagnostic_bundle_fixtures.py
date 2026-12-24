@@ -6,26 +6,12 @@ from pathlib import Path
 
 import anyio
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.context_execution import (
-    bind_responsible,
-    read_responsible,
     responsible_descriptor,
 )
-from helpers.historical_step_commands import (
-    START_RUN,
-    RunOpeningFacts,
-    StartRun,
-    opening_brief_message_ids,
-)
 from helpers.instance_actor import running_instance
+from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
@@ -33,26 +19,7 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
 )
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.actor import ContextActor
-from perdura.kernel.context.commands import AdmitRun
-from perdura.kernel.context.current_state import plan_initial_context_state
-from perdura.kernel.context.definitions import (
-    ADMIT_RUN,
-    context_message_definitions,
-    select_context_resources,
-)
-from perdura.kernel.context.lifecycle_commands import (
-    FINALIZE_CONTEXT_CLOSE,
-    REQUEST_CONTEXT_CLOSE,
-    FinalizeContextClose,
-    RequestContextClose,
-)
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.work.commands import (
     CREATE_WORK,
 )
@@ -61,7 +28,6 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.execution.models import ErrorCategory
-from perdura.kernel.execution.step_interruption import StepExecutionEvidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.context_provisioning_commands import (
     ACKNOWLEDGE_CONTEXT,
@@ -69,29 +35,19 @@ from perdura.kernel.instance.context_provisioning_commands import (
     AcknowledgeContext,
     ProvisionContext,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.resource.commands import (
     RegisterResource,
     register_resource_command_name,
 )
-from perdura.kernel.resource.definitions import (
-    ResourceCommandDependencies,
-    resource_command_definitions,
-)
+from perdura.kernel.resource.context_rows import context_resource_commands
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
     ResourceScope,
     ResourceStoreLocator,
 )
-from perdura.kernel.run.commands import FailRun
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -100,7 +56,6 @@ from perdura.primitive.identities import (
     OperationId,
     ResourceId,
     RunId,
-    RuntimeComponentId,
     WorkItemId,
 )
 from pydantic import BaseModel
@@ -113,7 +68,6 @@ def seed_message_log(
     run_id: str | None = None,
     run_ids: tuple[str, ...] = (),
     include_resource: bool = False,
-    instructions: str = "",
     provisioning_message_id: MessageId | None = None,
     parent_context_id: str | None = None,
     layer: AgentRole = AgentRole.PERSONAL,
@@ -121,7 +75,7 @@ def seed_message_log(
     close: bool = False,
     include_work: bool = False,
     failure_summary: str = "Diagnostic fixture completed",
-    ancestor_records: tuple[ContextRecord, ...] = (),
+    instructions: str | None = None,
 ) -> Path:
     selected = run_ids if run_id is None else (run_id,)
     if not selected or (run_ids and run_id is not None):
@@ -132,7 +86,6 @@ def seed_message_log(
         ContextId(context_id),
         tuple(RunId(value) for value in selected),
         include_resource,
-        instructions,
         provisioning_message_id,
         None if parent_context_id is None else ContextId(parent_context_id),
         layer,
@@ -140,7 +93,7 @@ def seed_message_log(
         close,
         include_work,
         failure_summary,
-        ancestor_records,
+        instructions,
     )
 
 
@@ -149,7 +102,6 @@ async def _seed(
     context_id: ContextId,
     run_ids: tuple[RunId, ...],
     include_resource: bool,
-    instructions: str,
     provisioning_message_id: MessageId | None,
     parent_context_id: ContextId | None,
     layer: AgentRole,
@@ -157,234 +109,77 @@ async def _seed(
     close: bool,
     include_work: bool,
     failure_summary: str,
-    ancestor_records: tuple[ContextRecord, ...],
+    instructions: str | None,
 ) -> Path:
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=parent_context_id,
-                layer=layer,
-                title="Diagnostics",
-                instructions=instructions,
-                opened_message_id=MessageId("opened"),
-                provisioning_message_id=provisioning_message_id,
-            ),
-        )
-    )
-    registry = MessageDefinitionRegistry()
-    for definition in context_message_definitions():
-        registry.register(definition)
-    registry.close()
-    definitions = EffectiveMessageDefinitionRegistry(registry)
-    commands = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
-        commands.register(definition)
-    for definition in resource_command_definitions(
-        ResourceScope.CONTEXT,
-        ResourceCommandDependencies(
-            state_selector=select_context_resources,
-            integrity_validator=lambda record, state: record.digest
-            == sha256(b"abc").hexdigest(),
-        ),
-    ):
-        commands.register(definition)
-    commands.close()
     path = context_store_path(store_root, context_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    log = await SQLiteMessageLog.create_exclusive(
+    context = await open_lived_context(
         path,
-        definitions=definitions,
-        scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(context_id)),
-        initial_plan=plan_initial_context_state(state),
+        context_id=context_id,
+        parent=parent_context_id,
+        layer=layer,
+        provisioned_by=provisioning_message_id or MessageId("provisioned"),
     )
-    faults: list[BaseException] = []
-    actor = ContextActor(
-        message_log=log,
-        initial_state=state,
-        commands=commands,
-        message_definitions=definitions,
-        observer=LogAdvanceHub(location="Diagnostic fixture"),
-        on_fault=faults.append,
-        mailbox_capacity=8,
-        shutdown_timeout_seconds=5,
-    )
-    source = RuntimeMessageSource(
-        kind=MessageSourceKind.RUNTIME,
-        content_authority=MessageAuthority.RUNTIME,
-        component_id=RuntimeComponentId("diagnostic-test"),
-    )
-    lineage = ContextLineage(nodes=(*ancestor_records, state.record))
+    if instructions is not None:
+        await context.is_told(instructions)
     should_fail = fail_runs or close or len(run_ids) > 1
-    async with actor.running():
-        for run_id in run_ids:
-            state = actor.state
-            lineage = ContextLineage(nodes=(*ancestor_records, state.record))
-            await actor.ref.ask(
-                Command(
-                    command_id=CommandId(f"admit-{run_id}"),
-                    name=ADMIT_RUN,
-                    data=AdmitRun(
-                        invocation=RunInvocation(
-                            context_id=context_id,
-                            run_id=run_id,
-                            operation_id=OperationId(f"invocation-{run_id}"),
-                        ),
-                        lineage=lineage,
-                        configuration=resolve_context(lineage),
-                        responsible=read_responsible(state),
-                        message_id=MessageId(f"admitted-{run_id}"),
-                        occurred_at=OccurredAt(1),
-                        source=source,
-                        system_recovery_ceiling=3,
-                    ),
-                ),
-                deadline=actor_test_deadline(),
-            )
-            await actor.ref.ask(
-                Command(
-                    command_id=CommandId(f"start-{run_id}"),
-                    name=START_RUN,
-                    data=StartRun(
-                        context_id=context_id,
-                        run_id=run_id,
-                        message_id=MessageId(f"started-{run_id}"),
-                        occurred_at=OccurredAt(2),
-                        source=source,
-                        opening_facts=RunOpeningFacts(),
-                        opening_brief_message_ids=opening_brief_message_ids(
-                            CommandId(f"start-{run_id}")
-                        ),
-                    ),
-                ),
-                deadline=actor_test_deadline(),
-            )
-            if include_work and run_id == run_ids[0]:
-                await _open_diagnostic_work(
-                    actor,
+    for run_id in run_ids:
+        heard = await context.hears(f"Diagnose {context_id} for {run_id}")
+        inference = await context.answers(heard, inference_id=str(run_id))
+        if include_work and run_id == run_ids[0]:
+            await context.happens(
+                CREATE_WORK,
+                CreateWorkItem(
+                    work_item_id=WorkItemId("diagnostic-work"),
                     context_id=context_id,
-                    run_id=run_id,
-                    source=source,
-                )
-            if should_fail:
-                await actor.ref.ask(
-                    Command(
-                        command_id=CommandId(f"finish-{run_id}"),
-                        name="run.fail",
-                        data=FailRun(
-                            context_id=context_id,
-                            run_id=run_id,
-                            message_id=MessageId(f"finished-{run_id}"),
-                            occurred_at=OccurredAt(10),
-                            source=source,
-                            error=RunFailure(
-                                category=ErrorCategory.SANDBOX_FAILED,
-                                developer=DeveloperDiagnostic(summary=failure_summary),
-                                agent_sentence="Diagnostic fixture completed",
-                                exit_code=1,
-                            ),
-                            origin=RunFailureClaimOrigin.SYSTEM_TERMINAL,
-                            execution_evidence=StepExecutionEvidence(
-                                code_began=False, outcome_unknown_operation_ids=()
-                            ),
-                        ),
-                    ),
-                    deadline=actor_test_deadline(),
-                )
-        if close:
-            await _close_context(actor, context_id=context_id, source=source)
-        if include_resource:
-            digest = sha256(b"abc").hexdigest()
-            locator = f"sha256/{digest[:2]}/{digest}"
-            content = context_resources_root(store_root, context_id) / locator
-            content.parent.mkdir(parents=True, exist_ok=True)
-            content.write_bytes(b"abc")
-            await actor.ref.ask(
-                Command(
-                    command_id=CommandId("resource"),
-                    name=register_resource_command_name(ResourceScope.CONTEXT),
-                    data=RegisterResource(
-                        record=ResourceRecord(
-                            resource_id=ResourceId("resource-1"),
-                            digest=ResourceDigest(digest),
-                            size=ByteCount(3),
-                            media_type=MediaType("text/plain"),
-                            locator=ResourceStoreLocator(locator),
-                        ),
-                        message_id=MessageId("resource-registered"),
-                        occurred_at=OccurredAt(3),
-                    ),
+                    goal="Diagnose the failed child",
+                    initial_refs=(),
+                    origin=WorkItemOrigin.AGENT,
+                    message_id=MessageId(f"work-created-{run_id}"),
+                    occurred_at=OccurredAt(context.time),
                 ),
-                deadline=actor_test_deadline(),
             )
-    assert faults == []
+        if should_fail:
+            await context.fails(
+                inference,
+                RunFailure(
+                    category=ErrorCategory.SANDBOX_FAILED,
+                    developer=DeveloperDiagnostic(summary=failure_summary),
+                    agent_sentence="Diagnostic fixture completed",
+                    exit_code=1,
+                ),
+            )
+    if close:
+        await context.closes()
+    if include_resource:
+        await _register_resource(
+            context, context_resources_root(store_root, context_id)
+        )
+    await context.close()
     return path
 
 
-async def _open_diagnostic_work(
-    actor: ContextActor,
-    *,
-    context_id: ContextId,
-    run_id: RunId,
-    source: RuntimeMessageSource,
-) -> None:
-    work_item_id = WorkItemId("diagnostic-work")
-    await actor.ref.ask(
-        Command(
-            command_id=CommandId(f"create-work-{run_id}"),
-            name=CREATE_WORK,
-            data=CreateWorkItem(
-                work_item_id=work_item_id,
-                context_id=context_id,
-                goal="Diagnose the failed child",
-                initial_refs=(),
-                origin=WorkItemOrigin.AGENT,
-                message_id=MessageId(f"work-created-{run_id}"),
-                occurred_at=OccurredAt(4),
+async def _register_resource(context: LivedContext, content_root: Path) -> None:
+    digest = sha256(b"abc").hexdigest()
+    locator = f"sha256/{digest[:2]}/{digest}"
+    content = content_root / locator
+    content.parent.mkdir(parents=True, exist_ok=True)
+    content.write_bytes(b"abc")
+    await context.store.run(
+        context_resource_commands(lambda record: record.digest == digest),
+        register_resource_command_name(ResourceScope.CONTEXT),
+        RegisterResource(
+            record=ResourceRecord(
+                resource_id=ResourceId("resource-1"),
+                digest=ResourceDigest(digest),
+                size=ByteCount(3),
+                media_type=MediaType("text/plain"),
+                locator=ResourceStoreLocator(locator),
             ),
+            message_id=MessageId("resource-registered"),
+            occurred_at=OccurredAt(context.time),
         ),
-        deadline=actor_test_deadline(),
-    )
-
-
-async def _close_context(
-    actor: ContextActor,
-    *,
-    context_id: ContextId,
-    source: RuntimeMessageSource,
-) -> None:
-    revision = actor.state.record.revision
-    await actor.ref.ask(
-        Command(
-            command_id=CommandId(f"request-close-{context_id}"),
-            name=REQUEST_CONTEXT_CLOSE,
-            data=RequestContextClose(
-                context_id=context_id,
-                expected_revision=revision,
-                message_id=MessageId("close-requested"),
-                occurred_at=OccurredAt(20),
-                source=source,
-            ),
-        ),
-        deadline=actor_test_deadline(),
-    )
-    revision = actor.state.record.revision
-    await actor.ref.ask(
-        Command(
-            command_id=CommandId(f"finalize-close-{context_id}"),
-            name=FINALIZE_CONTEXT_CLOSE,
-            data=FinalizeContextClose(
-                context_id=context_id,
-                expected_revision=revision,
-                message_id=MessageId("context-closed"),
-                occurred_at=OccurredAt(21),
-                source=source,
-            ),
-        ),
-        deadline=actor_test_deadline(),
+        command_id="resource",
     )
 
 
@@ -404,20 +199,6 @@ class CanonicalContextTree:
     closed_run_id: str
     sibling_run_id: str
     failure_message_id: str
-    operation_id: str
-
-
-def _lineage_record(
-    context_id: str, parent_id: str | None, layer: AgentRole
-) -> ContextRecord:
-    return ContextRecord(
-        context_id=ContextId(context_id),
-        parent_context_id=None if parent_id is None else ContextId(parent_id),
-        layer=layer,
-        title=context_id,
-        instructions=f"Diagnose {context_id}",
-        opened_message_id=MessageId("opened"),
-    )
 
 
 def _resource_is_valid(record: ResourceRecord, state: BaseModel) -> bool:
@@ -498,7 +279,6 @@ def replace_seeded_context_store(
     parent_context_id: str | None,
     provisioning_message_id: str,
     layer: AgentRole,
-    ancestors: tuple[tuple[str, str | None, AgentRole], ...] = (),
 ) -> None:
     """Replace one Context store and leave the Instance directory unchanged."""
 
@@ -514,10 +294,6 @@ def replace_seeded_context_store(
         parent_context_id=parent_context_id,
         provisioning_message_id=MessageId(provisioning_message_id),
         layer=layer,
-        ancestor_records=tuple(
-            _lineage_record(ancestor_id, ancestor_parent, ancestor_layer)
-            for ancestor_id, ancestor_parent, ancestor_layer in ancestors
-        ),
     )
 
 
@@ -556,16 +332,12 @@ def seed_canonical_context_tree(
         (sibling, personal, AgentRole.WORKSPACE),
     )
     anyio.run(_seed_directory, store_root, specs)
-    personal_record = _lineage_record(personal, None, AgentRole.PERSONAL)
-    workspace_record = _lineage_record(root, personal, AgentRole.WORKSPACE)
-    failed_record = _lineage_record(failed_child, root, AgentRole.CHILD)
 
     def _store(
         context_id: str,
         run_id: str,
         parent_id: str | None,
         layer: AgentRole,
-        ancestors: tuple[ContextRecord, ...],
         *,
         fail_runs: bool = False,
         close: bool = False,
@@ -578,20 +350,18 @@ def seed_canonical_context_tree(
             parent_context_id=parent_id,
             layer=layer,
             provisioning_message_id=MessageId(f"provision-{context_id}"),
-            ancestor_records=ancestors,
             fail_runs=fail_runs,
             close=close,
             include_work=include_work,
             failure_summary=failure_summary,
         )
 
-    _store(root, "root-run", personal, AgentRole.WORKSPACE, (personal_record,))
+    _store(root, "root-run", personal, AgentRole.WORKSPACE)
     _store(
         failed_child,
         failed_run_id,
         root,
         AgentRole.CHILD,
-        (personal_record, workspace_record),
         fail_runs=True,
         include_work=True,
     )
@@ -600,14 +370,12 @@ def seed_canonical_context_tree(
         grandchild_run_id,
         failed_child,
         AgentRole.CHILD,
-        (personal_record, workspace_record, failed_record),
     )
     _store(
         closed_child,
         "closed-run",
         root,
         AgentRole.CHILD,
-        (personal_record, workspace_record),
         close=True,
     )
     _store(
@@ -615,14 +383,12 @@ def seed_canonical_context_tree(
         "corrupt-run",
         root,
         AgentRole.CHILD,
-        (personal_record, workspace_record),
     )
     _store(
         sibling,
         "sibling-run",
         personal,
         AgentRole.WORKSPACE,
-        (personal_record,),
     )
     corrupt_path = context_store_path(store_root, ContextId(corrupt_child))
     for suffix in ("-wal", "-shm"):
@@ -644,6 +410,5 @@ def seed_canonical_context_tree(
         grandchild_run_id=grandchild_run_id,
         closed_run_id="closed-run",
         sibling_run_id="sibling-run",
-        failure_message_id=f"finished-{failed_run_id}",
-        operation_id=f"invocation-{failed_run_id}",
+        failure_message_id=f"{failed_run_id}:failed",
     )

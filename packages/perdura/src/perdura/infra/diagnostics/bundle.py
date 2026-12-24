@@ -16,7 +16,7 @@ import anyio
 import anyio.to_thread
 from perdura.abi.observability import SpanRecord
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
-from perdura.app.context_actor_access import require_context_store_owner
+from perdura.app.context_actor_access import require_context_metadata_owner
 from perdura.infra.config.host_environment import observe_host_environment
 from perdura.infra.config.paths import (
     instance_health_report_path,
@@ -47,6 +47,7 @@ from perdura.infra.diagnostics._bundle_contracts import (
     raise_collection_error,
 )
 from perdura.infra.diagnostics.archive import write_zip_exclusive
+from perdura.infra.diagnostics.bundle_questions import BundledContext, bundled_context
 from perdura.infra.diagnostics.diagnostic_bundle_observability import (
     collect_diagnostic_bundle_observability,
 )
@@ -86,8 +87,6 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     inference_public_id,
 )
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -772,7 +771,7 @@ def _context_evidence(
     context_root: Path,
     records: Iterable[DiagnosticsMessageRecord],
     selected_run_ids: tuple[str, ...],
-    state: ContextState,
+    context: BundledContext,
     generated_at: datetime,
 ) -> tuple[
     dict[str, object],
@@ -780,7 +779,7 @@ def _context_evidence(
     tuple[dict[str, object], ...],
     tuple[CollectorDiagnostic, ...],
 ]:
-    context_id = str(state.record.context_id)
+    context_id = str(context.metadata.context_id)
     resource_evidence, resource_diagnostics = _resource_evidence(
         context_root, records, context_id=context_id
     )
@@ -846,11 +845,11 @@ def _context_evidence(
         )
     # A dump names the CodeRun whose code was on the stack when its process
     # died; it belongs to the selected executions through that CodeRun.
-    execution_of: dict[str, str] = {}
-    for record in state.code_runs.records:
-        execution = record.run_id if record.run_id is not None else record.inference_id
-        if execution is not None and str(execution) in selected_run_ids:
-            execution_of[str(record.code_run_id)] = str(execution)
+    execution_of = {
+        code_run_id: execution
+        for code_run_id, execution in context.execution_of.items()
+        if execution in selected_run_ids
+    }
     dumps, dump_warnings = collect_context_core_dumps(
         store_root=store_root, context_id=context_id, code_run_ids=execution_of
     )
@@ -884,7 +883,7 @@ def _read_context_records(
     scope: DiagnosisScope,
     run_id: str | None,
     directory_entry: ContextDirectoryEntry | None,
-) -> tuple[Path, ContextState]:
+) -> tuple[Path, BundledContext]:
     location = "bundle.build_diagnostic_bundle"
     if not context_root.is_dir():
         raise_collection_error(
@@ -910,8 +909,8 @@ def _read_context_records(
             run_id=run_id,
         )
     try:
-        state = SqliteDiagnosticsMessageLogReader(message_log).read_state()
-        owner = str(state.record.context_id)
+        context = SqliteDiagnosticsMessageLogReader(message_log).read(bundled_context)
+        owner = str(context.metadata.context_id)
         if (context_id is not None and owner != context_id) or context_store_root(
             store_root, ContextId(owner)
         ) != context_root:
@@ -931,7 +930,7 @@ def _read_context_records(
         )
     if directory_entry is not None:
         try:
-            require_context_store_owner(state, directory_entry)
+            require_context_metadata_owner(context.metadata, directory_entry)
         except ValueError as exc:
             raise_collection_error(
                 code=DiagnosticBundleErrorCode.MESSAGE_LOG_UNREADABLE,
@@ -946,7 +945,7 @@ def _read_context_records(
                 context_id=context_id,
                 run_id=run_id,
             )
-    return context_root, state
+    return context_root, context
 
 
 class _AddressedContext(NamedTuple):
@@ -1139,7 +1138,7 @@ def build_diagnostic_bundle(
     readable_by_id: dict[str, bool] = {}
     for addressed in selected_contexts:
         try:
-            context_root, state = _read_context_records(
+            context_root, context = _read_context_records(
                 store_root=root,
                 context_id=addressed.context_id,
                 context_root=addressed.root,
@@ -1160,10 +1159,8 @@ def build_diagnostic_bundle(
             continue
         if addressed.context_id is not None:
             readable_by_id[addressed.context_id] = True
-        selected_context_id = str(state.record.context_id)
-        candidate_run_ids = tuple(
-            str(run.inference_id) for run in inference_read_facts(state)
-        )
+        selected_context_id = str(context.metadata.context_id)
+        candidate_run_ids = tuple(context.origins)
         if selected_scope is DiagnosisScope.RUN:
             if run_id is None:
                 raise RuntimeError("Run scope lost run_id")
@@ -1187,7 +1184,7 @@ def build_diagnostic_bundle(
             DiagnosticMessageContext(
                 path=context_root / "domain.db",
                 context_id=selected_context_id,
-                through=state.log_position,
+                through=context.position,
             )
         )
         evidence, context_profiles, context_core_dumps, context_diagnostics = (
@@ -1197,11 +1194,11 @@ def build_diagnostic_bundle(
                 records=SqliteDiagnosticsMessageLogReader(
                     context_root / "domain.db"
                 ).iter_records(
-                    through=state.log_position,
+                    through=context.position,
                     owner_id=selected_context_id,
                 ),
                 selected_run_ids=selected_run_ids,
-                state=state,
+                context=context,
                 generated_at=generated_at,
             )
         )
@@ -1211,9 +1208,9 @@ def build_diagnostic_bundle(
         diagnostics.extend(context_diagnostics)
         if selected_scope in {DiagnosisScope.CONTEXT, DiagnosisScope.RUN}:
             native_scope_origins.extend(
-                (selected_context_id, admission.origin)
-                for admission in state.code_runs.admissions
-                if str(inference_public_id(admission.origin)) in selected_run_ids
+                (selected_context_id, origin)
+                for execution, origin in context.origins.items()
+                if execution in selected_run_ids
             )
             run_scope_pairs.extend(
                 (selected_context_id, scoped_run_id)

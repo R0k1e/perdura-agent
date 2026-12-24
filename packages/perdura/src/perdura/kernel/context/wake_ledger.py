@@ -2,7 +2,8 @@
 
 One row per Inference, derived from the recorded admissions, turns, CodeRuns
 and Operations, and from the logged Messages the admissions claimed. It is an
-operator report: no runtime path reads it.
+operator report on a connection of its own: it goes through the whole history,
+and no runtime path asks it.
 
 An external event is what reached the Context from outside its own work: a
 message from a person or another Agent, a delegation's result, a subscription
@@ -28,12 +29,10 @@ from perdura.abi.observability import FailedModelCallsView
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.provider import CostBasis
-from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
     INFERENCE_CONTEXT_FULL,
-    CodeRunId,
     CodeRunRecord,
     InferenceAdmission,
     InferencePhase,
@@ -42,12 +41,21 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    INFERENCE,
+    INPUT,
+    MESSAGE,
+    OPERATION,
+    context_of,
+)
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
-from perdura.kernel.execution.usage import UsageTally, recorded_requests
+from perdura.kernel.execution.usage import RecordedRequest, UsageTally
+from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.input_kinds import logged_input_kind
-from perdura.kernel.inbox.inputs import conversation_input, inbox_id, is_opening_input
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.row_pages import each
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -168,12 +176,19 @@ class WakeSummary(BaseModel):
     model_calls_for_earlier_events: float
 
 
+def _input_id(rows: RowReader, message_id: MessageId) -> MessageId:
+    """The Inbox id of an input that may be named by its id in its own store."""
+
+    entry = find_input(rows, message_id)
+    return message_id if entry is None else entry.message_id
+
+
 def _claimed_ids(
-    state: ContextState, admission: InferenceAdmission
+    rows: RowReader, admission: InferenceAdmission
 ) -> tuple[MessageId, ...]:
     return tuple(
         dict.fromkeys(
-            inbox_id(state, item)
+            _input_id(rows, item)
             for item in (
                 admission.origin.input_message_id,
                 *admission.additional_input_ids,
@@ -189,7 +204,7 @@ def _edit_message_id(record: CodeRunRecord) -> MessageId | None:
     return None if settled is None else derive_message_id(CommandId(str(settled)), 1)
 
 
-def wake_message_ids(state: ContextState) -> tuple[MessageId, ...]:
+def wake_message_ids(rows: RowReader) -> tuple[MessageId, ...]:
     """The logged Messages the ledger of this Context reads."""
 
     return tuple(
@@ -197,12 +212,12 @@ def wake_message_ids(state: ContextState) -> tuple[MessageId, ...]:
             (
                 *(
                     identity
-                    for admission in state.code_runs.admissions
-                    for identity in _claimed_ids(state, admission)
+                    for admission in each(rows, INFERENCE)
+                    for identity in _claimed_ids(rows, admission)
                 ),
                 *(
                     identity
-                    for record in state.code_runs.records
+                    for record in each(rows, CODE_RUN_RECORD)
                     if (identity := _edit_message_id(record)) is not None
                 ),
             )
@@ -210,28 +225,27 @@ def wake_message_ids(state: ContextState) -> tuple[MessageId, ...]:
     )
 
 
-def _sender_category(
-    state: ContextState, message_id: MessageId
-) -> EventCategory | None:
-    parent = state.record.parent_context_id
-    item = conversation_input(state, message_id)
+def _sender_category(rows: RowReader, message_id: MessageId) -> EventCategory | None:
+    context = context_of(rows)
+    parent = context.parent_context_id
+    item = rows.get(INPUT, str(message_id))
     # A person's message can name this Context as its source; another Agent's
     # names its own.
     if (
         item is not None
         and item.source_context_id is not None
-        and item.source_context_id != state.record.context_id
+        and item.source_context_id != context.context_id
     ):
         return (
             EventCategory.DELEGATED_REQUEST
             if item.source_context_id == parent
             else EventCategory.AGENT_MESSAGE
         )
-    posted = message_by_id(state.communication, message_id)
+    posted = rows.get(MESSAGE, str(message_id))
     if posted is None:
         return EventCategory.USER_MESSAGE
     sender = posted.sender_endpoint_id
-    if sender == context_endpoint_id(state.record.context_id):
+    if sender == context_endpoint_id(context.context_id):
         return None
     if parent is not None and sender == context_endpoint_id(parent):
         return EventCategory.DELEGATED_REQUEST
@@ -239,7 +253,7 @@ def _sender_category(
 
 
 def _classify(
-    state: ContextState, message_id: MessageId, logged: LoggedMessage | None
+    rows: RowReader, message_id: MessageId, logged: LoggedMessage | None
 ) -> ClaimedInput:
     name = None if logged is None else parse_message_name(logged.name)
     body = logged.body if logged is not None and isinstance(logged.body, dict) else {}
@@ -247,15 +261,15 @@ def _classify(
     event: EventCategory | None = None
     requester = (
         EventCategory.USER_MESSAGE
-        if state.record.parent_context_id is None
+        if context_of(rows).parent_context_id is None
         else EventCategory.DELEGATED_REQUEST
     )
-    if is_opening_input(state, message_id):
+    if is_opening_input(rows, message_id):
         kind, event = "message", requester
     elif name == CONTEXT_METADATA_CHANGED:
         event = requester
     elif name in {MESSAGE_POSTED, CONTEXT_MESSAGE_RECEIVED}:
-        event = _sender_category(state, message_id)
+        event = _sender_category(rows, message_id)
     elif name in _DELEGATION_RESULTS:
         event = EventCategory.DELEGATION_RESULT
     elif name == "work.cancel_requested":
@@ -274,7 +288,7 @@ def _classify(
 
 
 def _predecessors(
-    state: ContextState,
+    rows: RowReader,
     admission: InferenceAdmission,
     inputs: tuple[ClaimedInput, ...],
     messages: Mapping[MessageId, LoggedMessage],
@@ -295,59 +309,58 @@ def _predecessors(
         elif claimed.name == CODE_RUN_STILL_RUNNING:
             code_run_id = body.get("code_run_id")
         elif claimed.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
-            posted = message_by_id(
-                state.communication, MessageId(str(body.get("message_id")))
-            )
+            posted = rows.get(MESSAGE, str(body.get("message_id")))
             code_run_id = None if posted is None else posted.code_run_id
         elif claimed.name == INFERENCE_CONTEXT_FULL:
             origin = body.get("inference_origin")
             if isinstance(origin, dict):
                 yield OperationId(str(origin.get("operation_id")))
         if isinstance(code_run_id, str):
-            record = state.code_runs.record(CodeRunId(code_run_id))
+            record = rows.get(CODE_RUN_RECORD, code_run_id)
             if record is not None and record.inference_id is not None:
                 yield record.inference_id
 
 
 def wake_ledger(
-    state: ContextState,
+    rows: RowReader,
     messages: Mapping[MessageId, LoggedMessage],
+    requests: Iterable[RecordedRequest],
     *,
     since: float | None = None,
 ) -> WakeLedger:
-    """The rows of every Inference admitted since `since`.
+    """One entry for every Inference admitted since `since`.
 
-    `messages` holds the logged Messages `wake_message_ids` names.
+    `messages` holds the logged Messages `wake_message_ids` names, and
+    `requests` every model request the Context recorded.
     """
 
     by_inference: dict[OperationId, list[CodeRunRecord]] = {}
     by_run: dict[str, list[CodeRunRecord]] = {}
-    for record in state.code_runs.records:
+    for record in each(rows, CODE_RUN_RECORD):
         if record.inference_id is not None:
             by_inference.setdefault(record.inference_id, []).append(record)
         elif record.run_id is not None:
             by_run.setdefault(str(record.run_id), []).append(record)
     posted = Counter(
-        item.code_run_id
-        for item in state.communication.all_messages()
-        if item.code_run_id is not None
+        item.code_run_id for item in each(rows, MESSAGE) if item.code_run_id is not None
     )
     spent: defaultdict[InferenceAddress, UsageTally] = defaultdict(UsageTally)
-    for request in recorded_requests(state):
+    for request in requests:
         spent[request.inference_id].add_calls(request.calls)
     causes: dict[OperationId, tuple[MessageId, ...]] = {}
     categories: dict[MessageId, EventCategory] = {}
     events: dict[MessageId, float] = {}
-    rows: list[WakeRow] = []
+    entries: list[WakeRow] = []
+    context_id = context_of(rows).context_id
     without_event = 0.0
     earlier_events = 0.0
     for admission in sorted(
-        state.code_runs.admissions, key=lambda item: float(item.admitted_at)
+        each(rows, INFERENCE), key=lambda item: float(item.admitted_at)
     ):
         identity = admission.origin.operation_id
         inputs = tuple(
-            _classify(state, message_id, messages.get(message_id))
-            for message_id in _claimed_ids(state, admission)
+            _classify(rows, message_id, messages.get(message_id))
+            for message_id in _claimed_ids(rows, admission)
         )
         if admission.maintenance:
             # Its wake names what made it due; it answers no event.
@@ -362,7 +375,7 @@ def wake_ledger(
         causes[identity] = direct or tuple(
             dict.fromkeys(
                 cause
-                for predecessor in _predecessors(state, admission, inputs, messages)
+                for predecessor in _predecessors(rows, admission, inputs, messages)
                 for cause in causes.get(predecessor, ())
             )
         )
@@ -392,7 +405,7 @@ def wake_ledger(
             operation.request.name
             for record in records
             if record.claim_id is not None
-            for operation in state.operations.of_code_run(record.claim_id)
+            for operation in rows.where(OPERATION, "claim", str(record.claim_id))
             if operation.outcome is OperationOutcome.SUCCEEDED
         )
         sent = max(
@@ -407,9 +420,9 @@ def wake_ledger(
             if (edit := _edit_message_id(record)) is not None
         )
         lifecycle = admission.lifecycle
-        rows.append(
+        entries.append(
             WakeRow(
-                context_id=state.record.context_id,
+                context_id=context_id,
                 inference_id=str(inference_public_id(admission.origin)),
                 admitted_at=admission.admitted_at,
                 settled_at=None if lifecycle is None else lifecycle.settled_at,
@@ -433,7 +446,7 @@ def wake_ledger(
             )
         )
     return WakeLedger(
-        rows=tuple(rows),
+        rows=tuple(entries),
         events=tuple((categories[key], calls) for key, calls in events.items()),
         calls_without_event=without_event,
         calls_for_earlier_events=earlier_events,

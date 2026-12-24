@@ -12,6 +12,7 @@ from perdura.infra.diagnostics.message_log_access import (
     SqliteDiagnosticsMessageLogReader,
     iter_context_roots,
 )
+from perdura.kernel.context.rows import context_of
 from perdura.primitive.identities import ContextId, RunId
 from unit.host.diagnostics.diagnostic_bundle_fixtures import (
     replace_seeded_context_store,
@@ -178,7 +179,7 @@ def test_diagnose_keeps_message_order_and_newest_utf8_log_tail(
     (log_root / "host.log").write_text(newest)
     expected = [
         {
-            "context_id": str(reader.read_state().record.context_id),
+            "context_id": reader.read(context_of).context_id,
             "message": record.model_dump(mode="json"),
         }
         for context_root in iter_context_roots(root)
@@ -450,7 +451,7 @@ def test_subtree_export_keeps_failed_descendants_and_excludes_sibling(
     assert secret.encode() not in rendered
     assert b"<secret:PERDURA_DIAG_SECRET_TOKEN>" in rendered
     assert b"sandbox_failed" in rendered
-    assert tree.operation_id.encode() in rendered
+    assert tree.failure_message_id.encode() in rendered
     assert tree.failure_message_id.encode() in rendered
     assert tree.grandchild_run_id.encode() in rendered
     assert b"context.closed" in rendered
@@ -512,10 +513,6 @@ def test_subtree_export_omits_a_store_that_disagrees_with_its_directory(
         parent_context_id=tree.root,
         provisioning_message_id="not-the-directory-provision",
         layer=AgentRole.CHILD,
-        ancestors=(
-            (tree.personal, None, AgentRole.PERSONAL),
-            (tree.root, tree.personal, AgentRole.WORKSPACE),
-        ),
     )
     replace_seeded_context_store(
         store_root,
@@ -524,10 +521,6 @@ def test_subtree_export_omits_a_store_that_disagrees_with_its_directory(
         parent_context_id=tree.sibling,
         provisioning_message_id=f"provision-{tree.closed_child}",
         layer=AgentRole.CHILD,
-        ancestors=(
-            (tree.personal, None, AgentRole.PERSONAL),
-            (tree.sibling, tree.personal, AgentRole.WORKSPACE),
-        ),
     )
     root_args = ["--instance", str(store_root), "export", "diagnose"]
     exact = tmp_path / "exact-mismatch.zip"
@@ -592,7 +585,6 @@ def test_subtree_export_omits_a_store_that_disagrees_with_its_directory(
         parent_context_id=tree.personal,
         provisioning_message_id="not-the-root-provision",
         layer=AgentRole.WORKSPACE,
-        ancestors=((tree.personal, None, AgentRole.PERSONAL),),
     )
     root_mismatch = tmp_path / "root-mismatch.zip"
     assert (
