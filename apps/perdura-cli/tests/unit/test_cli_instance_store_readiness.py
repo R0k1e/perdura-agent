@@ -284,7 +284,6 @@ def test_a_host_that_outlasts_its_stop_limit_is_named(
 ) -> None:
     monkeypatch.setattr(instance_lock, "HOST_STOP_DEADLINE_SECONDS", 0.2)
     instance_root = tmp_path / "stuck-instance"
-    _write_current_instance_log(instance_root)
     path = instance_lock_path(instance_root)
     holder = _holder("stuck-host")
     lock = InstanceLock(path=path, holder=holder)
