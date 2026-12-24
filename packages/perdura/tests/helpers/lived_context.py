@@ -20,6 +20,7 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
 from perdura.abi.plugin.provider import ModelCompletion
@@ -28,6 +29,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.channel_rows import (
     CHANNEL_COMMANDS,
 )
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.interaction_rows import INTERACTION_COMMANDS
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
@@ -118,7 +120,7 @@ from pydantic import BaseModel
 
 from helpers.context_execution import responsible_descriptor
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
-from helpers.conversation_rows import CONVERSATION, code_call, post
+from helpers.conversation_rows import code_call, post
 from helpers.python_values import encoded_python_value
 from helpers.stored_context import StoredContext
 
@@ -162,7 +164,16 @@ class LivedContext(StoredContext):
     async def hears(self, text: str) -> MessageId:
         """The person writes in the Agent's own conversation."""
 
-        await self.happens(POST_MESSAGE, post(text, at=self.time))
+        context_id = self.store.context_id
+        await self.happens(
+            POST_MESSAGE,
+            post(
+                text,
+                sender=dashboard_endpoint_id(context_id),
+                at=self.time,
+                channel_id=operator_channel_id(context_id),
+            ),
+        )
         return MessageId(text)
 
     async def answers(
@@ -184,7 +195,7 @@ class LivedContext(StoredContext):
                     context_id=context_id,
                     operation_id=identity,
                     communication_origin=RunCommunicationOrigin(
-                        channel_id=CONVERSATION,
+                        channel_id=operator_channel_id(context_id),
                         source_context_id=context_id,
                         message_id=message_id,
                     ),
