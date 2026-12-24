@@ -33,6 +33,7 @@ from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.json import JsonObject, validate_json_object_projection
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import application_host
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.diagnostics.bundle import (
@@ -46,7 +47,6 @@ from perdura.infra.persistence.context.layout import (
     context_workspace_root,
 )
 from perdura.infra.plugin.manager import PluginPackage
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
 from perdura.kernel.context.code_run_state import CodeRunOutcome

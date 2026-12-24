@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Never
+from typing import Any
 
 import anyio
 import pytest
@@ -46,6 +46,7 @@ from perdura.abi.execution.context_operations import (
     ContextSendRequest,
 )
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
+from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
     ProcessBoundaryKind,
@@ -60,7 +61,6 @@ from perdura.abi.execution.sandbox_submission import (
 )
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
-    OperationOrigin,
     OperationOutcome,
     RecordedSyscallSuccess,
     SandboxSyscallReply,
@@ -69,7 +69,6 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
-from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.abi.plugin.provider_usage import UsageMetrics
@@ -81,7 +80,7 @@ from perdura.app.code_run_submission import (
     record_inference_end,
     submit_model_code,
 )
-from perdura.app.plugin_host.hooks import RuntimeHookRegistry
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
@@ -92,14 +91,9 @@ from perdura.infra.persistence.context.layout import (
     sandbox_patch_config_path,
 )
 from perdura.infra.process.managed_process import ProcessRegistry
+from perdura.infra.runtime.effects.runner import ContextEffects
+from perdura.infra.runtime.effects.running import RunningEffects
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
-from perdura.infra.runtime.execution.python_value_syscall import (
-    IdentitySandboxSyscallArgumentNormalizer,
-)
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    RecordedSandboxSyscallDispatcher,
-    step_operation_origin,
-)
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -154,7 +148,7 @@ from perdura.kernel.execution.namespace_transport import (
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.execution.termination import CoreDump, core_dump_path
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
+from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -1265,18 +1259,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     origins: list[CodeRunOperationOrigin] = []
 
     class GatedSend:
-        async def execute(
+        async def __call__(
             self,
             request: SyscallRequest,
             *,
             operation_id: OperationId,
-            origin: OperationOrigin,
-            step_id: StepId,
-            deadline: LocalDeadline,
-            step_index: int | None = None,
+            origin: CodeRunOperationOrigin,
+            entry: EffectEntry,
         ) -> RecordedSyscallSuccess:
-            del step_id, deadline, step_index
-            assert isinstance(origin, CodeRunOperationOrigin)
+            await entry.start(None)
             if request.name == ContextHostOperation.SEND:
                 if not entered.is_set():
                     origins.append(origin)
@@ -1297,9 +1288,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     result=SyscallResult(value={"message_id": str(message_id)})
                 )
             raise AssertionError(f"unexpected syscall name={request.name!r}")
-
-        async def build_context(self, **kwargs: object) -> Never:
-            raise AssertionError(f"Unexpected hook request: {kwargs.keys()}")
 
     values = FilesystemPythonValueRepository(context_store_root(root, owner))
     released = anyio.Event()
@@ -1340,19 +1328,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             workspace = ContextCreated.model_validate_json(created.content).context_id
             sandbox.bind_python_value_repository(values)
             sandbox.set_syscall_handler(
-                RecordedSandboxSyscallDispatcher(
-                    approval_grants=HostApprovalGrants(),
+                ContextEffects(
                     context_id=owner,
-                    run_id=None,
-                    access=contexts,
-                    executor=GatedSend(),
-                    argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
-                    visible_tool_owner=lambda _: None,
-                    result_authority=lambda _: MessageAuthority.RUNTIME,
-                    hook_registry=RuntimeHookRegistry(),
+                    contexts=contexts,
+                    running=RunningEffects(),
+                    carry_out=GatedSend(),
+                    registry=PluginRegistry(),
+                    grants=HostApprovalGrants(),
+                    values=values,
                     clock=lambda: OccurredAt(time.time()),
-                    origin_resolver=step_operation_origin,
-                    value_repository=values,
                 )
             )
 

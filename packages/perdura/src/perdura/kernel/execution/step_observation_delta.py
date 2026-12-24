@@ -6,7 +6,6 @@ from enum import StrEnum
 from typing import Annotated, Literal
 
 from perdura.abi.notice.message import ExternalProtocolData
-from perdura.kernel.messaging.json_codec import canonical_model_json
 from perdura.primitive.identities import MessageId
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -133,28 +132,6 @@ def _differences(
         )
         return
     edits.append(SetValue(path=path, value=after))
-
-
-def observation_wire(
-    value: JsonValue, previous: tuple[MessageId, JsonValue, ObservationWire] | None
-) -> ObservationWire:
-    full = ObservationSnapshot(value=value)
-    if previous is None:
-        return full
-    identity, before, encoding = previous
-    hops = encoding.hops + 1 if isinstance(encoding, ObservationDelta) else 1
-    if hops > MAX_OBSERVATION_HOPS or before is None or value is None:
-        return full
-    edits: list[ObservationEdit] = []
-    _differences(before, value, (), edits)
-    if len(edits) > _MAX_EDITS:
-        return full
-    proposed = ObservationDelta(base=identity, hops=hops, edits=tuple(edits))
-    if len(canonical_model_json(proposed).encode()) >= len(
-        canonical_model_json(full).encode()
-    ):
-        return full
-    return proposed
 
 
 def _apply_edit(

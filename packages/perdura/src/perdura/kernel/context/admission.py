@@ -6,7 +6,6 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.conversation import InferenceInvocation
-from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.request_flags import carried_flags
 from perdura.kernel.context.resolution import (
@@ -17,10 +16,7 @@ from perdura.kernel.context.resolution import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.instance.settings_models import ResolvedSettings
-from perdura.kernel.legacy import runs as legacy_runs
-from perdura.kernel.legacy.runs import run_by_id, run_for_operation
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation, RunRecord
-from perdura.kernel.run.runtime_projection import explicit_run_security
+from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import EndpointId, MessageId, RunId
 
 
@@ -105,57 +101,3 @@ def validate_admission(
             "Run admission configuration does not resolve its actual lineage"
         )
     return responsible_endpoint_id
-
-
-def admit_run(
-    state: ContextState,
-    invocation: RunInvocation,
-    lineage: ContextLineage,
-    *,
-    configuration: ResolvedContext,
-    responsible: ContextEndpointDescriptor,
-    system_recovery_ceiling: int,
-) -> ContextState:
-    """Admit once by source Operation identity while freezing the policy lineage."""
-
-    existing = run_for_operation(state, invocation.operation_id)
-    if existing is not None:
-        if existing.invocation != invocation:
-            raise ValueError(
-                "Run operation identity was reused with another invocation"
-            )
-        return state
-    responsible_endpoint_id = validate_admission(
-        state, invocation, lineage, configuration=configuration, responsible=responsible
-    )
-    recovery_restarts = 0
-    if invocation.recovery_of is not None:
-        previous = run_by_id(state, invocation.recovery_of)
-        if (
-            not legacy_runs.retained_runs(state)
-            or previous != legacy_runs.retained_runs(state)[-1]
-            or previous.phase not in SETTLED_RUN_PHASES
-        ):
-            raise ValueError("Execution recovery requires the latest settled execution")
-        recovery_restarts = previous.system_recovery_restarts + 1
-    admitted = RunRecord(
-        permission_goal_epoch=state.record.permission_goal_epoch,
-        request_flags=explicit_run_security(configuration),
-        system_recovery_restarts=recovery_restarts,
-        system_recovery_ceiling=system_recovery_ceiling,
-        responsible_endpoint_id=responsible_endpoint_id,
-        invocation=invocation,
-        configuration=configuration,
-        driver=responsible.driver,
-    )
-    return state.with_admitted_run(
-        admitted,
-        definition_pins=retain_definition_pins(
-            state.definition_pins,
-            (
-                item.binding
-                for item in admitted.configuration.plugins
-                if item.binding is not None
-            ),
-        ),
-    )

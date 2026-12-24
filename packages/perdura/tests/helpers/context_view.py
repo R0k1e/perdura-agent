@@ -223,7 +223,13 @@ class ContextView:
 
     @property
     def open_operations(self) -> tuple[NativeOperationRecord, ...]:
-        return tuple(item for item in self.operations if item.outcome is None)
+        """The calls that have not ended; held even while the history is not."""
+
+        return tuple(
+            item
+            for item in self._state.current_operations.operations
+            if item.outcome is None
+        )
 
     def operation(self, operation_id: OperationId) -> NativeOperationRecord:
         return _required(self.operations, "operation_id", operation_id)

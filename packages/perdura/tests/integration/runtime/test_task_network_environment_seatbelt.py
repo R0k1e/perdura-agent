@@ -78,7 +78,6 @@ from perdura.infra.runtime.sandbox.subprocess_launcher import (
 from perdura.infra.runtime.sandbox.tool_runtime_configuration import (
     open_persistent_shell_session,
 )
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.primitive.identities import ContextId, RunId
 
 _sandbox_exec = shutil.which("sandbox-exec")
@@ -90,7 +89,7 @@ _seatbelt_required = pytest.mark.skipif(
 _EXTERNAL_ADDRESS = ("1.1.1.1", 443)
 _CONTEXT_ID = ContextId("context-network-environment")
 _RUN_ID = RunId("run-network-environment")
-_RUNTIME_IDENTITY = derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1)
+_RUNTIME_IDENTITY = "network-environment"
 _BANNER = b"task-local-service"
 
 # One child that asks the kernel every question at once and prints the answers.

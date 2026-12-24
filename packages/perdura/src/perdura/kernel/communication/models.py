@@ -378,6 +378,18 @@ class MessageAddressing(StrEnum):
     AMBIENT = "ambient"
 
 
+class MessageFigures(BaseModel):
+    """What a count of deliveries and answers needs of one, beside its row."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", from_attributes=True)
+
+    channel_id: ChannelId
+    sender_endpoint_id: EndpointId
+    occurred_at: OccurredAt
+    # A response to a card; otherwise a text or media.
+    answers: bool = False
+
+
 class PostedCommunicationMessage(BaseModel):
     """Projection of one canonical communication.message_posted fact."""
 

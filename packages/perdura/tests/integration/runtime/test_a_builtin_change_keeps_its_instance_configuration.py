@@ -31,9 +31,9 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import application_host
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_plugin_package,
 )
 from perdura.infra.runtime.builtin_plugin_packages import (

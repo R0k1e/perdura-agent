@@ -13,7 +13,6 @@ from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.definitions import context_message_definitions
@@ -100,9 +99,7 @@ async def test_reconciled_interaction_replays_the_real_sqlite_receipt(tmp_path):
     registry.close()
     definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         commands.register(definition)
     commands.close()
     log = await SQLiteMessageLog.create_exclusive(

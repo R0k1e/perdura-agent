@@ -506,7 +506,7 @@ async def test_public_web_lifecycle_and_input_guards(
         assert [
             operation.outcome.value
             for operation in unaddressable_state.operations
-            if str(operation.request.name) == "web.request_start"
+            if str(operation.request.name) == "web.request"
         ] == ["failed"]
         assert _approval_cards(unaddressable_state) == []
         assert data_wins.status is RunOutcomeStatus.RETURNED

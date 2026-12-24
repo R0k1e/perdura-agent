@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.long_context_history import long_context
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
@@ -21,7 +21,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.message_log.codec import StoredRow, decode_stored_message
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkState
@@ -178,13 +177,7 @@ def _decide(
     command: RecordStepExit | FailRun, state: ContextState
 ) -> tuple[Message, ...]:
     name = "run.record_step_exit" if isinstance(command, RecordStepExit) else "run.fail"
-    definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     return definition.decision(command, state)
 
 

@@ -1,6 +1,6 @@
 """Retention follows native typed Run/Step/Operation references."""
 
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.declared_waker_fixtures import (
     STEP_ID,
     execution_record,
@@ -17,7 +17,6 @@ from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.json import project_boundary_model
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.abi.tool.handle_ready import CodeHandleIdentity
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.python_value_retention import (
     discardable_value_digests,
     retained_python_value_refs,
@@ -69,11 +68,7 @@ def _completed(
         }
     )
     definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if item.name == RECORD_STEP_EXIT
+        item for item in context_commands() if item.name == RECORD_STEP_EXIT
     )
     for fact in definition.decision(command, state):
         state = reduce_fact(state, fact)

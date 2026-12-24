@@ -17,29 +17,6 @@ from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.execution.syscall_budget import SyscallBudget
 
 
-class ProviderEntry:
-    """Whether the provider was entered, read by the guard when it fires.
-
-    Nothing the guard cancels before this is set has run, so the outcome is
-    `TIMED_OUT`; once it is set the provider was cancelled mid-flight and the
-    effect may have applied, which is `OUTCOME_UNKNOWN`. The dispatcher sets it
-    immediately before it awaits the provider, which is the only moment that
-    distinction is true.
-    """
-
-    __slots__ = ("_entered",)
-
-    def __init__(self) -> None:
-        self._entered = False
-
-    def enter(self) -> None:
-        self._entered = True
-
-    @property
-    def entered(self) -> bool:
-        return self._entered
-
-
 class KernelOperationTimeoutError(TimeoutError):
     """A syscall stopped at its ceiling, or refused before it started.
 
@@ -138,5 +115,4 @@ def _finite(seconds: float) -> float | None:
 
 __all__ = [
     "KernelOperationTimeoutError",
-    "ProviderEntry",
 ]

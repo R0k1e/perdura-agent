@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.permission import PermissionRuleLifetime
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.code_run_state import (
@@ -13,26 +12,9 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferencePhase,
 )
-from perdura.kernel.legacy import runs as legacy_runs
-from perdura.kernel.run.final_failure import run_finally_failed
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
-from perdura.kernel.run.models import RunRecord
 
 if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
-
-
-def ends_refusals(run: RunRecord) -> bool:
-    """Whether this Run's end also ends the refusals its work received.
-
-    A Run that returned or finally failed ends them: the next request starts
-    new work and may ask again. A cancelled Run and an idle maintenance round
-    end nothing.
-    """
-
-    return not is_idle_maintenance(run.invocation) and (
-        run.phase is RunPhase.SUCCEEDED or run_finally_failed(run)
-    )
 
 
 def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> bool:
@@ -40,8 +22,8 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
 
     A refusal of a CodeRun's card lasts until that code settled and an
     Inference that could read its result has ended: the one that submitted it,
-    or one admitted after it settled. A retained Run counts as such an
-    Inference. Any other refusal lasts until the Run it answered ended.
+    or one admitted after it settled. Any other refusal is of a released Run
+    and lasted until that Run ended.
     """
 
     record = (
@@ -56,15 +38,6 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
     if settled_at is None:
         return True
     return not any(
-        ends_refusals(run)
-        and run.settled_at is not None
-        and run.settled_at >= settled_at
-        and (
-            run.invocation.run_id == record.run_id
-            or (run.admitted_at is not None and run.admitted_at >= settled_at)
-        )
-        for run in legacy_runs.retained_runs(state)
-    ) and not any(
         _inference_ends_refusals(admission)
         and admission.lifecycle is not None
         and admission.lifecycle.settled_at is not None
@@ -80,8 +53,7 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
 def _inference_ends_refusals(admission: InferenceAdmission) -> bool:
     """Whether this Inference's end also ends the refusals its work received.
 
-    Like a Run, an Inference that succeeded or failed ends them; a cancelled
-    one and a maintenance round end nothing.
+    An Inference that succeeded or failed ends them; a cancelled one and a maintenance round end nothing.
     """
 
     lifecycle = admission.lifecycle

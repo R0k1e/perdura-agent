@@ -122,7 +122,7 @@ async def test_an_approved_network_grant_holds_its_destination_for_later_work(
                 first_call = next(
                     operation
                     for operation in first.operations
-                    if str(operation.request.name) == "web.request_start"
+                    if str(operation.request.name) == "web.request"
                 )
                 await _answer(
                     host, created.context_id, first, decision="for_task", origin=origin

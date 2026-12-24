@@ -6,7 +6,7 @@ from pathlib import Path
 
 import anyio
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import (
     bind_responsible,
     read_responsible,
@@ -35,7 +35,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import plan_initial_context_state
@@ -178,9 +177,7 @@ async def _seed(
     registry.close()
     definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         commands.register(definition)
     for definition in resource_command_definitions(
         ResourceScope.CONTEXT,
