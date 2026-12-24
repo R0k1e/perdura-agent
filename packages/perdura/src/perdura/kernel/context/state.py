@@ -486,6 +486,7 @@ class ContextState(BaseModel):
             step_prompts=StepPromptState(),
             prompt_definitions=PromptDefinitionState(),
             value_index=ValueIndex(),
+            archived_code_runs=(),
         )
         return CurrentContextState.model_construct(set(values), **values)
 
