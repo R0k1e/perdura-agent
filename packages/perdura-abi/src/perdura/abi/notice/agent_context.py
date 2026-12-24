@@ -1,4 +1,4 @@
-"""Immutable declarative and visible inputs for one agent context."""
+"""Immutable capability and Data Plane inputs for one agent context."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from perdura.abi.context_observation import ContextSubscriptionObservation
 from perdura.abi.deferred_model import DeferredBoundaryModel
 from perdura.abi.execution.reference_input import StepReferenceInput
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindow,
     RetainedTurnWindowMode,
@@ -19,7 +18,6 @@ from perdura.abi.tool.specification import (
     HandleLifecycleKind,
     HandleStateResult,
 )
-from perdura.abi.tool.taught_passage import TaughtPassage
 from perdura.primitive.identities import ContextId, StepId, StepSeq
 from pydantic import (
     ConfigDict,
@@ -163,59 +161,6 @@ class AgentCapability(DeferredBoundaryModel):
     the structural fact the rendered block's indentation states visually and
     the Dashboard projection needs explicitly, since it cannot infer nesting
     from a dotted name it may not receive."""
-
-
-class AgentDefinition(DeferredBoundaryModel):
-    """Validated base instructions and one rendered static tool prompt."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    base_instructions: tuple[str, ...]
-    capability_instruction: str = ""
-    capabilities: tuple[AgentCapability, ...] = ()
-    # CAP-004: the declared order the capability block lists modules in,
-    # passed to `project_callable_capabilities`. Empty reproduces the
-    # alphabetical, flat module ordering.
-    module_order: tuple[str, ...] = ()
-    # Passages of `base_instructions` that teach one tool module, carried
-    # beside the instructions so a run that withdrew the module drops them.
-    taught_passages: tuple[TaughtPassage, ...] = ()
-
-    @field_validator(
-        "base_instructions",
-        "capabilities",
-        "module_order",
-        "taught_passages",
-        mode="before",
-    )
-    @classmethod
-    def _require_ordered_tuples(
-        cls,
-        value: object,
-        info: ValidationInfo,
-    ) -> object:
-        return _require_tuple(
-            value,
-            location=f"AgentDefinition.{info.field_name or 'ordered_field'}",
-        )
-
-    @field_validator("capability_instruction")
-    @classmethod
-    def _validate_capability_instruction(cls, value: str) -> str:
-        if value and not value.strip():
-            raise ValueError("AgentDefinition.capability_instruction cannot be blank")
-        return value
-
-    @field_validator("base_instructions")
-    @classmethod
-    def _validate_instructions(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        for index, instruction in enumerate(value):
-            if not instruction.strip():
-                raise ValueError(
-                    "AgentDefinition.base_instructions: blank instruction entry; "
-                    f"index={index} value={instruction!r}"
-                )
-        return value
 
 
 class AgentDataPlaneContext(DeferredBoundaryModel):
@@ -888,26 +833,10 @@ class AgentPromptWindowPolicy(DeferredBoundaryModel):
         )
 
 
-class AgentContext(DeferredBoundaryModel):
-    """Frozen agent input containing static definition and visible Messages only."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    definition: AgentDefinition
-    data_plane: AgentDataPlane
-    visible_messages: tuple[AgentVisibleMessage, ...]
-
-    @field_validator("visible_messages", mode="before")
-    @classmethod
-    def _require_ordered_visible_messages(cls, value: object) -> object:
-        return _require_tuple(value, location="AgentContext.visible_messages")
-
-
 __all__ = [
     "AgentCapability",
     "AgentCapabilityMember",
     "AgentCapabilityMemberKind",
-    "AgentContext",
     "AgentDataPlane",
     "AgentDataPlaneBufferOverLimitOmission",
     "AgentDataPlaneCheckpointOmission",
@@ -927,7 +856,6 @@ __all__ = [
     "AgentDataPlaneSkill",
     "AgentDataPlaneUnserializableOmission",
     "AgentDataPlaneVariable",
-    "AgentDefinition",
     "AgentHandleRecoveryOutcome",
     "AgentInterruptedCall",
     "AgentInterruptedCallOutcome",

@@ -527,10 +527,6 @@ def parse_actor_state_record_key(
     return tuple(decoded)
 
 
-def singleton_partition_value(value: BaseModel) -> ActorStatePartitionValues:
-    return ((actor_state_record_key("singleton"), value),)
-
-
 def ordered_partition_values(
     values: ActorStatePartitionValues,
 ) -> ActorStatePartitionValues:
@@ -590,5 +586,4 @@ __all__ = [
     "ordered_partition_values",
     "ordinal_payloads_by_key",
     "parse_actor_state_record_key",
-    "singleton_partition_value",
 ]

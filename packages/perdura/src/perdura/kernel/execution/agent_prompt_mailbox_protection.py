@@ -2,7 +2,7 @@
 
 Each entry's protection (PROTECT-001..005) is a pure function of its kind, so
 nothing about it is persisted. The tier decides admission only: every entry is
-bounded by the one rule of ``agent_prompt_mailbox_fold``.
+bounded.
 """
 
 from __future__ import annotations

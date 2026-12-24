@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import anyio
 import pytest
@@ -92,7 +91,6 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     BoundVfsSyscallExecutor,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import default_syscall_limits
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
@@ -103,7 +101,6 @@ from perdura.kernel.context.work.models import WorkPhase
 from perdura.kernel.context.work.state import WorkTransitionError
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
-from perdura.kernel.vfs.rate_limits import OpLimiter, OpRateLimit
 from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 from pydantic import BaseModel, ConfigDict
 
@@ -688,216 +685,6 @@ async def test_a_provider_that_bounds_itself_is_not_cancelled_by_the_guard() -> 
     assert result.value == {"completed": True}
 
 
-async def test_configured_provider_concurrency_limit_is_enforced() -> None:
-    dispatcher = VFSDispatcher(
-        rate_limit_fn=lambda operation: OpRateLimit(max_concurrent=1)
-    )
-    active = 0
-    maximum_active = 0
-
-    async def provider(arguments: dict[str, object], context: _Context) -> object:
-        del arguments, context
-        nonlocal active, maximum_active
-        active += 1
-        maximum_active = max(maximum_active, active)
-        await anyio.sleep(0.01)
-        active -= 1
-        return None
-
-    dispatcher.register_kernel_op(
-        _prepared_operation(
-            "tool.serial",
-            provider,
-        ),
-        owner=_OWNER,
-    )
-
-    async def dispatch() -> None:
-        await dispatcher.dispatch(
-            SyscallRequest(
-                name=SyscallName("tool.serial"),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={},
-            ),
-            _Context(),
-        )
-
-    async with anyio.create_task_group() as tasks:
-        tasks.start_soon(dispatch)
-        tasks.start_soon(dispatch)
-
-    assert maximum_active == 1
-
-
-async def test_registering_another_operation_preserves_an_active_limit() -> None:
-    dispatcher = VFSDispatcher(rate_limit_fn=lambda name: OpRateLimit(max_concurrent=1))
-    entered = anyio.Event()
-    release = anyio.Event()
-    calls = 0
-
-    async def provider(arguments: dict[str, object], context: _Context) -> object:
-        nonlocal calls
-        calls += 1
-        entered.set()
-        await release.wait()
-        return None
-
-    dispatcher.register_kernel_op(
-        _prepared_operation("tool.first", provider), owner=_OWNER
-    )
-
-    async def dispatch() -> None:
-        await dispatcher.dispatch(
-            SyscallRequest(
-                name=SyscallName("tool.first"),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={},
-            ),
-            _Context(),
-        )
-
-    async with anyio.create_task_group() as tasks:
-        tasks.start_soon(dispatch)
-        await entered.wait()
-        dispatcher.register_kernel_op(
-            _prepared_operation("tool.second", provider), owner=_OWNER
-        )
-        tasks.start_soon(dispatch)
-        await anyio.wait_all_tasks_blocked()
-        try:
-            assert calls == 1
-        finally:
-            release.set()
-    assert calls == 2
-
-
-def _production_rate_limit_fn() -> tuple[
-    Callable[[str], OpRateLimit | None], dict[str, OpRateLimit]
-]:
-    """Build the same rate_limit_fn shape `build_vfs_dispatcher` wires in production."""
-
-    limits = default_syscall_limits()
-    resolved = {
-        name: OpRateLimit(
-            max_concurrent=spec.max_concurrent,
-            rate=spec.rate,
-            window_secs=spec.window_secs,
-        )
-        for name, spec in limits.items()
-    }
-    return resolved.get, resolved
-
-
-async def test_web_request_dispatches_with_no_limiter_like_its_search_siblings() -> (
-    None
-):
-    """web.request_start shares the None-limiter posture of search and download.
-
-    Regression guard for the deleted `web_fetch` `syscall_limits` entry
-    (`perdura.kernel.config.default_syscall_limits`, `perdura/defaults.yml`'s
-    `runtime.syscall_limits`): each of these kernel ops must resolve
-    the rate-limit lookup to no limiter and dispatch through
-    `VFSDispatcher.dispatch` without ever awaiting `OpLimiter.acquire()`,
-    wired exactly the way
-    `perdura.infra.runtime.registration.build_vfs_dispatcher` wires the real
-    dispatcher from `default_syscall_limits()`. `shell` is deliberately not
-    included here: unlike these four, `shell`'s `syscall_limits` entry is
-    still present (`max_concurrent=0, rate=0`), which resolves to a real,
-    non-`None` `OpLimiter` whose `acquire()` *is* invoked once per dispatch --
-    it is simply internally inert. That case is covered separately by
-    `test_shell_dispatches_through_an_inert_limiter_with_no_semaphore` below.
-    """
-
-    rate_limit_fn, _ = _production_rate_limit_fn()
-    dispatcher = VFSDispatcher(rate_limit_fn=rate_limit_fn)
-
-    async def provider(arguments: dict[str, object], context: _Context) -> object:
-        del arguments, context
-        return {"ok": True}
-
-    operation_names = (
-        "web.request_start",
-        "web.search_start",
-        "web.download",
-    )
-    for name in operation_names:
-        dispatcher.register_kernel_op(
-            _prepared_operation(name, provider),
-            owner=_OWNER,
-        )
-
-    with patch.object(
-        OpLimiter,
-        "acquire",
-        side_effect=AssertionError(
-            "OpLimiter.acquire must not be awaited for an unthrottled operation"
-        ),
-    ):
-        for name in operation_names:
-            result = await dispatcher.dispatch(
-                SyscallRequest(
-                    name=SyscallName(name),
-                    result_authority=MessageAuthority.RUNTIME,
-                    arguments={},
-                ),
-                _Context(),
-            )
-            assert result.value == {"ok": True}
-
-
-async def test_shell_dispatches_concurrently_through_its_own_unchanged_entry() -> None:
-    """shell keeps its own `syscall_limits` entry, untouched by this change.
-
-    Unlike `web_fetch`'s now-deleted entry, `shell`'s `max_concurrent=0,
-    rate=0` entry stays in `default_syscall_limits()`, so `VFSDispatcher`
-    still resolves and constructs a real `OpLimiter` for it -- `acquire()` is
-    invoked on dispatch, not skipped (see
-    `test_web_request_dispatches_with_no_limiter_like_its_search_siblings`'s
-    docstring). It never blocks or serialises calls, because
-    `OpLimiter.__init__` only builds a concurrency semaphore `if
-    spec.max_concurrent > 0` and a rate semaphore `if spec.rate > 0`, and
-    `shell`'s spec satisfies neither. Proven behaviorally here, the same way
-    `test_configured_provider_concurrency_limit_is_enforced` proves the
-    opposite case: concurrent dispatches must overlap rather than serialise.
-    """
-
-    rate_limit_fn, resolved = _production_rate_limit_fn()
-    dispatcher = VFSDispatcher(rate_limit_fn=rate_limit_fn)
-    active = 0
-    maximum_active = 0
-
-    async def provider(arguments: dict[str, object], context: _Context) -> object:
-        del arguments, context
-        nonlocal active, maximum_active
-        active += 1
-        maximum_active = max(maximum_active, active)
-        await anyio.sleep(0.01)
-        active -= 1
-        return {"ok": True}
-
-    dispatcher.register_kernel_op(
-        _prepared_operation("shell", provider),
-        owner=_OWNER,
-    )
-
-    async def dispatch() -> None:
-        result = await dispatcher.dispatch(
-            SyscallRequest(
-                name=SyscallName("shell"),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={},
-            ),
-            _Context(),
-        )
-        assert result.value == {"ok": True}
-
-    async with anyio.create_task_group() as tasks:
-        tasks.start_soon(dispatch)
-        tasks.start_soon(dispatch)
-
-    assert maximum_active == 2
-
-
 async def test_recorded_boundary_adapter_binds_each_request_to_its_step(
     tmp_path: Path,
 ) -> None:
@@ -1231,54 +1018,6 @@ async def test_an_actor_does_not_inherit_another_actors_allow():
     with pytest.raises(PermissionUnavailableError):
         await dispatcher.dispatch(request, other)
     assert effects == [first.context_id]
-
-
-async def test_network_turned_off_during_limiter_wait_stops_the_queued_effect():
-    context = _Context()
-    target = _endpoint()
-    context.policy.network = True
-    entered, release, queued = anyio.Event(), anyio.Event(), anyio.Event()
-    calls = 0
-    refused = []
-
-    async def provider(arguments, execution):
-        nonlocal calls
-        calls += 1
-        entered.set()
-        await release.wait()
-        return None
-
-    class QueueContext(_Context):
-        async def require_permissions(self, requirements, **kwargs):
-            await super().require_permissions(requirements, **kwargs)
-            queued.set()
-
-    dispatcher = VFSDispatcher(rate_limit_fn=lambda _: OpRateLimit(max_concurrent=1))
-    dispatcher.register_kernel_op(
-        _prepared_operation("effect.run", provider, requirements=(target,)),
-        owner=_OWNER,
-    )
-    request = SyscallRequest(
-        name="effect.run", result_authority=MessageAuthority.RUNTIME, arguments={}
-    )
-
-    async def second():
-        try:
-            await dispatcher.dispatch(request, QueueContext(policy=context.policy))
-        except PermissionDeniedError as error:
-            refused.append(error)
-
-    async with anyio.create_task_group() as group:
-        group.start_soon(dispatcher.dispatch, request, context)
-        await entered.wait()
-        group.start_soon(second)
-        await queued.wait()
-        context.policy.network = False
-        context.policy.approval = ApprovalPolicy.NEVER
-        release.set()
-    assert calls == 1
-    assert len(refused) == 1
-    assert refused[0].requirements == (target,)
 
 
 async def test_the_prepared_arguments_survive_caller_mutation_before_admission():

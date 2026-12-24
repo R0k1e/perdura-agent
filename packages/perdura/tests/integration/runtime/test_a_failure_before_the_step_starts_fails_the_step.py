@@ -32,7 +32,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
 _COMPUTE_DEADLINE_SECONDS = 20.0
-_STOP_GRACE_SECONDS = 1.0
 
 _VICTIM = execute_python_turn("Running the victim Step.", 'print("victim-ran")')
 _RETURN = execute_python_turn("Returning.", return_expression('"recovered"'))
@@ -102,7 +101,6 @@ async def _run(
                 "runtime": {
                     "execution": {
                         "runtime_operation_timeout_seconds": _COMPUTE_DEADLINE_SECONDS,
-                        "compute_stop_grace_seconds": _STOP_GRACE_SECONDS,
                         "decision_phase_timeout_seconds": 60.0,
                     }
                 }

@@ -38,7 +38,6 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
 from perdura.app.reclaimed_workspace_reopening import OperatorWorkspaceSenders
 from perdura.app.rename_use_case import RenameApplicationService, RenameUseCases
-from perdura.app.work_item_accounting import WorkItemAccounting
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
 from perdura.contracts.context_control import ContextSchedulingView
 from perdura.contracts.context_metadata import (
@@ -115,11 +114,6 @@ class ContextUseCases:
                 )
             )
         return await boundary_result(lambda: query(call, *args, **kwargs))
-
-    async def work_item_accounting(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[WorkItemAccounting, BoundaryError]:
-        return await self.read(call, self.queries.work_item_accounting, context_id)
 
     async def scheduling(
         self, call: BoundaryCallContext, context_id: ContextId

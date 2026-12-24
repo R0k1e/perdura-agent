@@ -20,10 +20,6 @@ from perdura.infra.runtime.execution.output_limit_code import (
     OUTPUT_LIMIT_EXCERPT_CHARS,
     salvage_output_limit_code,
 )
-from perdura.infra.runtime.inference.output_processor import (
-    InferenceDecisionStatus,
-    OutputProcessor,
-)
 from perdura.infra.runtime.inference.reliability import SingleCallInferenceService
 from perdura.kernel.execution.profile_config import ModelConfig
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -124,9 +120,7 @@ def test_a_call_that_is_not_execute_python_is_not_code() -> None:
     assert salvage_output_limit_code(completion, tool_name="execute_python") == ""
 
 
-def _service(
-    completion: ModelCompletion, *, output_processor: OutputProcessor | None = None
-) -> SingleCallInferenceService:
+def _service(completion: ModelCompletion) -> SingleCallInferenceService:
     return SingleCallInferenceService(
         config=ExperimentConfig(
             observation_window_ceiling=40,
@@ -136,7 +130,6 @@ def _service(
         ),
         model_name="m",
         llm_service=ScriptedLLMService([Success(completion)]),
-        output_processor=output_processor,
         provider_capability_resolver=lambda _name: None,
     )
 
@@ -144,8 +137,6 @@ def _service(
 @pytest.mark.anyio
 async def test_an_empty_length_completion_is_accepted() -> None:
     usage = UsageMetrics()
-    decision = OutputProcessor().assess_success("", usage, "length")
-    assert decision.status is InferenceDecisionStatus.ACCEPT
     completion = ModelCompletion(content="", usage=usage, finish_reason="length")
     result = await _service(completion).complete(
         [{"role": "user", "content": "Execute the next step."}],
@@ -159,8 +150,6 @@ async def test_an_empty_length_completion_is_accepted() -> None:
 @pytest.mark.anyio
 async def test_an_empty_stop_completion_is_preserved_for_step_classification() -> None:
     usage = UsageMetrics()
-    decision = OutputProcessor().assess_success("", usage, "stop")
-    assert decision.status is InferenceDecisionStatus.ACCEPT
     completion = ModelCompletion(content="", usage=usage, finish_reason="stop")
     result = await _service(completion).complete(
         [{"role": "user", "content": "Execute the next step."}],

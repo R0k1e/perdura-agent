@@ -236,10 +236,6 @@ def test_patch_config_contains_only_retained_process_resource_limits(
         max_var_value_len=211,
         variable_memory_hard_limit_bytes=202,
         variable_memory_top_n=9,
-        variable_memory_estimate_max_depth=4,
-        variable_memory_estimate_max_nodes=303,
-        variable_memory_full_recompute_interval_steps=7,
-        step_timeout=41.0,
         # Deliberately different from compute_ceilings below: patch_config's
         # two ceiling keys come from the resolved compute_ceilings, not from
         # security_config directly.
@@ -288,10 +284,6 @@ def test_patch_config_contains_only_retained_process_resource_limits(
     assert patch_config["max_var_value_len"] == 211
     assert patch_config["variable_memory_hard_limit_bytes"] == 202
     assert patch_config["variable_memory_top_n"] == 9
-    assert patch_config["variable_memory_estimate_max_depth"] == 4
-    assert patch_config["variable_memory_estimate_max_nodes"] == 303
-    assert patch_config["variable_memory_full_recompute_interval_steps"] == 7
-    assert patch_config["step_timeout"] == 41.0
 
     # The subprocess reads this config as JSON written by write_patch_config_file,
     # so every declared limit has to survive that encoding unchanged.

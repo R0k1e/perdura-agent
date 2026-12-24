@@ -31,12 +31,6 @@ def inbox_entry(state: ContextState, message_id: MessageId) -> InboxEntry | None
     return state.inbox.get(message_id)
 
 
-def live_inbox_entry(state: ContextState, message_id: MessageId) -> InboxEntry | None:
-    """The input with this id while it is live: unclaimed or claimed and in use."""
-
-    return state.inbox.live(message_id)
-
-
 def require_inbox_entry(state: ContextState, message_id: MessageId) -> InboxEntry:
     """The Inbox input with this id, which the caller knows was received."""
 
@@ -92,7 +86,6 @@ __all__ = [
     "inbox_entries_named",
     "inbox_entry",
     "inbox_entry_named",
-    "live_inbox_entry",
     "require_inbox_entry",
     "require_said_input",
     "said_input",

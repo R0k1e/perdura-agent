@@ -55,20 +55,9 @@ def read_by_retained_run(state: ContextState, message_id: MessageId) -> bool:
     )
 
 
-def inputs_read_by_retained_runs(state: ContextState) -> frozenset[MessageId]:
-    """Every input a Run recorded before native execution read."""
-
-    return frozenset(
-        entry.message_id
-        for entry in state.inbox.all_entries()
-        if entry.claimed_by is not None and entry.claimed_by.kind is InputClaimKind.RUN
-    )
-
-
 __all__ = [
     "conversation_input",
     "inbox_id",
-    "inputs_read_by_retained_runs",
     "is_opening_input",
     "read_by_retained_run",
 ]

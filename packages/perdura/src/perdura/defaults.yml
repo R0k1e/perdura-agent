@@ -1,6 +1,4 @@
 # Restart-required bootstrap settings only. Runtime-owned settings are Messages.
-strategy_kind: react
-provider_app_config: {}
 public_base_url: ""
 otel:
   service_name: perdura
@@ -32,11 +30,6 @@ runtime:
     # model that states a smaller maximum is sent that instead, and a model
     # entry's args.max_tokens replaces it.
     max_output_tokens: 32000
-    # At the compute deadline the sandbox stops the Step's code by raising
-    # into it. This is how long the Host then waits for the Step's result
-    # before it kills the sandbox process: the bound for code that could not
-    # be stopped.
-    compute_stop_grace_seconds: 5.0
     # Budget to admit and start the append that records a Step's outcome.
     # Once the append starts, its caller waits through settlement.
     settlement_timeout_seconds: 5.0
@@ -44,19 +37,6 @@ runtime:
     # that end a Run; also consecutive refusals of one continuation.
     max_code_runs_without_progress: 5
     max_kernel_recovery_attempts: 3
-    # How many times a Task may replace an execution attempt its sandbox took
-    # down. Counted across attempts, which is what an attempt change resets.
-    max_system_recovery_restarts: 3
-    # A graceful cancellation whose Step has not settled escalates to hard
-    # past decision_phase_timeout_seconds + runtime_operation_timeout_seconds +
-    # compute_stop_grace_seconds + settlement_timeout_seconds
-    # (CANCELLED-STEP-011) -- the CANCELLING
-    # hard-cancel bound, not a healthy-stream total clock -- which is 370.0
-    # at these shipped budgets. It is not stated here on purpose: a stated
-    # value would not follow an overlay that raises either ceiling, and would
-    # then be refused for sitting below its own bound. State
-    # cancellation_escalation_seconds only to hold escalation further out
-    # than that sum.
   mailbox_queue_maxsize: 512
   webhook_endpoints_per_job: 8
   webhook_owned_deliveries_per_minute: 60
@@ -70,21 +50,10 @@ runtime:
     weixin:
       maxsize: 512
       backpressure_policy: block
-  # web_fetch carries no limiter, like its structurally identical siblings
-  # (web_search, web_request, web.download).
-  syscall_limits:
-    shell:
-      max_concurrent: 0
-      rate: 0
-      window_secs: 60.0
   security:
     max_var_value_len: 400
     variable_memory_hard_limit_bytes: 0
     variable_memory_top_n: 8
-    variable_memory_estimate_max_depth: 3
-    variable_memory_estimate_max_nodes: 1000
-    variable_memory_full_recompute_interval_steps: 20
-    step_timeout: 300.0
     # The longest a sandbox may be silent before the host acts on the silence.
     # At boot it bounds the connection; afterwards it is the interval between
     # readings of whether the subprocess is still alive and still addressable,

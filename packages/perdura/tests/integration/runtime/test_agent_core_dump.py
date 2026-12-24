@@ -184,11 +184,6 @@ def _cpu_ceiling_overlay() -> dict[str, object]:
     }
 
 
-def _no_system_restart_overlay() -> dict[str, object]:
-    """Keep system recovery restarts off, so each turn is the next CodeRun."""
-    return {"execution": {"max_system_recovery_restarts": 0}}
-
-
 @contextmanager
 def _builtin_packages_without_email(
     package_roots: PluginPackageRootStore,
@@ -225,8 +220,8 @@ async def _execute(
     monkeypatch: pytest.MonkeyPatch,
     *,
     responses: tuple[str, ...],
-    runtime: dict[str, object],
     task: str,
+    runtime: dict[str, object] | None = None,
 ) -> AsyncIterator[RunOutcome]:
     monkeypatch.setattr(
         application_host,
@@ -234,7 +229,7 @@ async def _execute(
         _builtin_packages_without_email,
     )
     async with scripted_inference(store_root, monkeypatch, responses):
-        _write_runtime_overlay(store_root, runtime)
+        _write_runtime_overlay(store_root, runtime or {})
         async with open_test_http_client(store_root) as client:
             yield await _run(client, task)
 
@@ -307,7 +302,6 @@ async def test_a_death_between_the_turns_of_waiting_code_leaves_its_dump(
         store_root,
         monkeypatch,
         responses=(_DIE_BETWEEN_TURNS_CODE, _AFTER_CPU_CEILING_RETURN),
-        runtime=_no_system_restart_overlay(),
         task="die while the event loop does its own work",
     ) as died:
         assert died.status is RunOutcomeStatus.RETURNED, died.error
@@ -346,7 +340,6 @@ async def _no_death_observation(
             _ORDINARY_FAILURE_CODE,
             _ORDINARY_SUCCESS_CODE,
         ),
-        runtime=_no_system_restart_overlay(),
         task="exit from agent code, fail the ordinary way, and then carry on",
     ) as completed:
         state = await read_test_context_state(
@@ -441,7 +434,6 @@ async def _abort_observation(root: Path, monkeypatch: pytest.MonkeyPatch) -> Jso
         store_root,
         monkeypatch,
         responses=(_ABORT_CODE, _AFTER_ABORT_RETURN),
-        runtime=_no_system_restart_overlay(),
         task="abort the sandbox process and hand it to the diagnosis archive",
     ) as aborted:
         context_id = ContextId(aborted.context_id)

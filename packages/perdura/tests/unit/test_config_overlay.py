@@ -14,7 +14,6 @@ from pathlib import Path
 import perdura
 import pytest
 import yaml
-from perdura.app.config.provider_app_registry import ProviderAppConfigRegistry
 from perdura.infra.config.bootstrap_reader import read_merged_final_bootstrap_config
 from perdura.infra.config.paths import (
     default_base_config_path,
@@ -24,17 +23,10 @@ from perdura.infra.config.paths import (
 from perdura.kernel.config import SecurityConfig
 
 
-def _closed_registry() -> ProviderAppConfigRegistry:
-    registry = ProviderAppConfigRegistry()
-    registry.close()
-    return registry
-
-
 def _read(config_path: Path):
     return read_merged_final_bootstrap_config(
         default_base_config_path(),
         config_path,
-        providers=_closed_registry(),
     )
 
 
@@ -91,7 +83,7 @@ def test_overlay_overrides_one_leaf_without_restating_its_siblings(
     config = _read(paths.config_path)
 
     assert config.runtime.security.max_var_value_len == 45
-    assert config.runtime.security.step_timeout == 300.0
+    assert config.runtime.security.variable_memory_top_n == 8
 
 
 @pytest.mark.parametrize(
