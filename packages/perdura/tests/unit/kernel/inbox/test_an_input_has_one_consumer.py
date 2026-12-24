@@ -15,6 +15,7 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.message import Message, MessageAuthority, MessageMeta
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.kernel.communication.models import (
     MessageContentKind,
@@ -40,7 +41,6 @@ from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ChannelId,
-    EndpointId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -85,7 +85,7 @@ def _receive(tx: ContextTransaction, name: str) -> None:
     posted = PostedCommunicationMessage(
         message_id=MessageId(name),
         channel_id=_CHANNEL,
-        sender_endpoint_id=EndpointId("person"),
+        sender_endpoint_id=dashboard_endpoint_id(CONTEXT),
         content=TextMessageContent(kind=MessageContentKind.TEXT, text="yes"),
         attachments=(),
         reply_to=MessageId("question"),

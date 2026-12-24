@@ -45,6 +45,7 @@ from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     DelegationSettled,
 )
+from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
@@ -97,6 +98,18 @@ def receive_input(
     )
     tx.put(entry)
     _offer_to_code(tx, entry)
+
+
+def receive_own_fact(tx: ContextTransaction) -> None:
+    """Record the fact the Command appended last as an input of this Context."""
+
+    message = tx.facts[-1]
+    receive_input(
+        tx,
+        message,
+        position=LogPosition(tx.start_position + len(tx.facts)),
+        schema_version=context_message_version(message.meta.name),
+    )
 
 
 def claim_input(
@@ -448,6 +461,7 @@ __all__ = [
     "end_inputs",
     "goal_revision",
     "receive_input",
+    "receive_own_fact",
     "release_answer",
     "release_inputs",
     "stopped_since_request",

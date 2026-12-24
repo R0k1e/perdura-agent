@@ -12,6 +12,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
 from perdura.kernel.context.settings_commands import (
@@ -67,12 +68,15 @@ class ContextStore:
         data: BaseModel,
         *,
         command_id: str,
+        open_request: OpenModelRequest | None = None,
     ) -> CommittedCommand[ContextTransaction]:
         return await execute_command(
             self.log,
             commands,
             Command(command_id=CommandId(command_id), name=name, data=data),
-            lambda rows, position, _command: ContextTransaction(rows, position),
+            lambda rows, position, _command: ContextTransaction(
+                rows, position, open_request=open_request
+            ),
         )
 
     async def step(self, write: Callable[[ContextTransaction], None]) -> None:

@@ -55,6 +55,7 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionStatus,
 )
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
+from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.models import (
     ContextMetadata,
     ContextPluginConfiguration,
@@ -79,7 +80,7 @@ from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.actor_current_state import parse_actor_state_record_key
 from perdura.kernel.messaging.json_codec import canonical_json, canonical_model_json
-from perdura.kernel.messaging.rows import KindTable, RowKind, Transaction
+from perdura.kernel.messaging.rows import KindTable, RowKind, RowStore, Transaction
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
 from perdura.kernel.run.configuration_parts import (
@@ -238,6 +239,7 @@ TURN = RowKind(
     lookups={
         "inference": lambda row: str(row.inference_id),
         "legacy_run": lambda row: _text(row.run_id),
+        "chain": lambda row: _text(row.progress_chain),
     },
 )
 
@@ -265,6 +267,7 @@ CODE_RUN_SETTLEMENT = RowKind(
     "code_run_settlement",
     (CodeRunSettlement,),
     lambda row: (str(row.claim.code_run_id),),
+    lookups={"chain": lambda row: _text(row.progress_chain)},
 )
 CODE_RUN_RECORD = RowKind(
     "code_run_record",
@@ -419,6 +422,18 @@ class ContextTransaction(Transaction):
     """One Command on one Context: its rows, and the facts that say why."""
 
     kinds = CONTEXT_KINDS
+
+    def __init__(
+        self,
+        store: RowStore,
+        position: LogPosition,
+        *,
+        open_request: OpenModelRequest | None = None,
+    ) -> None:
+        super().__init__(store, position)
+        # The model request that is running, as the Host saw it when it sent
+        # the Command. Ending its Inference records it.
+        self.open_request = open_request
 
     @property
     def context(self) -> ContextMetadata:
