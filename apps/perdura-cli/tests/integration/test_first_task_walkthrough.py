@@ -16,7 +16,6 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from perdura import __main__ as cli_entrypoint
 from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
-from perdura.cli import app as cli
 from perdura.cli.composition import update as cli_update
 from perdura.cli.version_switch import SourceCheckout
 from perdura.contracts.update_surface import ProductUpdateStatus
@@ -97,7 +96,7 @@ def test_update_without_consent_is_structured_cancellation(
     monkeypatch.setattr(
         cli_update, "build_cli_product_update_summary", lambda **kwargs: summary
     )
-    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: plan)
+    monkeypatch.setattr(cli_update, "resolve_cli_update_plan", lambda: plan)
     stdin = io.StringIO(answer)
     monkeypatch.setattr(stdin, "isatty", lambda: interactive)
     monkeypatch.setattr("sys.stdin", stdin)
@@ -185,7 +184,7 @@ def _plan(tmp_path, repo, *, pull_moves, marker):
     installer = repo / "scripts" / "install.sh"
     installer.parent.mkdir()
     installer.write_text(f"touch {shlex.quote(str(marker))}\n")
-    return cli.CliUpdatePlan(
+    return cli_update.CliUpdatePlan(
         label="test-update",
         summary="Test update",
         checkout=SourceCheckout(root=repo, git=str(git), bash=bash),
@@ -216,7 +215,7 @@ def test_an_interactive_update_runs_by_default_and_does_not_reinstall_a_current_
     monkeypatch.setattr(
         cli_update, "build_cli_product_update_summary", lambda **kwargs: summary
     )
-    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: plan)
+    monkeypatch.setattr(cli_update, "resolve_cli_update_plan", lambda: plan)
     stdin = io.StringIO("\n")
     monkeypatch.setattr(stdin, "isatty", lambda: True)
     monkeypatch.setattr("sys.stdin", stdin)
