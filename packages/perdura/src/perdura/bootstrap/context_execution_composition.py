@@ -122,7 +122,6 @@ def compose_context_python_runtime(
         use_cases=plugins,
         runtime=runtime,
         configurations=context_configurations,
-        secret_backend=secret_backend,
         plugin_data_root=lambda context_id, name: context_plugin_data_root(
             config.instance_dir, context_id
         )

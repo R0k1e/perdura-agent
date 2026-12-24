@@ -30,11 +30,16 @@ id = "REQ-003"
 outcome = "The reader of the old opening message, which nothing calls, is gone."
 acceptance = ["No unused capability reader remains beside the one in use."]
 
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A Workspace whose code can make helpers is told how. The sentence existed, but it compared a call's short name with its full name, so no prompt ever carried it."
+acceptance = ["The [Agent] part of a Workspace's prompt names agents.create."]
+
 [change.contract.autonomy]
 allowed = ["Choose the bound of a line and of the list", "Choose the place in the prompt", "Choose the wording"]
 requires_confirmation = ["Any new stored state", "Any new message kind", "Any change of the Plugin interface"]
 
 [[change.execution.steps]]
 id = "STEP-001"
-requirements = ["REQ-001", "REQ-002", "REQ-003"]
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
 action = "Read the inactive Skills with the facts of an inference, render them beside the MCP servers connected ahead, and remove the unused reader."
