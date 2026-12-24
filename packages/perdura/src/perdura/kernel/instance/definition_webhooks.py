@@ -5,7 +5,10 @@ from __future__ import annotations
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.instance.definition_state import instance_state, reduce_webhooks
+from perdura.kernel.instance.definition_state import (
+    instance_state,
+    reduce_instance_observation_only,
+)
 from perdura.kernel.instance.webhooks import (
     ATTACH_WEBHOOK_EVENT_TARGET,
     DETACH_WEBHOOK_EVENT_TARGET,
@@ -313,7 +316,7 @@ def webhook_message_definitions() -> tuple[MessageDefinition, ...]:
             scope=MessageScope.INSTANCE,
             payload=payload,
             schema_version=SchemaVersion(1),
-            reducer=reduce_webhooks,
+            reducer=reduce_instance_observation_only,
         )
         for name, payload in definitions
     )

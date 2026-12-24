@@ -28,8 +28,11 @@ from perdura.kernel.instance.context_provisioning_definitions import (
     ProvisionContext,
 )
 from perdura.kernel.instance.definition_core import core_command_definitions
-from perdura.kernel.instance.definitions import instance_message_definitions
 from perdura.kernel.instance.settings_models import InstanceSettingsState
+from perdura.kernel.instance.transitions import (
+    INSTANCE_TRANSITIONS,
+    apply_instance_fact,
+)
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
@@ -233,15 +236,11 @@ def test_instance_registry_commits_intent_and_readiness_through_one_catalog() ->
     definitions = {
         str(definition.name): definition for definition in core_command_definitions()
     }
-    messages = {
-        str(definition.name): definition
-        for definition in instance_message_definitions()
-    }
     command = ProvisionContext(
         intent=root_intent(), message_id=MessageId("intent"), occurred_at=OccurredAt(1)
     )
     (fact,) = definitions["instance.provision_context"].decision(command, state)
-    state = messages[str(fact.meta.name)].reducer(state, fact)
+    state = apply_instance_fact(state, fact)
     assert isinstance(state, InstanceState)
     assert state.contexts.entries[0].provisioning_message_id == fact.meta.id
     ack = AcknowledgeContext(
@@ -262,13 +261,14 @@ def test_instance_registry_commits_intent_and_readiness_through_one_catalog() ->
         provisioning_message_id=ack.provisioning_message_id,
         opened_message_id=ack.opened_message_id,
     )
-    state = messages[str(acknowledged.meta.name)].reducer(state, acknowledged)
+    state = apply_instance_fact(state, acknowledged)
     assert isinstance(state, InstanceState)
     assert state.contexts.entries[0].phase is ContextProvisioningPhase.READY
     with pytest.raises(ValueError, match="committed acknowledgement"):
         definitions[str(ACKNOWLEDGE_CONTEXT)].decision(ack, state)
+    _field, ready_transition = INSTANCE_TRANSITIONS[CONTEXT_READY]
     with pytest.raises(ValueError, match="expected exact model type"):
-        messages[str(CONTEXT_READY)].reducer(state, fact)
+        ready_transition(state.contexts, fact)
 
 
 @pytest.mark.parametrize(
