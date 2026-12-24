@@ -41,7 +41,7 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id

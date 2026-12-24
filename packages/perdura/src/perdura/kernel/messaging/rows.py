@@ -130,6 +130,8 @@ class RowStore(Protocol):
 
     def kinds(self) -> Iterable[str]: ...
 
+    def values(self, kind: str, lookup: str) -> Iterable[str]: ...
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None: ...
@@ -178,6 +180,16 @@ class RowReader:
             raise ValueError(f"{kind.name!r} declares no lookup {lookup!r}")
         page = RowPage(lookup=(lookup, value))
         return tuple(row for _number, row in self.page(kind, page))
+
+    def figures[RowT: BaseModel, FiguresT: BaseModel](
+        self, kind: RowKind[RowT], model: type[FiguresT]
+    ) -> tuple[FiguresT, ...]:
+        """What a sum needs of every row of a kind, in no order, without a body."""
+
+        return tuple(
+            model.model_validate_json(value)
+            for value in self._store.values(kind.name, "figures")
+        )
 
     def page[RowT: BaseModel](
         self, kind: RowKind[RowT], page: RowPage

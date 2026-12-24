@@ -15,6 +15,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     post_directed_message,
@@ -29,7 +30,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.json import is_string_object_dict
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -79,10 +79,10 @@ def _request_text(payload: object) -> str:
     return "\n".join(parts)
 
 
-def _external_calls(state: ContextState) -> list[OperationRecord]:
+def _external_calls(state: ContextView) -> list[OperationRecord]:
     return [
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if operation.request.tool_name == "shell.external"
     ]
 
@@ -123,9 +123,9 @@ def _marks(store: Path) -> str:
 async def _reached(
     host: LaneHost,
     context_id: str,
-    predicate: Callable[[ContextState], bool],
+    predicate: Callable[[ContextView], bool],
     what: str,
-) -> ContextState:
+) -> ContextView:
     """The complete state once `predicate` holds, opening the Context if needed."""
 
     context = ContextId(context_id)
@@ -134,60 +134,59 @@ async def _reached(
     # wait's bound on an executing Step does not apply; the whole wait has the
     # observation budget.
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await runtime.snapshot(context)
+        await view_context(runtime, context)
     subscription = runtime.subscribe(context)
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while not predicate(runtime.resident_state(context)):
+            while not predicate(await view_context(runtime, context)):
                 await subscription.receive()
     except TimeoutError as timeout:
         raise AssertionError(f"Context never reached {what}") from timeout
     finally:
         await subscription.aclose()
-    return await runtime.snapshot(context)
+    return await view_context(runtime, context)
 
 
-def _answered(state: ContextState) -> bool:
+def _answered(state: ContextView) -> bool:
     """No Inference is open, and no code waits to run.
 
     The upgrade ended each old Run as the Inference it became; the stop wakes
     nothing, so only a later message admits another.
     """
 
-    code = state.code_runs
     return (
-        bool(code.admissions)
-        and code.active_inference() is None
-        and not code.pending
+        bool(state.inferences)
+        and state.active_inference is None
+        and not state.open_code_runs
         and all(
             item.lifecycle is not None
             and item.lifecycle.phase is not InferencePhase.QUEUED
-            for item in code.admissions
+            for item in state.inferences
         )
     )
 
 
-def _stopped_run(state: ContextState) -> InferenceAdmission:
+def _stopped_run(state: ContextView) -> InferenceAdmission:
     """The one Inference the old Run became, failed by the stop."""
 
-    run = state.code_runs.admissions[0]
+    run = state.inferences[0]
     assert run.origin.run_id is not None
     assert run.lifecycle is not None
     assert run.lifecycle.phase is InferencePhase.FAILED
     return run
 
 
-def _code_of(state: ContextState, run: InferenceAdmission) -> list[str]:
+def _code_of(state: ContextView, run: InferenceAdmission) -> list[str]:
     """The CodeRuns the Steps of the old Run became."""
 
     return [
         str(record.code_run_id)
-        for record in state.code_runs.records
+        for record in state.code_runs
         if record.inference_id == run.origin.operation_id
     ]
 
 
-async def _settled(host: LaneHost, context_id: str) -> ContextState:
+async def _settled(host: LaneHost, context_id: str) -> ContextView:
     return await _reached(host, context_id, _answered, "the Agent to answer natively")
 
 
@@ -278,7 +277,7 @@ async def test_a_run_past_its_last_recovery_fails_for_good(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             failed = await _settled(host, context_id)
-            assert len(failed.code_runs.admissions) == 1
+            assert len(failed.inferences) == 1
             _stopped_run(failed)
             assert not inference.received_payloads
             await converse(host, context_id, "Where are you?")
@@ -362,7 +361,7 @@ async def test_a_controlled_run_ends_as_it_was_asked_to(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             stopped = await _settled(host, context_id)
-            run = stopped.code_runs.admissions[0]
+            run = stopped.inferences[0]
             assert run.lifecycle is not None
             assert run.lifecycle.phase is ended
             assert not inference.received_payloads
@@ -373,8 +372,8 @@ async def test_a_controlled_run_ends_as_it_was_asked_to(
         request = _last(inference)
     # The old Run keeps the end it was asked for; a native Inference answered
     # the later message.
-    assert state.code_runs.admissions[0] == run
-    answer = state.code_runs.admissions[-1]
+    assert state.inferences[0] == run
+    answer = state.inferences[-1]
     assert answer.lifecycle is not None
     assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
     # No code ran for the old Run after the Host reopened.

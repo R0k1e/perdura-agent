@@ -79,19 +79,19 @@ async def test_a_held_reply_handle_still_replies_one_code_run_later(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: any(
-                    note.text == "Both replies sent." for note in state.code_runs.notes
+                    note.text == "Both replies sent." for note in state.notes
                 ),
                 what="both CodeRuns using the anchored Handle to settle",
             )
-            assert len(observed.code_runs.settled) == 2
+            assert len(observed.code_run_ends) == 2
             assert all(
                 settled.outcome is CodeRunOutcome.SUCCEEDED
-                for settled in observed.code_runs.settled
+                for settled in observed.code_run_ends
             )
             endpoint = context_endpoint_id(ContextId(context))
             replies = [
                 message
-                for message in observed.communication.all_messages()
+                for message in observed.messages
                 if message.sender_endpoint_id == endpoint
             ]
             assert [getattr(message.content, "text", None) for message in replies] == [
@@ -126,15 +126,15 @@ async def test_the_handle_resolved_from_an_inbound_message_replies(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: any(
-                    note.text == "Reply sent." for note in state.code_runs.notes
+                    note.text == "Reply sent." for note in state.notes
                 ),
                 what="the CodeRun that answered the incoming message to settle",
             )
-            (settled,) = observed.code_runs.settled
+            (settled,) = observed.code_run_ends
             assert settled.outcome is CodeRunOutcome.SUCCEEDED
             (reply,) = [
                 message
-                for message in observed.communication.all_messages()
+                for message in observed.messages
                 if str(message.reply_to) == inbound
             ]
             assert getattr(reply.content, "text", None) == _FIRST_REPLY

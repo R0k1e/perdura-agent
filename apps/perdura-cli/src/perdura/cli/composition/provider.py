@@ -96,7 +96,7 @@ def build_cli_provider_dependencies(
             },
         ) as instance_cache,
         open_builtin_provider_packages(
-            PluginPackageRootStore.for_user(instance_cache),
+            PluginPackageRootStore(instance_cache),
             builtin_sources,
         ) as provider_packages,
     ):

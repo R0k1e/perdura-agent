@@ -12,6 +12,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     answered,
     personal_context_id,
@@ -33,11 +34,7 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.inference_reading import (
-    InferenceReadFacts,
-    inference_read_facts,
-)
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -153,32 +150,32 @@ class _Writer(QueuedInferenceServer):
         return self.job_id in _input(payload)
 
 
-def _chapters(state: ContextState) -> list[str]:
+def _chapters(state: ContextView) -> list[str]:
     return [
         message.content.text
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("Chapter ")
     ]
 
 
-def _is_maintenance(state: ContextState, fact: InferenceReadFacts) -> bool:
-    admission = state.code_runs.inference_for_public_id(fact.inference_id)
+def _is_maintenance(state: ContextView, fact: InferenceReadFacts) -> bool:
+    admission = state.inference_at(fact.inference_id)
     return admission is not None and admission.maintenance
 
 
-def _work_ended(server: _Writer, state: ContextState) -> bool:
+def _work_ended(server: _Writer, state: ContextView) -> bool:
     return (
-        state.code_runs.active_inference() is None
-        and not state.code_runs.pending
+        state.active_inference is None
+        and not state.open_code_runs
         and (
             server.finished
             or any(
                 fact.phase is RunPhase.FAILED and not _is_maintenance(state, fact)
-                for fact in inference_read_facts(state)
+                for fact in state.inference_facts
             )
         )
-        and not any(request.urgent for request in state.context_sections.head.requests)
+        and not any(request.urgent for request in state.sections.head.requests)
     )
 
 
@@ -189,7 +186,7 @@ def scripted_provider_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _write_chapters(
     root: Path, server: _Writer, *, window: int, late: str | None = None
-) -> ContextState:
+) -> ContextView:
     await write_scripted_models(
         root, server.port, (ScriptedModel(context_window=window),)
     )
@@ -214,16 +211,14 @@ async def _write_chapters(
         )
 
 
-def _maintenance_runs(state: ContextState) -> list[RunPhase]:
+def _maintenance_runs(state: ContextView) -> list[RunPhase]:
     return [
-        fact.phase
-        for fact in inference_read_facts(state)
-        if _is_maintenance(state, fact)
+        fact.phase for fact in state.inference_facts if _is_maintenance(state, fact)
     ]
 
 
-def _phases(state: ContextState) -> set[RunPhase]:
-    return {fact.phase for fact in inference_read_facts(state)}
+def _phases(state: ContextView) -> set[RunPhase]:
+    return {fact.phase for fact in state.inference_facts}
 
 
 async def test_large_outputs_lead_to_maintenance_and_the_work_goes_on(
@@ -231,7 +226,7 @@ async def test_large_outputs_lead_to_maintenance_and_the_work_goes_on(
 ) -> None:
     with _Writer(chapters=8, output=3900) as server:
         state = await _write_chapters(tmp_path, server, window=_WINDOW)
-        assert _phases(state) == {RunPhase.SUCCEEDED}, inference_read_facts(state)
+        assert _phases(state) == {RunPhase.SUCCEEDED}, state.inference_facts
         assert _chapters(state) == [f"Chapter {n}" for n in range(1, 9)]
         assert RunPhase.SUCCEEDED in _maintenance_runs(state)
         # Maintenance ran before the work went on, and the work's own input is
@@ -264,12 +259,10 @@ async def test_a_request_refused_for_its_size_leads_to_maintenance(
         server.refuse_after = 2
         server.refusals = 1
         state = await _write_chapters(tmp_path, server, window=200_000)
-        assert _phases(state) == {RunPhase.SUCCEEDED}, inference_read_facts(state)
+        assert _phases(state) == {RunPhase.SUCCEEDED}, state.inference_facts
         assert _chapters(state) == [f"Chapter {n}" for n in range(1, 5)]
         assert _maintenance_runs(state) == [RunPhase.SUCCEEDED]
-        refused = [
-            turn for turn in state.code_runs.turns if turn.finish_reason == "error"
-        ]
+        refused = [turn for turn in state.turns if turn.finish_reason == "error"]
         assert len(refused) == 1
 
 
@@ -282,9 +275,7 @@ async def test_work_still_refused_after_maintenance_fails_with_the_provider_erro
         state = await _write_chapters(tmp_path, server, window=200_000)
         assert _chapters(state) == ["Chapter 1", "Chapter 2"]
         failed = [
-            fact
-            for fact in inference_read_facts(state)
-            if fact.phase is RunPhase.FAILED
+            fact for fact in state.inference_facts if fact.phase is RunPhase.FAILED
         ]
         assert len(failed) == 1
         assert failed[0].error is not None
@@ -302,8 +293,8 @@ async def test_the_work_goes_on_when_maintenance_itself_is_refused(
         state = await _write_chapters(tmp_path, server, window=200_000)
         assert _chapters(state) == [f"Chapter {n}" for n in range(1, 5)]
         assert _maintenance_runs(state) == [RunPhase.FAILED]
-        assert state.context_sections.standing == ()
-        assert state.context_sections.head.published_version == 0
+        assert state.sections.standing == ()
+        assert state.sections.head.published_version == 0
 
 
 async def test_a_message_sent_while_the_context_fills_is_answered(
@@ -314,7 +305,7 @@ async def test_a_message_sent_while_the_context_fills_is_answered(
         state = await _write_chapters(
             tmp_path, server, window=_WINDOW, late="Thank you so far"
         )
-        assert _phases(state) == {RunPhase.SUCCEEDED}, inference_read_facts(state)
+        assert _phases(state) == {RunPhase.SUCCEEDED}, state.inference_facts
         assert _chapters(state) == [f"Chapter {n}" for n in range(1, 9)]
         assert server.kinds.count("message") == 1
         # It arrived while the inference that ran full was still writing.

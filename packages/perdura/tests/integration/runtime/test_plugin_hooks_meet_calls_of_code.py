@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -37,7 +38,6 @@ from perdura.contracts.public.context_creation import (
     ContextCreateSpec,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.sdk import IdempotencyKey
@@ -111,18 +111,16 @@ async def _settled(
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda current: len(current.code_runs.settled) >= count
-        and all(
-            fact.phase in SETTLED_RUN_PHASES for fact in inference_read_facts(current)
-        ),
+        predicate=lambda current: len(current.code_run_ends) >= count
+        and all(fact.phase in SETTLED_RUN_PHASES for fact in current.inference_facts),
         what=f"CodeRun {count} and its request to end",
     )
-    return state.code_runs.settled
+    return state.code_run_ends
 
 
-def _timers(host: LaneHost, context_id: str) -> list[str | None]:
-    state = host_server_state(host.app).services.runtime.resident_state(context_id)
-    return [item.subscription.name for item in state.events.subscriptions]
+async def _timers(host: LaneHost, context_id: str) -> list[str | None]:
+    state = await view_context(host_server_state(host.app).services.runtime, context_id)
+    return [item.subscription.name for item in state.subscriptions]
 
 
 async def test_a_hook_refuses_a_call_of_code_before_its_effect(
@@ -158,7 +156,7 @@ refused""",
         (ended,) = await _settled(host, context_id, 1)
         assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
         assert "The policy refuses this timer." in str(ended.value_excerpt)
-        assert _timers(host, context_id) == ["Plan"]
+        assert await _timers(host, context_id) == ["Plan"]
     assert len(before.seen) == 2
     (observed,) = after.seen
     assert isinstance(observed, ToolPostUseHookInput)
@@ -214,8 +212,8 @@ await asyncio.sleep(3600)""",
         await wait_for_context_state(
             host_server_state(host.app),
             context_id=context_id,
-            predicate=lambda current: len(inference_read_facts(current)) == 1
-            and inference_read_facts(current)[0].phase in SETTLED_RUN_PHASES,
+            predicate=lambda current: len(current.inference_facts) == 1
+            and current.inference_facts[0].phase in SETTLED_RUN_PHASES,
             what="the background code to be left running",
         )
         await post_directed_message(host, context_id, "Set a timer")
@@ -223,7 +221,7 @@ await asyncio.sleep(3600)""",
         assert failed.outcome is CodeRunOutcome.FAILED
         assert _OWNER in failed.detail
         assert "late" in failed.detail
-        assert _timers(host, context_id) == ["Plan"]
+        assert await _timers(host, context_id) == ["Plan"]
         release.touch()
         counted = (await _settled(host, context_id, 2))[1]
         assert counted.outcome is CodeRunOutcome.SUCCEEDED, counted.detail

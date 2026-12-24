@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,12 +11,21 @@ from helpers.instance_rows import instance_receipt, run_command
 from helpers.instance_state import (
     build_empty_instance_state,
 )
+from helpers.plugin_acquisition_context import context
+from helpers.plugin_authoring import (
+    author_plugin,
+    install_plugin_package,
+    write_plugin_source,
+)
 from helpers.process_scratch import process_scratch_for_tests
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.plugin_operations import (
+    PluginExactPackageRequest,
+    PluginPathRequest,
+    validate_plugin_request,
+)
 from perdura.abi.execution.run_owned_operations import PluginOperation
-from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.plugin.catalog import PluginAdmissionStatus, PluginInstallFacts
+from perdura.abi.plugin.catalog import PluginAdmissionStatus
 from perdura.abi.plugin.resource import MediaType
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -35,9 +45,9 @@ from perdura.infra.plugin.package_archive import (
     build_canonical_plugin_package,
 )
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_resource_id
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -52,7 +62,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    PluginContentDigest,
     PluginName,
     PluginVersion,
     RequestId,
@@ -115,27 +124,11 @@ class _CatalogRuntime:
         return self._resources
 
 
-def _projection(private_root: Path) -> ContextFilesystemProjection:
-    return ContextFilesystemProjection(
-        context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
-        workdir=private_root.parent,
-        workspace_access=FileAccess.READ_WRITE,
-        shared_root=private_root.parent / "shared",
-        user_root=private_root.parent,
-        workspace_namespace=FilesystemNamespace.HOST,
-        user_namespace=FilesystemNamespace.HOST,
-    )
-
-
 class _Lifecycle:
     """Plugin library operations bound to one Context Run filesystem grant."""
 
-    def __init__(self, tmp_path: Path) -> None:
-        self.workdir = tmp_path / "workdir"
-        self.workdir.mkdir(parents=True, exist_ok=True)
-        self.private_root = self.workdir / ".perdura"
-        self.filesystem_projection = _projection(self.private_root)
+    def __init__(self, tmp_path: Path, ctx: LiveStepKernelContext) -> None:
+        self.ctx = ctx
         self.registry = PluginRegistry()
         self.runtime_lifecycle = MagicMock()
         self.runtime_lifecycle.prepare_activation = AsyncMock(
@@ -157,7 +150,7 @@ class _Lifecycle:
             self.runtime_lifecycle,
             CanonicalPluginArchiveAdapter(
                 process_scratch_for_tests(),
-                validate_declarations=validate_plugin_declaration_shape,
+                validate_declarations=run_sandbox_checks,
             ),
             SignedPluginAssetGrantAuthority.create(),
             EnvironmentPluginDependencyValidator(),
@@ -171,56 +164,40 @@ class _Lifecycle:
         key = IdempotencyKey(f"operation-{self._operations}")
         if operation is PluginOperation.LIST:
             return await self.use_cases.agent_list(self.runtime)
-        if operation is PluginOperation.NEW:
-            return self.use_cases.agent_new(
+        if operation in (
+            PluginOperation.NEW,
+            PluginOperation.CHECKOUT,
+            PluginOperation.PACK,
+        ):
+            request = validate_plugin_request(operation, arguments)
+            assert isinstance(request, (PluginExactPackageRequest, PluginPathRequest))
+            return await author_plugin(
+                self.use_cases,
                 self.runtime,
-                filesystem_projection=self.filesystem_projection,
-                name=PluginName(str(arguments["name"])),
-                version=PluginVersion(str(arguments["version"])),
-            )
-        if operation is PluginOperation.CHECKOUT:
-            return self.use_cases.agent_checkout(
-                self.runtime,
-                filesystem_projection=self.filesystem_projection,
-                name=PluginName(str(arguments["name"])),
-                version=PluginVersion(str(arguments["version"])),
-            )
-        if operation is PluginOperation.PACK:
-            return self.use_cases.agent_pack(
-                filesystem_projection=self.filesystem_projection,
-                path=str(arguments["path"]),
-            )
-        if operation is PluginOperation.PREPARE_INSTALL:
-            return self.use_cases.agent_prepare_install(
-                filesystem_projection=self.filesystem_projection,
-                path=str(arguments["path"]),
+                self.ctx,
+                operation=operation,
+                request=request,
             )
         if operation is PluginOperation.INSTALL:
-            return await self.use_cases.agent_install(
+            captured = await self.use_cases.capture_agent_plugin_source(
+                ctx=self.ctx, path=str(arguments["path"])
+            )
+            return await install_plugin_package(
+                self.use_cases,
                 self.runtime,
-                filesystem_projection=self.filesystem_projection,
+                captured.package,
                 context_id=_CONTEXT_ID,
-                path=str(arguments["path"]),
-                expected_name=PluginName(str(arguments["name"])),
-                expected_version=PluginVersion(str(arguments["version"])),
-                expected_content_digest=PluginContentDigest(
-                    str(arguments["content_digest"])
-                ),
-                # The install Tool passes the facts its preparation read.
-                expected_facts=PluginInstallFacts.model_validate(
-                    self.use_cases.agent_prepare_install(
-                        filesystem_projection=self.filesystem_projection,
-                        path=str(arguments["path"]),
-                    )["facts"]
-                ),
-                idempotency_key=key,
+                idempotency_key=str(key),
+                content_digest=str(arguments["content_digest"]),
             )
         if operation is PluginOperation.REMOVE:
-            return await self.use_cases.agent_remove(
+            target = self.use_cases.prepare_plugin_removal(
                 self.runtime,
                 name=PluginName(str(arguments["name"])),
                 version=PluginVersion(str(arguments["version"])),
-                idempotency_key=key,
+            )
+            return await self.use_cases.agent_remove_prepared(
+                self.runtime, target=target, idempotency_key=key
             )
         raise ValueError(f"unsupported test Plugin operation: {operation.value}")
 
@@ -254,6 +231,12 @@ class _Lifecycle:
             name=name,
         )
         result.unwrap()
+
+
+@pytest.fixture
+async def lifecycle(tmp_path: Path, anyio_backend: str) -> AsyncIterator[_Lifecycle]:
+    async with context(tmp_path / "author", workspace=True) as (ctx, _):
+        yield _Lifecycle(tmp_path, ctx)
 
 
 async def _authored_package(
@@ -310,9 +293,7 @@ def _catalog_family_versions(catalog: JsonObject) -> dict[str, list[str]]:
 
 
 @pytest.mark.anyio
-async def test_draft_creation_remains_context_local(tmp_path: Path) -> None:
-    lifecycle = _Lifecycle(tmp_path)
-
+async def test_draft_creation_remains_context_local(lifecycle: _Lifecycle) -> None:
     draft = await lifecycle.execute(
         PluginOperation.NEW, {"name": "weather-plugin", "version": "1.0.0"}
     )
@@ -324,21 +305,32 @@ async def test_draft_creation_remains_context_local(tmp_path: Path) -> None:
     assert _catalog_family_versions(await lifecycle.catalog()) == {}
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("operation", [PluginOperation.NEW, PluginOperation.CHECKOUT])
+async def test_authoring_refuses_an_existing_draft_and_keeps_its_edits(
+    lifecycle: _Lifecycle, tmp_path: Path, operation: PluginOperation
+) -> None:
+    name = "weather-plugin"
+    if operation is PluginOperation.CHECKOUT:
+        _record_builtin_package(lifecycle, tmp_path, name=name)
+    draft = lifecycle.ctx.private_root / "plugins" / name
+    draft.mkdir(parents=True)
+    edit = draft / "notes.txt"
+    edit.write_text("keep this edit", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="already exists"):
+        await lifecycle.execute(operation, {"name": name, "version": "1.0.0"})
+
+    assert edit.read_text(encoding="utf-8") == "keep this edit"
+
+
 def _record_builtin_package(
     lifecycle: _Lifecycle,
     tmp_path: Path,
     *,
     name: str,
 ) -> Path:
-    catalog_root = tmp_path / f"catalog-{name}"
-    catalog_root.mkdir()
-    scaffold = lifecycle.use_cases.agent_new(
-        lifecycle.runtime,
-        filesystem_projection=_projection(catalog_root / ".perdura"),
-        name=PluginName(name),
-        version=PluginVersion("1.0.0"),
-    )
-    package_root = Path(str(scaffold["path"]))
+    package_root = write_plugin_source(tmp_path / "catalog", name=name)
     package = build_canonical_plugin_package(package_root)
     lifecycle.registry.record_plugin_package(
         PluginPackageRegistration(
@@ -353,8 +345,9 @@ def _record_builtin_package(
 
 
 @pytest.mark.anyio
-async def test_draft_checkout_remains_context_local(tmp_path: Path) -> None:
-    lifecycle = _Lifecycle(tmp_path)
+async def test_draft_checkout_remains_context_local(
+    lifecycle: _Lifecycle, tmp_path: Path
+) -> None:
     _record_builtin_package(lifecycle, tmp_path, name="atlas-plugin")
 
     checked_out = await lifecycle.execute(
@@ -369,9 +362,8 @@ async def test_draft_checkout_remains_context_local(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_packing_the_same_draft_produces_the_same_package_identity(
-    tmp_path: Path,
+    lifecycle: _Lifecycle,
 ) -> None:
-    lifecycle = _Lifecycle(tmp_path)
     draft = await lifecycle.execute(
         PluginOperation.NEW, {"name": "weather-plugin", "version": "1.0.0"}
     )
@@ -388,9 +380,8 @@ async def test_packing_the_same_draft_produces_the_same_package_identity(
 
 @pytest.mark.anyio
 async def test_installation_admits_one_exact_immutable_package(
-    tmp_path: Path,
+    lifecycle: _Lifecycle,
 ) -> None:
-    lifecycle = _Lifecycle(tmp_path)
     packed = await _authored_package(lifecycle, name="weather-plugin")
 
     first = await lifecycle.execute(PluginOperation.INSTALL, _install_arguments(packed))
@@ -410,9 +401,8 @@ async def test_installation_admits_one_exact_immutable_package(
 
 @pytest.mark.anyio
 async def test_installation_refuses_content_substitution_before_catalog_mutation(
-    tmp_path: Path,
+    lifecycle: _Lifecycle,
 ) -> None:
-    lifecycle = _Lifecycle(tmp_path)
     packed = await _authored_package(lifecycle, name="weather-plugin")
 
     with pytest.raises(ValueError, match="expected package identity"):
@@ -426,9 +416,8 @@ async def test_installation_refuses_content_substitution_before_catalog_mutation
 
 @pytest.mark.anyio
 async def test_activation_binds_one_explicit_installed_version(
-    tmp_path: Path,
+    lifecycle: _Lifecycle,
 ) -> None:
-    lifecycle = _Lifecycle(tmp_path)
     packed = await _authored_package(lifecycle, name="weather-plugin")
     await lifecycle.execute(PluginOperation.INSTALL, _install_arguments(packed))
 
@@ -441,8 +430,9 @@ async def test_activation_binds_one_explicit_installed_version(
 
 
 @pytest.mark.anyio
-async def test_activated_surface_is_visible_on_the_next_step(tmp_path: Path) -> None:
-    lifecycle = _Lifecycle(tmp_path)
+async def test_activated_surface_is_visible_on_the_next_step(
+    lifecycle: _Lifecycle,
+) -> None:
     packed = await _authored_package(lifecycle, name="weather-plugin")
     await lifecycle.execute(PluginOperation.INSTALL, _install_arguments(packed))
     before = _binding_names(await lifecycle.catalog())
@@ -455,9 +445,8 @@ async def test_activated_surface_is_visible_on_the_next_step(tmp_path: Path) -> 
 
 @pytest.mark.anyio
 async def test_deactivation_removes_only_the_selected_family_binding(
-    tmp_path: Path,
+    lifecycle: _Lifecycle,
 ) -> None:
-    lifecycle = _Lifecycle(tmp_path)
     for name in ("weather-plugin", "calendar-plugin"):
         packed = await _authored_package(lifecycle, name=name)
         await lifecycle.execute(PluginOperation.INSTALL, _install_arguments(packed))
@@ -469,8 +458,9 @@ async def test_deactivation_removes_only_the_selected_family_binding(
 
 
 @pytest.mark.anyio
-async def test_removal_accepts_an_exact_unreferenced_package(tmp_path: Path) -> None:
-    lifecycle = _Lifecycle(tmp_path)
+async def test_removal_accepts_an_exact_unreferenced_package(
+    lifecycle: _Lifecycle,
+) -> None:
     packed = await _authored_package(lifecycle, name="weather-plugin")
     await lifecycle.execute(PluginOperation.INSTALL, _install_arguments(packed))
 
@@ -485,9 +475,8 @@ async def test_removal_accepts_an_exact_unreferenced_package(tmp_path: Path) -> 
 
 @pytest.mark.anyio
 async def test_removal_rejects_referenced_or_inexact_packages(
-    tmp_path: Path,
+    lifecycle: _Lifecycle, tmp_path: Path
 ) -> None:
-    lifecycle = _Lifecycle(tmp_path)
     packed = await _authored_package(lifecycle, name="weather-plugin")
     await lifecycle.execute(PluginOperation.INSTALL, _install_arguments(packed))
     await lifecycle.activate_instance("weather-plugin", "1.0.0")
@@ -515,14 +504,13 @@ async def test_removal_rejects_referenced_or_inexact_packages(
 
 @pytest.mark.anyio
 async def test_failed_lifecycle_operation_leaves_prior_state_unchanged(
-    tmp_path: Path,
+    lifecycle: _Lifecycle,
 ) -> None:
-    lifecycle = _Lifecycle(tmp_path)
     packed = await _authored_package(lifecycle, name="weather-plugin")
     await lifecycle.execute(PluginOperation.INSTALL, _install_arguments(packed))
     before = await lifecycle.catalog()
 
-    with pytest.raises(ValueError):
+    with pytest.raises((ValueError, OSError)):
         await lifecycle.execute(
             PluginOperation.INSTALL,
             _install_arguments(packed, path="/etc/absolute-package.zip"),

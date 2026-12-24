@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -19,8 +20,6 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import ProviderRefusal, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 
 pytestmark = [
     pytest.mark.anyio,
@@ -34,9 +33,9 @@ _REFUSED = ProviderRefusal(
 _REQUEST = "整理一下下载文件夹里的发票"
 
 
-def _failed(state: ContextState, count: int) -> bool:
+def _failed(state: ContextView, count: int) -> bool:
     """Whether exactly `count` inferences ran and the latest failed."""
-    facts = inference_read_facts(state)
+    facts = state.inference_facts
     return len(facts) == count and facts[-1].phase is RunPhase.FAILED
 
 
@@ -82,7 +81,7 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
                 if run["context_id"] == personal_id
             ]
             assert [run["inference_id"] for run in failed] == [
-                str(inference_read_facts(settled)[-1].inference_id)
+                str(settled.inference_facts[-1].inference_id)
             ]
             assert [(run["name"], run["trigger_excerpt"]) for run in failed] == [
                 (_REQUEST, _REQUEST)

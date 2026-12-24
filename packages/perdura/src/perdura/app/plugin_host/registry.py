@@ -1,28 +1,33 @@
-"""Runtime plugin registration aggregate.
+"""What every loaded Plugin contributed to one Host, by the owner that holds it.
 
-Host code is expected to depend on this registry/protocol surface rather than
-on builtin plugin names or plugin-internal implementation modules. Stable
-domain identifiers may still exist here, but host runtime behavior must be
-driven by registrations owned by plugins.
-
-Invariant: this registry stores owner-scoped plugin contributions only. It must
-not hardcode concrete plugin behavior, and unregister_owner(...) must remain a
-complete unload path for dynamic runtime reload at task scope or job scope.
+The Host reads Plugins through this registry and never branches on a builtin
+Plugin name. Releasing an owner drops its record, so a reload or a Context
+close leaves nothing behind.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Mapping
+import inspect
+from collections.abc import Collection
 from dataclasses import dataclass, field
+from pathlib import Path
 
+from perdura.abi.plugin.browser import BrowserConfig
 from perdura.abi.plugin.configuration import (
+    PluginConfigCredentialField,
+    PluginConfigInheritanceUnit,
     RegisteredPluginConfigProvider,
 )
-from perdura.abi.plugin.declaration_document import PluginHandleClassSpec
+from perdura.abi.plugin.data_plane_binding import (
+    DataPlaneSurfaceBinding,
+    OwnedDataPlaneSurfaceBinding,
+)
+from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import IMProviderSpec
 from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.ownership import (
+    INSTANCE_CONFIGURATION_CHAIN,
+    OwnerScopeKind,
     PluginInstanceKey,
 )
 from perdura.abi.plugin.port import (
@@ -30,281 +35,520 @@ from perdura.abi.plugin.port import (
     PluginPortBinding,
     PluginPortProvider,
 )
-from perdura.abi.plugin.sandbox_bindings import (
-    CallableBindingSpec,
-    ToolClassSpec,
+from perdura.abi.plugin.provider import ProviderCapability, ProviderDescriptor
+from perdura.abi.plugin.runtime_settings import (
+    BrowserRuntimeConfigReader,
+    EffectiveMcpServer,
+    McpEffectiveServersReader,
+    PackageMcpServer,
+    RuntimeConfigSecretBindingMetadataPort,
+    ToolRuntimeConfigServicePort,
 )
-from perdura.abi.tool.documentation_snapshot import (
-    AbsentModule,
-)
-from perdura.abi.tool.module_documentation import ModuleDocs
-from perdura.abi.tool.registration import ContractRegistry
-from perdura.abi.tool.shape_documentation import ShapeDoc
-from perdura.abi.tool.specification import (
-    ModuleTier,
-)
-from perdura.abi.tool.taught_passage import (
-    TaughtPassage,
-)
-from perdura.app.plugin_host import (
-    capability_binder,
-    config_projection_binder,
-    data_plane_binder,
-    lifecycle_binder,
-    package_binder,
-    registration_lifecycle,
-    registry_contracts,
-    tool_contract_binder,
-    tool_docs_binder,
-)
+from perdura.abi.plugin.security import NamedSecretBindings
+from perdura.abi.plugin.ui import PluginUiRegistration, UiView
+from perdura.app.plugin_host import tool_docs_binder
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
-from perdura.app.plugin_host.provider_registry import (
-    ProviderRegistry,
+from perdura.app.plugin_host.provider_registry import ProviderRegistry
+from perdura.app.plugin_host.registry_contracts import (
+    PluginPackageRegistration,
+    PluginShutdownCallback,
 )
-from perdura.app.plugin_host.ui_registry import (
-    UiContributionRegistry,
+from perdura.app.plugin_host.runtime_config_binding import (
+    PluginRuntimeConfigBinding,
 )
-from perdura.kernel.execution.handle_registry import HandleClassRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
+from perdura.app.plugin_host.status import PluginDiagnostic, PluginLoadPhase
+from perdura.app.plugin_host.tool_surfaces import ToolSurfaceRegistry
+from perdura.app.plugin_host.version_order import version_sort_key
 from perdura.primitive.identities import PluginName
 
 
 @dataclass
-class PluginRegistry:
-    """Single write-side aggregate for plugin registrations.
+class _Contributions:
+    """What one owner contributed beside its tool surfaces, hooks and providers."""
 
-    From the host perspective, each plugin is a closed implementation unit. The
-    host may consume contracts registered here, but should not reach back into a
-    builtin plugin package to make runtime decisions.
+    loaded: bool = False
+    packages: dict[str, PluginPackageRegistration] = field(default_factory=dict)
+    ports: dict[str, PluginPort] = field(default_factory=dict)
+    port_providers: dict[str, PluginPortProvider] = field(default_factory=dict)
+    config_providers: dict[str, RegisteredPluginConfigProvider] = field(
+        default_factory=dict
+    )
+    ui: PluginUiRegistration | None = None
+    im_config_provider: RegisteredPluginConfigProvider | None = None
+    browser_config_reader: BrowserRuntimeConfigReader | None = None
+    mcp_servers_reader: McpEffectiveServersReader | None = None
+    shutdown_callbacks: list[PluginShutdownCallback] = field(default_factory=list)
 
-    Invariant: this registry is mechanism-only. It stores owner-scoped
-    registrations and runtime selection metadata, but it must not embed
-    concrete builtin behavior. Dynamic load/unload works by registering and
-    unregistering owner contributions here rather than by branching on plugin
-    names in host code.
-    """
 
-    # The tool modules this run does not declare, resolved once at the
-    # composition root from what the Host can run. A withdrawn module
-    # reaches no registration, and every passage that teaches it is dropped
-    # from the docs snapshot.
-    withdrawn_tool_modules: frozenset[str] = field(default_factory=frozenset)
-    # Withdrawn modules a person can provide; the docs snapshot states each as
-    # an unavailable module with its reason, and no callable is declared.
-    absent_tool_modules: Mapping[str, AbsentModule] = field(default_factory=dict)
+@dataclass(frozen=True)
+class _Gateway:
+    owner: str
+    declared_by: str
+
+
+@dataclass
+class PluginRegistry(ToolSurfaceRegistry):
+    """The one write side for Plugin registrations of a Host or a Context view."""
+
     hook_registry: RuntimeHookRegistry = field(default_factory=RuntimeHookRegistry)
-    ui_registry: UiContributionRegistry = field(default_factory=UiContributionRegistry)
     provider_registry: ProviderRegistry = field(default_factory=ProviderRegistry)
     gateway_providers: dict[str, IMProviderSpec] = field(default_factory=dict)
+    # Keyed by the registering owner.
     memory_providers: dict[str, MemoryRuntime] = field(default_factory=dict)
-    _module_tool_classes: dict[str, list[ToolClassSpec]] = field(default_factory=dict)
-    _module_handle_factories: dict[str, CallableBindingSpec] = field(
-        default_factory=dict
-    )
-    _top_level_tool_classes: list[ToolClassSpec] = field(default_factory=list)
-    _handle_classes: list[PluginHandleClassSpec] = field(default_factory=list)
-    _handle_declaring_modules: dict[str, set[str]] = field(default_factory=dict)
-    _tool_class_owners: dict[tuple[str, str, str], str] = field(default_factory=dict)
-    _handle_class_owners: dict[tuple[str, str, str], str] = field(default_factory=dict)
-    _handle_declarations_by_owner: dict[
-        str, dict[str, tool_contract_binder._OwnedHandleDeclaration]
-    ] = field(default_factory=dict)
-    _memory_provider_owners: dict[str, str] = field(default_factory=dict)
-    _module_handle_factory_owners: dict[str, str] = field(default_factory=dict)
-    _gateway_provider_owners: dict[str, str] = field(default_factory=dict)
-    _gateway_provider_declarers: dict[str, str] = field(default_factory=dict)
-    _tool_result_source_names_by_owner: dict[str, PluginName] = field(
-        default_factory=dict
-    )
-    _ports_by_owner: dict[str, dict[str, PluginPort]] = field(
-        default_factory=lambda: defaultdict(dict)
-    )
-    _port_providers_by_owner: dict[str, dict[str, PluginPortProvider]] = field(
-        default_factory=lambda: defaultdict(dict)
-    )
+    _contributions: dict[str, _Contributions] = field(default_factory=dict)
+    _gateways: dict[str, _Gateway] = field(default_factory=dict)
+    # Registration order is reading order: the Host registers its own
+    # contributions first, so AGENTS.md and the Memory index keep their places.
+    _data_plane: list[OwnedDataPlaneSurfaceBinding] = field(default_factory=list)
     _port_bindings: dict[str, PluginPortBinding] = field(default_factory=dict)
-    _plugin_config_providers_by_name: dict[str, RegisteredPluginConfigProvider] = field(
-        default_factory=dict
-    )
-    _plugin_config_provider_owners: dict[str, str] = field(default_factory=dict)
-    # Gateway platforms do not own a config provider: they declare a gateway
-    # surface and share this single provider, resolved by platform name through
-    # the gateway_providers table.
-    _im_config_provider: RegisteredPluginConfigProvider | None = None
-    _im_config_provider_owner: str = ""
-    _config_projection_binder: config_projection_binder._ConfigProjectionBinder = field(
-        default_factory=config_projection_binder._ConfigProjectionBinder
-    )
-    _plugin_lifecycle_binder: lifecycle_binder._PluginLifecycleBinder = field(
-        default_factory=lifecycle_binder._PluginLifecycleBinder
-    )
-    _data_plane_binder: data_plane_binder._DataPlaneSurfaceBinder = field(
-        default_factory=data_plane_binder._DataPlaneSurfaceBinder
-    )
-    _tool_spec_count: int = 0
-    _handle_spec_count: int = 0
-    _gateway_provider_count: int = 0
-    _hook_count: int = 0
-    _provider_spec_count: int = 0
-    _memory_provider_count: int = 0
-    _ui_contribution_count: int = 0
-    _module_handle_factory_count: int = 0
-    _port_count: int = 0
-    _port_provider_count: int = 0
-    _data_plane_spec_count: int = 0
-    _plugin_packages_by_version: dict[
-        str, dict[str, registry_contracts.PluginPackageRegistration]
-    ] = field(default_factory=lambda: defaultdict(dict))
-    _loaded_owners: set[str] = field(default_factory=set)
-    _module_docs_by_owner: dict[str, dict[str, ModuleDocs]] = field(
-        default_factory=lambda: defaultdict(dict)
-    )
-    _module_parents_by_owner: dict[str, dict[str, str]] = field(
-        default_factory=lambda: defaultdict(dict)
-    )
-    _module_tiers_by_owner: dict[str, dict[str, ModuleTier | None]] = field(
-        default_factory=lambda: defaultdict(dict)
-    )
-    _top_level_tool_doc_parents_by_owner: dict[str, dict[str, str]] = field(
-        default_factory=lambda: defaultdict(dict)
-    )
-    _module_shape_docs_by_owner: dict[str, dict[str, tuple[ShapeDoc, ...]]] = field(
-        default_factory=lambda: defaultdict(dict)
-    )
-    _top_level_tool_shape_docs_by_owner: dict[str, dict[str, tuple[ShapeDoc, ...]]] = (
-        field(default_factory=lambda: defaultdict(dict))
-    )
-    _taught_passages_by_owner: dict[str, tuple[TaughtPassage, ...]] = field(
-        default_factory=dict
-    )
-    _skill_taught_passages_by_owner: dict[str, dict[str, tuple[TaughtPassage, ...]]] = (
-        field(default_factory=lambda: defaultdict(dict))
-    )
-    contract_registry: ContractRegistry = field(default_factory=ContractRegistry)
-    handle_classes: HandleClassRegistry = field(default_factory=HandleClassRegistry)
-    message_guide_registry: MessageGuideContributionRegistry = field(
-        default_factory=MessageGuideContributionRegistry
-    )
-    _message_guide_instance_keys_by_owner: dict[str, PluginInstanceKey] = field(
-        default_factory=dict
-    )
 
-    register_message_guide_contribution = (
-        package_binder.register_message_guide_contribution
-    )
-    register_tool_result_source_name = package_binder.register_tool_result_source_name
-    register_tool_module = tool_contract_binder.register_tool_module
-    register_top_level_tools = tool_contract_binder.register_top_level_tools
-    validate_contract_references = tool_contract_binder.validate_contract_references
-    register_handle_class = tool_contract_binder.register_handle_class
-    register_tool = tool_contract_binder.register_tool
-    register_gateway = capability_binder.register_gateway
-    require_gateway_spec = capability_binder.require_gateway_spec
-    resolve_delivery_policy = capability_binder.resolve_delivery_policy
-    list_gateway_specs = capability_binder.list_gateway_specs
-    list_catalog_provider_names = capability_binder.list_catalog_provider_names
-    list_provider_descriptors = capability_binder.list_provider_descriptors
-    resolve_provider_capability = capability_binder.resolve_provider_capability
-    list_plugin_providers_for_owner = capability_binder.list_plugin_providers_for_owner
-    register_hook = capability_binder.register_hook
-    register_provider = capability_binder.register_provider
-    register_module_handle_factory = tool_contract_binder.register_module_handle_factory
-    register_module_docs = tool_docs_binder.register_module_docs
-    register_taught_passages = tool_docs_binder.register_taught_passages
-    register_skill_taught_passages = tool_docs_binder.register_skill_taught_passages
-    taught_skill_body = tool_docs_binder.taught_skill_body
-    register_top_level_tool_doc_parent = (
-        tool_docs_binder.register_top_level_tool_doc_parent
-    )
-    register_module_shape_docs = tool_docs_binder.register_module_shape_docs
-    register_top_level_tool_shape_docs = (
-        tool_docs_binder.register_top_level_tool_shape_docs
-    )
-    register_memory = capability_binder.register_memory
-    register_ui = capability_binder.register_ui
-    register_port = capability_binder.register_port
-    list_plugin_ui_contributions = capability_binder.list_plugin_ui_contributions
-    register_plugin_port_binding = capability_binder.register_plugin_port_binding
-    resolve_plugin_port_binding = capability_binder.resolve_plugin_port_binding
-    register_port_provider = capability_binder.register_port_provider
-    register_data_plane_surface = data_plane_binder.register_data_plane_surface
-    list_data_plane_surface_declarations = (
-        data_plane_binder.list_data_plane_surface_declarations
-    )
-    register_plugin_config_provider = capability_binder.register_plugin_config_provider
-    plugin_config_provider_for_owner = (
-        capability_binder.plugin_config_provider_for_owner
-    )
-    plugin_config_inheritance_units = capability_binder.plugin_config_inheritance_units
-    plugin_config_credential_fields = capability_binder.plugin_config_credential_fields
-    register_im_config_provider = capability_binder.register_im_config_provider
-    register_browser_runtime_config_reader = (
-        config_projection_binder.register_browser_runtime_config_reader
-    )
-    read_browser_runtime_config = config_projection_binder.read_browser_runtime_config
-    register_mcp_effective_servers_reader = (
-        config_projection_binder.register_mcp_effective_servers_reader
-    )
-    read_mcp_effective_servers = config_projection_binder.read_mcp_effective_servers
-    register_shutdown_callback = lifecycle_binder.register_shutdown_callback
-    register_activation_callback = lifecycle_binder.register_activation_callback
-    record_plugin_package = package_binder.record_plugin_package
-    plugin_package = package_binder.plugin_package
-    resolve_system_plugin_instance = package_binder.resolve_system_plugin_instance
-    list_plugin_packages = package_binder.list_plugin_packages
-    shutdown_owner = lifecycle_binder.shutdown_owner
-    activate_owner = lifecycle_binder.activate_owner
-    mark_owner_loaded = package_binder.mark_owner_loaded
-    has_owner = package_binder.has_owner
-    unregister_owner = registration_lifecycle.unregister_owner
-    loaded_owners_in_scope = package_binder.loaded_owners_in_scope
-    resolve_callable_owner = tool_contract_binder.resolve_callable_owner
-    resolve_visible_tool_result_owner = (
-        tool_contract_binder.resolve_visible_tool_result_owner
-    )
-    resolve_callable_documentation = tool_contract_binder.resolve_callable_documentation
-    resolve_callable_result_authority = (
-        tool_contract_binder.resolve_callable_result_authority
-    )
-    resolve_native_handle_spec = tool_contract_binder.resolve_native_handle_spec
-    resolve_produced_handle_spec = tool_contract_binder.resolve_produced_handle_spec
-    resolve_syscall_availability = tool_contract_binder.resolve_syscall_availability
-    resolve_syscall_secret_parameters = (
-        tool_contract_binder.resolve_syscall_secret_parameters
-    )
-    resolve_tool_secret_inputs = tool_contract_binder.resolve_tool_secret_inputs
-    list_owned_gateway_providers = capability_binder.list_owned_gateway_providers
-    iter_tool_specs = tool_contract_binder.iter_tool_specs
-    visible_tool_specs = tool_contract_binder.visible_tool_specs
-    _iter_handle_specs = tool_contract_binder._iter_handle_specs
-    list_handle_specs = tool_contract_binder.list_handle_specs
-    get_module_docs = tool_docs_binder.get_module_docs
-    build_context_tool_docs_snapshot = tool_docs_binder.build_context_tool_docs_snapshot
+    context_tool_docs = tool_docs_binder.context_tool_docs
+    context_tool_selection = tool_docs_binder.context_tool_selection
     build_tool_docs_snapshot = tool_docs_binder.build_tool_docs_snapshot
-    build_module_specs_for = tool_contract_binder.build_module_specs_for
-    build_top_level_tool_specs_for = tool_contract_binder.build_top_level_tool_specs_for
-    build_module_specs = tool_contract_binder.build_module_specs
-    build_handle_class_module_spec = tool_contract_binder.build_handle_class_module_spec
-    build_top_level_tool_specs = tool_contract_binder.build_top_level_tool_specs
-    snapshot = registration_lifecycle.snapshot
-    _provided_surfaces_since = registration_lifecycle._provided_surfaces_since
-    list_plugin_ports_for_owner = capability_binder.list_plugin_ports_for_owner
-    list_plugin_hooks_for_owner = capability_binder.list_plugin_hooks_for_owner
-    list_plugin_tools_for_owner = tool_contract_binder.list_plugin_tools_for_owner
-    list_plugin_handles_for_owner = tool_contract_binder.list_plugin_handles_for_owner
-    list_plugin_port_names = capability_binder.list_plugin_port_names
-    resolve_plugin_port = capability_binder.resolve_plugin_port
-    resolve_plugin_port_provider = capability_binder.resolve_plugin_port_provider
-    _unregister_tool_classes = tool_contract_binder._unregister_tool_classes
-    discover_modules = tool_contract_binder.discover_modules
-    discover_top_level_tools = tool_contract_binder.discover_top_level_tools
-    iter_handle_classes = tool_contract_binder.iter_handle_classes
-    get_handle_class = tool_contract_binder.get_handle_class
-    register_handle_spec = tool_contract_binder.register_handle_spec
-    register_tool_spec = tool_contract_binder.register_tool_spec
-    syscall_availabilities = tool_contract_binder.syscall_availabilities
+    taught_skill_body = tool_docs_binder.taught_skill_body
+
+    def _of(self, owner: str) -> _Contributions:
+        if not owner.strip():
+            raise ValueError("A Plugin registration requires an owner")
+        return self._contributions.setdefault(owner, _Contributions())
+
+    def unregister_owner(self, owner: str) -> None:
+        self._contributions.pop(owner, None)
+        self.memory_providers.pop(owner, None)
+        self._data_plane = [item for item in self._data_plane if item.owner != owner]
+        for platform, gateway in tuple(self._gateways.items()):
+            if gateway.owner == owner:
+                self._gateways.pop(platform)
+                self.gateway_providers.pop(platform, None)
+        self.release_tool_surfaces(owner)
+        self.hook_registry.unregister_owner(owner)
+        self.provider_registry.release_owner(owner)
+
+    # Packages and loaded owners
+
+    def register_tool_result_source_name(self, *, owner: str, source_name: str) -> None:
+        """Bind a scoped registration owner to its package-declared Message source."""
+
+        name = PluginName(source_name.strip())
+        if not owner.strip() or not name:
+            raise ValueError("A tool result source needs an owner and a package name")
+        existing = self._tool_result_source_names_by_owner.setdefault(owner, name)
+        if existing != name:
+            raise ValueError(
+                "An owner has a conflicting package name; "
+                f"owner={owner!r} existing={existing!r} received={name!r}"
+            )
+
+    def record_plugin_package(self, registration: PluginPackageRegistration) -> None:
+        """Hold one loaded package of this Host; a second, different one is refused."""
+
+        name = registration.manifest.name
+        version = registration.manifest.version
+        existing = self._of(name).packages.setdefault(version, registration)
+        if (
+            existing.identity() != registration.identity()
+            or existing.provided_surfaces != registration.provided_surfaces
+            or existing.validation_diagnostics != registration.validation_diagnostics
+        ):
+            raise ValueError(
+                "PluginRegistry.record_plugin_package conflicting package; "
+                f"name={name!r} version={version!r} "
+                f"existing_root={str(existing.root)!r} "
+                f"received_root={str(registration.root)!r}"
+            )
+
+    def plugin_package(
+        self, name: str, plugin_version: str
+    ) -> PluginPackageRegistration | None:
+        held = self._contributions.get(name)
+        return None if held is None else held.packages.get(plugin_version)
+
+    def list_plugin_packages(self) -> tuple[PluginPackageRegistration, ...]:
+        return tuple(
+            registration
+            for _, held in sorted(self._contributions.items())
+            for _, registration in sorted(
+                held.packages.items(), key=lambda entry: version_sort_key(entry[0])
+            )
+        )
+
+    def resolve_system_plugin_instance(
+        self, plugin_name: str
+    ) -> PluginInstanceKey | None:
+        held = self._contributions.get(plugin_name)
+        if held is None or not held.loaded or len(held.packages) != 1:
+            return None
+        (version,) = held.packages
+        return PluginInstanceKey(
+            owner_kind=OwnerScopeKind.INSTANCE,
+            owner_id="system",
+            name=plugin_name,
+            plugin_version=str(version),
+        )
+
+    def mark_owner_loaded(self, owner: str) -> None:
+        self._of(owner).loaded = True
+
+    def has_owner(self, owner: str) -> bool:
+        held = self._contributions.get(owner)
+        return held is not None and held.loaded
+
+    def loaded_owners_in_scope(self, scope_key: str) -> tuple[str, ...]:
+        """Every loaded registration owner holding this Plugin's slot at one scope."""
+
+        return tuple(
+            sorted(
+                owner
+                for owner, held in self._contributions.items()
+                if held.loaded and owner.startswith(f"{scope_key}:")
+            )
+        )
+
+    def register_shutdown_callback(
+        self, callback: PluginShutdownCallback, *, owner: str
+    ) -> None:
+        self._of(owner).shutdown_callbacks.append(callback)
+
+    async def shutdown_owner(self, owner: str) -> tuple[PluginDiagnostic, ...]:
+        """Run each shutdown callback once; one that fails does not stop the others."""
+
+        held = self._contributions.get(owner)
+        if held is None:
+            return ()
+        callbacks, held.shutdown_callbacks = held.shutdown_callbacks, []
+        diagnostics: list[PluginDiagnostic] = []
+        for callback_idx, callback in enumerate(callbacks):
+            try:
+                result = callback()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as exc:
+                diagnostics.append(
+                    PluginDiagnostic(
+                        phase=PluginLoadPhase.SHUTDOWN,
+                        exception_type=type(exc).__name__,
+                        message=(
+                            "PluginRegistry.shutdown_owner: "
+                            f"shutdown callback failed owner={owner!r} "
+                            f"callback_idx={callback_idx} "
+                            f"with {type(exc).__name__}: {exc}"
+                        ),
+                    )
+                )
+        return tuple(diagnostics)
+
+    # Gateways and model providers
+
+    def register_gateway(
+        self, spec: IMProviderSpec, *, owner: str = "", declared_by: str
+    ) -> None:
+        """Bind one platform to the single Plugin package that declares it.
+
+        A gateway declaration carries Host capabilities the package closed over,
+        so two builds of the same declaration are never equal as values. The
+        declaring package name is what stays the same across the scopes that
+        activate it, and a second package claiming the platform is the only
+        conflict this table can have.
+        """
+
+        if not declared_by:
+            raise ValueError(
+                "PluginRegistry.register_gateway: declared_by must name the "
+                f"declaring plugin; platform={spec.platform!r} owner={owner!r}"
+            )
+        existing = self._gateways.get(spec.platform)
+        if existing is None:
+            self._gateways[spec.platform] = _Gateway(owner, declared_by)
+            self.gateway_providers[spec.platform] = spec
+        elif existing.declared_by != declared_by:
+            raise ValueError(
+                "PluginRegistry.register_gateway duplicate gateway "
+                f"{spec.platform!r}; declared_by={declared_by!r} "
+                f"already_declared_by={existing.declared_by!r}"
+            )
+
+    def require_gateway_spec(self, platform: str) -> IMProviderSpec:
+        spec = self.gateway_providers.get(platform)
+        if spec is None:
+            raise ValueError(f"im.profile.start: unknown platform {platform!r}")
+        return spec
+
+    def resolve_delivery_policy(self, provider: str) -> DeliveryPolicy:
+        return self.require_gateway_spec(provider).delivery_policy
+
+    def list_gateway_specs(self) -> tuple[IMProviderSpec, ...]:
+        return tuple(spec for _, spec in sorted(self.gateway_providers.items()))
+
+    def list_provider_descriptors(self) -> tuple[ProviderDescriptor, ...]:
+        return self.provider_registry.list_provider_descriptors(
+            chain=INSTANCE_CONFIGURATION_CHAIN
+        )
+
+    def resolve_provider_capability(
+        self, provider_name: str
+    ) -> ProviderCapability | None:
+        return self.provider_registry.resolve_capability(
+            provider_name, chain=INSTANCE_CONFIGURATION_CHAIN
+        )
+
+    # Memory, UI, ports and the data plane
+
+    def register_memory(self, provider: MemoryRuntime, *, owner: str) -> None:
+        """Admit the one Memory runtime of this Host.
+
+        The same provider registering once per owner scope is that one runtime,
+        not a second surface.
+        """
+
+        for name, registered in self.memory_providers.items():
+            if name == owner or registered.name != provider.name:
+                raise ValueError(
+                    "PluginRegistry.register_memory: an instance admits exactly "
+                    f"one memory surface; registered={name!r} "
+                    f"registered_provider={registered.name!r} "
+                    f"rejected={owner!r} rejected_provider={provider.name!r}"
+                )
+        self.memory_providers[owner] = provider
+
+    def register_ui(
+        self,
+        view: UiView,
+        *,
+        owner: str,
+        plugin_name: str,
+        instance_key: PluginInstanceKey | None = None,
+        plugin_root: Path | None = None,
+        dashboard_debug_only: bool = False,
+    ) -> None:
+        held = self._of(owner)
+        if held.ui is not None:
+            raise ValueError(
+                "PluginRegistry.register_ui: duplicate scoped ui id "
+                f"plugin_name={plugin_name!r}"
+            )
+        held.ui = PluginUiRegistration(
+            plugin_name=plugin_name,
+            view=view,
+            instance_key=instance_key,
+            plugin_root=plugin_root,
+            dashboard_debug_only=dashboard_debug_only,
+        )
+
+    def list_plugin_ui_contributions(self) -> tuple[PluginUiRegistration, ...]:
+        return tuple(
+            held.ui for held in self._contributions.values() if held.ui is not None
+        )
+
+    def register_port(self, port: PluginPort, *, owner: str) -> None:
+        ports = self._of(owner).ports
+        if port.name in ports:
+            raise ValueError(
+                "PluginRegistry.register_port: duplicate port name "
+                f"owner={owner!r} name={port.name!r}"
+            )
+        ports[port.name] = port
+
+    def register_port_provider(
+        self, provider: PluginPortProvider, *, owner: str
+    ) -> None:
+        held = self._of(owner)
+        if provider.port_name not in held.ports:
+            raise ValueError(
+                "PluginRegistry.register_port_provider: provider port is not registered "
+                f"owner={owner!r} port_name={provider.port_name!r}"
+            )
+        if held.port_providers.setdefault(provider.port_name, provider) != provider:
+            raise ValueError(
+                "PluginRegistry.register_port_provider: duplicate provider "
+                f"owner={owner!r} port_name={provider.port_name!r}"
+            )
+
+    def list_plugin_ports_for_owner(self, owner: str) -> tuple[PluginPort, ...]:
+        held = self._contributions.get(owner)
+        return () if held is None else tuple(held.ports.values())
+
+    def resolve_plugin_port(self, owner: str, port_name: str) -> PluginPort | None:
+        held = self._contributions.get(owner)
+        return None if held is None else held.ports.get(port_name)
+
+    def resolve_plugin_port_provider(
+        self, owner: str, port_name: str
+    ) -> PluginPortProvider | None:
+        held = self._contributions.get(owner)
+        return None if held is None else held.port_providers.get(port_name)
+
+    def register_plugin_port_binding(self, binding: PluginPortBinding) -> None:
+        self._port_bindings[binding.binding_id] = binding
+
+    def resolve_plugin_port_binding(self, binding_id: str) -> PluginPortBinding | None:
+        return self._port_bindings.get(binding_id)
+
+    def register_data_plane_surface(
+        self, declaration: DataPlaneSurfaceBinding, *, owner: str
+    ) -> None:
+        if not owner:
+            raise ValueError("A data plane surface requires an owner")
+        self._data_plane.append(
+            OwnedDataPlaneSurfaceBinding(owner=owner, declaration=declaration)
+        )
+
+    def list_data_plane_surface_declarations(
+        self, owners: Collection[str] | None = None
+    ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
+        return tuple(
+            item for item in self._data_plane if owners is None or item.owner in owners
+        )
+
+    # Configuration
+
+    def register_plugin_config_provider(
+        self,
+        provider: RegisteredPluginConfigProvider,
+        *,
+        owner: str,
+        plugin_name: str | None = None,
+    ) -> None:
+        held = self._of(owner)
+        target = (plugin_name or owner).strip()
+        existing = self._config_provider(target)
+        if existing is not None and existing != provider:
+            raise ValueError(
+                "PluginRegistry.register_plugin_config_provider: duplicate provider "
+                f"plugin_name={target!r}"
+            )
+        held.config_providers[target] = provider
+
+    def _config_provider(
+        self, plugin_name: str
+    ) -> RegisteredPluginConfigProvider | None:
+        return next(
+            (
+                held.config_providers[plugin_name]
+                for held in self._contributions.values()
+                if plugin_name in held.config_providers
+            ),
+            None,
+        )
+
+    def register_im_config_provider(
+        self, provider: RegisteredPluginConfigProvider, *, owner: str
+    ) -> None:
+        """Hold the one configuration provider every gateway platform shares."""
+
+        _require_single(self._im_config_provider(), provider, owner=owner)
+        self._of(owner).im_config_provider = provider
+
+    def _im_config_provider(self) -> RegisteredPluginConfigProvider | None:
+        return next(
+            (
+                held.im_config_provider
+                for held in self._contributions.values()
+                if held.im_config_provider is not None
+            ),
+            None,
+        )
+
+    def plugin_config_provider_for_owner(
+        self, plugin_name: str, owner: str
+    ) -> RegisteredPluginConfigProvider | None:
+        held = self._contributions.get(owner)
+        provider = None if held is None else held.config_providers.get(plugin_name)
+        # A gateway platform's editor is registered once, by the package that
+        # declares the host-wide surface, and applies to every platform it
+        # covers at every scope.
+        if provider is None and plugin_name in self.gateway_providers:
+            return self._im_config_provider()
+        return provider
+
+    def _package_config_provider(
+        self, plugin_name: str
+    ) -> RegisteredPluginConfigProvider | None:
+        provider = self._config_provider(plugin_name)
+        if provider is None and plugin_name in self.gateway_providers:
+            return self._im_config_provider()
+        return provider
+
+    def plugin_config_inheritance_units(
+        self, plugin_name: str
+    ) -> tuple[PluginConfigInheritanceUnit, ...]:
+        """How this package's configuration merges across owner scopes.
+
+        Owner-independent: the shape belongs to the package, so the answer does
+        not depend on which scope is asking.
+        """
+
+        provider = self._package_config_provider(plugin_name)
+        return () if provider is None else provider.inheritance_units()
+
+    def plugin_config_credential_fields(
+        self, plugin_name: str
+    ) -> tuple[PluginConfigCredentialField, ...]:
+        """Which of this package's configuration values no read gives back."""
+
+        provider = self._package_config_provider(plugin_name)
+        return () if provider is None else provider.credential_fields()
+
+    def register_browser_runtime_config_reader(
+        self, reader: BrowserRuntimeConfigReader, *, owner: str
+    ) -> None:
+        for held in self._contributions.values():
+            _require_single(held.browser_config_reader, reader, owner=owner)
+        self._of(owner).browser_config_reader = reader
+
+    def read_browser_runtime_config(
+        self, service: ToolRuntimeConfigServicePort
+    ) -> BrowserConfig:
+        for owner, held in self._contributions.items():
+            if held.browser_config_reader is not None:
+                return held.browser_config_reader(_bound(service, owner))
+        return BrowserConfig()
+
+    def register_mcp_effective_servers_reader(
+        self, reader: McpEffectiveServersReader, *, owner: str
+    ) -> None:
+        for held in self._contributions.values():
+            _require_single(held.mcp_servers_reader, reader, owner=owner)
+        self._of(owner).mcp_servers_reader = reader
+
+    def read_mcp_effective_servers(
+        self,
+        service: ToolRuntimeConfigServicePort,
+        package_servers: tuple[PackageMcpServer, ...],
+    ) -> tuple[EffectiveMcpServer, ...]:
+        for owner, held in self._contributions.items():
+            if held.mcp_servers_reader is None:
+                continue
+            bound = _bound(service, owner)
+            if not isinstance(bound, RuntimeConfigSecretBindingMetadataPort):
+                raise TypeError(
+                    "MCP metadata requires actual secret binding provenance"
+                )
+            return held.mcp_servers_reader(
+                bound,
+                package_servers,
+                secret_bindings=NamedSecretBindings(bound.read_secret_bindings()),
+            )
+        return ()
+
+
+def _require_single(existing: object, declared: object, *, owner: str) -> None:
+    """Refuse a second, different contribution to a slot the Host has once."""
+
+    if existing is not None and existing != declared:
+        raise ValueError(
+            "PluginRegistry: duplicate contribution to a single slot; "
+            f"owner={owner!r} contribution={type(declared).__name__}"
+        )
+
+
+def _bound(
+    service: ToolRuntimeConfigServicePort, owner: str
+) -> ToolRuntimeConfigServicePort:
+    """The configuration service bound to the owner whose reader runs."""
+
+    if isinstance(service, PluginRuntimeConfigBinding):
+        return service
+    return PluginRuntimeConfigBinding(service, owner)
 
 
 __all__ = ["PluginRegistry"]

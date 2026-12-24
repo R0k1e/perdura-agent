@@ -1,7 +1,6 @@
 """Compose the real Context registries for isolated command boundary tests."""
 
 from perdura.abi.plugin.delivery import DeliveryPolicy
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
@@ -13,13 +12,10 @@ from perdura.kernel.context.visibility_catalog import (
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import PluginName
 from pydantic import BaseModel
-
-from helpers.historical_step_commands import historical_context_command_definitions
 
 
 def context_message_registry() -> EffectiveMessageDefinitionRegistry:
@@ -32,26 +28,12 @@ def context_message_registry() -> EffectiveMessageDefinitionRegistry:
         additional_registrations=(),
     )
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     return definitions
 
 
-def context_commands(
-    execution_config: ExecutionConfig,
-) -> tuple[CommandDefinition, ...]:
+def context_commands() -> tuple[CommandDefinition, ...]:
     return context_command_definitions(
-        execution_config,
-        message_definitions=context_message_registry(),
-        skill_is_effective=no_effective_skills,
-        delivery_policies=fixture_delivery_policy,
-    )
-
-
-def historical_context_commands(
-    execution_config: ExecutionConfig,
-) -> tuple[CommandDefinition, ...]:
-    return historical_context_command_definitions(
-        execution_config,
         message_definitions=context_message_registry(),
         skill_is_effective=no_effective_skills,
         delivery_policies=fixture_delivery_policy,

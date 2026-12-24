@@ -12,6 +12,7 @@ from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.native_run_communication import FamilyContext
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_communication import prepared_native_channel
+from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.tool_invocation import set_tool_invoker
@@ -25,7 +26,6 @@ from perdura.app.delivery_executor import (
 )
 from perdura.app.plugin_host.secret_resolver import (
     SecretResolver,
-    secret_resolver_from_mapping,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.messages import ProviderTarget

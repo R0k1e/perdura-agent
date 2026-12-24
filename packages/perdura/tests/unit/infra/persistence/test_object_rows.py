@@ -29,7 +29,7 @@ from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.message_log import (
     ActorCurrentStateInvalid,
@@ -46,6 +46,7 @@ from perdura.kernel.messaging.rows import (
     RowStore,
     Transaction,
 )
+from perdura.kernel.operation.result_storage import ResultValueRef, result_value_ref
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -55,7 +56,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
 )
 from perdura.primitive.setup_phase import SetupPhase
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 pytestmark = pytest.mark.contract_family("runtime.storage")
 
@@ -67,6 +68,14 @@ class _Task(BaseModel):
     owner: str
     done: bool = False
     note: str = ""
+
+
+class _Call(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    result: dict[str, JsonValue]
+    value_ref: ResultValueRef | None = None
 
 
 class _Owner(BaseModel):
@@ -155,6 +164,36 @@ def test_a_command_steps_through_as_many_rows_whatever_the_store_holds() -> None
         return taken
 
     assert steps(100) == steps(5_000)
+
+
+def test_a_large_call_result_is_one_file_and_its_row_reads_whole(
+    tmp_path: Path,
+) -> None:
+    kind = RowKind("call", (_Call,), lambda row: (row.name,))
+
+    class _Calls(Transaction):
+        kinds = KindTable(kind)
+
+    connection = sqlite3.connect(tmp_path / "domain.db")
+    for statement in OBJECT_SCHEMA_SQL.values():
+        connection.execute(statement)
+    value: JsonValue = {"text": "page é " * 2_000, "status": 200}
+    call = _Call(
+        name="fetch",
+        result={"value": value, "committed_message_ids": []},
+        value_ref=result_value_ref("web.request", value),
+    )
+    rows = _Calls(SQLiteRows(connection, LogPosition(1)), LogPosition(0))
+    rows.put(call)
+
+    (kept,) = (path for path in (tmp_path / "resources").rglob("*") if path.is_file())
+    assert connection.execute("SELECT length(body) FROM object").fetchone()[0] < 1_000
+    assert rows.get(kind, "fetch") == call
+
+    kept.unlink()
+    with pytest.raises(StoredRowInvalid) as refusal:
+        rows.get(kind, "fetch")
+    assert "fetch" in str(refusal.value)
 
 
 @pytest.mark.parametrize("note", ["short", "long " * 400], ids=["plain", "packed"])
@@ -249,7 +288,7 @@ async def _run(log: SQLiteMessageLog, command: Command) -> AppendReceipt:
 
 
 async def _open(path: Path) -> SQLiteMessageLog:
-    definitions, _installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     return await SQLiteMessageLog.open(
@@ -310,7 +349,7 @@ async def test_a_damaged_row_is_no_refusal_of_the_command_that_reads_it(
 
 
 async def _create_context(path: Path, *first: BaseModel) -> SQLiteMessageLog:
-    definitions, _installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     return await SQLiteMessageLog.create_exclusive(
@@ -336,7 +375,7 @@ async def test_a_context_store_starts_with_its_rows_and_belongs_to_its_context(
         await log.close()
 
     validate_existing_store(path)
-    definitions, _installer = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     for scope, owner in (

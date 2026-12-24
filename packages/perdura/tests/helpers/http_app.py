@@ -23,9 +23,8 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     MutationCallContext,
 )
+from perdura.app.application_services import ApplicationServices
 from perdura.app.config.scoped_settings_document import ScopedSettingsPatch
-from perdura.app.config.sections.execution import ExecutionSettingsPatch
-from perdura.app.execution.sandbox_capability import DANGEROUS_SANDBOX_CAPABILITY
 from perdura.bootstrap.application_host import ShutdownClock
 from perdura.bootstrap.http_server import open_host_server_state
 from perdura.contracts.dashboard.code_runs import (
@@ -40,7 +39,6 @@ from perdura.infra.runtime.execution.network_routes import (
     no_session_network_routes,
 )
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
@@ -55,6 +53,7 @@ from perdura.sdk._generated.models import (
 )
 from returns.result import Success
 
+from helpers.context_view import ContextView, view_context
 from helpers.host_state import host_server_state
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.permissions_preview import state_harness_permissions
@@ -62,7 +61,6 @@ from helpers.recorded_step import (
     RecordedStep,
     RecordedStepPrompt,
     native_code_run_prompt,
-    step_decision_prompt,
 )
 
 test_operator_http: contextvars.ContextVar[httpx.AsyncClient | None] = (
@@ -244,7 +242,7 @@ async def open_test_http_client(
                 call=BoundaryCallContext(
                     request_id=RequestId("test-operator-sandbox"),
                     principal_id=PrincipalId("local-cli"),
-                    capabilities=frozenset({DANGEROUS_SANDBOX_CAPABILITY}),
+                    capabilities=frozenset(),
                     source_plane=BoundarySourcePlane.LOCAL_CLI,
                     trace_context=BoundaryTraceContext(),
                 ),
@@ -253,7 +251,7 @@ async def open_test_http_client(
             configured = await state.services.settings.dashboard_patch_instance(
                 operator,
                 state.services.runtime,
-                ScopedSettingsPatch(execution=ExecutionSettingsPatch(sandbox=sandbox)),
+                ScopedSettingsPatch.of({"sandbox": sandbox}),
             )
             assert isinstance(configured, Success), configured
         token = InstanceApiToken(store_root).read()
@@ -340,17 +338,8 @@ async def read_test_context_step_detail(
 async def read_test_context_step_context(
     store_root: Path, context_id: ContextId | PublicContextId, step_id: StepId
 ) -> RecordedStepPrompt:
-    """The prompt one Step's decision, or one CodeRun's inference, was given.
+    """The Provider messages the Dashboard serves for one CodeRun."""
 
-    A Step's is assembled from the committed state; a CodeRun's is the
-    Provider messages the Dashboard serves for it.
-    """
-
-    state = await read_test_context_state(
-        store_root, ContextId(_context_text(context_id))
-    )
-    if state.find_step(step_id) is not None:
-        return step_decision_prompt(state, step_id)
     detail = await read_test_context_step_detail(store_root, context_id, step_id)
     content = await _read_test_dashboard_response(
         store_root,
@@ -405,7 +394,7 @@ def known_test_client(client: Client, store_root: Path) -> Iterator[None]:
 
 async def read_client_context_state(
     client: Client, context_id: ContextId
-) -> ContextState:
+) -> ContextView:
     """Read committed Context state of the Host an open test client talks to."""
 
     store_root = _TEST_CLIENT_ROOTS.get(id(client))
@@ -425,18 +414,46 @@ async def read_client_context_state(
 
 async def read_test_context_state(
     store_root: Path, context_id: ContextId
-) -> ContextState:
+) -> ContextView:
     """Read committed Context state through the explicitly owned Host lifetime.
 
     For recorded facts no public plane projects, such as an Operation deadline.
     The store must belong to a currently live test Host.
     """
 
-    app, host_loop = _live_test_app(store_root)
-    read = host_server_state(app).services.runtime.snapshot(context_id)
-    if host_loop is asyncio.get_running_loop():
-        return await read
-    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(read, host_loop))
+    app, _ = _live_test_app(store_root)
+    services = host_server_state(app).services
+    return await on_host_loop(
+        services, lambda: view_context(services.runtime, context_id)
+    )
+
+
+async def on_host_loop[T](
+    services: ApplicationServices, call: Callable[[], Awaitable[T]]
+) -> T:
+    """Await a call on a Host's own objects on the loop that Host runs on.
+
+    Its locks and streams wake only waiters of their own loop: a release on the
+    Host's thread leaves a waiter of another loop asleep. A Host that
+    `create_test_http_app` did not open runs on the loop of its caller.
+    """
+
+    with _LIVE_TEST_APPS_LOCK:
+        host_loop = next(
+            (
+                loop
+                for app, loop in _LIVE_TEST_APPS.values()
+                if host_server_state(app).services is services
+            ),
+            None,
+        )
+    if host_loop is None or host_loop is asyncio.get_running_loop():
+        return await call()
+
+    async def run() -> T:
+        return await call()
+
+    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(run(), host_loop))
 
 
 def _live_test_app(store_root: Path) -> tuple[FastAPI, asyncio.AbstractEventLoop]:

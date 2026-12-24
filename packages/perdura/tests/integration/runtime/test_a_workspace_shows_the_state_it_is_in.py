@@ -40,7 +40,6 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     inference_public_id,
 )
-from perdura.kernel.context.run_attention import inference_needing_attention
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -142,18 +141,17 @@ async def test_a_failed_recurring_workspace_needs_attention_until_try_again(
             await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: bool(state.events.subscriptions)
-                and parked(state),
+                predicate=lambda state: bool(state.subscriptions) and parked(state),
                 what="the registering inference to park with its timer",
             )
             await fire_next(host, context_id)
             failed = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: inference_needing_attention(state) is not None,
+                predicate=lambda state: state.inference_needing_attention is not None,
                 what="the first firing's inference to fail on its model request",
             )
-            attention = inference_needing_attention(failed)
+            attention = failed.inference_needing_attention
             assert attention is not None
             failed_run = str(inference_public_id(attention.origin))
 
@@ -170,13 +168,13 @@ async def test_a_failed_recurring_workspace_needs_attention_until_try_again(
             retried = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: len(state.code_runs.admissions)
-                == len(failed.code_runs.admissions) + 1
-                and inference_needing_attention(state) is None
+                predicate=lambda state: len(state.inferences)
+                == len(failed.inferences) + 1
+                and state.inference_needing_attention is None
                 and parked(state),
                 what="the retried execution to park again",
             )
-            (retry,) = retried.code_runs.admissions[len(failed.code_runs.admissions) :]
+            (retry,) = retried.inferences[len(failed.inferences) :]
             assert retry.lifecycle is not None
             assert retry.lifecycle.phase is InferencePhase.SUCCEEDED
             progress = await _progress(host, context_id)
@@ -207,12 +205,11 @@ async def test_a_moved_workspace_folder_is_named_as_the_cause(
             interrupted = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: len(state.code_runs.settled) == 1
-                and parked(state),
+                predicate=lambda state: len(state.code_run_ends) == 1 and parked(state),
                 what="the code to stop on the missing folder",
             )
             # The code could not start, and the Agent is told why.
-            (stopped,) = interrupted.code_runs.settled
+            (stopped,) = interrupted.code_run_ends
             assert stopped.outcome is CodeRunOutcome.INTERRUPTED, stopped
             assert "workspace folder is missing" in stopped.detail, stopped.detail
 
@@ -222,11 +219,10 @@ async def test_a_moved_workspace_folder_is_named_as_the_cause(
             resumed = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: len(state.code_runs.settled) == 2
-                and parked(state),
+                predicate=lambda state: len(state.code_run_ends) == 2 and parked(state),
                 what="the code to run in the restored folder",
             )
-            assert resumed.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert resumed.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
 
 
 async def test_a_run_retrying_an_unreachable_provider_states_its_attempts(
@@ -274,9 +270,7 @@ async def test_a_paused_workspace_reads_as_paused(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: any(
-                    note.text == park for note in state.code_runs.notes
-                ),
+                predicate=lambda state: any(note.text == park for note in state.notes),
                 what="the opening inference to finish",
             )
             assert (await _progress(host, context_id))["paused"] is False

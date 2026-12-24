@@ -17,7 +17,6 @@ from perdura.app.context_actor_access import (
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
 )
-from perdura.app.execution.sandbox_capability import DangerousSandboxCapabilityMissing
 from perdura.app.plugin_host.validation.model import PluginAppProfileRefused, RuleId
 from perdura.app.runtime_availability import InstanceRootUnavailableError
 from perdura.contracts.public.problem import RemoteProblemKind
@@ -30,9 +29,6 @@ from perdura.kernel.actor.ref import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
-from perdura.kernel.messaging.definition_publication import (
-    CommittedDefinitionInstallationFailed,
-)
 from perdura.kernel.messaging.message_log import (
     CommandIdReuseDetected,
     MessageLogOperationFailed,
@@ -289,22 +285,10 @@ def boundary_error_from_exception(error: Exception) -> BoundaryError:
     # request whose processing raised this sees the raw cause directly --
     # that request must not be the one gap that still reports an opaque
     # internal error.
-    if isinstance(
-        error, CommittedDefinitionInstallationFailed | MessageLogOperationFailed
-    ):
+    if isinstance(error, MessageLogOperationFailed):
         return UnavailableBoundaryError(
             problem=BoundaryProblem(
                 message="The Instance or Context control plane is unavailable."
-            )
-        )
-    if isinstance(error, DangerousSandboxCapabilityMissing):
-        return ForbiddenBoundaryError(
-            problem=BoundaryProblem(
-                message=(
-                    "A sandbox mode that releases isolation requires the "
-                    "operator capability, which only local Run/session "
-                    "execution can carry."
-                )
             )
         )
     if isinstance(error, ResourceNotRegistered):

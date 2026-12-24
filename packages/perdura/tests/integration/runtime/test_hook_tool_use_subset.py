@@ -17,16 +17,14 @@ from typing import TYPE_CHECKING
 
 import anyio
 import pytest
-from helpers.conversation_state import conversation_of
 from helpers.python_values import InMemoryPythonValueRepository
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.syscall import (
-    OperationOrigin,
+    CodeRunOperationOrigin,
     OperationOutcome,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
@@ -39,8 +37,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
-from perdura.abi.execution.syscall_budget import HOOK_TIMEOUT_SECONDS
-from perdura.abi.notice.message import Message, MessageAuthority
+from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.declaration_document import (
     PluginDeclarationDocument,
@@ -69,70 +66,53 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.process.managed_process import ProcessRegistry
-from perdura.infra.runtime.execution.python_value_syscall import (
-    IdentitySandboxSyscallArgumentNormalizer,
-)
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    RecordedSandboxSyscallDispatcher,
-    SandboxSyscallExecutor,
-    ToolPostUseHookContractViolation,
-    step_operation_origin,
-)
+from perdura.infra.runtime.effects.hooks import ToolPostUseHookContractViolation
+from perdura.infra.runtime.effects.runner import CarryOut, ContextEffects
+from perdura.infra.runtime.effects.running import RunningEffects
+from perdura.infra.runtime.effects.unrecorded import unrecorded_call
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunState,
+)
 from perdura.kernel.context.current_state import (
     plan_context_state_commit,
     plan_initial_context_state,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt, MessageLog
-from perdura.kernel.run.models import RunInvocation, RunRecord
-from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_FAILURE,
-    RECORD_SYSCALL_REQUEST,
-    RECORD_SYSCALL_SUCCESS,
-    RecordSyscallExecutionStarted,
-    RecordSyscallFailure,
-    RecordSyscallRequest,
-    RecordSyscallSuccess,
-    decide_record_execution_started,
-    decide_record_failure,
-    decide_record_request,
-    decide_record_success,
+    RECORD_OPERATION,
+    RecordOperation,
+    decide_record_operation,
 )
 from perdura.kernel.syscall.definitions import syscall_message_definitions
 from perdura.kernel.syscall.messages import reduce_syscall_message
 from perdura.primitive.identities import (
     ContextId,
-    EndpointId,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
     PluginContentDigest,
     PluginName,
-    RunId,
     StepId,
-    StepSeq,
 )
 
 if TYPE_CHECKING:
     from loguru import Message as LogMessage
 
 _CONTEXT_ID = ContextId("context-1")
-_RUN_ID = RunId("run-1")
 _PROCESS_REGISTRY: ProcessRegistry | None = None
 
 
@@ -146,8 +126,12 @@ def _bind_process_registry(process_registry: ProcessRegistry) -> Iterator[None]:
         _PROCESS_REGISTRY = None
 
 
-_STEP_ID = StepId("step-1")
-_STEP_INDEX = StepSeq(0)
+_CLAIM = CodeRunClaim(
+    code_run_id=CodeRunId("r_code"),
+    context_id=_CONTEXT_ID,
+    claim_id=MessageId("m_claim"),
+    goal_revision=1,
+)
 _WRITE_TOOL = "file.replace"
 _OTHER_TOOL = "file.show"
 
@@ -157,7 +141,7 @@ def _message_definitions() -> EffectiveMessageDefinitionRegistry:
     for definition in syscall_message_definitions(reduce_syscall_message):
         bootstrap.register(definition)
     bootstrap.close()
-    definitions, _installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     return definitions
 
 
@@ -171,36 +155,11 @@ def _initial_state() -> ContextState:
         lifecycle=ContextLifecycle.OPEN,
         opened_message_id=MessageId("context-opened"),
     )
-    run = RunRecord(
-        permission_goal_epoch=0,
-        invocation=RunInvocation(
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            operation_id=OperationId("run-admitted"),
-        ),
-        responsible_endpoint_id=EndpointId("context:context-1"),
-        driver=LlmDriverSpec(description="Hook integration test"),
-        configuration=resolve_context(ContextLineage(nodes=(record,))),
-        step_ids=(_STEP_ID,),
-        attempt=AttemptOrdinal(1),
-        phase=RunPhase.RUNNING,
-        system_recovery_ceiling=3,
-    )
-    step = StepProjection(
-        context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
-        step_id=_STEP_ID,
-        seq=_STEP_INDEX,
-        attempt=AttemptOrdinal(1),
-        started_message_id=MessageId("step-started-1"),
-        started_at=OccurredAt(0.5),
-        inbox_message_ids=(),
-    )
     return ContextState(
         record=record,
-        runs=(run,),
-        steps=(step,),
-        conversation=conversation_of((step,)),
+        code_runs=CodeRunState(
+            running=(_CLAIM,), goal_revision=CodeGoalRevision(value=1)
+        ),
     )
 
 
@@ -212,10 +171,14 @@ class _MessageLogAccess:
     state: ContextState = field(default_factory=_initial_state)
     commit_lock: anyio.Lock = field(default_factory=anyio.Lock)
 
+    async def load_history(self, context_id: ContextId) -> None:
+        """This Context always holds its history."""
+
     def resident_state(self, context_id: ContextId) -> ContextState:
         if context_id != _CONTEXT_ID:
             raise ValueError(f"Unexpected Context: {context_id!r}")
-        return self.state
+        call = unrecorded_call()
+        return self.state if call is None else call.view(self.state)
 
     async def submit(
         self,
@@ -256,27 +219,12 @@ class _MessageLogAccess:
 
 
 def _decide(command: Command, state: ContextState) -> tuple[Message, ...]:
-    if command.name == RECORD_SYSCALL_REQUEST:
-        return decide_record_request(
-            RecordSyscallRequest.model_validate(command.data),
-            origin_is_active=True,
-        )
-    if command.name == RECORD_SYSCALL_EXECUTION_STARTED:
-        return decide_record_execution_started(
-            RecordSyscallExecutionStarted.model_validate(command.data),
-            state.operations,
-        )
-    if command.name == RECORD_SYSCALL_SUCCESS:
-        return decide_record_success(
-            RecordSyscallSuccess.model_validate(command.data),
-            state.operations,
-        )
-    if command.name == RECORD_SYSCALL_FAILURE:
-        return decide_record_failure(
-            RecordSyscallFailure.model_validate(command.data),
-            state.operations,
-        )
-    raise AssertionError(f"unexpected command: {command.name}")
+    assert command.name == RECORD_OPERATION
+    return decide_record_operation(
+        RecordOperation.model_validate(command.data),
+        state.operations,
+        origin_is_active=True,
+    )
 
 
 @dataclass
@@ -286,20 +234,16 @@ class _FileWriteExecutor:
     root: Path
     executed: list[OperationId] = field(default_factory=list)
 
-    async def execute(
+    async def __call__(
         self,
         request: SyscallRequest,
         *,
         operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-        step_index: int | None = None,
+        origin: CodeRunOperationOrigin,
+        entry: EffectEntry,
     ) -> RecordedSyscallOutcome:
         del origin
-        del step_id
-        del deadline
-        del step_index
+        await entry.start(None)
         self.executed.append(operation_id)
         arguments = request.arguments
         assert isinstance(arguments, dict)
@@ -317,22 +261,16 @@ class _FailingExecutor:
 
     error: SyscallError
 
-    async def execute(
+    async def __call__(
         self,
         request: SyscallRequest,
         *,
         operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-        step_index: int | None = None,
+        origin: CodeRunOperationOrigin,
+        entry: EffectEntry,
     ) -> RecordedSyscallOutcome:
-        del request
-        del operation_id
-        del origin
-        del step_id
-        del deadline
-        del step_index
+        del request, operation_id, origin
+        await entry.start(None)
         return RecordedSyscallFailure(error=self.error)
 
 
@@ -459,9 +397,7 @@ async def test_failing_hook_preserves_the_tool_outcome(
         access = _MessageLogAccess(log)
         executor = _FileWriteExecutor(workspace)
         with _hook_diagnostics() as diagnostics:
-            reply = await _dispatcher(
-                access, executor, registry.hook_registry, hook_timeout_seconds=0.05
-            )(
+            reply = await _dispatcher(access, executor, registry.hook_registry)(
                 _write_request(
                     "op-failing-hook",
                     tool_name=_WRITE_TOOL,
@@ -488,8 +424,7 @@ async def test_failing_hook_preserves_the_tool_outcome(
             "phase": phase.value,
             "tool_name": _WRITE_TOOL,
             "context_id": str(_CONTEXT_ID),
-            "run_id": str(_RUN_ID),
-            "step_id": str(_STEP_ID),
+            "code_run_id": str(_CLAIM.code_run_id),
             "operation_id": "op-failing-hook",
             "reason": "timeout" if never_returns else "exception",
             "exception_type": None if never_returns else "RuntimeError",
@@ -560,12 +495,14 @@ def _refusal(code: str, summary: str, details: dict[str, str]) -> HookRefusal:
     )
 
 
-def _root_context(registry: PluginRegistry) -> PluginContext:
+def _root_context(
+    registry: PluginRegistry, allowed_surfaces: frozenset[PluginSurface]
+) -> PluginContext:
     return PluginContext(
         plugin_name="host",
         egress=host_configured_egress,
         registry=registry,
-        allowed_surfaces=frozenset({PluginSurface.HOOK}),
+        allowed_surfaces=allowed_surfaces,
     )
 
 
@@ -581,14 +518,11 @@ def _register_hook_plugin(
     *,
     plugin_name: str,
     bindings: tuple[_HookBinding, ...],
-    allowed_surfaces: frozenset[PluginSurface] | None = None,
+    allowed_surfaces: frozenset[PluginSurface] = frozenset({PluginSurface.HOOK}),
 ) -> PluginContext:
     """Apply hook declaration data through the Host document boundary."""
 
-    context = _root_context(registry).for_plugin(
-        plugin_name,
-        allowed_surfaces=allowed_surfaces,
-    )
+    context = _root_context(registry, allowed_surfaces).for_plugin(plugin_name)
 
     hook_registry = registry.hook_registry
     assert isinstance(hook_registry, _CountingHookRegistry)
@@ -650,8 +584,9 @@ def _write_request(
 ) -> SandboxSyscallRequest:
     return SandboxSyscallRequest(
         operation_id=OperationId(operation_id),
-        step_id=_STEP_ID,
-        deadline_at=OccurredAt(120.0),
+        step_id=StepId(str(_CLAIM.claim_id)),
+        code_run_origin=CodeRunOperationOrigin(claim_message_id=_CLAIM.claim_id),
+        deadline_at=None,
         name=SyscallName("file.replace"),
         tool_name=tool_name,
         arguments={"path": path, "text": text},
@@ -660,25 +595,18 @@ def _write_request(
 
 def _dispatcher(
     access: _MessageLogAccess,
-    executor: SandboxSyscallExecutor,
+    executor: CarryOut,
     hook_registry: RuntimeHookRegistry,
-    *,
-    hook_timeout_seconds: float = HOOK_TIMEOUT_SECONDS,
-) -> RecordedSandboxSyscallDispatcher:
-    return RecordedSandboxSyscallDispatcher(
-        approval_grants=HostApprovalGrants(),
+) -> ContextEffects:
+    return ContextEffects(
         context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
-        access=access,
-        executor=executor,
-        argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
-        visible_tool_owner=lambda tool_name: None,
-        result_authority=lambda _tool_name: MessageAuthority.RUNTIME,
-        hook_registry=hook_registry,
-        hook_timeout_seconds=hook_timeout_seconds,
+        contexts=access,
+        running=RunningEffects(),
+        carry_out=executor,
+        registry=PluginRegistry(hook_registry=hook_registry),
+        grants=HostApprovalGrants(),
+        values=InMemoryPythonValueRepository(),
         clock=lambda: OccurredAt(1.0),
-        origin_resolver=step_operation_origin,
-        value_repository=InMemoryPythonValueRepository(),
     )
 
 
@@ -788,8 +716,7 @@ async def test_pre_use_refusal_refuses_the_call(tmp_path: Path) -> None:
     entry = hook.entries[0]
     assert isinstance(entry, ToolPreUseHookInput)
     assert entry.context_id == str(_CONTEXT_ID)
-    assert entry.run_id == str(_RUN_ID)
-    assert entry.step_seq == int(_STEP_INDEX)
+    assert entry.code_run_id == str(_CLAIM.code_run_id)
     assert entry.tool_name == _WRITE_TOOL
     assert entry.args == {"path": "target.txt", "text": "alpha"}
 
@@ -1288,7 +1215,7 @@ async def test_post_use_refusal_raises_after_the_terminal_fact(tmp_path: Path) -
     assert isinstance(observed, ToolPostUseHookInput)
     assert observed.ok is True
     assert observed.tool_name == _WRITE_TOOL
-    assert observed.step_seq == int(_STEP_INDEX)
+    assert observed.code_run_id == str(_CLAIM.code_run_id)
     assert observed.result == {
         "value": {"written": 5},
         "committed_message_ids": [],
@@ -1419,8 +1346,7 @@ async def test_hook_surface_is_gated_by_the_surface_grant(tmp_path: Path) -> Non
     )
     hook_registry = _CountingHookRegistry()
     registry = PluginRegistry(hook_registry=hook_registry)
-    before = registry.snapshot()
-    context = _register_hook_plugin(
+    _register_hook_plugin(
         registry,
         plugin_name="gate-plugin",
         bindings=(_binding(HookPhase.TOOL_PRE_USE, hook),),
@@ -1428,7 +1354,6 @@ async def test_hook_surface_is_gated_by_the_surface_grant(tmp_path: Path) -> Non
     )
 
     assert hook_registry.hooks_for(HookPhase.TOOL_PRE_USE, _WRITE_TOOL) == ()
-    assert PluginSurface.HOOK not in context.provided_surfaces_since(before)
 
     log = await _open_log(tmp_path)
     try:

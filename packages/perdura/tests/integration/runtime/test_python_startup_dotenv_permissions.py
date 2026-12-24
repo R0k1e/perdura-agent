@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -11,7 +12,6 @@ from helpers.queued_inference import (
     return_expression,
     scripted_inference,
 )
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
@@ -62,15 +62,16 @@ async def test_a_workspace_dotenv_does_not_stop_python_startup(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(owner),
-                predicate=lambda state: bool(inference_read_facts(state))
+                predicate=lambda state: bool(state.inference_facts)
                 and all(
-                    fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(state)
+                    fact.phase in SETTLED_RUN_PHASES for fact in state.inference_facts
                 ),
                 what="the workspace startup to finish",
             )
-            state = host_server_state(host.app).services.runtime.resident_state(owner)
-            facts = inference_read_facts(state)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, owner
+            )
+            facts = state.inference_facts
             assert facts
             assert all(fact.error is None for fact in facts), facts
             assert marker.read_text(encoding="utf-8") == "started"

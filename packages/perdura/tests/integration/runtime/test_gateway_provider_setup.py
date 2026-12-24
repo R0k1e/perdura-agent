@@ -76,12 +76,6 @@ from perdura.abi.plugin.gateway import (
     QueueBackpressurePolicy,
     ResolvedMessageAttachment,
 )
-from perdura.abi.plugin.gateway_profile_generation import (
-    GatewayProfileFailureStage,
-    GatewayProfileRuntimeFailure,
-    GatewayProfileRuntimeReady,
-    RuntimeGenerationId,
-)
 from perdura.abi.plugin.gateway_setup_state import im_setup_state_output
 from perdura.abi.plugin.im_profile import IMPluginConfig, IMProfileUpsertRequest
 from perdura.abi.plugin.interaction_protocol import (
@@ -197,9 +191,6 @@ from perdura.kernel.instance.webhooks import (
     WebhookEndpointId,
 )
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-)
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.resource.models import ResourceRecord
@@ -1669,17 +1660,6 @@ def _resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
     return False
 
 
-class _NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "test_im_runtime_stop_fact:_NoPublications.load: unexpected "
-            f"publication message_id={message.meta.id!r}"
-        )
-
-
 class _Observer:
     def publish(
         self, through_position: LogPosition
@@ -1791,58 +1771,6 @@ async def test_disconnecting_a_connected_profile_stops_reporting_ready(
 
             assert _status(access, _PROFILE_ID) == (IMProfileStatus.CONFIGURED.value)
             assert access.state.gateways.ready_runtime(_PROFILE_ID) is None
-
-
-@pytest.mark.anyio
-async def test_removing_a_profile_takes_its_runtime_facts_with_it(
-    tmp_path: Path,
-) -> None:
-    """A runtime fact describes a Profile, so it cannot outlive that Profile."""
-
-    ready_profile = _gatrunstofac_profile("ready-one")
-    failed_profile = _gatrunstofac_profile("failed-one")
-    async with running_instance(tmp_path / "domain.db") as actor:
-        access = _BackendAccess(actor)
-        sessions = GatewaySessionUseCases(access)
-        for profile in (ready_profile, failed_profile):
-            await sessions.register_profile(
-                profile, operation_id=OperationId(f"op-{profile.connection_name}")
-            )
-        reporter = StandardGatewayProfileFailureReporter(access)
-        await reporter.ready(
-            GatewayProfileRuntimeReady(
-                profile_id=ready_profile.profile_id,
-                platform=ready_profile.platform,
-                connection_name=ready_profile.connection_name,
-                generation_id=RuntimeGenerationId("generation-ready"),
-            )
-        )
-        await reporter.report(
-            GatewayProfileRuntimeFailure(
-                profile_id=failed_profile.profile_id,
-                platform=failed_profile.platform,
-                connection_name=failed_profile.connection_name,
-                generation_id=RuntimeGenerationId("generation-failed"),
-                stage=GatewayProfileFailureStage.CONNECT,
-                error_type="ImportError",
-                error_message="transport code is unavailable",
-            )
-        )
-        assert access.state.gateways.ready_runtime(ready_profile.profile_id) is not None
-        assert (
-            access.state.gateways.runtime_failure(failed_profile.profile_id) is not None
-        )
-
-        for profile in (ready_profile, failed_profile):
-            await sessions.remove_profile(
-                profile.profile_id,
-                operation_id=OperationId(f"op-drop-{profile.connection_name}"),
-            )
-
-        assert len(access.state.gateways.profiles) == 2
-        assert all(profile.retired for profile in access.state.gateways.profiles)
-        assert access.state.gateways.runtime_ready == ()
-        assert access.state.gateways.runtime_failures == ()
 
 
 pytestmark = pytest.mark.contract_family("runtime.provider")

@@ -25,14 +25,18 @@ _DIGEST = "a" * 64
 def _store(path: Path, scope: str) -> sqlite3.Connection:
     connection = sqlite3.connect(path)
     connection.executescript(
-        "CREATE TABLE actor_state_root (singleton INTEGER, scope TEXT);"
+        "CREATE TABLE actor_state_root (singleton INTEGER, scope TEXT, "
+        "owner_id TEXT, position INTEGER);"
         "CREATE TABLE actor_state_record (partition TEXT, record_key TEXT, "
-        "ordinal INTEGER, payload_json, payload_sha256 TEXT);"
+        "ordinal INTEGER, payload_json, payload_sha256 TEXT, "
+        "last_changed_position INTEGER);"
     )
-    connection.execute("INSERT INTO actor_state_root VALUES (1, ?)", (scope,))
+    connection.execute(
+        "INSERT INTO actor_state_root VALUES (1, ?, 'owner', 1)", (scope,)
+    )
     payload = canonical_json({"sha256": _DIGEST, "size": 4096})
     connection.executemany(
-        "INSERT INTO actor_state_record VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO actor_state_record VALUES (?, ?, ?, ?, ?, 1)",
         [
             (
                 stored_under(CONTEXT_VALUE),

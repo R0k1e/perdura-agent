@@ -20,6 +20,7 @@ from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     RunId,
@@ -163,6 +164,25 @@ class WorkResultHead(BaseModel):
     files: tuple[str, ...]
 
 
+class WorkClock(BaseModel):
+    """When the facts of one WorkItem were committed.
+
+    A time is None when no such fact is stored. Clearing a wait commits no fact
+    of the item, so it moves nothing here.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    created_at: OccurredAt | None = None
+    updated_at: OccurredAt | None = None
+    # When the item last ended; kept when it starts again.
+    terminal_at: OccurredAt | None = None
+    # Where the last fact stands in the log.
+    position: LogPosition = LogPosition(0)
+    # When it was created, started, completed and cancelled, in log order.
+    events: tuple[OccurredAt, ...] = ()
+
+
 class WorkItemRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -208,6 +228,9 @@ class WorkItemRecord(BaseModel):
     # The fact that last ended this item; cleared when it starts again.
     terminal_message_id: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    clock: WorkClock = Field(
+        default=WorkClock(), exclude_if=lambda value: value == WorkClock()
     )
     # The owner's account of a cancelled item.
     cancellation_note: str | None = Field(

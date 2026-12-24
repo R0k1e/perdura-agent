@@ -11,13 +11,7 @@
       "description": {
         "en": "Lets Agents build, install and update plugins.",
         "zh-CN": "让 Agent 编写、安装和更新插件。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.plugin.tool_result",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }

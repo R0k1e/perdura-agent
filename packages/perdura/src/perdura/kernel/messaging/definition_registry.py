@@ -11,7 +11,6 @@ from perdura.abi.notice.message_visibility import (
 )
 from perdura.kernel.messaging.presentation_registry import (
     MessageVisibilityRegistry,
-    RegisteredMessageVisibility,
 )
 from perdura.primitive.identities import SchemaVersion
 from pydantic import BaseModel
@@ -27,10 +26,6 @@ class DefinitionRegistryClosedError(DefinitionRegistryError):
 
 class DefinitionRegistryNotClosedError(DefinitionRegistryError):
     """A caller attempted lookup before registry closure validation."""
-
-
-class DefinitionInstallationError(DefinitionRegistryError):
-    """A committed publication cannot advance the effective registry."""
 
 
 class MessageDefinitionRegistry:
@@ -101,10 +96,6 @@ class MessageDefinitionRegistry:
         self._require_closed()
         return tuple(self._definitions.values())
 
-    def _definitions_for_installation(self) -> tuple[MessageDefinition, ...]:
-        self._require_closed()
-        return tuple(self._definitions.values())
-
     def resolve_visibility(self, name: MessageName) -> MessageVisibility:
         self._require_closed()
         return self._visibilities.resolve(name)
@@ -112,12 +103,6 @@ class MessageDefinitionRegistry:
     def has_visibility(self, name: MessageName) -> bool:
         self._require_closed()
         return self._visibilities.contains(name)
-
-    def _visibilities_for_installation(
-        self,
-    ) -> tuple[RegisteredMessageVisibility, ...]:
-        self._require_closed()
-        return self._visibilities.registrations()
 
     def resolve(
         self,
@@ -195,7 +180,6 @@ def _version_in_range(
 
 
 __all__ = [
-    "DefinitionInstallationError",
     "DefinitionRegistryClosedError",
     "DefinitionRegistryError",
     "DefinitionRegistryNotClosedError",

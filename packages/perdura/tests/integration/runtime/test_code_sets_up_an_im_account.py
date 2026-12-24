@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -21,7 +22,6 @@ from helpers.im_activation import install_feishu_doubles
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
 
@@ -46,13 +46,12 @@ async def _values(host: LaneHost, context: str, count: int) -> list[str | None]:
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context,
-        predicate=lambda current: len(current.code_runs.settled) >= count
-        and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+        predicate=lambda current: len(current.code_run_ends) >= count,
         what=f"{count} CodeRuns to end",
     )
-    for ended in state.code_runs.settled:
+    for ended in state.code_run_ends:
         assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
-    return [ended.value_excerpt for ended in state.code_runs.settled]
+    return [ended.value_excerpt for ended in state.code_run_ends]
 
 
 async def test_a_setup_code_starts_ends_when_the_person_scans(
@@ -132,10 +131,12 @@ async def test_a_setup_that_waits_through_a_host_restart_ends(
         async with open_lane_host(tmp_path) as host:
             await converse(host, context, "Did it work?")
             values = await _values(host, context, 2)
-            state = host_server_state(host.app).services.runtime.resident_state(context)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, context
+            )
             lifecycles = [
                 operation.outcome
-                for operation in state.operations.operations
+                for operation in state.operations
                 if operation.request.name == "im.setup.lifecycle"
             ]
     assert lifecycles == [

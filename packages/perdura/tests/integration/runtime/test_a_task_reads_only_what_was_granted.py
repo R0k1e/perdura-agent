@@ -746,7 +746,7 @@ def _host_file_bytes(home: Path) -> dict[Path, bytes]:
 def _cards_for_show(state):
     return tuple(
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     )
@@ -791,9 +791,9 @@ async def test_file_show_of_an_ungranted_home_path_asks(
             if mode is RunInteractionMode.INTERACTIVE:
                 (card,) = _cards_for_show(observed)
                 # The CodeRun that asked is still running while its card waits.
-                assert observed.code_runs.records[0].settled_message_id is None
+                assert observed.code_runs[0].settled_message_id is None
                 assert (
-                    _DECOY_FILES[_PROTECTED_HOME_READ] not in observed.model_dump_json()
+                    _DECOY_FILES[_PROTECTED_HOME_READ] not in observed.recorded_text()
                 )
                 replied = await host.sdk.interactions.respond(
                     context_id,

@@ -6,7 +6,6 @@ from contextlib import AbstractAsyncContextManager
 from typing import Protocol, Self
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -43,9 +42,6 @@ from perdura.app.context_permission_rules import (
     materialize_permission_rules,
     rule_can_name,
     rule_without_effect,
-)
-from perdura.app.execution.sandbox_capability import (
-    resolve_execution_policy_patch,
 )
 from perdura.app.settings_use_cases import (
     InstanceSettingsRuntime,
@@ -282,21 +278,6 @@ class ContextSettingsUseCases:
         ]:
             authorize_operator_call(call.call)
             values, fields = context_settings_intent(request.patch)
-            policy = resolve_execution_policy_patch(
-                request.patch.execution, capabilities=call.call.capabilities
-            )
-            if policy is not None:
-                changes = values.model_dump(mode="python")
-                selected = set(fields)
-                for field in policy.stated:
-                    if field.value not in ExecutionSettings.model_fields:
-                        raise ValueError("Policy contains a non-setting declaration")
-                    changes[field.value] = getattr(policy, field.value)
-                    selected.add(field.value)
-                values, fields = (
-                    ExecutionSettings.model_validate(changes),
-                    tuple(sorted(selected)),
-                )
             if values.default_model_id is not None and values.default_model_id not in {
                 str(item.model_id) for item in self._runtime.state.settings.models
             }:

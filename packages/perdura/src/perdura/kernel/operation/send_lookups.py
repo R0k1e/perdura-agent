@@ -1,0 +1,82 @@
+"""What the row of an outbound send is found by."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+
+from perdura.abi.execution.syscall import OperationOutcome
+from perdura.kernel.communication.messages import (
+    ImDeliveryTarget,
+    PreparedAccountDeliveryBinding,
+)
+from perdura.kernel.delivery.models import ProviderReceipt
+from perdura.kernel.messaging.rows import row_key
+from perdura.kernel.operation.records import NativeOperationRecord
+
+
+def _receipt(row: NativeOperationRecord) -> str | None:
+    """The provider's id of a Message it accepted, which a reply names."""
+
+    if row.delivery is None or row.outcome is not OperationOutcome.SUCCEEDED:
+        return None
+    receipt = ProviderReceipt.model_validate(row.succeeded_result.value)
+    return row_key(row.delivery.endpoint_id, receipt.receipt_id)
+
+
+def _greeted_channel(row: NativeOperationRecord) -> str | None:
+    delivery = row.delivery
+    if (
+        delivery is None
+        or delivery.activation is None
+        or not isinstance(delivery.provider_target, ImDeliveryTarget)
+    ):
+        return None
+    activation = delivery.activation
+    return row_key(
+        delivery.provider_target.provider,
+        activation.profile_name,
+        activation.channel_id,
+    )
+
+
+def _greeted_person(row: NativeOperationRecord) -> str | None:
+    delivery = row.delivery
+    if (
+        delivery is None
+        or delivery.activation is None
+        or not isinstance(delivery.provider_target, ImDeliveryTarget)
+        or not delivery.provider_target.setup_person
+    ):
+        return None
+    return row_key(
+        delivery.provider_target.provider,
+        delivery.activation.profile_name,
+        delivery.provider_target.setup_person,
+    )
+
+
+def _awaited_person(row: NativeOperationRecord) -> str | None:
+    """The person whose first message shows the conversation of a new account."""
+
+    delivery = row.delivery
+    if delivery is None or delivery.activation is None:
+        return None
+    target = delivery.provider_target
+    if (
+        not isinstance(target, ImDeliveryTarget)
+        or not isinstance(target.binding, PreparedAccountDeliveryBinding)
+        or not target.setup_person
+        or target.profile_id is None
+    ):
+        return None
+    return row_key(target.profile_id, target.setup_person)
+
+
+SEND_LOOKUPS: Mapping[str, Callable[[NativeOperationRecord], str | None]] = {
+    "receipt": _receipt,
+    "greeted_channel": _greeted_channel,
+    "greeted_person": _greeted_person,
+    "awaited_person": _awaited_person,
+}
+
+__all__ = ["SEND_LOOKUPS"]

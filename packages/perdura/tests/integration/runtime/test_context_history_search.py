@@ -17,6 +17,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_context import runtime_context
+from helpers.upgraded_history import with_released_run
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
@@ -37,10 +38,9 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.context.admission import admit_run, resolve_run_configuration
+from perdura.kernel.context.admission import resolve_run_configuration
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.current_state import plan_context_state_commit
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
@@ -72,7 +72,6 @@ from perdura.kernel.run.messages import (
     StepExitRecorded,
     StepStarted,
 )
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     CommandId,
@@ -81,7 +80,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -99,7 +97,6 @@ async def _seed_legacy_step(
 ) -> None:
     """Write one retained Step from the old format without executing it."""
     context_id = initial.record.context_id
-    assert not initial.runs
     assert initial.record.responsible_endpoint_id is not None
     responsible = initial.communication.endpoint(
         initial.record.responsible_endpoint_id
@@ -123,22 +120,17 @@ async def _seed_legacy_step(
             data=payload,
         )
 
-    admitted = admit_run(
+    admitted = with_released_run(
         initial,
-        RunInvocation(
-            context_id=context_id,
-            run_id=run_id,
-            operation_id=OperationId("archived-search-admission"),
-        ),
-        lineage,
+        run_id,
         configuration=resolve_run_configuration(
             initial, lineage, defaults=ExecutionSettings(default_model_id="fake-model")
         ),
-        responsible=responsible,
-        system_recovery_ceiling=3,
+        phase=RunPhase.QUEUED,
     )
     run = run_by_id(admitted, run_id).model_copy(
         update={
+            "started_at": None,
             "admitted_message_id": MessageId("archived-search-admitted"),
             "admitted_at": OccurredAt(now),
         }
@@ -296,7 +288,7 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             runtime = host_server_state(host.app).services.runtime
-            initial = await runtime.context_snapshot(ContextId(context))
+            initial = await runtime.snapshot(ContextId(context))
             definitions = runtime.contexts.artifacts_for(
                 ContextId(context)
             ).message_definitions
@@ -309,15 +301,14 @@ async def test_native_search_reads_retained_steps_code_runs_and_messages(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2
-                and inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2
+                and snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                 what="native history search and its source read",
             )
-            recorded, searched = state.code_runs.settled
+            recorded, searched = state.code_run_ends
             assert recorded.outcome is CodeRunOutcome.SUCCEEDED, recorded.traceback
             assert searched.outcome is CodeRunOutcome.SUCCEEDED, searched.traceback
             assert searched.value_excerpt == repr(message_id)
-            assert len(state.steps) == 1
-            assert len(state.code_runs.settled) == 2
+            assert len(state.code_run_ends) == 2
             assert inference.request_count == 3
             assert inference.exhausted_requests == 0

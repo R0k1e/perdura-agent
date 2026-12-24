@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "slow-tests-wait-only-for-what-they-check"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: shorten the local gate by removing time the slowest kept tests spend outside what they check."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized shortening the local gate, as part of the approved architecture consolidation plan, without moving a test to CI only or leaving a behaviour unproven."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A slow test no longer spends time on a figure or a volume that its assertion does not depend on."
+acceptance = ["Each changed test file passes and is faster on the same machine.", "No assertion is weakened and no test moves to CI only."]
+
+[change.contract.autonomy]
+allowed = ["Change tests and shared test helpers"]
+requires_confirmation = ["A change of product behaviour", "Removing a proven behaviour"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Find where each slow test's time goes and remove what the assertion does not need."

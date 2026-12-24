@@ -9,7 +9,6 @@ from unittest.mock import MagicMock
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.context import PluginShellRuntime
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
@@ -19,7 +18,6 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_plugin_use_cases import ContextPluginUseCases
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
@@ -51,15 +49,10 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.plugin.install import PluginContextFactory
 from perdura.infra.plugin.manager import PluginPackage
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
-    load_builtin_plugin_message_artifacts,
 )
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
 from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
@@ -92,7 +85,7 @@ from perdura.kernel.resource.definitions import ResourceCommandDependencies
 from perdura.kernel.resource.models import ResourceScope
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId
+from perdura.primitive.identities import ContextId, OccurredAt, OperationId, PluginName
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from helpers.actor_deadline import ACTOR_TEST_TIMEOUT_SECONDS
@@ -103,8 +96,8 @@ from helpers.builtin_plugins import (
 from helpers.config_service import build_test_config_service
 from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import responsible_descriptor
+from helpers.dashboard_queries import dashboard_queries
 from helpers.external_context_bootstrap import _refuse_egress, _RejectAgent
-from helpers.historical_step_commands import historical_step_writes
 from helpers.instance_actor import open_instance_log, running_instance
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.process_scratch import process_scratch_for_tests
@@ -261,9 +254,6 @@ async def native_external_runs(
             ),
             str(package.manifest.name),
         )
-    core_artifacts = load_builtin_plugin_message_artifacts(
-        core, scope=MessageScope.CONTEXT
-    )
     store = ContentAddressedResourceStore(instance_resources_root(root))
     log = await open_instance_log(root / "instance.db")
     diagnostics = RuntimeDiagnosticFileStore(
@@ -324,19 +314,14 @@ async def native_external_runs(
                     else ExecutionConfig(runtime_operation_timeout_seconds=5)
                 )
                 artifacts = NativeContextArtifactsFactory(
-                    message_declarations=StoredPluginMessageDeclarationReader(
-                        plugin_package_root_store_for_tests()
-                    ),
                     instance_state=lambda: actor.state,
-                    instance_package_reader=ResourcePluginPackageReader(store),
-                    builtin_package_identities=builtin_plugin_package_identities(core),
-                    builtin_definitions=core_artifacts.definitions,
-                    builtin_presentations=core_artifacts.presentations,
+                    builtin_names=frozenset(
+                        PluginName(package.manifest.name) for package in core
+                    ),
                     resource_dependencies=ResourceCommandDependencies(
                         state_selector=select_context_resources,
                         integrity_validator=partial(_verify_context_resource, root),
                     ),
-                    execution_config=resolved_execution_config,
                     skill_is_effective=lambda configuration, plugin, name: any(
                         item.plugin_name == plugin and item.declaration.name == name
                         for item in plugins.effective_skills(
@@ -473,7 +458,7 @@ async def native_external_runs(
                     services = ExternalRunServices(
                         context_creation=creation,
                         contexts=ContextUseCases(
-                            ContextDashboardQueries(
+                            dashboard_queries(
                                 reads,
                                 clock=control.command_time,
                                 result_queries=ContextResultQueries(
@@ -539,11 +524,3 @@ async def native_external_runs(
                         )
     finally:
         diagnostics.close()
-
-
-@asynccontextmanager
-async def historical_external_runs(root: Path, **kwargs):
-    """Open a writer for old seed facts; reopen its store with normal definitions."""
-    with historical_step_writes():
-        async with native_external_runs(root, **kwargs) as opened:
-            yield opened

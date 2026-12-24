@@ -6,6 +6,7 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -14,7 +15,6 @@ from perdura.abi.plugin.events import EventSubscriptionStatus
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -85,26 +85,24 @@ async def _create(host: LaneHost, label: str) -> str:
     return str(created.unwrap().context_id)
 
 
-async def _ended(host: LaneHost, context: str, note: str) -> ContextState:
+async def _ended(host: LaneHost, context: str, note: str) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context,
-        predicate=lambda state: any(
-            item.text == note for item in state.code_runs.notes
-        ),
+        predicate=lambda state: any(item.text == note for item in state.notes),
         what=f"the inference to end with {note!r}",
     )
 
 
-def _next_due(state: ContextState) -> float:
+def _next_due(state: ContextView) -> float:
     (record,) = [
         item
-        for item in state.events.subscriptions
+        for item in state.subscriptions
         if item.status is EventSubscriptionStatus.ACTIVE
     ]
     (pending,) = [
         schedule
-        for schedule in state.schedules.pending()
+        for schedule in state.pending_schedules
         if getattr(schedule.target, "subscription_id", None)
         == record.subscription.subscription_id
     ]
@@ -145,17 +143,17 @@ async def test_a_native_subscription_handle_reads_current_committed_state(
             registered = await _ended(host, owner, "The timers are registered.")
             (timer,) = [
                 item
-                for item in registered.events.subscriptions
+                for item in registered.subscriptions
                 if item.status is EventSubscriptionStatus.ACTIVE
             ]
             for note in ("The first firing is read.", "The last firing is read."):
                 clock.move_to(_next_due(registered))
                 registered = await _ended(host, owner, note)
 
-            stored = registered.events.require(timer.subscription.subscription_id)
+            stored = registered.subscription(timer.subscription.subscription_id)
             assert stored.fire_count == 2
             assert stored.status is EventSubscriptionStatus.EXHAUSTED
-            runs = registered.code_runs.settled
+            runs = registered.code_run_ends
             assert all(run.outcome is CodeRunOutcome.SUCCEEDED for run in runs), [
                 (run.outcome, run.traceback) for run in runs
             ]
@@ -175,6 +173,6 @@ async def test_a_native_subscription_handle_reads_current_committed_state(
             refused = await _ended(
                 host, stranger, "The foreign subscription is not available."
             )
-            (probe,) = refused.code_runs.settled
+            (probe,) = refused.code_run_ends
             assert probe.outcome is CodeRunOutcome.SUCCEEDED
             assert probe.value_excerpt == "False"

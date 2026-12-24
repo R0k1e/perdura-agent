@@ -23,6 +23,7 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -54,7 +55,7 @@ from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import CurrentContextState
 from perdura.primitive.identities import ContextId, InferenceAddress, OccurredAt
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -91,10 +92,10 @@ _OPEN_HELD = execute_python_turn(
 )
 
 
-def _ended_inferences(state: ContextState) -> int:
+def _ended_inferences(state: ContextView) -> int:
     return sum(
         item.lifecycle is not None and item.lifecycle.phase is not InferencePhase.QUEUED
-        for item in state.code_runs.admissions
+        for item in state.inferences
     )
 
 
@@ -194,7 +195,9 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
                 )
                 runtime = host_server_state(host.app).services.runtime
                 seqs = {
-                    workspace: _ended_inferences(await runtime.current(workspace))
+                    workspace: _ended_inferences(
+                        ContextView(await runtime.current(workspace))
+                    )
                     for workspace in (idle, spoken_to, timed)
                 }
 
@@ -229,9 +232,7 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
                 what="the timer firing to wake the workspace and park it again",
             )
             assert (
-                fired.events.require(
-                    subscription.subscription.subscription_id
-                ).fire_count
+                fired.subscription(subscription.subscription.subscription_id).fire_count
                 == 1
             )
             assert contexts.history_loads(timed) == 1
@@ -307,9 +308,9 @@ None  # perdura-test: report returned""",
             inference_id = await converse(
                 host, personal_id, "How is the workspace doing?"
             )
-            personal = await runtime.current(ContextId(personal_id))
-            (read,) = personal.code_runs.records_of(InferenceAddress(inference_id))
-            settlement = personal.code_runs.settlement(read.code_run_id)
+            personal = ContextView(await runtime.current(ContextId(personal_id)))
+            (read,) = personal.code_runs_of(InferenceAddress(inference_id))
+            settlement = personal.code_run_end(read.code_run_id)
             assert settlement is not None
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement
             assert inference.unserved_turns == 0
@@ -338,9 +339,9 @@ async def test_channel_replays_old_inference_updates_without_loading_context_his
                 runtime = host_server_state(host.app).services.runtime
                 assert isinstance(runtime, ContextHostRuntime)
                 channel = operator_channel_id(workspace)
-                before = await runtime.current(workspace)
+                before = ContextView(await runtime.current(workspace))
                 cursor = encode_message_log_cursor(
-                    before.log_position, context_id=workspace, channel_id=channel
+                    before.position, context_id=workspace, channel_id=channel
                 )
                 inference.enqueue_response(
                     execute_python_turn("Working on it.", "print('working')")
@@ -360,12 +361,12 @@ async def test_channel_replays_old_inference_updates_without_loading_context_his
                 )
                 (admission,) = (
                     item
-                    for item in state.code_runs.admissions
+                    for item in state.inferences
                     if item.request_message_id == posted_id
                 )
                 assert admission.lifecycle is not None
                 assert admission.lifecycle.terminal_message_id is not None
-                assert len(state.code_runs.settled) == 2
+                assert len(state.code_run_ends) == 2
                 started = await runtime.get_message(
                     workspace, admission.admission_message_id
                 )

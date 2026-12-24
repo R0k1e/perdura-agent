@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -35,11 +36,7 @@ from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import (
-    InferenceReadFacts,
-    inference_read_facts,
-)
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId as RemoteChannelId,
@@ -108,23 +105,23 @@ None""",
 )
 
 
-def _last(state: ContextState) -> InferenceReadFacts:
-    return inference_read_facts(state)[-1]
+def _last(state: ContextView) -> InferenceReadFacts:
+    return state.inference_facts[-1]
 
 
-def _ended(state: ContextState) -> bool:
-    return bool(inference_read_facts(state)) and _last(state).phase in {
+def _ended(state: ContextView) -> bool:
+    return bool(state.inference_facts) and _last(state).phase in {
         RunPhase.SUCCEEDED,
         RunPhase.FAILED,
         RunPhase.CANCELLED,
     }
 
 
-def _interaction_mode(state: ContextState) -> RunInteractionMode:
+def _interaction_mode(state: ContextView) -> RunInteractionMode:
     """The mode the latest inference was admitted under."""
 
-    admission = state.code_runs.admissions[-1]
-    configuration = state.inference_configuration(admission.configuration_ref.sha256)
+    admission = state.inferences[-1]
+    configuration = state.configuration_of(admission)
     return configuration.settings.interaction_mode
 
 
@@ -204,7 +201,7 @@ async def _non_interactive_run_across_a_restart(
                 execution_state = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda snapshot: len(inference_read_facts(snapshot)) == 2
+                    predicate=lambda snapshot: len(snapshot.inference_facts) == 2
                     and _ended(snapshot),
                     what="the inference the go-ahead woke to end",
                 )
@@ -216,8 +213,8 @@ async def _non_interactive_run_across_a_restart(
                 )
                 assert isinstance(result, Success), result
                 run = result.unwrap()
-                settled = state.services.runtime.resident_state(context_id)
-                (ended,) = settled.code_runs.settled
+                settled = await view_context(state.services.runtime, context_id)
+                (ended,) = settled.code_run_ends
                 assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
             report = await read_written_json_object(
                 store_root,
@@ -324,8 +321,8 @@ async def test_an_interactive_context_waits_for_a_person_to_confirm(
                 assert _last(execution_state).phase is RunPhase.SUCCEEDED, _last(
                     execution_state
                 )
-                snapshot = state.services.runtime.resident_state(
-                    ContextId(started.context_id)
+                snapshot = await view_context(
+                    state.services.runtime, ContextId(started.context_id)
                 )
 
                 mode_file = await read_test_contextdir_file(

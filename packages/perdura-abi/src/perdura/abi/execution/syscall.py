@@ -109,6 +109,7 @@ class OperationOriginKind(StrEnum):
     CODE = "code"
     CODE_RUN = "code_run"
     APP_PORT = "app_port"
+    MESSAGE = "message"
 
 
 class StepOperationOrigin(BaseModel):
@@ -146,11 +147,21 @@ class AppPortOperationOrigin(BaseModel):
     call_id: RequestId
 
 
+class MessageOperationOrigin(BaseModel):
+    """An outbound send: it belongs to the Message it carries, not to a call."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[OperationOriginKind.MESSAGE] = OperationOriginKind.MESSAGE
+    message_id: MessageId
+
+
 OperationOrigin = Annotated[
     StepOperationOrigin
     | CodeOperationOrigin
     | CodeRunOperationOrigin
-    | AppPortOperationOrigin,
+    | AppPortOperationOrigin
+    | MessageOperationOrigin,
     Field(discriminator="kind"),
 ]
 
@@ -160,7 +171,7 @@ def validate_operation_run_owner(origin: OperationOrigin, run_id: RunId | None) 
     if isinstance(origin, StepOperationOrigin) and run_id is None:
         raise ValueError("Step operation requires its exact Run owner")
     if (
-        isinstance(origin, (AppPortOperationOrigin, CodeRunOperationOrigin))
+        not isinstance(origin, StepOperationOrigin | CodeOperationOrigin)
         and run_id is not None
     ):
         raise ValueError("A Context-owned operation cannot claim a Run owner")
@@ -537,6 +548,19 @@ def recorded_failure_outcome(
         )
     recorded_type, _ = entry
     return recorded_type(error=error)
+
+
+def recorded_outcome_kind(outcome: RecordedSyscallOutcome) -> OperationOutcome:
+    """The ledger outcome of one recorded union member."""
+
+    return next(
+        (
+            kind
+            for kind, (recorded, _) in OPERATION_FAILURE_BY_OUTCOME.items()
+            if isinstance(outcome, recorded)
+        ),
+        OperationOutcome.SUCCEEDED,
+    )
 
 
 def operation_failure(
@@ -923,14 +947,17 @@ class _OperationIndex:
     def origin_step_id(self, operation: OperationRecord) -> StepId | None:
         """The Step an operation was submitted from, directly or through Code.
 
-        An App port or CodeRun operation has no running Step behind it, which
+        An App port, CodeRun or outbound send has no running Step behind it, which
         is an answer rather than a failure.
         """
 
         origin = operation.origin
         if isinstance(origin, StepOperationOrigin):
             return origin.step_id
-        if isinstance(origin, (AppPortOperationOrigin, CodeRunOperationOrigin)):
+        if isinstance(
+            origin,
+            AppPortOperationOrigin | CodeRunOperationOrigin | MessageOperationOrigin,
+        ):
             return None
         if not isinstance(origin, CodeOperationOrigin):
             raise TypeError(

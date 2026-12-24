@@ -1,6 +1,7 @@
 """Inbox entries for state fixtures that do not commit the Message they stand for."""
 
 from perdura.abi.execution.run_inbox_delivery import InputClaim
+from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageMeta,
@@ -37,8 +38,9 @@ def inbox_entry(
     position: LogPosition = _FIRST,
     claimed_by: InputClaim | None = None,
     name: str = "communication.message_posted",
+    payload: JsonObject | None = None,
 ) -> InboxEntry:
-    """One input whose frame carries an empty body under `name`."""
+    """One input whose frame carries this body, or an empty one, under `name`."""
 
     return InboxEntry(
         message_id=message_id,
@@ -56,9 +58,28 @@ def inbox_entry(
                 at=OccurredAt(int(position)),
                 source=_SOURCE,
             ),
-            payload={},
+            payload={} if payload is None else payload,
         ),
     )
 
 
-__all__ = ["inbox_entry"]
+def instructions_input(
+    message_id: MessageId,
+    *,
+    context_id: ContextId,
+    position: LogPosition = _FIRST,
+    claimed_by: InputClaim | None = None,
+) -> InboxEntry:
+    """The input a Context gets when its own instructions change."""
+
+    return inbox_entry(
+        message_id,
+        source_context_id=context_id,
+        position=position,
+        claimed_by=claimed_by,
+        name="context.metadata_changed",
+        payload={"context_id": str(context_id), "previous_instructions": "Before."},
+    )
+
+
+__all__ = ["inbox_entry", "instructions_input"]

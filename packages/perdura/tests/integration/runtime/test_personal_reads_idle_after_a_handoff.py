@@ -14,11 +14,8 @@ from helpers.conversation_runs import (
     post_directed_message,
 )
 from helpers.delegated_work import DelegatedWorkInference
-from helpers.host_context_observation import (
-    latest_inference_phase,
-    wait_for_context_state,
-)
 from helpers.host_context_observation import parked as parked_context
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, configure_local_provider
@@ -95,29 +92,27 @@ while not Path({str(release)!r}).exists():
             opened = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: bool(state.code_runs.settled)
+                predicate=lambda state: bool(state.code_run_ends)
                 and parked_context(state),
                 what="Personal's initial inference to finish before the delegated result arrives",
             )
-            assert latest_inference_phase(opened) is RunPhase.SUCCEEDED
-            (opening_code,) = opened.code_runs.settled
+            assert opened.latest_phase is RunPhase.SUCCEEDED
+            (opening_code,) = opened.code_run_ends
             assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
                 opening_code.traceback
             )
             assert any(
-                note.text == "The comparison is delegated."
-                for note in opened.code_runs.notes
+                note.text == "The comparison is delegated." for note in opened.notes
             )
             release.touch()
-            parked = await wait_for_context_state(
+            await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
                 predicate=lambda state: any(
-                    note.text == "Ready for another request."
-                    for note in state.code_runs.notes
+                    note.text == "Ready for another request." for note in state.notes
                 )
                 and parked_context(state)
-                and latest_inference_phase(state) is RunPhase.SUCCEEDED,
+                and state.latest_phase is RunPhase.SUCCEEDED,
                 what="Personal to finish once the delivery is announced",
             )
             server = host_server_state(host.app)
@@ -130,12 +125,11 @@ while not Path({str(release)!r}).exists():
                 server,
                 context_id=workspace_id,
                 predicate=lambda state: any(
-                    note.text == "Thanks received." for note in state.code_runs.notes
+                    note.text == "Thanks received." for note in state.notes
                 ),
                 what="the workspace to conclude its reply after being thanked",
             )
             # Concluding the child's answer must not start another Personal inference.
-            parked = await server.services.runtime.snapshot(ContextId(personal_id))
             progress = await _progress(host, personal_id)
             detail = [
                 (run["phase"], run["name"], run["name_source"])
@@ -158,5 +152,4 @@ while not Path({str(release)!r}).exists():
             assert all(run["name_source"] is None for run in progress["inferences"]), (
                 detail
             )
-            assert not parked.run_names
             assert not any("/" in run["name"] for run in progress["inferences"]), detail

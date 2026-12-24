@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from helpers.config_service import build_test_bootstrap_config
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import view_context
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.native_external_runs import native_external_runs
 from helpers.sqlite_transaction import sqlite_transaction
@@ -125,7 +126,7 @@ async def test_a_context_storage_fault_quarantines_only_its_owner(
             raise ValueError("The actual Instance must have its personal Context")
         await opened.provisioning.create(_intent(broken, parent))
         await opened.provisioning.create(_intent(sibling, parent))
-        before = await opened.contexts.snapshot(broken)
+        before = await view_context(opened.contexts, broken)
 
         _reject_next_owner_commit(context_store_path(tmp_path, broken))
         with pytest.raises(ActorFaultedError):
@@ -135,7 +136,7 @@ async def test_a_context_storage_fault_quarantines_only_its_owner(
                 deadline=create_local_deadline(5),
             )
         with pytest.raises(ContextRuntimeUnavailableError):
-            await opened.contexts.snapshot(broken)
+            await view_context(opened.contexts, broken)
 
         await opened.contexts.submit(
             sibling,
@@ -143,7 +144,7 @@ async def test_a_context_storage_fault_quarantines_only_its_owner(
             deadline=create_local_deadline(5),
         )
         assert (
-            await opened.contexts.snapshot(sibling)
+            await view_context(opened.contexts, sibling)
         ).record.declarations.settings.default_model_id == "healthy"
         assert opened.instance.control_plane_fault is None
 
@@ -151,9 +152,9 @@ async def test_a_context_storage_fault_quarantines_only_its_owner(
             connection.execute("DROP TRIGGER reject_next_owner_commit")
 
     async with native_external_runs(tmp_path, recover=True) as restarted:
-        assert await restarted.contexts.snapshot(broken) == before
+        assert await view_context(restarted.contexts, broken) == before
         assert (
-            await restarted.contexts.snapshot(sibling)
+            await view_context(restarted.contexts, sibling)
         ).record.declarations.settings.default_model_id == "healthy"
 
 
@@ -182,7 +183,7 @@ async def test_ancestor_repair_opens_only_the_parent_with_a_recorded_closure(
             (REQUEST_CONTEXT_CLOSE, RequestContextClose),
             (FINALIZE_CONTEXT_CLOSE, FinalizeContextClose),
         ):
-            parent = await opened.contexts.current(closed_parent)
+            parent = await view_context(opened.contexts, closed_parent)
             command_id = CommandId(str(name))
             await opened.contexts.submit(
                 closed_parent,
@@ -200,7 +201,7 @@ async def test_ancestor_repair_opens_only_the_parent_with_a_recorded_closure(
                 deadline=create_local_deadline(5),
             )
         assert (
-            await opened.contexts.current(old_child)
+            await view_context(opened.contexts, old_child)
         ).record.lifecycle is ContextLifecycle.OPEN
 
     class ExecutionWake:
@@ -221,12 +222,12 @@ async def test_ancestor_repair_opens_only_the_parent_with_a_recorded_closure(
         )
         await closing.repair_closed_ancestors(restarted.contexts.read_startup_lifecycle)
         with pytest.raises(ContextRuntimeUnavailableError):
-            restarted.contexts.resident_state(open_parent)
+            await view_context(restarted.contexts, open_parent)
         assert (
-            await restarted.contexts.current(open_child)
+            await view_context(restarted.contexts, open_child)
         ).record.lifecycle is ContextLifecycle.OPEN
         assert (
-            await restarted.contexts.current(old_child)
+            await view_context(restarted.contexts, old_child)
         ).record.lifecycle is ContextLifecycle.CLOSING
 
 

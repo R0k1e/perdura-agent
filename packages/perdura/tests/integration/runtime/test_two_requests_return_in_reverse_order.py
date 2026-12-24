@@ -9,6 +9,7 @@ that answer lets the first task end. Each result reaches its own request once.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -17,8 +18,6 @@ from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
@@ -42,30 +41,28 @@ def _hand_over(instructions: str, task: tuple[str, str]) -> str:
     )
 
 
-def _quiet(state: ContextState) -> bool:
-    return not state.code_runs.pending and all(
-        fact.phase in SETTLED_RUN_PHASES for fact in inference_read_facts(state)
+def _quiet(state: ContextView) -> bool:
+    return not state.open_code_runs and all(
+        fact.phase in SETTLED_RUN_PHASES for fact in state.inference_facts
     )
 
 
-def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
+def _inferences(state: ContextView) -> tuple[InferenceAdmission, ...]:
     """The Context's native inferences, in admission order."""
 
-    return tuple(
-        item for item in state.code_runs.admissions if item.lifecycle is not None
-    )
+    return tuple(item for item in state.inferences if item.lifecycle is not None)
 
 
-def _receipts(state: ContextState, request: str) -> list[str]:
+def _receipts(state: ContextView, request: str) -> list[str]:
     return [
         attachment.name
-        for message in state.communication.all_messages()
+        for message in state.messages
         if str(message.reply_to) == request
         for attachment in message.attachments
     ]
 
 
-def _settlement_turns(state: ContextState) -> int:
+def _settlement_turns(state: ContextView) -> int:
     """The turns of Personal no message of the person started."""
 
     return sum(item.communication_origin is None for item in _inferences(state))
@@ -73,7 +70,7 @@ def _settlement_turns(state: ContextState) -> int:
 
 async def _personal_when(
     host: LaneHost, personal_id: str, returned: int
-) -> ContextState:
+) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=personal_id,
@@ -130,7 +127,7 @@ async def test_each_result_reaches_its_own_request_once_across_a_restart(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(open_task.receiver_context_id),
-                predicate=lambda state: len(inference_read_facts(state)) > 1
+                predicate=lambda state: len(state.inference_facts) > 1
                 and _quiet(state),
                 what="the invoice workspace to be reminded of its open task",
             )

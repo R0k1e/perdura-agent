@@ -438,9 +438,6 @@ _PYTHON_VALUE_CONTRACT_PATTERNS = (
 )
 _PLUGIN_DECLARATION_WRITER_PATTERNS = (
     "packages/perdura/src/perdura/infra/plugin/declaration_store.py",
-    # The user-level copy of the same documents, shared by the Instances of one
-    # user: the same bytes under the same key, so the same class.
-    "packages/perdura/src/perdura/infra/plugin/user_declaration_cache.py",
     "packages/perdura/src/perdura/infra/plugin/builtin_declaration_documents.py",
 )
 _PLUGIN_DECLARATION_CONTRACT_PATTERNS = (
@@ -540,8 +537,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "test_large_syscall_results_share_resource_bytes.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_object_permission_store_baseline.py",
-                "packages/perdura/tests/integration/runtime/"
-                "test_run_configuration_storage.py",
+                "packages/perdura/tests/unit/kernel/context/"
+                "test_configurations_share_their_parts.py",
                 "packages/perdura/tests/unit/kernel/communication/"
                 "test_communication_definitions.py",
                 "packages/perdura/tests/unit/infra/persistence/test_packed_history_upgrade.py",

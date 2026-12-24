@@ -14,10 +14,10 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import (
     PARK_PROGRAM,
     describe_context_progress,
-    latest_inference_phase,
     parked,
     wait_for_context_state,
 )
@@ -50,16 +50,18 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.messages import EmailDeliveryTarget
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferenceExecution
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
@@ -126,10 +128,10 @@ class _VendorInference(QueuedInferenceServer):
         return selected if selected is not None else "Waiting for another request."
 
 
-def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
+def _cards(state: ContextView) -> tuple[PostedCommunicationMessage, ...]:
     return tuple(
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     )
@@ -159,10 +161,10 @@ async def _select_model(host: LaneHost, owner: str) -> None:
 async def _accepted_mail(
     host: LaneHost, owner: str, smtp: ScriptedSMTPServer, count: int, *, what: str
 ) -> None:
-    def email_records(state: ContextState):
+    def email_records(state: ContextView):
         return tuple(
             item
-            for item in state.delivery.deliveries
+            for item in state.deliveries
             if isinstance(item.provider_target, EmailDeliveryTarget)
         )
 
@@ -184,7 +186,7 @@ async def _accepted_mail(
         )
     except AssertionError as error:
         raise AssertionError(
-            f"{what}: {describe_context_progress(host_server_state(host.app).services.runtime.resident_state(ContextId(owner)))}"
+            f"{what}: {describe_context_progress(await view_context(host_server_state(host.app).services.runtime, ContextId(owner)))}"
         ) from error
     records = email_records(observed)
     assert len(records) == count and all(
@@ -331,15 +333,15 @@ def _requirements(card: PostedCommunicationMessage):
     )
 
 
-def _operations(state: ContextState, name: str):
+def _operations(state: ContextView, name: str):
     return tuple(
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if str(operation.request.name) == name
     )
 
 
-async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextState:
+async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextView:
     try:
         return await wait_for_context_state(
             host_server_state(host.app),
@@ -348,16 +350,16 @@ async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextSta
             what=what,
         )
     except AssertionError as error:
-        observed = host_server_state(host.app).services.runtime.resident_state(
-            ContextId(owner)
+        observed = await view_context(
+            host_server_state(host.app).services.runtime, ContextId(owner)
         )
         raise AssertionError(
             f"{what}: {describe_context_progress(observed)}; {_code_runs(observed)}"
         ) from error
 
 
-def _code_runs(state: ContextState) -> str:
-    records = {record.claim_id: record for record in state.code_runs.records}
+def _code_runs(state: ContextView) -> str:
+    records = {record.claim_id: record for record in state.code_runs}
     return json.dumps(
         [
             {
@@ -367,12 +369,12 @@ def _code_runs(state: ContextState) -> str:
                 "outcome": item.outcome.value,
                 "detail": item.detail[-800:],
             }
-            for item in state.code_runs.settled
+            for item in state.code_run_ends
         ]
     )
 
 
-def _awaiting_operation(state: ContextState, name: str):
+def _awaiting_operation(state: ContextView, name: str):
     return tuple(
         operation
         for operation in _operations(state, name)
@@ -384,7 +386,7 @@ def _awaiting_operation(state: ContextState, name: str):
 
 async def _pending(
     host: LaneHost, owner: str, count: int, what: str, *, operation: str | None = None
-) -> ContextState:
+) -> ContextView:
     return await _until(
         host,
         owner,
@@ -401,26 +403,24 @@ async def _settled(
     cards: int,
     what: str,
     *,
-    after: ContextState | None = None,
-) -> ContextState:
+    after: ContextView | None = None,
+) -> ContextView:
     # A message does not start its inference synchronously, so the previous
     # inference still satisfies the park check. `after` requires a CodeRun the
     # message caused.
-    floor = len(after.code_runs.settled) if after is not None else 0
+    floor = len(after.code_run_ends) if after is not None else 0
     state = await _until(
         host,
         owner,
         lambda state: parked(state)
         and len(_cards(state)) == cards
-        and len(state.code_runs.settled) > floor,
+        and len(state.code_run_ends) > floor,
         what,
     )
     # The turn's code ran to its end and the inference ended with it; the
     # namespace stays for the operator's next message.
-    assert latest_inference_phase(state) is RunPhase.SUCCEEDED, (
-        describe_context_progress(state)
-    )
-    assert state.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED, _code_runs(
+    assert state.latest_phase is RunPhase.SUCCEEDED, describe_context_progress(state)
+    assert state.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED, _code_runs(
         state
     )
     return state
@@ -459,12 +459,12 @@ def _rule_change(block, *, level: str, lifetime: str) -> dict:
     }
 
 
-def _denied_requirement(state: ContextState):
+def _denied_requirement(state: ContextView):
     # The refusal belongs to the latest settled CodeRun, the turn that just ended.
-    latest = state.code_runs.settled[-1].claim.claim_id
+    latest = state.code_run_ends[-1].claim.claim_id
     failures = [
         operation.error
-        for operation in state.operations.operations
+        for operation in state.operations
         if isinstance(operation.origin, CodeRunOperationOrigin)
         and operation.origin.claim_message_id == latest
         and operation.error is not None
@@ -509,8 +509,47 @@ async def _continue(host: LaneHost, owner: str, key: str) -> None:
     assert isinstance(sent, Success), sent
 
 
+def _prepare_after_the_kickoff(
+    host: LaneHost, owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prepare the owner's next inference only once its kickoff was posted.
+
+    That inference works on the revised instructions, and its prompt then
+    already shows the kickoff, which the inference after it answers.
+    """
+
+    runtime = host_server_state(host.app).services.runtime
+    read = ContextRuntimeQueries.inference_execution
+
+    async def read_after_the_kickoff(
+        self: ContextRuntimeQueries, state: ContextState, inference_id: OperationId
+    ) -> InferenceExecution:
+        if str(state.record.context_id) == owner:
+            subscription = runtime.subscribe(state.record.context_id)
+            try:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not any(
+                        isinstance(message.content, TextMessageContent)
+                        and message.content.text == "vendor-kickoff"
+                        for message in runtime.resident_state(
+                            state.record.context_id
+                        ).communication.messages
+                    ):
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+        return await read(self, state, inference_id)
+
+    monkeypatch.setattr(
+        ContextRuntimeQueries, "inference_execution", read_after_the_kickoff
+    )
+
+
+@pytest.mark.parametrize(
+    "kickoff_shows_early", (False, True), ids=("as-it-comes", "kickoff-shows-early")
+)
 async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kickoff_shows_early: bool
 ) -> None:
     folder = tmp_path / "supplier-materials"
     folder.mkdir()
@@ -536,6 +575,8 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 owner = created.json()["context_id"]
                 await _select_model(host, owner)
                 await _configure_mail(host, owner, imap, smtp)
+                if kickoff_shows_early:
+                    _prepare_after_the_kickoff(host, owner, monkeypatch)
                 await _instruct(
                     host,
                     owner,
@@ -755,7 +796,7 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 blocked_digest = sha256(_BLOCKED_FILE).hexdigest()
                 assert all(
                     str(record.digest) != blocked_digest
-                    for record in reviewer_state.resources.records
+                    for record in reviewer_state.resources
                 )
                 reply = next(
                     message
@@ -799,7 +840,7 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 )
                 assert any(
                     str(record.digest) == blocked_digest
-                    for record in authorized.resources.records
+                    for record in authorized.resources
                 )
                 mail = smtp.accepted_messages[-1]
                 assert set(mail.recipients) == {_SUPPLIER, _REVIEWER}

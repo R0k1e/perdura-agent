@@ -57,6 +57,7 @@ from pydantic import (
 
 SYSCALL_REQUESTED = parse_message_name("syscall.requested")
 SYSCALL_AUTHORIZATION_NOTED = parse_message_name("syscall.authorization_noted")
+SYSCALL_QUEUED = parse_message_name("syscall.queued")
 SYSCALL_EXECUTION_STARTED = parse_message_name("syscall.execution_started")
 SYSCALL_SUCCEEDED = parse_message_name("syscall.succeeded")
 SYSCALL_FAILED = parse_message_name("syscall.failed")
@@ -144,6 +145,24 @@ class SyscallExecutionStarted(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     operation_id: OperationId
+    # The calling code gets a Handle and this work goes on after it, until this
+    # deadline. Any other call ends with its reply.
+    returned_handle: bool = Field(default=False, exclude_if=lambda value: not value)
+    deadline_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class SyscallQueued(BaseModel):
+    """The calling code gets a Handle of work that has not left yet.
+
+    The phase stays REQUEST_COMMITTED: a Host that stops now sent nothing.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    deadline_at: OccurredAt | None
 
 
 class SyscallAuthorizationNoted(BaseModel):
@@ -181,6 +200,10 @@ SETTLEMENT_OUTCOME_BY_MESSAGE: Mapping[MessageName, OperationOutcome] = {
     SYSCALL_CANCELLED: OperationOutcome.CANCELLED,
 }
 
+MESSAGE_BY_SETTLEMENT_OUTCOME: Mapping[OperationOutcome, MessageName] = {
+    outcome: name for name, outcome in SETTLEMENT_OUTCOME_BY_MESSAGE.items()
+}
+
 # Every Message that ends a recorded call.
 CALL_END_MESSAGE_NAMES: frozenset[MessageName] = frozenset(
     (SYSCALL_SUCCEEDED, *SETTLEMENT_OUTCOME_BY_MESSAGE)
@@ -200,6 +223,7 @@ if frozenset(SETTLEMENT_OUTCOME_BY_MESSAGE.values()) | {
 SYSCALL_PAYLOADS: tuple[tuple[MessageName, type[BaseModel]], ...] = (
     (SYSCALL_REQUESTED, SyscallRequested),
     (SYSCALL_AUTHORIZATION_NOTED, SyscallAuthorizationNoted),
+    (SYSCALL_QUEUED, SyscallQueued),
     (SYSCALL_EXECUTION_STARTED, SyscallExecutionStarted),
     (SYSCALL_SUCCEEDED, SyscallSucceeded),
     *((name, SyscallSettledInError) for name in SETTLEMENT_OUTCOME_BY_MESSAGE),
@@ -256,12 +280,26 @@ def reduce_syscall_message(state: BaseModel, message: Message) -> NativeOperatio
         return current.replace(
             existing.model_copy(update={"authorization": noted.authorization})
         )
+    if message.meta.name == SYSCALL_QUEUED:
+        queued = _payload(message, SyscallQueued)
+        waiting = current.require(queued.operation_id)
+        if waiting.phase is not OperationPhase.REQUEST_COMMITTED:
+            raise ValueError("Only a call that has not started can be queued")
+        return current.replace(
+            waiting.model_copy(
+                update={"returned_handle": True, "deadline_at": queued.deadline_at}
+            )
+        )
     if message.meta.name == SYSCALL_EXECUTION_STARTED:
         started = _payload(message, SyscallExecutionStarted)
         executing = transition_operation(
             current.require(started.operation_id),
             OperationPhase.EXECUTING,
         )
+        if started.returned_handle:
+            executing = executing.model_copy(
+                update={"returned_handle": True, "deadline_at": started.deadline_at}
+            )
         return current.replace(executing)
     if message.meta.name == SYSCALL_SUCCEEDED:
         succeeded = _payload(message, SyscallSucceeded)
@@ -446,17 +484,20 @@ def _payload[PayloadT: BaseModel](
 
 __all__ = [
     "CALL_END_MESSAGE_NAMES",
+    "MESSAGE_BY_SETTLEMENT_OUTCOME",
     "SYSCALL_AUTHORIZATION_NOTED",
     "SYSCALL_CANCELLED",
     "SYSCALL_EXECUTION_STARTED",
     "SYSCALL_FAILED",
     "SYSCALL_OUTCOME_UNKNOWN",
     "SYSCALL_PAYLOADS",
+    "SYSCALL_QUEUED",
     "SYSCALL_REQUESTED",
     "SYSCALL_SUCCEEDED",
     "SYSCALL_TIMED_OUT",
     "SyscallAuthorizationNoted",
     "SyscallExecutionStarted",
+    "SyscallQueued",
     "SyscallRequested",
     "SyscallSettledInError",
     "SyscallSucceeded",

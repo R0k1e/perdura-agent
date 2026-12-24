@@ -18,7 +18,7 @@ from perdura.kernel.context.inference_admission import (
     InferenceAdmitted,
 )
 from perdura.kernel.context.inference_prompt_record import INFERENCE_PROMPT_RECORDED
-from perdura.kernel.context.messages import RUN_ADMITTED, RunAdmitted
+from perdura.kernel.context.messages import RunAdmitted
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
@@ -26,6 +26,7 @@ from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.definition_publication_names import RUN_ADMITTED
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import MessageLogDecodeFailed
 from perdura.kernel.resource.errors import ResourceCorrupt
@@ -57,7 +58,7 @@ from perdura.primitive.json import canonical_json as encode_canonical_json
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from .payload_bytes import decode_payload_bytes
-from .result_blobs import hydrate_result_payload
+from .result_bodies import hydrate_result_payload
 from .schema import CURRENT_MESSAGE_LOG_GENERATION, EXPECTED_COLUMNS
 
 _SOURCE_ADAPTER = TypeAdapter(MessageSource)

@@ -12,7 +12,14 @@ from perdura.kernel.communication.messages import ProviderTarget
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
-from perdura.primitive.identities import DeliveryId, EndpointId, MessageId, OccurredAt
+from perdura.primitive.identities import (
+    ChannelId,
+    DeliveryId,
+    EndpointId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+)
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 _NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -134,6 +141,38 @@ class ProviderReceipt(BaseModel):
     receipt_id: _NonEmptyText
     refused_recipients: tuple[RefusedRecipient, ...] = ()
     im_conversation_id: str = ""
+
+
+class GreetedActivation(BaseModel):
+    """The activation of an IM account that ends when this greeting does.
+
+    The commit that posts the greeting names it, so a send can never run
+    before the activation it belongs to is known.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    profile_name: _NonEmptyText
+    channel_id: ChannelId
+
+
+class OutboundDelivery(BaseModel):
+    """The recipient of one send and the attempts already made."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    endpoint_id: EndpointId
+    provider_target: ProviderTarget
+    attempts: int = Field(default=0, ge=0)
+    # When a send that certainly did not arrive is due again, and why it failed.
+    next_attempt_at: OccurredAt | None = None
+    last_error: DeliveryError | None = None
+    # Whether a consumer has taken in the notice of this send's failure.
+    failure_read: bool = Field(default=False, exclude_if=lambda value: not value)
+    activation: GreetedActivation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DeliveryRecord(BaseModel):
@@ -354,6 +393,8 @@ __all__ = [
     "DeliveryPhase",
     "DeliveryRecord",
     "DeliveryState",
+    "GreetedActivation",
+    "OutboundDelivery",
     "ProviderReceipt",
     "RefusedRecipient",
 ]

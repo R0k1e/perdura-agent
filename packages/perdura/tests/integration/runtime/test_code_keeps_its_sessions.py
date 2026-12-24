@@ -16,6 +16,7 @@ import anyio
 import psutil
 import pytest
 import yaml
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     permitted_workspace_context,
     post_directed_message,
@@ -45,7 +46,6 @@ from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ContextId as SdkContextId
@@ -69,15 +69,15 @@ class _Conversation:
     ) -> CodeRunSettlement:
         """Run the code of one request, giving each card it asks `decision`."""
 
-        count = len((await self.wait(lambda _: True, "the Context")).code_runs.settled)
+        count = len((await self.wait(lambda _: True, "the Context")).code_run_ends)
         self.inference.answer_when(marker, execute_python_turn("Run it.", code))
         await post_directed_message(self.host, self.context_id, marker)
         answered: set[MessageId] = set()
         while True:
             state = await self.wait(
                 lambda current: (
-                    len(current.code_runs.settled) > count
-                    and not current.code_runs.pending
+                    len(current.code_run_ends) > count
+                    and not current.open_code_runs
                     and all(run.phase in SETTLED_RUN_PHASES for run in current.runs)
                 )
                 or bool(_asking(current).keys() - answered),
@@ -85,7 +85,7 @@ class _Conversation:
             )
             unanswered = _asking(state).keys() - answered
             if not unanswered:
-                return state.code_runs.settled[count]
+                return state.code_run_ends[count]
             for card in sorted(unanswered):
                 answered.add(card)
                 self.asked.append(_asking(state)[card])
@@ -121,7 +121,7 @@ class _Conversation:
         )
         assert isinstance(archived, Success), archived
 
-    async def wait(self, predicate, what: str) -> ContextState:
+    async def wait(self, predicate, what: str) -> ContextView:
         return await wait_for_context_state(
             host_server_state(self.host.app),
             context_id=self.context_id,
@@ -130,12 +130,12 @@ class _Conversation:
         )
 
 
-def _asking(state: ContextState) -> dict[MessageId, str]:
+def _asking(state: ContextView) -> dict[MessageId, str]:
     """The unanswered cards of calls of code, with the operation each is for."""
 
     return {
         card: str(operation.request.name)
-        for operation in state.current_operations.operations
+        for operation in state.recent_operations
         if operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
         and operation.phase is OperationPhase.REQUEST_COMMITTED
@@ -143,12 +143,12 @@ def _asking(state: ContextState) -> dict[MessageId, str]:
     }
 
 
-def _page_actions(state: ContextState) -> list[PageAction]:
+def _page_actions(state: ContextView) -> list[PageAction]:
     """What the approval cards of this Context say a page goes to."""
 
     return [
         permission.action
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         for permission in message.content.request.permissions
@@ -293,8 +293,8 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
             before = _session_shells()
             await post_directed_message(host, conversation.context_id, "Open and wait")
             await conversation.wait(
-                lambda state: bool(state.code_runs.settled)
-                and bool(state.code_runs.pending)
+                lambda state: bool(state.code_run_ends)
+                and bool(state.open_code_runs)
                 and bool(_session_shells() - before),
                 "one code run to settle while the session owner is running",
             )
@@ -302,12 +302,12 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
             assert len(sessions) == 1
             assert all(process.is_running() for process in sessions)
             finished = await conversation.wait(
-                lambda current: len(current.code_runs.settled) >= 2,
+                lambda current: len(current.code_run_ends) >= 2,
                 "the code holding the session to finish",
             )
             assert any(
                 result.value_excerpt is not None and "alive" in result.value_excerpt
-                for result in finished.code_runs.settled
+                for result in finished.code_run_ends
             )
             assert await _still_running(sessions) == []
 

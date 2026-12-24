@@ -23,6 +23,7 @@ import pytest
 from fastapi import FastAPI
 from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -66,7 +67,6 @@ from perdura.infra.telemetry.span_file import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.current_state import plan_initial_context_state
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
@@ -627,19 +627,17 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
     async def settle_conversation(driver: _PublicChannelStressConsumer) -> None:
         expected = frozenset(driver.posted)
 
-        def settled(snapshot: ContextState) -> bool:
-            inputs = {
-                str(item.message_id): item for item in snapshot.inbox.all_entries()
-            }
+        def settled(snapshot: ContextView) -> bool:
+            inputs = {str(item.message_id): item for item in snapshot.inputs}
             return (
                 expected <= inputs.keys()
                 and all(
-                    snapshot.code_runs.admissions_reading(MessageId(message_id))
+                    snapshot.inferences_reading(MessageId(message_id))
                     for message_id in expected
                 )
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 )
             )
 
@@ -674,7 +672,7 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
         runtime = host_server_state(host.app).services.runtime
         observations: list[dict[str, object]] = []
         for driver in consumers:
-            snapshot = runtime.resident_state(driver.context_id)
+            snapshot = await view_context(runtime, driver.context_id)
             observations.append(
                 {
                     "progress": describe_context_progress(snapshot),
@@ -683,12 +681,12 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
                             "message_id": str(item.message_id),
                             "read_by": [
                                 str(admission.origin.operation_id)
-                                for admission in snapshot.code_runs.admissions_reading(
+                                for admission in snapshot.inferences_reading(
                                     item.message_id
                                 )
                             ],
                         }
-                        for item in snapshot.inbox.all_entries()
+                        for item in snapshot.inputs
                     ],
                 }
             )

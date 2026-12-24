@@ -21,7 +21,7 @@ def live_step_contexts(
         request: SyscallRequest,
         operation_id: OperationId,
         operation_origin: OperationOrigin,
-        step_id: StepId,
+        step_id: StepId | None,
         deadline: LocalDeadline,
         step_index: int | None = None,
     ) -> LiveStepKernelContext:

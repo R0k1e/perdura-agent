@@ -1,13 +1,175 @@
-"""Read the same exact-current settings snapshot used by provider inspection."""
+"""Read committed Instance settings or submit a settings-only mutation.
+
+Reads use the exact-current snapshot shared by provider inspection, including
+while a resident Host owns the Instance. Writes validate one scoped patch and
+submit the same ChangeInstanceSettings command as Dashboard Settings through
+the settings-command composition, without opening execution residency.
+"""
 
 from __future__ import annotations
 
+import inspect
+import json
+from collections.abc import Mapping
+from functools import partial
+
+import anyio
+import typer
+from perdura.abi.execution.settings_fields import OPERATOR_FIELDS, SettingsField
+from perdura.app.application_boundary import (
+    BoundaryError,
+)
+from perdura.app.config.scoped_settings import (
+    instance_settings_scoped_patch_from_fields,
+)
 from perdura.cli.composition.state_snapshot import read_instance_state
+from perdura.cli.context import CliDependencies, cli_dependencies
+from perdura.cli.local_call import (
+    boundary_error_message,
+    local_mutation_context,
+)
 from perdura.cli.protocol_stdout import protocol_stdout
-from perdura.infra.config.paths import resolve_perdura_paths
+from pydantic import BaseModel
+from returns.result import Failure
+
+settings_app = typer.Typer(
+    add_completion=False,
+)
 
 
-def read_instance_settings() -> int:
-    state = read_instance_state(resolve_perdura_paths().instance_dir)
-    print(state.settings.model_dump_json(indent=2), file=protocol_stdout())
+_OPTION_TYPES: Mapping[str, type] = {"bool": bool, "int": int, "float": float}
+
+# The options whose value is a JSON document on the command line.
+_JSON_VALUED_FIELDS = frozenset(
+    field.name for field in OPERATOR_FIELDS if field.type.startswith(("dict", "list"))
+)
+
+
+def _option(field: SettingsField) -> inspect.Parameter:
+    """The `settings set` option of one declared field."""
+
+    name = field.name.replace("_", "-")
+    flag = f"--{name}/--no-{name}" if field.type == "bool" else f"--{name}"
+    return inspect.Parameter(
+        field.name,
+        inspect.Parameter.KEYWORD_ONLY,
+        default=typer.Option(None, flag, help=field.help or field.description),
+        annotation=_OPTION_TYPES.get(field.type, str) | None,
+    )
+
+
+def _print_error(message: str) -> int:
+    typer.echo(
+        json.dumps({"error": "SETTINGS_PATCH_ERROR", "message": message}),
+        err=True,
+    )
+    return 2
+
+
+def _print_boundary_error(error: BoundaryError) -> int:
+    typer.echo(
+        json.dumps(
+            {"error": error.kind.value, "message": boundary_error_message(error)}
+        ),
+        err=True,
+    )
+    return 2
+
+
+def _print_settings(settings: BaseModel) -> None:
+    typer.echo(
+        json.dumps(settings.model_dump(mode="json"), indent=2),
+        file=protocol_stdout(),
+    )
+
+
+def _settings_patch_payload(fields: Mapping[str, object]) -> dict[str, object]:
+    """The fields the caller gave an option for, JSON-valued ones decoded."""
+
+    payload: dict[str, object] = {}
+    for field_name, value in fields.items():
+        if value is None:
+            continue
+        if field_name in _JSON_VALUED_FIELDS:
+            if not isinstance(value, str):
+                raise ValueError(f"--{field_name}: expected a JSON document")
+            try:
+                payload[field_name] = json.loads(value)
+            except json.JSONDecodeError as error:
+                raise ValueError(
+                    f"--{field_name}: expected a JSON document; {error}"
+                ) from error
+            continue
+        payload[field_name] = value
+    return payload
+
+
+async def _run_settings_set(
+    fields: Mapping[str, object],
+    *,
+    dependencies: CliDependencies,
+) -> int:
+    try:
+        # InstanceSettingsPatch's own model validator (Field bounds, and the
+        # non-empty-change rule) is the sole authority here: this raises
+        # exactly when that existing validator would refuse the patch, and
+        # no bound, default, or emptiness check is duplicated in this
+        # module.
+        scoped_patch = instance_settings_scoped_patch_from_fields(
+            _settings_patch_payload(fields)
+        )
+    except ValueError as exc:
+        return _print_error(str(exc))
+    async with dependencies.application_factory.open_settings_command(
+        config=None,
+        store_root=dependencies.store_root,
+    ) as services:
+        result = await services.settings.dashboard_patch_instance(
+            local_mutation_context(),
+            services.runtime,
+            scoped_patch,
+        )
+        if isinstance(result, Failure):
+            return _print_boundary_error(result.failure())
+        _print_settings(services.runtime.state.settings)
     return 0
+
+
+def run_settings_set(
+    fields: Mapping[str, object],
+    *,
+    dependencies: CliDependencies,
+) -> int:
+    """Patch the Instance settings fields `fields` names; None leaves one unstated."""
+
+    return anyio.run(partial(_run_settings_set, fields, dependencies=dependencies))
+
+
+@settings_app.command("get")
+def settings_get_command(context: typer.Context) -> int:
+    """Print the effective instance settings for the selected Instance."""
+    state = read_instance_state(cli_dependencies(context).store_root)
+    typer.echo(state.settings.model_dump_json(indent=2), file=protocol_stdout())
+    return 0
+
+
+def settings_set_command(context: typer.Context, **fields: object) -> int:
+    """Patch instance settings and print the settings as they stand afterwards."""
+    return run_settings_set(fields, dependencies=cli_dependencies(context))
+
+
+settings_set_command.__dict__["__signature__"] = inspect.Signature(
+    [
+        inspect.Parameter(
+            "context", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=typer.Context
+        ),
+        *(_option(field) for field in OPERATOR_FIELDS),
+    ]
+)
+settings_app.command("set")(settings_set_command)
+
+
+__all__ = [
+    "run_settings_set",
+    "settings_app",
+]

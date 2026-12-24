@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_store_outcome
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
@@ -22,7 +23,6 @@ from helpers.queued_inference import (
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.provider_usage import ProviderErrorCode
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -86,13 +86,13 @@ async def test_a_child_failed_by_its_provider_reads_failed_with_its_cause(
             child = await wait_for_store_outcome(host.store_root, helper_id)
             assert child.status is RunOutcomeStatus.FAILED, child
             assert child.error, child
-            failure = inference_read_facts(child.state)[-1].error
+            failure = child.state.inference_facts[-1].error
             assert failure is not None and failure.model_failure is not None, failure
             assert failure.model_failure.code is ProviderErrorCode.AUTHENTICATION_FAILED
             # Failed work stays: the returned workspace is not reclaimed with its
             # failed helper in it.
             for context_id in (workspace_id, helper_id):
-                current = server.services.runtime.resident_state(context_id)
+                current = await view_context(server.services.runtime, context_id)
                 assert current.record.lifecycle is ContextLifecycle.OPEN, current.record
 
 
@@ -125,6 +125,6 @@ async def test_a_recoverable_sandbox_failure_does_not_end_the_work(
             outcome = await wait_for_store_outcome(host.store_root, context_id)
             assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
             assert outcome.output == {"answer": 42}, outcome
-            lost, recovered = outcome.state.code_runs.settled
+            lost, recovered = outcome.state.code_run_ends
             assert lost.outcome is CodeRunOutcome.INTERRUPTED, lost
             assert recovered.outcome is CodeRunOutcome.SUCCEEDED, recovered

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.http_app import open_test_http_client, read_test_context_steps
 from helpers.queued_inference import (
     OutputLimitTurn,
@@ -30,7 +31,6 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from helpers.tool_sandbox_lane_support import execute_agent_program
-from perdura.kernel.context.state import ContextState
 from perdura.sdk import Client, ContextId
 
 # The scripted server ends the inference once this CodeRun's value arrives.
@@ -70,10 +70,10 @@ def _shows(payload: object, text: str) -> bool:
     return any(text in item or escaped in item for item in _strings(payload))
 
 
-def _ran(state: ContextState) -> list[bool]:
+def _ran(state: ContextView) -> list[bool]:
     """Whether each model turn of the Context submitted a CodeRun."""
 
-    return [turn.code_run_id is not None for turn in state.code_runs.turns]
+    return [turn.code_run_id is not None for turn in state.turns]
 
 
 @asynccontextmanager
@@ -149,9 +149,7 @@ async def test_each_output_limit_reply_is_continued_by_the_next_turn(
         True,
         False,
     ]
-    streaks = [
-        turn.progress.streak for turn in run.state.code_runs.turns if turn.progress
-    ]
+    streaks = [turn.progress.streak for turn in run.state.turns if turn.progress]
     assert streaks == [1, 1, 1, 1, 1, 2], (
         "a CodeRun resets the count of consecutive output limits"
     )

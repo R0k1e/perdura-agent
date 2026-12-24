@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
+from helpers.context_view import ContextView
 from helpers.host_context_observation import (
     PARK_PROGRAM,
     wait_for_context_state,
@@ -23,8 +24,6 @@ from helpers.tool_sandbox_lane_support import (
     create_agent_context,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
@@ -96,12 +95,12 @@ async def _binding(
     )
 
 
-def _inferences_settled(state: ContextState, count: int) -> bool:
-    facts = inference_read_facts(state)
+def _inferences_settled(state: ContextView, count: int) -> bool:
+    facts = state.inference_facts
     return (
         len(facts) == count
         and all(fact.phase in SETTLED_RUN_PHASES for fact in facts)
-        and state.code_runs.active_inference() is None
+        and state.active_inference is None
     )
 
 

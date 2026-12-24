@@ -21,7 +21,6 @@ from helpers.queued_inference import (
     execute_python_turn,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -91,11 +90,10 @@ async def test_a_file_outside_the_view_outlives_its_code_but_not_its_process(
                 state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context,
-                    predicate=lambda current: len(current.code_runs.settled) >= count
-                    and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
+                    predicate=lambda current: len(current.code_run_ends) >= count,
                     what=f"the code of {marker}",
                 )
-                ended = state.code_runs.settled[count - 1]
+                ended = state.code_run_ends[count - 1]
                 assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
                 return ended
 

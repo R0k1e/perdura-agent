@@ -35,6 +35,7 @@ import anyio
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import view_context
 from helpers.controlled_packages import (
     ControlledPackageServer,
     build_controlled_apt_repository,
@@ -431,8 +432,8 @@ def _runtime_id(started: ContextCreated) -> RuntimeContextId:
     return RuntimeContextId(str(started.context_id))
 
 
-def _settled(state: HostServerState, started: ContextCreated) -> bool:
-    snapshot = state.services.runtime.resident_state(_runtime_id(started))
+async def _settled(state: HostServerState, started: ContextCreated) -> bool:
+    snapshot = await view_context(state.services.runtime, _runtime_id(started))
     return run_outcome(snapshot).status is not RunOutcomeStatus.PENDING
 
 
@@ -526,11 +527,11 @@ async def _answer_cards_until_settled(
                     else:
                         cards.other.append(repr(objects))
                         await _answer(client, started, message, ApprovalDecision.DENY)
-                if _settled(state, started):
+                if await _settled(state, started):
                     return cards
                 await subscription.receive()
     except TimeoutError as error:
-        snapshot = state.services.runtime.resident_state(_runtime_id(started))
+        snapshot = await view_context(state.services.runtime, _runtime_id(started))
         raise AssertionError(
             f"the corpus Task did not settle; {describe_context_progress(snapshot)}"
         ) from error

@@ -28,6 +28,7 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_context_completion,
 )
+from helpers.context_view import view_context
 from helpers.grounded_work_prelude import GROUNDED_WORK_PRELUDE_STEPS, grounded_programs
 from helpers.host_context_observation import (
     describe_context_progress,
@@ -78,10 +79,8 @@ from perdura.app.application_boundary import (
     MutationCallContext,
 )
 from perdura.app.config.scoped_settings_document import ScopedSettingsPatch
-from perdura.app.config.sections.execution import ExecutionSettingsPatch
 from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey as RuntimeIdempotencyKey
 from perdura.primitive.identities import (
@@ -427,7 +426,7 @@ async def _lifecycle_facet(
     state = await read_test_context_state(store_root, context_id)
     # The CodeRun that closed the session records the close among its own
     # Operations.
-    closing = state.code_runs.settlement(state.code_runs.records[-1].code_run_id)
+    closing = state.code_run_end(state.code_runs[-1].code_run_id)
     assert closing is not None
     report["closing_step_recorded_close"] = ("shell.close", "succeeded") in {
         (str(item.name), item.outcome and item.outcome.value)
@@ -437,7 +436,7 @@ async def _lifecycle_facet(
     if not isinstance(invocation_operation_ids, list):
         raise AssertionError("shell lifecycle report requires invocation operation ids")
     invocations = [
-        state.operations.get(OperationId(str(operation_id)))
+        state.find_operation(OperationId(str(operation_id)))
         for operation_id in invocation_operation_ids
     ]
     # The command that exits 7 answered with its exit status: its Operation
@@ -574,12 +573,12 @@ async def _pre_authorized_external_facet(
         decision=ApprovalDecision.DENY,
     )
     run = await _wait_for_shell_terminal_context(state, created, client)
-    snapshot = state.services.runtime.resident_state(
-        _runtime_context_id(run.context_id)
+    snapshot = await view_context(
+        state.services.runtime, _runtime_context_id(run.context_id)
     )
     interaction_requests = tuple(
         message
-        for message in snapshot.communication.all_messages()
+        for message in snapshot.messages
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     )
@@ -1079,8 +1078,8 @@ async def test_public_shell_state_and_timeout_behaviors_have_one_scenario_owner(
         )
         operations = {
             (str(item.name), item.outcome and item.outcome.value)
-            for record in state.code_runs.records
-            if (settled := state.code_runs.settlement(record.code_run_id))
+            for record in state.code_runs
+            if (settled := state.code_run_end(record.code_run_id))
             for item in settled.operations
         }
 
@@ -1356,11 +1355,11 @@ async def _wait_for_shell_approval(
     finally:
         await subscription.aclose()
     if found is None:
-        snapshot = state.services.runtime.resident_state(runtime_context_id)
+        snapshot = await view_context(state.services.runtime, runtime_context_id)
         raise AssertionError(
             "no awaiting shell approval request reached Context "
             f"{describe_context_progress(snapshot)}; code_runs="
-            f"{[(item.outcome, item.detail, item.exception_type, item.traceback, [(op.name, op.outcome) for op in item.operations]) for item in snapshot.code_runs.settled]}"
+            f"{[(item.outcome, item.detail, item.exception_type, item.traceback, [(op.name, op.outcome) for op in item.operations]) for item in snapshot.code_run_ends]}"
         )
     return found
 
@@ -1445,14 +1444,16 @@ def _assert_shell_approval_request(
     )
 
 
-def _shell_invocation_count(state: HostServerState, started: ContextCreated) -> int:
-    snapshot = state.services.runtime.resident_state(
-        _runtime_context_id(started.context_id)
+async def _shell_invocation_count(
+    state: HostServerState, started: ContextCreated
+) -> int:
+    snapshot = await view_context(
+        state.services.runtime, _runtime_context_id(started.context_id)
     )
     return len(
         [
             operation
-            for operation in snapshot.operations.operations
+            for operation in snapshot.operations
             if str(operation.request.name) == "shell.invocation"
         ]
     )
@@ -1565,9 +1566,7 @@ async def test_public_full_access_external_still_asks_on_request(
             configured = await state.services.settings.dashboard_patch_instance(
                 operator,
                 state.services.runtime,
-                ScopedSettingsPatch(
-                    execution=ExecutionSettingsPatch(sandbox=SandboxMode.FULL_ACCESS)
-                ),
+                ScopedSettingsPatch.of({"sandbox": SandboxMode.FULL_ACCESS}),
             )
             assert isinstance(configured, Success), configured
             async with Client.connect(
@@ -1592,12 +1591,12 @@ async def test_public_full_access_external_still_asks_on_request(
                     decision=ApprovalDecision.DENY,
                 )
                 run = await _wait_for_shell_terminal_context(state, created, client)
-                snapshot = state.services.runtime.resident_state(
-                    _runtime_context_id(run.context_id)
+                snapshot = await view_context(
+                    state.services.runtime, _runtime_context_id(run.context_id)
                 )
                 interaction_requests = tuple(
                     message
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                     if isinstance(message.content, InteractionRequestContent)
                     and message.content.request.intent.value == "approval"
                 )
@@ -1723,10 +1722,11 @@ async def _approval_flows_observation(
                                 )
                             assert current.status_code == 200, current.text
                             assert wrong.status_code == 400, wrong.text
-                        blocked = state.services.runtime.resident_state(
-                            _runtime_context_id(started.context_id)
+                        blocked = await view_context(
+                            state.services.runtime,
+                            _runtime_context_id(started.context_id),
                         )
-                        assert blocked.code_runs.running, blocked.code_runs
+                        assert blocked.running_code, blocked.code_runs
                         await _respond_shell_approval(
                             client,
                             started,
@@ -1739,8 +1739,8 @@ async def _approval_flows_observation(
                     run = await _wait_for_shell_terminal_context(state, started, client)
                     observed[name] = {
                         "request": request.model_dump(mode="json"),
-                        "invocations": _shell_invocation_count(state, started),
-                        "outcome": context_execution_status(run.state).value,
+                        "invocations": await _shell_invocation_count(state, started),
+                        "outcome": run.state.status.value,
                         "error": None if run.error is None else str(run.error),
                         "report": await read_written_json_object(
                             store_root,
@@ -2158,13 +2158,13 @@ async def _wait_for_package_terminal(
             logger.info(
                 "[controlled-package] stage={} phase=end outcome={}",
                 stage,
-                context_execution_status(result.state).value,
+                result.state.status.value,
             )
             return result
     except TimeoutError as error:
         logger.info("[controlled-package] stage={} phase=timeout", stage)
-        snapshot = state.services.runtime.resident_state(
-            _runtime_context_id(started.context_id)
+        snapshot = await view_context(
+            state.services.runtime, _runtime_context_id(started.context_id)
         )
         raise AssertionError(
             "controlled package-manager run did not settle; "
@@ -2197,14 +2197,14 @@ async def _next_controlled_approval(
                         is InteractionRequestLifecycleState.AWAITING_RESPONSE
                     ):
                         return message
-                current = state.services.runtime.resident_state(
-                    _runtime_context_id(started.context_id)
+                current = await view_context(
+                    state.services.runtime, _runtime_context_id(started.context_id)
                 )
                 assert run_outcome(current).status is RunOutcomeStatus.PENDING, (
                     describe_context_progress(current),
                     [
                         item.traceback or item.detail
-                        for item in current.code_runs.settled
+                        for item in current.code_run_ends
                         if item.outcome.value != "succeeded"
                     ],
                 )
@@ -2224,8 +2224,10 @@ async def _approve_original_package_calls(
 ) -> int:
     approved: set[tuple[str, int]] = set()
     answered: set[str] = set()
-    epoch = state.services.runtime.resident_state(
-        _runtime_context_id(started.context_id)
+    epoch = (
+        await view_context(
+            state.services.runtime, _runtime_context_id(started.context_id)
+        )
     ).record.permission_goal_epoch
     while True:
         card = await _next_controlled_approval(client, state, started)
@@ -2266,11 +2268,11 @@ async def _approve_original_package_calls(
         assert all(server.requests for server in endpoints.values())
         _assert_shell_approval_request(card, operation=operation)
         before_install()
-        invocations = _shell_invocation_count(state, started)
-        snapshot = state.services.runtime.resident_state(
-            _runtime_context_id(started.context_id)
+        invocations = await _shell_invocation_count(state, started)
+        snapshot = await view_context(
+            state.services.runtime, _runtime_context_id(started.context_id)
         )
-        assert snapshot.code_runs.running, snapshot.code_runs
+        assert snapshot.running_code, snapshot.code_runs
         assert snapshot.record.declarations.permissions.rules == ()
         # Repeating an answer is idempotent; the waiting call itself continues.
         for _ in range(2):
@@ -2441,7 +2443,7 @@ async def test_controlled_apt_uses_endpoint_grants_and_sessionless_sudo(
                     run = await _wait_for_package_terminal(
                         client, state, started=started, stage="apt-install-visible"
                     )
-                    assert _shell_invocation_count(state, started) == count + 2
+                    assert await _shell_invocation_count(state, started) == count + 2
                     assert await read_written_json_object(
                         store_root,
                         _runtime_context_id(run.context_id),
@@ -2629,7 +2631,7 @@ async def test_controlled_brew_uses_endpoint_grants_and_explicit_external_instal
                     run = await _wait_for_package_terminal(
                         client, state, started=started, stage="brew-install-visible"
                     )
-                    assert _shell_invocation_count(state, started) == count + 2
+                    assert await _shell_invocation_count(state, started) == count + 2
                     output = await read_written_json_object(
                         store_root,
                         _runtime_context_id(run.context_id),

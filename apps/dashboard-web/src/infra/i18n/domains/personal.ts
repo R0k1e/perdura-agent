@@ -6,7 +6,6 @@ export const personal = {
     openParent: "Open {parent}",
     ownerFailed: {
       records_invalid: "{workspace} cannot open: its stored records did not pass validation when it loaded.",
-      plugin_failed: "{workspace} cannot open: a plugin bound to it failed to load.",
       store_failed: "{workspace} cannot open: its store could not be read or written.",
       other: "{workspace} failed to open.",
     },

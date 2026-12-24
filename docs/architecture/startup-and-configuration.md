@@ -74,15 +74,12 @@ The browser readiness probe waits for its Chromium launch child under the
 same launch backstop, and the child sets no launch figure of its own; a child
 silent past the backstop fails the probe with a reason naming the probe and
 the wait.
-Preparation copies shipped Builtin documents keyed by package and generator sources into the Instance
-cache. A key with no valid shipped document takes the user's shared declaration
-document when an earlier Instance admitted it; only then does an admission child
-run, and the missing keys are admitted concurrently in a bounded pool. When
-shipped documents exist but none matches the installed sources, startup logs one
-line naming the mismatch with how many documents came from the shared cache and
-from admission: `WARNING` when admission ran, `INFO` when the shared cache
-covered every miss. A restart finds every document in the Instance cache and
-logs nothing. Those three phases are named on the Host startup trace. HTTP login
+Preparation reads each shipped Builtin document by package and generator
+sources. A key with no valid shipped document runs an admission child, in a
+bounded pool, and keeps its document in the Instance cache. When documents
+shipped but some package was admitted, startup logs one `WARNING` with the
+number admitted. A restart finds those documents in the Instance cache and logs
+nothing. Those three phases are named on the Host startup trace. HTTP login
 and serve observations progress independently. Startup joins these
 results before publishing the catalog and Host readiness.
 
@@ -102,11 +99,9 @@ lives in one process, because a persisted result would be a file another
 process could write, and the probe is off the start path.
 
 The CLI root reads one command declaration table. Selecting a command, its
-nested help or its completion resolves that command's existing Typer definition
-through CLI composition resolution; root help constructs no command implementation
+nested help or its completion imports the module that defines it; root help constructs no command implementation
 or SDK client. Remote SDK transport resolves when a command connects.
-The supervisor and Dashboard attachment resolve the CLI startup composition.
-The HTTP serving composition loads in the Host process and when
+The supervisor and Dashboard attachment use the CLI startup composition alone. The HTTP serving composition loads in the Host process and when
 `--check-and-stop` opens an Instance directly.
 Local CLI connections acquire the Instance operator token from its owner-only
 file; an explicit remote connection requires `--api-token-file`. The owner can
@@ -132,8 +127,8 @@ the selected bind host and dashboard port explicitly through the listener and
 application factories.
 
 Host metadata reads stored, digest-bound Plugin declaration documents. Builtin
-documents are a build output of the installed code; startup copies a matching
-shipped document into the Instance cache and does not generate one. Startup
+documents are a build output of the installed code; startup reads a matching
+shipped document in place and does not generate one. Startup
 does not warm provider implementations, and nothing imports LiteLLM before the
 first completion, search or model-description demand. Composition records `config_load`,
 plugin-declaration admission, `store_open`, `store_recover`, `provider_init`
@@ -407,6 +402,9 @@ names.
 - [`perdura.bootstrap.application_host`](../../packages/perdura/src/perdura/bootstrap/application_host.py)
   is the final in-process composition root. It retains provider preparation,
   publication and shutdown order while composing named capability families.
+- [`perdura.bootstrap.host_services`](../../packages/perdura/src/perdura/bootstrap/host_services.py)
+  states `HostServices`, the one value every composition function takes for what
+  the open Host shares.
 - [`perdura.bootstrap.host_runtime_services`](../../packages/perdura/src/perdura/bootstrap/host_runtime_services.py)
   prepares Host process, browser, Plugin and security services.
 - [`perdura.bootstrap.context_services`](../../packages/perdura/src/perdura/bootstrap/context_services.py)
@@ -432,15 +430,13 @@ names.
   projects the Instance execution authority for downstream Job and Task
   consumers; the Job settings projection owns only local override merging.
 - [`perdura.cli.composition.host`](../../apps/perdura-cli/src/perdura/cli/composition/host.py)
-  selects local Runtime composition or the remote SDK path. The CLI's command
-  table imports declarations only. Each command names the composition it runs
-  in [`perdura.cli.compositions`](../../apps/perdura-cli/src/perdura/cli/compositions.py),
-  and [`perdura.cli.composition.resolution`](../../apps/perdura-cli/src/perdura/cli/composition/resolution.py)
-  imports it when the command runs. A command composes at one of three
-  weights: one that opens a Host resolves `perdura.bootstrap.application_host`;
-  a provider or settings write resolves only
-  `perdura.bootstrap.settings_command`; help and every other command resolve
-  neither. Provider listing and testing construct provider dependencies only
+  selects local Runtime composition or the remote SDK path. A command that runs
+  a local operation is defined beside it in `perdura.cli.composition`; one that
+  works through the application services or the SDK is in `perdura.cli.commands`.
+  A command composes at one of three weights: one that opens a Host loads
+  `perdura.bootstrap.application_host`; a provider or settings write loads only
+  `perdura.bootstrap.settings_command`; every other command but `update`, which
+  reads the installed Dashboard's contract, loads neither. Provider listing and testing construct provider dependencies only
   when their command dispatches. They share the committed current-state snapshot
   reader with settings inspection through the store-readiness boundary.
   These reads remain available while a resident Host

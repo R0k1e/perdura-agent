@@ -19,7 +19,6 @@ from perdura.kernel.context.message_migrations import (
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
-    FingerprintProjector,
     default_fingerprint_projector,
 )
 from perdura.kernel.messaging.definition_installation import (
@@ -27,7 +26,7 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.syscall.commands import (
-    RECORD_SOURCE_READS,
+    RECORD_OPERATION,
     RECORD_SYSCALL_AUTHORIZATION,
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -36,7 +35,7 @@ from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RECORD_SYSCALL_SUCCESS,
     RECORD_SYSCALL_TIMED_OUT,
-    RecordSourceReads,
+    RecordOperation,
     RecordSyscallAuthorization,
     RecordSyscallCancelled,
     RecordSyscallExecutionStarted,
@@ -49,32 +48,27 @@ from perdura.kernel.syscall.commands import (
     decide_record_cancelled,
     decide_record_execution_started,
     decide_record_failure,
+    decide_record_operation,
     decide_record_outcome_unknown,
     decide_record_request,
-    decide_record_source_reads,
     decide_record_success,
     decide_record_timed_out,
 )
 from perdura.kernel.syscall.messages import (
+    CALL_END_MESSAGE_NAMES,
     SYSCALL_AUTHORIZATION_NOTED,
     SYSCALL_CANCELLED,
     SYSCALL_EXECUTION_STARTED,
     SYSCALL_FAILED,
     SYSCALL_OUTCOME_UNKNOWN,
     SYSCALL_PAYLOADS,
+    SYSCALL_QUEUED,
     SYSCALL_REQUESTED,
     SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
     reduce_syscall_message,
 )
 from perdura.kernel.syscall.readiness import attach_terminal_readiness
-from perdura.kernel.syscall.step_decision_command import (
-    RECORD_STEP_DECISION_REQUEST,
-    RecordStepDecisionRequest,
-    StepDecisionRequestFingerprint,
-    decide_record_step_decision_request,
-    project_step_decision_request_fingerprint,
-)
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import PluginName, RunId
 from pydantic import BaseModel
@@ -87,7 +81,7 @@ class SyscallStateSelector(Protocol):
 class ActiveOperationOriginValidator(Protocol):
     def __call__(
         self,
-        command: RecordSyscallRequest | RecordStepDecisionRequest,
+        command: RecordSyscallRequest,
         state: BaseModel,
     ) -> bool: ...
 
@@ -152,14 +146,6 @@ class _Decision:
             ),
         )
         selected = self.dependencies.state_selector(state)
-        if isinstance(command, RecordStepDecisionRequest):
-            return decide_record_step_decision_request(
-                command,
-                selected,
-                origin_is_active=self.dependencies.active_origin_validator(
-                    command, state
-                ),
-            )
         if isinstance(command, RecordSyscallRequest):
             return decide_record_request(
                 command,
@@ -167,13 +153,12 @@ class _Decision:
                     command, state
                 ),
             )
-        if isinstance(command, RecordSourceReads):
-            return decide_record_source_reads(
+        if isinstance(command, RecordOperation):
+            return decide_record_operation(
                 command,
                 selected,
-                origin_is_active=self.dependencies.active_origin_validator(
-                    command.request, state
-                ),
+                origin_is_active=command.request is not None
+                and self.dependencies.active_origin_validator(command.request, state),
             )
         if isinstance(command, RecordSyscallSuccess):
             return decide_record_success(
@@ -465,15 +450,14 @@ def syscall_command_definitions(
     specifications = (
         (RECORD_SYSCALL_REQUEST, RecordSyscallRequest, (SYSCALL_REQUESTED,), None),
         (
-            RECORD_SOURCE_READS,
-            RecordSourceReads,
-            (SYSCALL_REQUESTED, SYSCALL_EXECUTION_STARTED, SYSCALL_SUCCEEDED),
-            None,
-        ),
-        (
-            RECORD_STEP_DECISION_REQUEST,
-            RecordStepDecisionRequest,
-            (SYSCALL_REQUESTED,),
+            RECORD_OPERATION,
+            RecordOperation,
+            (
+                SYSCALL_REQUESTED,
+                SYSCALL_QUEUED,
+                SYSCALL_EXECUTION_STARTED,
+                *CALL_END_MESSAGE_NAMES,
+            ),
             None,
         ),
         (
@@ -544,26 +528,13 @@ def syscall_command_definitions(
             name=name,
             actor_scope=ActorScope.CONTEXT,
             input_model=input_model,
-            fingerprint_projector=_fingerprint_projector(input_model),
+            fingerprint_projector=default_fingerprint_projector(input_model),
             authorizer=_Authorizer(dependencies.state_selector),
             decision=_Decision(input_model, dependencies),
             emitted_message_names=emitted,
             dynamic_emitted_message_policy=dynamic_policy,
         )
         for name, input_model, emitted, dynamic_policy in specifications
-    )
-
-
-def _fingerprint_projector(input_model: type[BaseModel]) -> FingerprintProjector:
-    """The decision request names its retained body's digest; every other
-    command projects its whole input."""
-
-    if input_model is not RecordStepDecisionRequest:
-        return default_fingerprint_projector(input_model)
-    return FingerprintProjector(
-        projection_model=StepDecisionRequestFingerprint,
-        covered_input_fields=tuple(RecordStepDecisionRequest.model_fields),
-        project=project_step_decision_request_fingerprint,
     )
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     permitted_workspace_context,
     post_directed_message,
@@ -15,7 +16,6 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunFilesView
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 
 pytestmark = pytest.mark.contract_family("runtime.context")
 
@@ -33,10 +33,10 @@ async def _files(
     return DashboardCodeRunFilesView.model_validate(response.json())
 
 
-def _answered(state: ContextState, message_id: str, notes: int) -> bool:
+def _answered(state: ContextView, message_id: str, notes: int) -> bool:
     return (
-        len(state.code_runs.notes) == notes
-        and str(state.code_runs.notes[-1].input_message_id) == message_id
+        len(state.notes) == notes
+        and str(state.notes[-1].input_message_id) == message_id
     )
 
 
@@ -64,7 +64,7 @@ async def test_a_workspace_agent_is_woken_by_messages_not_by_its_own_writes(
                 predicate=lambda state: _answered(state, message, 1),
                 what="the writing inference to conclude",
             )
-            (first_run,) = first.code_runs.settled
+            (first_run,) = first.code_run_ends
             assert first_run.outcome is CodeRunOutcome.SUCCEEDED, first_run.traceback
             first_files = await _files(
                 host, workspace, str(first_run.claim.code_run_id)
@@ -83,7 +83,7 @@ async def test_a_workspace_agent_is_woken_by_messages_not_by_its_own_writes(
                 predicate=lambda state: _answered(state, message, 2),
                 what="the second directed message's inference to conclude",
             )
-            first_again, second_run = second.code_runs.settled
+            first_again, second_run = second.code_run_ends
             assert first_again == first_run
             assert second_run.outcome is CodeRunOutcome.SUCCEEDED, second_run.traceback
             second_files = await _files(
@@ -105,6 +105,6 @@ async def test_a_workspace_agent_is_woken_by_messages_not_by_its_own_writes(
                 predicate=lambda state: _answered(state, message, 3),
                 what="the third directed message's inference to conclude",
             )
-            assert third.code_runs.settled == second.code_runs.settled
+            assert third.code_run_ends == second.code_run_ends
             assert inference.request_count == 5
         assert inference.exhausted_requests == 0

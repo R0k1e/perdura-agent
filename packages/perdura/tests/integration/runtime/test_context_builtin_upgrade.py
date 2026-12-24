@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source
+from helpers.context_view import ContextView
 from helpers.conversation_runs import permitted_personal_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -26,7 +27,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.primitive.json import canonical_json
 
@@ -35,11 +35,13 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
 _EDITED = frozenset({"claude-code-provider", "litellm", "weixin"})
 
 
-def _stored_context(store: Path, context_id: str) -> ContextState:
+def _stored_context(store: Path, context_id: str) -> ContextView:
     path = context_store_path(store, ContextId(context_id))
     with sqlite_transaction(path) as connection:
-        return assemble_context_state(
-            read_current_state_on(connection, path=path, scope=MessageScope.CONTEXT)
+        return ContextView(
+            assemble_context_state(
+                read_current_state_on(connection, path=path, scope=MessageScope.CONTEXT)
+            )
         )
 
 
@@ -52,7 +54,7 @@ def _children(host: LaneHost, parent_id: str) -> list[str]:
     ]
 
 
-def _pins(state: ContextState) -> dict[str, str]:
+def _pins(state: ContextView) -> dict[str, str]:
     return {
         str(binding.name): str(binding.content_digest)
         for binding in state.record.declarations.plugin_bindings
@@ -80,7 +82,7 @@ async def _personal_with_open_workspace(host: LaneHost, inference) -> tuple[str,
         predicate=lambda state: any(
             note.text == "The workspace is open."
             and str(note.input_message_id) == message
-            for note in state.code_runs.notes
+            for note in state.notes
         ),
         what="Personal to finish opening the workspace",
     )
@@ -89,7 +91,7 @@ async def _personal_with_open_workspace(host: LaneHost, inference) -> tuple[str,
         host_server_state(host.app),
         context_id=workspace_id,
         predicate=lambda state: any(
-            note.text == "Ready for the next request." for note in state.code_runs.notes
+            note.text == "Ready for the next request." for note in state.notes
         ),
         what="the workspace to wait for its next request",
     )
@@ -140,8 +142,8 @@ async def test_a_builtin_source_change_repins_at_start_and_every_context_opens(
             str(item.manifest.name): str(item.content_digest) for item in shipped
         }
         assert after.record.revision == before.record.revision + 1
-        assert after.log_position == before.log_position + 1
-        assert after.operations.operations == before.operations.operations
+        assert after.position == before.position + 1
+        assert after.operations == before.operations
         assert after.record.instructions == before.record.instructions
         assert (
             after.record.declarations.permissions
@@ -151,7 +153,7 @@ async def test_a_builtin_source_change_repins_at_start_and_every_context_opens(
         async with open_lane_host(store) as host:
             personal = await host.http.get("/ui-api/v1/personal-context")
             assert personal.status_code == 200, personal.text
-        assert _stored_context(store, personal_id).log_position == after.log_position
+        assert _stored_context(store, personal_id).position == after.position
 
 
 async def test_a_builtin_the_host_no_longer_ships_is_released_and_every_context_opens(
@@ -192,13 +194,13 @@ async def test_a_builtin_the_host_no_longer_ships_is_released_and_every_context_
         after = _stored_context(store, personal_id)
         assert "weixin" not in _pins(after)
         assert set(_pins(after)) == set(_pins(before)) - {"weixin"}
-        assert after.log_position == before.log_position + 1
+        assert after.position == before.position + 1
         assert _released_in_history(store, personal_id) == [["weixin"]]
 
         async with open_lane_host(store) as host:
             personal = await host.http.get("/ui-api/v1/personal-context")
             assert personal.status_code == 200, personal.text
-        assert _stored_context(store, personal_id).log_position == after.log_position
+        assert _stored_context(store, personal_id).position == after.position
 
 
 def _released_in_history(store: Path, context_id: str) -> list[list[str]]:
