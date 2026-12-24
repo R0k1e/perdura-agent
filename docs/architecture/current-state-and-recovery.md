@@ -375,8 +375,12 @@ in-process monitor's periodic record, or the `faulthandler` stack written
 before a kill), the committed Operations and those with unknown outcome (from
 the Operation ledger, not the process), and the time of the latest namespace
 commit. Python from an interrupted CodeRun is never resumed or executed again;
-the call stack is not restored. Its settlement is an Inbox input and wakes the
-model by the ordinary wake table.
+the call stack is not restored. When the inference that submitted it is still
+open, the next start replays that inference, and the settlement is its call's
+result: it wakes nothing. Otherwise the settlement is an Inbox input and wakes
+the model by the ordinary wake table. No inference is admitted for a Context
+until all that the last Host left running there is settled, so one inference
+reads the settlements together with any message that waited.
 
 A Host that runs CodeRuns also settles what an earlier Host left in a Step, and
 runs no Step for it. A call that never began, one awaiting an approval

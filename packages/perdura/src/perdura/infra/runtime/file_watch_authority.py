@@ -1200,7 +1200,8 @@ class FileWatchAuthority:
         Its observations read the Context's workspace grants and the Allow
         once its registration took on a card that named this watch, while
         the watch is active. The person allowed watching the folder, so the
-        grant of that folder covers the entries the watch reads below it.
+        grant of that folder, in Settings too, covers the entries the watch
+        reads below it.
         """
         recorded = (
             state.workspace_grants
@@ -1218,8 +1219,6 @@ class FileWatchAuthority:
                 )
             )
         )
-        if not granted:
-            return policy
         folder = (
             subscription.source.directory
             if isinstance(subscription.source, FileEventSource)
@@ -1227,9 +1226,11 @@ class FileWatchAuthority:
         )
         watched = tuple(
             entry.model_copy(update={"extent": GrantExtent.CONTAINING})
-            for entry in granted
+            for entry in (*policy.lineage.always_allow, *granted)
             if entry.kind is EscalationKind.READ_PROTECTED and entry.target == folder
         )
+        if not granted and not watched:
+            return policy
         return policy.model_copy(
             update={"granted": tuple(dict.fromkeys((*granted, *watched)))}
         )

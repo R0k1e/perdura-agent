@@ -844,13 +844,16 @@ def unspent_approval(
     )
 
 
-def answered_for_the_goal(
-    state: ContextState, request_message_id: MessageId
-) -> tuple[AlwaysAllowEntry, ...] | None:
-    """The sandbox entries a lasting answer to another card allows a call of code.
+def covered_by_a_standing_grant(
+    state: ContextState,
+    request_message_id: MessageId,
+    always_allow: tuple[AlwaysAllowEntry, ...],
+) -> bool:
+    """Whether the grants in force now allow all that this open card asks.
 
-    None while this card still needs its own answer. An object a lasting
-    answer allows is a rule by then, which the call's next check reads.
+    ``always_allow`` is what Settings hold now. An earlier answer for good
+    allows nothing by itself: its entry may have been removed since. An
+    object a lasting answer allows is a rule by then.
     """
 
     asked = message_by_id(state.communication, request_message_id)
@@ -861,28 +864,14 @@ def answered_for_the_goal(
         or not isinstance(card := asked.content.request, ApprovalRequest)
         or card.blocks
     ):
-        return None
-    # An approval card takes one answer, and a current view holds the cards
-    # of the current goal epoch with their answers.
-    granted: list[AlwaysAllowEntry] = []
-    for other in state.communication.interaction_requests():
-        if (
-            not isinstance(other.content, InteractionRequestContent)
-            or not isinstance(request := other.content.request, ApprovalRequest)
-            or request.goal_epoch != card.goal_epoch
-        ):
-            continue
-        answer = state.communication.interaction_response_for(other.message_id)
-        if (
-            answer is not None
-            and isinstance(answer.content, InteractionResponseContent)
-            and isinstance(response := answer.content.response, ApprovalResponse)
-            and response.decision
-            not in {ApprovalDecision.APPROVE, ApprovalDecision.DENY}
-        ):
-            granted.extend(request.sandbox_entries_for(response))
+        return False
+    workspace = (
+        state.workspace_grants
+        if state.record.permission_goal_epoch == card.goal_epoch
+        else ()
+    )
     covered = all(
-        any(allow_covers(entry, item) for entry in granted)
+        any(allow_covers(entry, item) for entry in (*workspace, *always_allow))
         for item in card.always_allow
     )
     ruled = all(
@@ -891,7 +880,7 @@ def answered_for_the_goal(
         for requirement in permission.requirements
         if is_domain_authorization(requirement)
     )
-    return card.always_allow if covered and ruled else None
+    return covered and ruled
 
 
 def _is_ruled(state: ContextState, requirement: PermissionRequirement) -> bool:

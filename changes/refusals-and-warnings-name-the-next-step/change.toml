@@ -9,7 +9,7 @@ summary = "Six hints that 0.1.4 gave the Agent stopped when the execution model 
 [change.approval]
 actor = "repository owner"
 recorded_at = 2026-12-25
-statement = "Covered by the scope of the core closure of 2026-12-25, which loses no user-visible feature. The scope and this task were relayed by the coordinating Agent; the implementing Agent did not see the approval itself."
+statement = "Approved the architecture consolidation plan. Its section 8.u requires that no existing feature is lost; this change restores one that was. The coordinating Agent scheduled it and passed the direction on."
 
 [change.contract]
 version = 1
