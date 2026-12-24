@@ -23,9 +23,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.host_file_read import authorized_host_file
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.legacy.run_rebind import run_rebind_authority
-from perdura.kernel.legacy.runs import run_by_id
 
 
 @dataclass(frozen=True)
@@ -48,37 +45,23 @@ class EmailCertificateAuthority:
             runtime_root = context_runtime_root(root, execution.context_id)
             environment_root = context_environment_root(root, execution.context_id)
             media_inputs_root = context_media_inputs_root(root, execution.context_id)
-            if execution.run_id is None:
-                # Code reads it under the Context's files as they are now.
-                configuration = await self.configurations.configuration_for_held(state)
-                projection = self.filesystems.context_projection_held(configuration)
-                compiled = self.profile.compile_for_owner(
-                    policy=policy,
-                    configuration=configuration,
-                    projection=projection,
-                    runtime_root=runtime_root,
-                    environment_root=environment_root,
-                    media_inputs_root=media_inputs_root,
-                    constructor_private_tmp=False,
-                    runtime_ipc_root=None,
-                    isolation_released=False,
-                    publication_only=False,
-                    constructs_process_home=False,
-                )
-            else:
-                run = await self.configurations.run_with_configuration(
-                    run_by_id(state, execution.run_id)
-                )
-                projection = await self.filesystems.projection_held(run)
-                authority = run_rebind_authority(state, run, file_policy=policy)
-                compiled = self.profile(
-                    activation=RunActivation(**authority.model_dump()),
-                    projection=projection,
-                    runtime_root=runtime_root,
-                    environment_root=environment_root,
-                    media_inputs_root=media_inputs_root,
-                    constructor_private_tmp=False,
-                )
+            # Code reads it under the Context's files as they are now; an owner
+            # a released build's Run recorded reads them the same way.
+            configuration = await self.configurations.configuration_for_held(state)
+            projection = self.filesystems.context_projection_held(configuration)
+            compiled = self.profile.compile_for_owner(
+                policy=policy,
+                configuration=configuration,
+                projection=projection,
+                runtime_root=runtime_root,
+                environment_root=environment_root,
+                media_inputs_root=media_inputs_root,
+                constructor_private_tmp=False,
+                runtime_ipc_root=None,
+                isolation_released=False,
+                publication_only=False,
+                constructs_process_home=False,
+            )
             with authorized_host_file(
                 path,
                 purpose="email-ca-sources",

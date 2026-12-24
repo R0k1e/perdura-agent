@@ -155,8 +155,6 @@ from perdura.kernel.execution.sandbox_errors import (
     WorkspaceFolderMissing,
     error_category,
 )
-from perdura.kernel.legacy.closure import legacy_closure, needs_closure
-from perdura.kernel.legacy.runs import open_runs
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -202,8 +200,6 @@ from perdura.primitive.identities import (
 )
 from returns.result import Failure, Result, Success
 
-# Each pass ends at least one retired Run or Step, or the closure is done.
-_CLOSURE_PASSES = 16
 # The Agent reads this as the cause of what could not go on.
 _FLAGS_LOST = (
     "The stored settings of its request cannot be read, so what it may do is unknown"
@@ -398,12 +394,6 @@ class AdmissionHold(Protocol):
     ) -> None: ...
 
 
-class RetiredRunCompletion(Protocol):
-    """Release the retired Runs this open ended, and tell what they delivered."""
-
-    async def __call__(self, state: ContextState, ended: frozenset[RunId]) -> None: ...
-
-
 @dataclass
 class _ExecutionResourceRelease:
     outcome: Result[None, BaseException] | None = None
@@ -434,7 +424,6 @@ class ContextLanes:
         context_id: ContextId,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
-        complete_retired_runs: RetiredRunCompletion | None = None,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: ExecutionConfig,
@@ -453,7 +442,6 @@ class ContextLanes:
         self._code_windows = code_windows
         self._admission = admission
         self._configurations = configurations
-        self._complete_retired_runs = complete_retired_runs
         self._instance_root = instance_root
         self._generations = FilesystemNamespaceGenerationStore(instance_root)
         self._clock = clock
@@ -622,37 +610,6 @@ class ContextLanes:
                 RuntimeError(
                     "The Host stopped during this Maintenance; its edits were discarded"
                 ),
-            )
-
-    async def _close_retired_runs(self) -> None:
-        """End what retired Runs left open, then tell what those delivered.
-
-        Each pass commits what committed state still needs, so the closure
-        finishes after any stop; a Context whose retired Runs have all ended
-        reads nothing more. Only the Runs this open ended are told, once.
-        """
-
-        current = await self._contexts.current(self.context_id)
-        if not needs_closure(current):
-            return
-        unended = frozenset(run.invocation.run_id for run in open_runs(current))
-        for _ in range(_CLOSURE_PASSES):
-            if not needs_closure(await self._contexts.current(self.context_id)):
-                break
-            commands = legacy_closure(
-                await self._snapshot(),
-                occurred_at=self._clock(),
-                operation_recovery=self._operation_recovery,
-            )
-            if not commands:
-                break
-            for command in commands:
-                await self._submit_retry(command)
-        else:
-            raise RuntimeError("Retired Runs did not close")
-        if self._complete_retired_runs is not None and unended:
-            await self._complete_retired_runs(
-                await self._contexts.current(self.context_id), unended
             )
 
     async def _with_carried_steps(self, state: ContextState) -> ContextState:
@@ -1793,7 +1750,6 @@ class ContextLanes:
             raise
         try:
             # Subscribe first, then recover exactly the current materialized state.
-            await self._close_retired_runs()
             state = await self._supervised_state()
             recovered_code = (
                 bool(state.code_runs.running) and self._admission is not None
@@ -1915,7 +1871,6 @@ class ContextScheduler:
         *,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
-        complete_retired_runs: RetiredRunCompletion | None = None,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: ExecutionConfig,
@@ -1938,7 +1893,6 @@ class ContextScheduler:
         self._diagnostics = diagnostics
         self._restart_policy = restart_policy
         self._configurations = configurations
-        self._complete_retired_runs = complete_retired_runs
         self._instance_root = instance_root
         self._clock = clock
         self._execution = execution_config
@@ -2012,7 +1966,6 @@ class ContextScheduler:
             context_id=context_id,
             contexts=self._contexts,
             configurations=self._configurations,
-            complete_retired_runs=self._complete_retired_runs,
             instance_root=self._instance_root,
             clock=self._clock,
             execution_config=self._execution,

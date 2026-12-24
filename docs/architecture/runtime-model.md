@@ -517,7 +517,6 @@ Paths are relative to `packages/perdura/src/perdura/`:
 - `infra/coderun/`: the code host: the resident process, its effects and
   calls.
 - `infra/runtime/execution/operation_executor.py`: Operation dispatch.
-- `kernel/legacy/closure.py`: the one closure of retired Runs at Context open.
 - `infra/runtime/context_execution_access.py`: recorded caller validation and
   coordinated Context writes.
 - `bootstrap/application_host.py`: final composition and lifetime order.

@@ -16,7 +16,6 @@ from perdura.infra.inbox.scheduler import (
     ExecuteContextInference,
     ExecutionConfigurations,
     ExecutionContexts,
-    RetiredRunCompletion,
     SettleCodeRunCallback,
 )
 from perdura.infra.runtime.context_observer_supervisor import (
@@ -160,7 +159,6 @@ class CallbackCodeRuns:
 def build_native_scheduler(
     contexts: ExecutionContexts,
     instance_root: Path,
-    complete_retired_runs: RetiredRunCompletion | None = None,
     *,
     owner: ContextId,
     clock: Callable[[], OccurredAt] = _now,
@@ -207,7 +205,6 @@ def build_native_scheduler(
         configurations=NativeExecutionConfigurationChecks(contexts, owner)
         if configurations is None
         else configurations,
-        complete_retired_runs=complete_retired_runs,
         instance_root=instance_root,
         clock=clock,
         execution_config=execution_config,
