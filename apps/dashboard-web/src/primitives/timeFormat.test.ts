@@ -8,7 +8,6 @@ import {
   formatLifecycleParts,
   formatRelativeInstant,
   getPreferredTimeZone,
-  instantSortKey,
   setPreferredTimeZone,
   shiftCivilDate,
   zonedMidnight,
@@ -85,14 +84,9 @@ describe("guard: only a finite, positive instant is recorded", () => {
     expect(formatLifecycleParts(value)).toBeNull();
   });
 
-  it.each(NOT_RECORDED_INSTANTS)("instantSortKey(%p) sorts to the very beginning", (value) => {
-    expect(instantSortKey(value)).toBe(Number.NEGATIVE_INFINITY);
-  });
-
   it("treats a recorded instant as everything the guard is not", () => {
     expect(formatAbsoluteInstant(1_700_000_000)).not.toBe("not recorded");
     expect(formatLifecycleParts(1_700_000_000)).not.toBeNull();
-    expect(instantSortKey(1_700_000_000)).toBeGreaterThan(Number.NEGATIVE_INFINITY);
   });
 });
 
@@ -292,25 +286,6 @@ describe("determinism: the same input in the same state always renders the same 
       expect(formatDateInstant(epochSeconds)).toBe(formatDateInstant(epochSeconds));
       expect(formatClockInstant(epochSeconds)).toBe(formatClockInstant(epochSeconds));
     }
-  });
-});
-
-describe("instantSortKey: chronological order, unrecorded instants first", () => {
-  it("orders a shuffled mix of recorded and unrecorded instants correctly", () => {
-    const recorded = randomRecordedInstants(99, 30);
-    const mixed: Array<number | null> = [...recorded, null, null, 0, -5];
-    const sorted = [...mixed].sort((left, right) => instantSortKey(left) - instantSortKey(right));
-
-    const firstRecordedIndex = sorted.findIndex(
-      (value) => value !== null && value !== 0 && value !== -5,
-    );
-    // Every unrecorded value (null, 0, a negative) sorts before every
-    // recorded one.
-    expect(sorted.slice(0, firstRecordedIndex).every((value) => value === null || value! <= 0)).toBe(
-      true,
-    );
-    const recordedTail = sorted.slice(firstRecordedIndex) as number[];
-    expect(recordedTail).toEqual([...recordedTail].sort((left, right) => left - right));
   });
 });
 

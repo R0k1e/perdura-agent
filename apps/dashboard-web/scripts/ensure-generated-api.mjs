@@ -11,7 +11,6 @@ const repositoryRoot = resolve(webRoot, "../..");
 const stampPath = resolve(repositoryRoot, ".cache/dashboard-generated-api/source-fingerprint");
 
 export const GENERATION_INPUTS = Object.freeze([
-  "schemas/openapi/public-v1.json",
   "schemas/openapi/ui-v1.json",
   "schemas/openapi/bridge-v1.json",
   "apps/dashboard-web/orval.config.ts",
@@ -23,8 +22,6 @@ export const GENERATION_INPUTS = Object.freeze([
 ]);
 
 export const GENERATED_OUTPUTS = Object.freeze([
-  "public/client.ts",
-  "public/schemas/index.ts",
   "ui/client.ts",
   "ui/schemas/index.ts",
   "bridge/client.ts",
@@ -104,7 +101,7 @@ export async function ensureGenerated({ force = false } = {}) {
     throw new Error(
       "[dashboard_generated_api] location=src/generated " +
         "cause=generator succeeded without all client outputs " +
-        "expected=public, ui, and bridge clients",
+        "expected=ui and bridge clients",
     );
   }
   if (await generationFingerprint() !== expected) {

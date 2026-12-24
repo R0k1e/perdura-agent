@@ -513,7 +513,7 @@ its production and test implementations.
 | Diagnostics, telemetry and health | [Diagnostics, telemetry and health](architecture/diagnostics-telemetry-and-health.md) |
 | Retention, archive and restore | [Archive, retention and restore](architecture/archive-retention-and-restore.md) |
 | Installation, release and rollback | [Installation, release, upgrade and rollback](architecture/installation-release-upgrade-and-rollback.md) |
-| Selection, validation and receipt reuse | [Validation and receipts](architecture/validation-and-receipts.md) |
+| Test selection and validation | [Validation](architecture/validation-and-receipts.md) |
 | Public contributions and integration | [Contribution workflow](architecture/delivery-protocol.md) |
 
 ## Repository and contribution authorities

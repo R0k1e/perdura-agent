@@ -47,7 +47,12 @@ from perdura.plugins.builtin.claude_code_provider.credentials import (
     resolve_claude_code_token,
 )
 from perdura.plugins.network_httpx import host_configured_client
-from perdura.plugins.provider_http import mask_search_rows, read_replacement_credentials
+from perdura.plugins.provider_http import (
+    mask_search_rows,
+    materialize_host_search_login,
+    read_replacement_credentials,
+    require_search_model,
+)
 
 _SEARCH_MAX_TOKENS = 4096
 _SEARCH_INSTRUCTION = (
@@ -55,16 +60,6 @@ _SEARCH_INSTRUCTION = (
     "the most relevant results. Do not answer from prior knowledge without "
     "searching first."
 )
-
-
-def _require_search_model(request: ProviderSearchRequest) -> str:
-    model = request.model.strip()
-    if not model:
-        raise ProviderSearchError(
-            "Claude Code model unavailable for provider web search.",
-            retryable=False,
-        )
-    return model
 
 
 def _claude_messages_url(api_base: str | None) -> str:
@@ -93,42 +88,19 @@ async def prepare_claude_code_search_credentials(
 ) -> MaterializedProviderSearchCredentials:
     """Bind one Host reading to an admitted attempt and its resolver owner."""
 
-    auth_file = config.args.get("auth_file")
-    if auth_file is not None and (not isinstance(auth_file, str) or auth_file.strip()):
-        raise ProviderSearchError(
-            "Explicit Claude auth files require File preparation", retryable=False
-        )
-    route = prepare_claude_code_search_route(config)
-    try:
-        token = await run_sync(credentials.resolve_access_token, abandon_on_cancel=True)
-    except Exception:
-        raise ProviderSearchError(
-            "Claude Host subscription credential is unavailable", retryable=False
-        ) from None
-    if not token:
-        raise ProviderSearchError(
-            "Claude Host subscription credential is unavailable", retryable=True
-        )
-
-    async def invoke(request: ProviderSearchRequest) -> tuple[ProviderSearchRow, ...]:
-        if (
-            (request.model, request.api_base) != (route.model, route.api_base)
-            or request.auth_file is not None
-            or request.api_key is not None
-        ):
-            raise ProviderSearchError(
-                "Prepared Claude search route changed", retryable=False
-            )
-        return await claude_code_search_with_token(
+    return await materialize_host_search_login(
+        config,
+        prepare_claude_code_search_route(config),
+        provider="Claude",
+        read=credentials.resolve_access_token,
+        access_token=lambda token: token,
+        carried=lambda token: claude_code_request_credentials(token or ""),
+        search=lambda request, token: claude_code_search_with_token(
             request,
-            token=token,
+            token=token or "",
             invalidate=credentials.invalidate,
             resolve=credentials.resolve_access_token,
-        )
-
-    return MaterializedProviderSearchCredentials(
-        executor=invoke,
-        mask=secret_mask(claude_code_request_credentials(token)),
+        ),
     )
 
 
@@ -178,7 +150,7 @@ async def claude_code_search_with_token(
             "Claude Code subscription token unavailable. Log in via `claude login`.",
             retryable=True,
         )
-    model = _require_search_model(request)
+    model = require_search_model(request, provider="Claude Code")
     payload = validate_json_object_projection(
         {
             "model": model,

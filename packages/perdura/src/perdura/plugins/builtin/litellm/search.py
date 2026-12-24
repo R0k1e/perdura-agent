@@ -47,6 +47,7 @@ from perdura.plugins.builtin.litellm.stream_owner import (
     end_stream_without_finish_reason,
     own_stream,
 )
+from perdura.plugins.provider_http import require_search_model
 
 type LiteLLMSearchKwargs = dict[str, object]
 type LiteLLMSearchCall = Callable[..., Awaitable[object]]
@@ -290,16 +291,6 @@ def _require_api_key(request: ProviderSearchRequest, *, protocol: str) -> str:
     return api_key
 
 
-def _require_model(request: ProviderSearchRequest, *, protocol: str) -> str:
-    model = request.model.strip()
-    if not model:
-        raise ProviderSearchError(
-            f"{protocol} model unavailable for provider web search.",
-            retryable=False,
-        )
-    return model
-
-
 def _client_kwargs(
     request: ProviderSearchRequest,
     payload: JsonObject,
@@ -308,7 +299,7 @@ def _client_kwargs(
 ) -> LiteLLMSearchKwargs:
     kwargs: LiteLLMSearchKwargs = {
         **payload,
-        "model": _require_model(request, protocol=protocol),
+        "model": require_search_model(request, provider=protocol),
         "num_retries": 0,
         "api_key": _require_api_key(request, protocol=protocol),
     }
