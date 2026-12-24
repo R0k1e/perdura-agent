@@ -43,10 +43,10 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.kernel.communication.card_queries import (
     allowed_once_for_call,
-    answered_for_the_goal,
     approval_answer,
     approval_still_applies,
     code_waits_on_card,
+    covered_by_a_standing_grant,
     denied_card,
     unanswered_cards,
     unspent_approval,
@@ -403,10 +403,17 @@ async def test_a_lasting_answer_becomes_a_rule_in_the_same_commit(
     assert (rule.object, rule.lifetime) == (_object("x").object, lifetime)
     grants = await store.read(lambda rows: rows.get(WORKSPACE_GRANTS, "singleton"))
     assert (grants is not None and grants.entries == (_FOLDER,)) is task
-    # The other call's open card is answered by the lasting one.
-    assert await store.read(
-        lambda rows: answered_for_the_goal(rows, context_of(rows), MessageId("other"))
-    ) == (_FOLDER,)
+    # A task answer covers the other call's open card. An answer for good
+    # covers it only while Settings hold its entry.
+    for settings, covered in (((), task), ((_FOLDER,), True)):
+        assert (
+            await store.read(
+                lambda rows, settings=settings: covered_by_a_standing_grant(
+                    rows, context_of(rows), MessageId("other"), settings
+                )
+            )
+            is covered
+        )
     await store.log.close()
 
 
