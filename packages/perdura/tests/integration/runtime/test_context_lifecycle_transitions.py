@@ -435,7 +435,6 @@ async def test_operator_resource_grant_patch_commits_to_its_source_context(
         state = await opened.contexts.snapshot(context_id)
         configuration = await opened.configurations.configuration_for(state)
         secret_backend = SecretOperationBackend(
-            tmp_path / "secret-operations.json",
             LocalSecretBackend(tmp_path / "secrets.json"),
         )
         config = build_test_config_service(
@@ -642,7 +641,6 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
             await opened.contexts.snapshot(child)
         )
         backend = SecretOperationBackend(
-            tmp_path / "secret-operations.json",
             LocalSecretBackend(tmp_path / "secrets.json"),
         )
         config = build_test_config_service(

@@ -47,7 +47,6 @@ def build_test_runtime_config() -> RuntimeConfig:
 def build_test_secret_backend(instance_dir: Path) -> SecretOperationBackend:
     secrets_dir = instance_dir / "secrets"
     return SecretOperationBackend(
-        secrets_dir / "operations.json",
         build_secret_backend(
             build_test_bootstrap_config().runtime.security.secret_backend,
             secrets_dir,
