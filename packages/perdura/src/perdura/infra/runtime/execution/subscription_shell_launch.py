@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -30,12 +30,14 @@ from perdura.infra.persistence.context.layout import (
     context_media_inputs_root,
     context_runtime_cache_key,
     context_runtime_root,
+    runtime_environment_root,
 )
 from perdura.infra.runtime.execution.host_execution_file_admission import (
     CurrentFilePolicyResolver,
     HostExecutionFileAdmission,
 )
 from perdura.infra.runtime.execution.run_sandbox_profile import (
+    CompiledRunSandboxProfile,
     ContextRunSandboxProfileResolver,
 )
 from perdura.infra.runtime.instance_cache import CacheArea
@@ -97,6 +99,31 @@ class SubscriptionShellLaunch(HostExecutionFileAdmission):
 
 class AppConfinementUnavailable(RuntimeError):
     pass
+
+
+def _with_the_provisioned_environment(
+    plan: CompiledRunSandboxProfile, environment_root: Path
+) -> CompiledRunSandboxProfile:
+    """The plan, granting the Python environment only where it exists.
+
+    A CodeRun's start provisions the environment; a command does not, and an
+    empty directory in its place would discard what an evicted environment
+    recorded. A grant without a directory fails the start of the command.
+    """
+    environment = runtime_environment_root(environment_root)
+    if environment.is_dir():
+        return plan
+    absent = str(environment.resolve())
+    return replace(
+        plan,
+        profile=plan.profile.model_copy(
+            update={
+                "runtime_rw_paths": tuple(
+                    path for path in plan.profile.runtime_rw_paths if path != absent
+                )
+            }
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -163,12 +190,20 @@ class SubscriptionShellLaunchFactory:
                     boundary.kind is ProcessBoundaryKind.BWRAP
                     and not boundary.isolation_released
                 )
-                execution = partial(
-                    roots,
-                    constructor_private_tmp=private_tmp,
-                    isolation_released=boundary.isolation_released,
-                    publication_only=False,
-                )
+
+                def execution(
+                    *, policy: CurrentFilePolicy
+                ) -> CompiledRunSandboxProfile:
+                    return _with_the_provisioned_environment(
+                        roots(
+                            policy=policy,
+                            constructor_private_tmp=private_tmp,
+                            isolation_released=boundary.isolation_released,
+                            publication_only=False,
+                        ),
+                        environment_root,
+                    )
+
                 # A Context can serve App commands before it has ever opened a Run.
                 for directory in (
                     environment_root,
