@@ -651,42 +651,85 @@ def _describe_last_message(payload: object) -> str:
 
 
 def _input_text(payload: object) -> str:
-    """What a new inference's request works on, as JSON text.
+    """What the inference behind a request was asked to work on, JSON-escaped.
 
-    The `[Input]` carries what another Agent sent. A person's Message it only
-    names: the text is the `[Tail]` entry of that Message.
+    That is the `[Input]` of the newest user message carrying one, which later
+    requests of the same inference repeat ahead of their results, followed by
+    what that input names: the entry of each Message it gives by id, and the
+    instructions when the Context has just opened. The rest of the history is
+    left out: it shows earlier inputs and what arrived since. A request with no
+    `[Input]` asks with its newest user message.
     """
 
-    messages = (
-        payload.get("messages") or payload.get("input")
-        if isinstance(payload, dict)
-        else None
-    )
-    last = messages[-1] if isinstance(messages, list) and messages else None
-    if not isinstance(last, dict) or last.get("role") != "user":
-        return ""
-    content = last.get("content")
-    text = (
-        content
-        if isinstance(content, str)
-        else "\n\n".join(
-            part["text"]
-            for part in content or ()
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
-        )
-    )
-    before, marker, given = text.rpartition("[Input]\n")
-    if not marker:
-        return ""
-    named = set(re.findall(r'"message_id": "([^"]+)"', given))
-    # `[Tail]` lists each Message as "[<entry id> message]", then its id and text.
-    entries = re.split(r"\n(?=\[(?:e_[0-9a-z]+ |[A-Z]))", before)
-    said = [
-        entry
-        for entry in entries
-        if (body := entry.partition("]\n")[2]) and body.split(" ", 1)[0] in named
-    ]
-    return json.dumps("\n\n".join((*said, given)), ensure_ascii=False)
+    asked = _user_texts(payload)
+    for text in reversed(asked):
+        _, marker, woken_by = text.rpartition("[Input]\n")
+        if marker:
+            named = _named_entries("\n\n".join(asked), woken_by)
+            return json.dumps("\n\n".join((woken_by, *named)), ensure_ascii=False)
+    return json.dumps(asked[-1] if asked else "", ensure_ascii=False)
+
+
+def _user_texts(payload: object) -> list[str]:
+    """The text of each user message of a request, in order."""
+
+    if not isinstance(payload, dict):
+        return []
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        messages = payload.get("input")
+    if not isinstance(messages, list):
+        return []
+    texts: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            texts.append(content)
+        elif isinstance(content, list):
+            texts.append(
+                "\n".join(
+                    part["text"]
+                    for part in content
+                    if isinstance(part, dict) and isinstance(part.get("text"), str)
+                )
+            )
+    return texts
+
+
+_ENTRY_HEADER = re.compile(r"^\[[^\]\n]*\]", re.MULTILINE)
+
+
+def _named_entries(prompt: str, woken_by: str) -> list[str]:
+    """The prompt's entries that hold what an `[Input]` names by reference."""
+
+    try:
+        current, _ = json.JSONDecoder().raw_decode(woken_by.lstrip())
+    except ValueError:
+        return []
+    message_ids: set[str] = set()
+    opening = False
+    pending = [current]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            opening = opening or "opening" in value
+            if isinstance(value.get("message_id"), str):
+                message_ids.add(value["message_id"])
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    starts = [header.start() for header in _ENTRY_HEADER.finditer(prompt)]
+    entries: list[str] = []
+    for start, end in zip(starts, (*starts[1:], len(prompt)), strict=True):
+        entry = prompt[start:end]
+        header, _, body = entry.partition("\n")
+        if (opening and header.endswith(" instructions]")) or any(
+            body.startswith(f"{message_id} ") for message_id in message_ids
+        ):
+            entries.append(entry)
+    return entries
 
 
 def is_setup_provider_test_request(payload: object) -> bool:
@@ -854,7 +897,7 @@ class QueuedInferenceServer:
         # of `received_payloads`; None when a request named none.
         self.received_session_ids: list[str | None] = []
         self._responses: deque[ScriptedTurn] = deque(responses)
-        self._marked_answers: list[tuple[str, ScriptedTurn, bool]] = []
+        self._marked_answers: list[tuple[str, ScriptedTurn]] = []
         self._marked_answers_lock = threading.Lock()
         outer = self
 
@@ -1377,37 +1420,31 @@ class QueuedInferenceServer:
         return self._marked_answer(request.payload)
 
     def _marked_answer(self, payload: object) -> ScriptedTurn | None:
-        """Spend the first `answer_when` turn whose marker this payload shows."""
+        """Spend the first marked answer this request's input names."""
 
         if not self._marked_answers:
             return None
         # A marker in any language matches the text the request carries.
-        text = json.dumps(payload, ensure_ascii=False)
-        woken_by = _input_text(payload)
+        asked = _input_text(payload)
         with self._marked_answers_lock:
-            for index, (marker, turn, by_input) in enumerate(self._marked_answers):
-                if marker in (woken_by if by_input else text):
+            for index, (marker, turn) in enumerate(self._marked_answers):
+                if marker in asked:
                     del self._marked_answers[index]
                     return turn
         return None
 
-    def answer_when(
-        self, marker: str, turn: ScriptedTurn, *, by_input: bool = False
-    ) -> QueuedInferenceServer:
-        """Answer the first request whose payload contains `marker` with `turn`.
+    def answer_when(self, marker: str, turn: ScriptedTurn) -> QueuedInferenceServer:
+        """Answer the first request whose input contains `marker` with `turn`.
 
         Two Contexts ask concurrently once a CodeRun hands work to another, so
-        their turns have no order a script can name; the marker names whose
-        request a turn answers. A marked answer is spent once and outside the
+        their turns have no order a script can name; the marker names what the
+        answered inference works on (see `_input_text`), never what its history
+        or instructions show. A marked answer is spent once and outside the
         script. `load` drops any not yet spent.
-
-        A prompt also shows what arrived since its inference was admitted, so
-        another inference's request can carry the marker first. With
-        `by_input` only the `[Input]` a new inference works on is searched.
         """
 
         with self._marked_answers_lock:
-            self._marked_answers.append((marker, turn, by_input))
+            self._marked_answers.append((marker, turn))
         return self
 
     def input_tokens(self, request_payload: object) -> int:
