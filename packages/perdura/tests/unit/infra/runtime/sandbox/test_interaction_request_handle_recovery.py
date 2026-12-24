@@ -38,7 +38,6 @@ from perdura.kernel.context.current_state import (
 )
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
     plan_handle_recovery,
@@ -86,7 +85,7 @@ class _Sandbox:
                 workdir=str(root),
                 context_id=_CONTEXT_ID,
                 run_id=_RUN_ID,
-                runtime_identity=derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1),
+                runtime_identity="interaction-recovery",
             ),
         )
 

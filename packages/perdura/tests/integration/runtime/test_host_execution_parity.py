@@ -24,8 +24,6 @@ from perdura.abi.execution.process_environment import (
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.infra.runtime.sandbox.process_env import build_sandbox_env
 from perdura.infra.runtime.sandbox.shell import PersistentShell
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.primitive.identities import ContextId, RunId
 from perdura.primitive.sdk_environment import configure_litellm_environment
 
 # The builtin LiteLLM Provider is the one that declares a sandbox env mutator.
@@ -68,9 +66,7 @@ def _python_environment(
         host_environment=snapshot,
         host_execution=policy,
         patch_config_path=workdir / "patch.json",
-        runtime_identity=derive_run_runtime_identity(
-            ContextId("context-host-execution-parity"), RunId("run-a"), 1
-        ),
+        runtime_identity="host-execution-parity",
         blob_namespace="abcdefghijklmnopqrstuv",
         provider_env_mutators=_PROVIDER_ENV_MUTATORS,
         task_dotenv=_captured_layers(shared, workdir),
@@ -207,9 +203,7 @@ class TestPythonAndShellShareOnePolicy:
             workdir=workdir,
         )
 
-        assert python["PERDURA_RUNTIME_IDENTITY"] == derive_run_runtime_identity(
-            ContextId("context-host-execution-parity"), RunId("run-a"), 1
-        )
+        assert python["PERDURA_RUNTIME_IDENTITY"] == "host-execution-parity"
 
         (workdir / ".env").write_text(
             "PERDURA_RUNTIME_IDENTITY=forged\n", encoding="utf-8"
