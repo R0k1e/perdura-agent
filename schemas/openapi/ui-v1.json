@@ -24425,7 +24425,6 @@
           "max_fires": {
             "anyOf": [
               {
-                "minimum": 1.0,
                 "type": "integer"
               },
               {
@@ -24504,7 +24503,6 @@
           "max_fires": {
             "anyOf": [
               {
-                "minimum": 1.0,
                 "type": "integer"
               },
               {

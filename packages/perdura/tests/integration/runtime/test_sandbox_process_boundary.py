@@ -23,6 +23,7 @@ from typing import Any, Never
 
 import anyio
 import pytest
+from helpers.idle_maintenance import worth_folding
 from helpers.native_external_runs import native_external_runs
 from helpers.native_run_execution import (
     CallbackCodeRuns,
@@ -1657,7 +1658,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                             channel_id=operator_channel_id(owner),
                             sender_endpoint_id=dashboard_endpoint_id(owner),
                             content=TextMessageContent(
-                                kind=MessageContentKind.TEXT, text="Check an invoice"
+                                kind=MessageContentKind.TEXT,
+                                # Long enough for the idle Maintenance below.
+                                text=worth_folding("Check an invoice"),
                             ),
                             attachments=(),
                             message_id=route_anchor,

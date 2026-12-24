@@ -266,6 +266,13 @@ class TimerAtSource(InertEventSpec, DeferredBoundaryModel):
     fire_at: float
 
 
+def _require_fire_bound(max_fires: int | None) -> None:
+    """A stated fire bound allows at least one firing."""
+
+    if max_fires is not None and max_fires < 1:
+        raise ValueError(f"max_fires must be >= 1; max_fires={max_fires!r}")
+
+
 class TimerEverySource(InertEventSpec, DeferredBoundaryModel):
     """Re-arm one interval after each scheduled instant, up to an optional fire bound."""
 
@@ -277,11 +284,13 @@ class TimerEverySource(InertEventSpec, DeferredBoundaryModel):
     # predicting the vocabulary of a relative timer writes `seconds=`, and the
     # observed failure trace lost three Steps to exactly that guess.
     seconds: float
-    # None fires until the subscription is cancelled.
-    max_fires: int | None = Field(default=None, ge=1, strict=True)
+    # None fires until the subscription is cancelled. The lower bound is
+    # checked below so the published schema stays a plain optional integer.
+    max_fires: int | None = Field(default=None, strict=True)
 
     @model_validator(mode="after")
     def _validate_source(self) -> TimerEverySource:
+        _require_fire_bound(self.max_fires)
         if self.seconds <= 0:
             raise ValueError(
                 f"TimerEverySource.seconds must be > 0; seconds={self.seconds!r}"
@@ -302,11 +311,13 @@ class TimerCronSource(InertEventSpec, DeferredBoundaryModel):
     # renaming either to `seconds` would misstate what it holds.
     cron_expr: str
     timezone_name: str | None = None
-    # None fires until the subscription is cancelled.
-    max_fires: int | None = Field(default=None, ge=1, strict=True)
+    # None fires until the subscription is cancelled. The lower bound is
+    # checked below so the published schema stays a plain optional integer.
+    max_fires: int | None = Field(default=None, strict=True)
 
     @model_validator(mode="after")
     def _validate_source(self) -> TimerCronSource:
+        _require_fire_bound(self.max_fires)
         if not self.cron_expr:
             raise ValueError("TimerCronSource.cron_expr must be non-empty")
         return self
