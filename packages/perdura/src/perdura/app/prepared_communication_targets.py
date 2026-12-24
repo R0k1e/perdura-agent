@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
-from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, context_endpoint_id
+from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
 from perdura.abi.plugin.gateway import IMOperationPort, gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_owner
 from perdura.abi.plugin.messaging_identity import (
@@ -45,7 +45,6 @@ from perdura.kernel.communication.queries import channel_by_id, message_by_id
 from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -253,98 +252,68 @@ class PreparedRequesterApprovalRoute:
     members: tuple[EndpointId, ...]
 
 
-# The execution whose requester is asked: a Run, or the Inference that
-# submitted the code that asks.
-ApprovalAsker = RunId | ContextInferenceOrigin
-
-
 class RequesterApprovalTargets(Protocol):
     async def prepare(
-        self, state: ContextState, asker: ApprovalAsker, reader: CommunicationEndpoint
+        self,
+        state: ContextState,
+        asker: ContextInferenceOrigin,
+        reader: CommunicationEndpoint,
     ) -> PreparedRequesterApprovalRoute | None: ...
 
 
 def requester_approval_source(
-    state: ContextState, asker: ApprovalAsker
+    state: ContextState, asker: ContextInferenceOrigin
 ) -> tuple[ChannelId, CommunicationEndpoint] | None:
     """The one person's conversation that asked for this work, when it is proven."""
 
     context_id = state.record.context_id
     communication = state.communication
-    admission = (
-        state.code_runs.inference_admission(asker.operation_id)
-        if isinstance(asker, ContextInferenceOrigin)
-        else None
+    admission = state.code_runs.inference_admission(asker.operation_id)
+    if admission is None or admission.origin != asker:
+        return None
+    origin = admission.communication_origin
+    if origin is None or origin.source_context_id != context_id:
+        return None
+    answering = admission.responsible_endpoint_id
+    message = message_by_id(communication, origin.message_id)
+    channel_id = origin.channel_id
+    predecessors = {str(admission.origin.operation_id)}
+    previous = admission.continued_from
+    while previous is not None:
+        prior = state.code_runs.inference_admission(previous)
+        if (
+            prior is None
+            or str(previous) in predecessors
+            or prior.origin.input_message_id != admission.origin.input_message_id
+            or prior.communication_origin != origin
+        ):
+            return None
+        predecessors.add(str(previous))
+        previous = prior.continued_from
+    inputs = tuple(
+        item
+        for item in state.inbox.all_entries()
+        if item.claimed_by is not None
+        and item.claimed_by.kind is InputClaimKind.INFERENCE
+        and item.claimed_by.consumer_id in predecessors
     )
-    if admission is not None:
-        if admission.origin != asker:
-            return None
-        origin = admission.communication_origin
-        if origin is None or origin.source_context_id != context_id:
-            return None
-        answering = admission.responsible_endpoint_id
-        message = message_by_id(communication, origin.message_id)
-        channel_id = origin.channel_id
-        predecessors = {str(admission.origin.operation_id)}
-        previous = admission.continued_from
-        while previous is not None:
-            prior = state.code_runs.inference_admission(previous)
-            if (
-                prior is None
-                or str(previous) in predecessors
-                or prior.origin.input_message_id != admission.origin.input_message_id
-                or prior.communication_origin != origin
-            ):
-                return None
-            predecessors.add(str(previous))
-            previous = prior.continued_from
+    if (
+        not inputs
+        and admission.legacy_proof_message_id is not None
+        and admission.origin.run_id is not None
+    ):
         inputs = tuple(
             item
             for item in state.inbox.all_entries()
-            if item.claimed_by is not None
-            and item.claimed_by.kind is InputClaimKind.INFERENCE
-            and item.claimed_by.consumer_id in predecessors
+            if _read_by_run(item, admission.origin.run_id)
         )
-        if (
-            not inputs
-            and admission.legacy_proof_message_id is not None
-            and admission.origin.run_id is not None
-        ):
-            inputs = tuple(
-                item
-                for item in state.inbox.all_entries()
-                if _read_by_run(item, admission.origin.run_id)
-            )
-        elif not any(
-            item.source_message_id == origin.message_id
-            and item.source_context_id == context_id
-            and item.channel_id == channel_id
-            for item in inputs
-        ):
-            return None
-    elif isinstance(asker, ContextInferenceOrigin):
-        run_id = asker.run_id
-        if run_id is None or run_position(state, run_id) is None:
-            return None
-        # A retained execution may predate explicit Inference admission.
-        answering = context_endpoint_id(context_id)
-        message = message_by_id(communication, asker.input_message_id)
-        channel_id = None if message is None else message.channel_id
-        inputs = tuple(
-            item for item in state.inbox.all_entries() if _read_by_run(item, run_id)
-        )
-    else:
-        run_id = asker
-        run = run_by_id(state, run_id)
-        origin = run.invocation.communication_origin
-        if origin is None or origin.source_context_id != context_id:
-            return None
-        answering = run.responsible_endpoint_id
-        message = message_by_id(communication, origin.message_id)
-        channel_id = origin.channel_id
-        inputs = tuple(
-            item for item in state.inbox.all_entries() if _read_by_run(item, run_id)
-        )
+    elif not any(
+        item.source_message_id == origin.message_id
+        and item.source_context_id == context_id
+        and item.channel_id == channel_id
+        for item in inputs
+    ):
+        return None
     if (
         message is None
         or message.channel_id != channel_id
@@ -399,7 +368,10 @@ class CurrentRequesterApprovalTargets:
     secret_backend: SecretOperationPort
 
     async def prepare(
-        self, state: ContextState, asker: ApprovalAsker, reader: CommunicationEndpoint
+        self,
+        state: ContextState,
+        asker: ContextInferenceOrigin,
+        reader: CommunicationEndpoint,
     ) -> PreparedRequesterApprovalRoute | None:
         selected = requester_approval_source(state, asker)
         if selected is None:

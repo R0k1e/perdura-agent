@@ -45,7 +45,7 @@ from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     InterruptedOperationRecovery,
 )
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
+from perdura.primitive.identities import ContextId, OccurredAt, OperationId
 
 NATIVE_EXECUTION_CONFIG = ExecutionConfig(runtime_operation_timeout_seconds=2)
 
@@ -65,12 +65,6 @@ class NativeExecutionConfigurationChecks:
         state = await self.contexts.snapshot(context_id)
         if state.record.lifecycle is not ContextLifecycle.OPEN:
             raise PermissionError("Context is closed to new execution")
-
-    async def with_request_configuration(
-        self, state: ContextState, run_id: RunId | None
-    ) -> ContextState:
-        del run_id
-        return state
 
     async def prepare_configuration(self, configuration: ResolvedContext) -> None:
         """This fixture's runtime loads no Plugin package."""

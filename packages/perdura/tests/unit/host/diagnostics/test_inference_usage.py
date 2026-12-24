@@ -8,6 +8,7 @@ from helpers.conversation_state import conversation_of
 from helpers.long_context_history import long_context
 from helpers.mock_provider import execute_python_completion
 from helpers.step_prompts import step_prompt_state
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -94,19 +95,21 @@ def _context_state(
         )
         for step in steps
     )
-    return ContextState(
-        record=_BASE.record,
-        communication=_BASE.communication,
-        runs=(
-            _BASE.runs[0].model_copy(
-                update={"step_ids": tuple(step.step_id for step in completed_steps)}
+    return upgraded_state(
+        ContextState(
+            record=_BASE.record,
+            communication=_BASE.communication,
+            runs=(
+                _BASE.runs[0].model_copy(
+                    update={"step_ids": tuple(step.step_id for step in completed_steps)}
+                ),
             ),
-        ),
-        steps=completed_steps,
-        conversation=conversation_of(completed_steps),
-        operations=operations,
-        step_prompts=StepPromptState() if step_prompts is None else step_prompts,
-        log_position=LogPosition(0) if log_position is None else log_position,
+            steps=completed_steps,
+            conversation=conversation_of(completed_steps),
+            operations=operations,
+            step_prompts=StepPromptState() if step_prompts is None else step_prompts,
+            log_position=LogPosition(0) if log_position is None else log_position,
+        )
     )
 
 

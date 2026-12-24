@@ -5,14 +5,13 @@ from base64 import b64decode, urlsafe_b64encode
 
 import pytest
 from helpers.context_execution import bind_responsible, responsible_descriptor
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
-    OperationRecord,
-    OperationState,
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
@@ -72,6 +71,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.message_log import PositionedMessage
+from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.commands import RunReturn
 from perdura.kernel.run.messages import (
     STEP_EXIT_RECORDED,
@@ -202,6 +202,7 @@ class IndexedFacts:
         self.steps: tuple[StepProjection, ...] = ()
         self.return_origin: RunCommunicationOrigin | None = None
         self.has_return = False
+        self.operations: tuple[NativeOperationRecord, ...] = ()
         self.high_water = max((row[0] for row in rows), default=LogPosition(0))
         self.snapshot_count = 0
         self.page_sizes: list[int] = []
@@ -233,7 +234,7 @@ class IndexedFacts:
             ),
             log_position=self.high_water,
         )
-        if self.has_return:
+        if self.has_return or self.steps:
             state = bind_responsible(state)
             descriptor = responsible_descriptor(context_id)
             run = RunRecord(
@@ -247,11 +248,20 @@ class IndexedFacts:
                 responsible_endpoint_id=context_endpoint_id(context_id),
                 driver=descriptor.driver,
                 configuration=resolve_context(ContextLineage(nodes=(state.record,))),
-                phase=RunPhase.SUCCEEDED,
+                phase=RunPhase.SUCCEEDED if self.has_return else RunPhase.RUNNING,
                 system_recovery_ceiling=0,
+                step_ids=tuple(step.step_id for step in self.steps),
             )
-            state = state.model_copy(update={"runs": (run,)})
-        return state.model_copy(update={"steps": self.steps}) if self.steps else state
+            return upgraded_state(
+                state.model_copy(
+                    update={
+                        "runs": (run,),
+                        "steps": self.steps,
+                        "operations": NativeOperationState(operations=self.operations),
+                    }
+                )
+            )
+        return state
 
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
@@ -805,7 +815,8 @@ async def test_step_work_association_excludes_success_committed_after_frozen_hig
             for index, seq in enumerate((2, 4))
         )
     )
-    operation = OperationRecord(
+    operation = NativeOperationRecord(
+        host_handle_source_operation_id=None,
         operation_id=OperationId("start-review"),
         context_id=OWNER,
         run_id=run_id,
@@ -829,7 +840,8 @@ async def test_step_work_association_excludes_success_committed_after_frozen_hig
                     for seq, step in zip((2, 4), steps, strict=True)
                 )
             )
-            self.operation = operation
+            self.steps = steps
+            self.operations = (operation,)
 
         async def snapshot(
             self, call: BoundaryCallContext, context_id: ContextId
@@ -837,8 +849,6 @@ async def test_step_work_association_excludes_success_committed_after_frozen_hig
             state = await super().snapshot(call, context_id)
             return state.model_copy(
                 update={
-                    "steps": steps,
-                    "operations": OperationState(operations=(self.operation,)),
                     "work": WorkState(
                         items=(
                             WorkItemRecord(
@@ -864,14 +874,16 @@ async def test_step_work_association_excludes_success_committed_after_frozen_hig
     )
     port.rows.append(succeeded)
     port.high_water = LogPosition(5)
-    port.operation = operation.model_copy(
-        update={
-            "phase": OperationPhase.SETTLED,
-            "outcome": OperationOutcome.SUCCEEDED,
-            "terminal_message_id": MessageId("m5"),
-            "terminal_at": OccurredAt(5),
-            "result": result,
-        }
+    port.operations = (
+        operation.model_copy(
+            update={
+                "phase": OperationPhase.SETTLED,
+                "outcome": OperationOutcome.SUCCEEDED,
+                "terminal_message_id": MessageId("m5"),
+                "terminal_at": OccurredAt(5),
+                "result": result,
+            }
+        ),
     )
     frozen = await query.page(
         CALL,

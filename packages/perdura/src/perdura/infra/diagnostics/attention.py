@@ -39,7 +39,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_facts
-from perdura.app.code_run_views import code_run_error, stated_operations
+from perdura.app.code_run_views import stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
@@ -51,7 +51,7 @@ from perdura.kernel.context.inference_reading import (
     inference_read_facts,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.display_name import inference_displays, run_displays
+from perdura.kernel.run.display_name import inference_displays
 from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
 
 _UNRECOVERED_PHASES = frozenset({RunPhase.FAILED, RunPhase.CANCELLED})
@@ -194,16 +194,13 @@ def _context_occurrences(
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
 ) -> list[_Occurrence]:
     run_names = {
-        str(run.invocation.run_id): display.name for run, display in run_displays(state)
-    }
-    run_names.update(
-        (str(inference_public_id(admission.origin)), display.name)
+        str(inference_public_id(admission.origin)): display.name
         for admission, display in inference_displays(state)
-    )
+    }
     facts = code_run_facts(state)
     occurrences = [
         *_code_run_occurrences(state, facts, run_names=run_names),
-        *_inference_occurrences(state, facts, run_names=run_names),
+        *_inference_occurrences(state, run_names=run_names),
     ]
     occurrences.extend(
         _diagnostic_occurrences(
@@ -395,8 +392,7 @@ def _succeeded_after(run: InferenceReadFacts, fact: CodeRunFact) -> bool:
     # An Inference may end while its CodeRuns still run; it recovered only the
     # failures it could have read.
     return run.phase is RunPhase.SUCCEEDED and (
-        fact.step is not None
-        or run.settled_at is None
+        run.settled_at is None
         or fact.settled_at is None
         or run.settled_at > fact.settled_at
     )
@@ -422,51 +418,24 @@ def _code_run_occurrences(
             code_run_number=fact.number,
             code_run_id=str(fact.code_run_id),
         )
-        failed = tuple(
+        # What its code raised is not listed: the submitting model reads it and
+        # answers it.
+        found.extend(
             replace(occurrence, subject=operation.name, summary=operation.error_summary)
             for operation in stated_operations(state, fact)
             if operation.error_summary is not None
-        )
-        if failed:
-            found.extend(failed)
-            continue
-        if fact.step is None:
-            # The submitting model reads what its code raised and answers it.
-            continue
-        error = code_run_error(fact)
-        summary = fact.error or fact.status.value
-        failure = None if error is None else error.model_failure
-        found.append(
-            replace(
-                occurrence,
-                kind=AttentionKind.CODE_RUN_ERROR,
-                subject=summary,
-                summary=summary,
-                error_category=None if error is None else error.category,
-                failure_code=None if error is None else error.failure_code,
-                provider_code=None if failure is None else failure.code,
-                attempts=None if failure is None else failure.attempts,
-            )
         )
     return found
 
 
 def _inference_occurrences(
-    state: ContextState,
-    facts: tuple[CodeRunFact, ...],
-    *,
-    run_names: dict[str, str],
+    state: ContextState, *, run_names: dict[str, str]
 ) -> list[_Occurrence]:
-    """Inferences that failed, where no recorded Step already states it."""
-
-    stated = {
-        fact.inference_id for fact in facts if fact.step is not None and fact.failed
-    }
     found: list[_Occurrence] = []
     for run in inference_read_facts(state):
         inference_id = run.inference_id
         error = run.error
-        if run.phase is not RunPhase.FAILED or error is None or inference_id in stated:
+        if run.phase is not RunPhase.FAILED or error is None:
             continue
         failure = error.model_failure
         found.append(

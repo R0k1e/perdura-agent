@@ -22,12 +22,10 @@ from perdura.app.archived_code_runs import (
 )
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import (
-    code_run_count,
     code_run_fact,
-    code_run_sources,
     inference_code_runs,
     require_code_run,
-    source_number,
+    require_inference,
 )
 from perdura.app.code_run_views import (
     code_run_error,
@@ -41,11 +39,6 @@ from perdura.app.inference_prompt_views import (
     request_messages,
     request_ref,
     request_view,
-)
-from perdura.app.step_code_runs import (
-    step_detail,
-    step_prompt,
-    step_turns,
 )
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunDetailView,
@@ -87,7 +80,6 @@ from perdura.kernel.context.inference_prompt_record import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import turn_calls, turn_duration_ms
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.message_log import MessageTimeKey, PositionedMessage
 from perdura.primitive.identities import (
     ContextId,
@@ -95,7 +87,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    RunId,
 )
 from returns.result import Result
 
@@ -168,10 +159,6 @@ class CodeRunQueries:
             fact = require_code_run(state, code_run_id)
             view = code_run_view(state, fact)
             cursor = encode_message_log_cursor(state.log_position)
-            if fact.step is not None:
-                return step_detail(
-                    state, fact.step, view, cursor=cursor, observed_at=self._clock()
-                )
             archived = archived_code_run(state, code_run_id)
             if archived is not None:
                 return archived_detail(
@@ -206,9 +193,7 @@ class CodeRunQueries:
             return DashboardCodeRunPromptView(
                 context_id=context_id,
                 code_run_id=DashboardCodeRunId(code_run_id),
-                messages=await self._turn_prompt(call, context_id, fact.turn)
-                if fact.step is None
-                else await to_thread.run_sync(partial(step_prompt, state, fact.step)),
+                messages=await self._turn_prompt(call, context_id, fact.turn),
             )
 
         return await boundary_result(read)
@@ -244,18 +229,13 @@ class CodeRunQueries:
             _require_limit(limit)
             state = await self._port.snapshot(call, context_id)
             address = state.code_runs.canonical_inference_address(inference_id)
-            admission = state.code_runs.inference_for_public_id(address)
-            if admission is not None and admission.lifecycle is not None:
-                admitted_at = admission.admitted_at
-                settled_at = admission.lifecycle.settled_at
-            else:
-                run = run_by_id(state, RunId(str(address)))
-                admitted_at = run.admitted_at
-                settled_at = run.settled_at
+            admission = require_inference(state, address)
+            lifecycle = admission.lifecycle
+            settled_at = None if lifecycle is None else lifecycle.settled_at
             key = None
             if before is not None:
                 position, _, message = await self._request(
-                    call, context_id, address, before, admission
+                    call, context_id, before, admission
                 )
                 key = MessageTimeKey(occurred_at=message.meta.at, sequence=position)
             elif settled_at is not None:
@@ -272,13 +252,13 @@ class CodeRunQueries:
                     INFERENCE_PROMPT_RECORDED,
                     high_water=state.log_position,
                     before=key,
-                    not_before=admitted_at,
+                    not_before=admission.admitted_at,
                     limit=_REQUEST_SCAN,
                 )
                 refs.extend(
                     request_ref(item)
                     for item in page
-                    if _request_owned_by(recorded_prompt(item), address, admission)
+                    if _request_owned_by(recorded_prompt(item), admission)
                 )
                 if len(page) < _REQUEST_SCAN:
                     break
@@ -303,9 +283,9 @@ class CodeRunQueries:
         async def read() -> DashboardInferenceRequestView:
             state = await self._port.snapshot(call, context_id)
             address = state.code_runs.canonical_inference_address(inference_id)
-            admission = state.code_runs.inference_for_public_id(address)
+            admission = require_inference(state, address)
             return request_view(
-                await self._request(call, context_id, address, request_id, admission),
+                await self._request(call, context_id, request_id, admission),
                 inference_id=address,
             )
 
@@ -315,9 +295,8 @@ class CodeRunQueries:
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        inference_id: InferenceAddress,
         request_id: MessageId,
-        admission: InferenceAdmission | None,
+        admission: InferenceAdmission,
     ) -> PositionedMessage:
         found = (await self._port.messages(call, context_id, (request_id,))).get(
             request_id
@@ -325,7 +304,7 @@ class CodeRunQueries:
         if (
             found is None
             or not isinstance(found[2].data, InferencePromptRecorded)
-            or not _request_owned_by(found[2].data, inference_id, admission)
+            or not _request_owned_by(found[2].data, admission)
         ):
             raise LookupError("This Inference recorded no such request")
         return found
@@ -354,26 +333,20 @@ class CodeRunQueries:
             _require_limit(limit)
             state = await self._port.snapshot(call, context_id)
             address = state.code_runs.canonical_inference_address(inference_id)
-            admission = state.code_runs.inference_for_public_id(address)
-            recorded = (
-                state.code_runs.turns_of(address)
-                if admission is None
-                else state.code_runs.turns_for_inference(admission.origin.operation_id)
+            admission = require_inference(state, address)
+            recorded = state.code_runs.turns_for_inference(
+                admission.origin.operation_id
             )
-            if (admission is None or admission.lifecycle is None) and run_by_id(
-                state, RunId(str(address))
-            ).step_ids:
-                turns = step_turns(state, RunId(str(address)))
-            else:
-                turns = tuple(_turn_view(state, turn) for turn in recorded)
+            turns = tuple(_turn_view(state, turn) for turn in recorded)
             start = bisect_right(
                 turns, -1 if after is None else after, key=lambda item: item.turn
             )
-            page = turns[start : start + limit]
-            if recorded:
-                page = await self._with_text(
-                    call, context_id, recorded[start : start + limit], page
-                )
+            page = await self._with_text(
+                call,
+                context_id,
+                recorded[start : start + limit],
+                turns[start : start + limit],
+            )
             return DashboardInferenceTurnPage(
                 context_id=context_id,
                 inference_id=address,
@@ -427,14 +400,12 @@ def _code_run_page(
 ) -> DashboardCodeRunPage:
     floor = -1 if after is None else after
     if inference_id is None:
-        sources = code_run_sources(state)
-        start = bisect_right(
-            sources, floor, key=lambda source: source_number(state, source)
-        )
+        records = state.code_runs.records
+        start = bisect_right(records, floor, key=lambda record: record.seq)
         selected = tuple(
-            code_run_fact(state, source) for source in sources[start : start + limit]
+            code_run_fact(state, record) for record in records[start : start + limit]
         )
-        total = code_run_count(state)
+        total = len(records)
     else:
         inference_id = state.code_runs.canonical_inference_address(inference_id)
         facts = inference_code_runs(state, inference_id)
@@ -490,12 +461,8 @@ def _detail(
 
 
 def _request_owned_by(
-    fact: InferencePromptRecorded,
-    inference_id: InferenceAddress,
-    admission: InferenceAdmission | None,
+    fact: InferencePromptRecorded, admission: InferenceAdmission
 ) -> bool:
-    if admission is None:
-        return fact.run_id == RunId(str(inference_id))
     if fact.inference_id is not None:
         return fact.inference_id == admission.origin.operation_id
     return (

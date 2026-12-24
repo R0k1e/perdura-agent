@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_fact import CodeRunFact
+from perdura.app.code_run_facts import require_inference
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityAssociationAvailability,
     DashboardWorkActivityAssociations,
@@ -33,22 +33,18 @@ from perdura.kernel.context.code_run_state import (
     inference_public_id,
     inference_turn_public_id,
 )
-from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import (
     EndpointId,
     InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
-    RunId,
     WorkItemId,
 )
 
-_WORKING_PHASES = frozenset({RunPhase.QUEUED, RunPhase.RUNNING, RunPhase.PAUSING})
 RECEIPT_VISIBLE_WORK_EVIDENCE = (WorkCompleted, WorkCancelled)
 
 
@@ -155,52 +151,31 @@ def receipt_outcome(
         return DashboardReceiptOutcome.NEEDS_YOU
     if state.record.paused or state.record.lifecycle is not ContextLifecycle.OPEN:
         return DashboardReceiptOutcome.NOT_FINISHED
-    if latest is not None and latest.step is None:
+    if latest is not None:
         # An Inference ends while its CodeRuns run, and each one's end wakes
         # the next: the item is at work while either is open.
-        working = (
-            not latest.settled
-            or state.code_runs.active_inference() is not None
-            or any(run.phase in _WORKING_PHASES for run in historical_runs(state))
-        )
+        working = not latest.settled or state.code_runs.active_inference() is not None
         return (
             DashboardReceiptOutcome.RUNNING
             if working
             else DashboardReceiptOutcome.NOT_FINISHED
         )
-    inference_id = (
-        (
-            None
-            if item.created_by_run_id is None
-            else InferenceAddress(str(item.created_by_run_id))
-        )
-        if latest is None
-        else latest.inference_id
-    )
-    native = (
+    creator = (
         None
-        if inference_id is None
-        else state.code_runs.inference_for_public_id(inference_id)
+        if item.created_by_run_id is None
+        else state.code_runs.inference_for_public_id(item.created_by_run_id)
     )
-    if native is not None and native.lifecycle is not None:
-        return (
-            DashboardReceiptOutcome.RUNNING
-            if native.lifecycle.phase is InferencePhase.QUEUED
-            else DashboardReceiptOutcome.NOT_FINISHED
-        )
-    run = None if inference_id is None else run_by_id(state, RunId(str(inference_id)))
-    if run is not None and run.phase in _WORKING_PHASES:
-        return DashboardReceiptOutcome.RUNNING
-    if run is not None and run.phase is RunPhase.WAITING:
-        return DashboardReceiptOutcome.WAITING
-    return DashboardReceiptOutcome.NOT_FINISHED
+    return (
+        DashboardReceiptOutcome.RUNNING
+        if creator is not None
+        and creator.lifecycle is not None
+        and creator.lifecycle.phase is InferencePhase.QUEUED
+        else DashboardReceiptOutcome.NOT_FINISHED
+    )
 
 
 def _wake_id(state: ContextState, inference_id: InferenceAddress) -> MessageId | None:
-    native = state.code_runs.inference_for_public_id(inference_id)
-    if native is not None:
-        return native.origin.input_message_id
-    return run_by_id(state, RunId(str(inference_id))).invocation.wake_message_id
+    return require_inference(state, inference_id).origin.input_message_id
 
 
 @dataclass(frozen=True)
