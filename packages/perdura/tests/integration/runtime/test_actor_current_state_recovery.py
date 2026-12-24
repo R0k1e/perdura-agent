@@ -293,7 +293,9 @@ async def test_object_permission_updates_keep_their_authority_after_store_recove
     async with native_external_runs(tmp_path, recover=True) as recovered:
         async with recovered.coordinator.hold():
             restored = await view_context(recovered.contexts, owner)
-            lineage = await recovered.configurations.lineage_for_held(restored)
+            lineage = await recovered.configurations.lineage_for_held(
+                await recovered.contexts.snapshot(owner)
+            )
             write = PermissionRequirement(
                 object=account, level=PermissionLevel.READ_WRITE
             )

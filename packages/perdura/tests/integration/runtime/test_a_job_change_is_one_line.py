@@ -10,6 +10,7 @@ import pytest
 from helpers.active_inference import admit_active_inference
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_message_registry
+from helpers.context_view import ContextView
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from perdura.abi.notice.message import (
     Message,
@@ -50,7 +51,6 @@ from perdura.kernel.context.work.models import (
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
-from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import MessageLogPage
@@ -82,12 +82,14 @@ class ContextWritePath:
     bystander_inference: InferenceAdmission
 
     @property
-    def state(self):
-        return self.opened.contexts.resident_state(self.context_id)
+    def state(self) -> ContextView:
+        return ContextView(self.opened.contexts.resident_state(self.context_id))
 
     @property
-    def bystander_state(self):
-        return self.opened.contexts.resident_state(self.bystander_context_id)
+    def bystander_state(self) -> ContextView:
+        return ContextView(
+            self.opened.contexts.resident_state(self.bystander_context_id)
+        )
 
     async def commit(self, command: Command) -> None:
         await self.opened.commands.submit(
@@ -97,7 +99,9 @@ class ContextWritePath:
     async def model_state(self, *, bystander: bool = False) -> str:
         """The volatile Context segment the active Inference's prompt reads."""
 
-        state = self.bystander_state if bystander else self.state
+        state = self.opened.contexts.resident_state(
+            self.bystander_context_id if bystander else self.context_id
+        )
         admission = self.bystander_inference if bystander else self.inference
         execution = await self.opened.configurations.inference_execution(
             state, admission.origin.operation_id
@@ -132,17 +136,15 @@ def _command(name, data, *, command_id: str) -> Command:
     return Command(command_id=CommandId(command_id), name=name, data=data)
 
 
-def _delivery_ids(state) -> frozenset[MessageId]:
+def _delivery_ids(state: ContextView) -> frozenset[MessageId]:
     """The inputs a native Context holds for its own Inference."""
 
     return frozenset(item.message_id for item in state.inputs)
 
 
-def _wake_ids(state) -> frozenset[MessageId]:
+def _wake_ids(state: ContextView) -> frozenset[MessageId]:
     return frozenset(
-        item.message_id
-        for item in state.inputs
-        if context_input_wakes(state, item.message_id, context_message_registry())
+        item.message_id for item in state.inputs if state.wakes(item.message_id)
     )
 
 

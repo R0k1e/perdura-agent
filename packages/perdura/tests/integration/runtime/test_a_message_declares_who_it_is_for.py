@@ -8,7 +8,7 @@ import pytest
 from helpers.active_inference import admit_active_inference
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_message_registry
-from helpers.context_view import view_context
+from helpers.context_view import ContextView, view_context
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -30,7 +30,6 @@ from perdura.kernel.context.work.models import (
     CreateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import (
@@ -55,17 +54,15 @@ def _command(name, data, *, command_id: str) -> Command:
     return Command(command_id=CommandId(command_id), name=name, data=data)
 
 
-def _delivery_ids(state) -> frozenset[MessageId]:
+def _delivery_ids(state: ContextView) -> frozenset[MessageId]:
     """The inputs a native Context holds for its own Inference."""
 
     return frozenset(item.message_id for item in state.inputs)
 
 
-def _wake_ids(state) -> frozenset[MessageId]:
+def _wake_ids(state: ContextView) -> frozenset[MessageId]:
     return frozenset(
-        item.message_id
-        for item in state.inputs
-        if context_input_wakes(state, item.message_id, context_message_registry())
+        item.message_id for item in state.inputs if state.wakes(item.message_id)
     )
 
 

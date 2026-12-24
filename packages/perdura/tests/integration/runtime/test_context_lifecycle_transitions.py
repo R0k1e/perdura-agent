@@ -432,7 +432,9 @@ async def test_operator_resource_grant_patch_commits_to_its_source_context(
         if not isinstance(runtime, LocalContextFileRuntime):
             raise TypeError("Resource grant ingress requires the operator runtime")
         state = await view_context(opened.contexts, context_id)
-        configuration = await opened.configurations.configuration_for(state)
+        configuration = await opened.configurations.configuration_for(
+            await opened.contexts.snapshot(context_id)
+        )
         secret_backend = SecretOperationBackend(
             LocalSecretBackend(tmp_path / "secrets.json"),
         )
@@ -637,7 +639,7 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
         )
         runtime = opened.bootstrap.runtime
         configuration = await opened.configurations.configuration_for(
-            await view_context(opened.contexts, child)
+            await opened.contexts.snapshot(child)
         )
         backend = SecretOperationBackend(
             LocalSecretBackend(tmp_path / "secrets.json"),

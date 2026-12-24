@@ -30,7 +30,6 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.legacy.runs import open_runs
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -192,8 +191,7 @@ async def test_an_answer_taken_by_code_starts_no_model_call(
                     _awaited_cards(state) == 1
                     if waits_first
                     else _question(state) is not None
-                )
-                and (in_flight or not open_runs(state)),
+                ),
                 "the code to ask and wait",
             )
             (card,) = _cards(asked)
@@ -232,7 +230,7 @@ async def test_two_waiting_codes_each_take_their_own_card(
             await _until(
                 host,
                 context,
-                lambda state: _awaited_cards(state) == 1 and not open_runs(state),
+                lambda state: _awaited_cards(state) == 1,
                 "the first code to wait",
             )
             await post_directed_message(host, context, "Ask the second")
@@ -295,7 +293,7 @@ async def test_an_answer_lost_with_its_code_is_read_with_the_interruption(
                 asked = await _until(
                     host,
                     context,
-                    lambda state: _awaited_cards(state) == 1 and not open_runs(state),
+                    lambda state: _awaited_cards(state) == 1,
                     "the code to wait alone",
                 )
                 (card,) = _cards(asked)
@@ -348,9 +346,7 @@ async def test_an_answer_no_code_takes_wakes_the_model_once(
             asked = await _until(
                 host,
                 context,
-                lambda state: _question(state) is not None
-                and not state.open_code_runs
-                and (in_flight or not open_runs(state)),
+                lambda state: _question(state) is not None and not state.open_code_runs,
                 "the code to ask and end",
             )
             (card,) = _cards(asked)

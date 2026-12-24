@@ -60,6 +60,7 @@ from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.inbox.inputs import inbox_id, is_opening_input
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.wakes import context_input_wakes
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
@@ -75,6 +76,8 @@ from perdura.primitive.identities import (
     SubscriptionId,
     WorkItemId,
 )
+
+from helpers.context_definitions import context_message_registry
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +353,11 @@ class ContextView:
             (name, message_id)
             for message_id, _, _, name in self._state.inbox.settled_key_set()
         )
+
+    def wakes(self, message_id: MessageId) -> bool:
+        """Whether this input starts an inference."""
+
+        return context_input_wakes(self._state, message_id, context_message_registry())
 
     def opened_with(self, message_id: MessageId) -> bool:
         """Whether this message opened the Context."""
