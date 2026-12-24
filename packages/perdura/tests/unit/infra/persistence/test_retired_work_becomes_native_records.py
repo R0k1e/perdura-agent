@@ -209,6 +209,12 @@ async def test_retired_work_keeps_every_step_call_and_cost(
         assert [
             admission.origin.run_id for admission in after.code_runs.admissions
         ] == [run.invocation.run_id for run in before.runs]
+        # A Run that asked no model keeps its own start, as its list showed it.
+        asked = {turn.run_id for turn in after.code_runs.turns}
+        for run, admission in zip(before.runs, after.code_runs.admissions, strict=True):
+            assert admission.released_started_at == (
+                None if run.invocation.run_id in asked else run.started_at
+            )
         # A CodeRun counts the time its code ran, not its model call.
         for step, record in zip(steps, after.code_runs.records, strict=True):
             execution = step.execution
@@ -247,7 +253,7 @@ async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
 ) -> None:
     sources = await _unconverted(tmp_path / "source", scenario, monkeypatch)
     stores = await _upgraded(tmp_path / "upgraded", scenario)
-    ended: set[InferencePhase | None] = set()
+    ended: set[InferencePhase] = set()
     for source, store in zip(sources, stores, strict=True):
         state = _state(store)
         appended = {message.meta.id: message for message in _appended(store, source)}
@@ -259,12 +265,13 @@ async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
         }
         for admission in state.code_runs.admissions:
             lifecycle = admission.lifecycle
-            if lifecycle is None:
+            assert lifecycle is not None
+            ended.add(lifecycle.phase)
+            if lifecycle.phase is InferencePhase.QUEUED:
                 # A Run with a restart left goes on, as after a native stop.
                 assert str(admission.origin.run_id) in open_runs
-                ended.add(None)
+                assert lifecycle.terminal_message_id is None
                 continue
-            ended.add(lifecycle.phase)
             terminal = lifecycle.terminal_message_id
             if str(admission.origin.run_id) in open_runs:
                 # Open work ends with the fact recovery at open would write.

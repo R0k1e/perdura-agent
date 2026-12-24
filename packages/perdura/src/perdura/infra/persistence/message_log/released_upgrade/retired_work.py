@@ -377,9 +377,9 @@ _SETTLED_PHASES = {
 
 @dataclass(frozen=True)
 class _Ending:
-    """How a Run's Inference ended; no lifecycle when it goes on."""
+    """How a Run's Inference ended; still queued when it goes on."""
 
-    lifecycle: InferenceLifecycle | None
+    lifecycle: InferenceLifecycle
     settlement: tuple[Command, tuple[Message, ...]] | None = None
 
 
@@ -416,7 +416,7 @@ def _ending(run: _Run, *, control: str | None, at: float) -> _Ending | None:
         and run.system_recovery_restarts < run.system_recovery_ceiling
     ):
         # A released build restarted it; the native runtime goes on with it.
-        return _Ending(None)
+        return _Ending(InferenceLifecycle())
     phase, failure = {
         "pausing": (InferencePhase.PAUSED, None),
         "cancelling": (InferencePhase.CANCELLED, None),
@@ -478,6 +478,8 @@ def _admission(
     runs: Mapping[str, _Run],
     ending: _Ending,
     name: JsonObject | None,
+    *,
+    asked_a_model: bool,
 ) -> InferenceAdmission | None:
     invocation = run.invocation
     request = invocation.input_message_id
@@ -511,6 +513,7 @@ def _admission(
             # A Run told its creator what it delivered when it parked or
             # ended; one the Host stopped while it ran had not.
             "owes_results": ending.settlement is not None,
+            "released_started_at": None if asked_a_model else run.started_at,
         }
     )
 
@@ -620,7 +623,7 @@ def _ended_by(step: _Step, ending: _Ending | None) -> MessageId | None:
 
     if ending is None:
         return None
-    if ending.lifecycle is not None:
+    if not _run_goes_on(ending):
         return ending.lifecycle.terminal_message_id
     return derive_message_id(
         derive_downstream_command_id(
@@ -972,7 +975,15 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             for run_id, run in runs.items()
             if run.invocation.operation_id not in admitted
             and run_id in endings
-            and (admission := _admission(run, runs, endings[run_id], names.get(run_id)))
+            and (
+                admission := _admission(
+                    run,
+                    runs,
+                    endings[run_id],
+                    names.get(run_id),
+                    asked_a_model=run_id in per_run,
+                )
+            )
             is not None
         ),
         records=records,
@@ -995,7 +1006,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
 
 
 def _run_goes_on(ending: _Ending | None) -> bool:
-    return ending is not None and ending.lifecycle is None
+    return ending is not None and ending.lifecycle.phase is InferencePhase.QUEUED
 
 
 def _settled(

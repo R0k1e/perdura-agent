@@ -82,6 +82,12 @@ def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
     )
 
 
+def _ended(state: ContextState) -> bool:
+    """Whether every Inference of the Context has ended."""
+
+    return all(_phase(item) is not InferencePhase.QUEUED for item in _inferences(state))
+
+
 def _phase(admission: InferenceAdmission) -> InferencePhase | None:
     return None if admission.lifecycle is None else admission.lifecycle.phase
 
@@ -100,7 +106,7 @@ async def test_a_task_that_waited_for_a_card_goes_on_once(
             opened = await _reached(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(_inferences(state)) and parked(state),
+                predicate=lambda state: _ended(state) and parked(state),
                 what="the upgraded Task to go on and end",
             )
             (released,) = _inferences(opened)
@@ -256,7 +262,7 @@ async def test_a_task_a_released_host_stopped_goes_on_once(
             ended = await _reached(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(_inferences(state)) and parked(state),
+                predicate=lambda state: _ended(state) and parked(state),
                 what="the upgraded Task to go on and end",
             )
             attention = await host.http.get("/ui-api/v1/attention")

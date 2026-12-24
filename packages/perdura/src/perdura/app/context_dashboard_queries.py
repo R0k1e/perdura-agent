@@ -3250,7 +3250,9 @@ class ContextDashboardQueries:
             maintenance=admission.maintenance or None,
             phase=DashboardInferencePhase(lifecycle.phase.value),
             admitted_at=admission.admitted_at,
-            started_at=turns[0].requested_at if turns else None,
+            started_at=turns[0].requested_at
+            if turns
+            else admission.released_started_at,
             settled_at=lifecycle.settled_at,
             failure=reason,
             failure_cause=None if failure is None else _failure_cause(failure),
