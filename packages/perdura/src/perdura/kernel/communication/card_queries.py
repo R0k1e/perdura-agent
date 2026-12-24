@@ -367,8 +367,7 @@ def unanswered_cards(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
     context = context_of(rows)
     return tuple(
         posted
-        # A lookup of the cards replaces this read of every message.
-        for posted in rows.all(MESSAGE)
+        for posted in rows.where(MESSAGE, "request", "1")
         if isinstance(content := posted.content, InteractionRequestContent)
         and content.context_id == context.context_id
         and response_to(rows, posted.message_id) is None
