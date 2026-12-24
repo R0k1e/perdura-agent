@@ -561,6 +561,16 @@ jobs:
     timeout-minutes: 40
     env:
       PYTEST_ADDOPTS: --capture=tee-sys
+      # What the channel between the Host and a sandbox needs from Linux: the
+      # launcher's descriptors, kernel credentials, end of stream and stops.
+      SANDBOX_CHANNEL_TESTS: >-
+        packages/perdura/tests/unit/infra/process/test_process_broker.py
+        packages/perdura/tests/unit/infra/process/test_process_liveness.py
+        packages/perdura/tests/unit/infra/runtime/sandbox/test_sandbox_channel.py
+        packages/perdura/tests/unit/host/sandbox/test_sandbox_process_lifecycle.py
+        packages/perdura/tests/integration/runtime/test_task_ipc_ownership.py
+        packages/perdura/tests/integration/runtime/test_sandbox_process_boundary.py
+        packages/perdura/tests/integration/runtime/test_sandbox_silence_is_not_death.py
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -694,6 +704,23 @@ jobs:
           packages/perdura/tests/integration/runtime/test_task_network_gateway.py
           packages/perdura/tests/integration/runtime/test_a_writable_mount_keeps_protected_storage_read_only.py::test_bwrap_keeps_protected_storage_read_only_under_a_writable_mount
           packages/perdura/tests/integration/runtime/test_linux_native_refusal_masks.py
+
+      - name: Prove the sandbox channel as the ordinary user
+        if: ${{ !cancelled() }}
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: >-
+          printf '%s' "$SANDBOX_CHANNEL_TESTS" | xargs
+          uv run --no-sync python tools/perdura_development/scripts/validation/test_gate.py targeted
+
+      - name: Prove the sandbox channel as a root Host
+        if: ${{ !cancelled() }}
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        env:
+          PATH: ${{ env.PERDURA_APT_PATH }}
+        run: |
+          printf '%s' "$SANDBOX_CHANNEL_TESTS" | xargs \
+            sudo --preserve-env=GITHUB_ACTIONS,PATH,PERDURA_TEST_RAMDISK,UV_CACHE_DIR,UV_PYTHON_INSTALL_DIR,UV_MANAGED_PYTHON,PYTEST_ADDOPTS,TEST_NODE_EXECUTABLE \
+            "${UV_EXECUTABLE}" run --no-sync python tools/perdura_development/scripts/validation/test_gate.py targeted
 
       - name: Prove project installation in the prepared sandbox
         working-directory: ${{ env.PERDURA_APT_SOURCE }}
