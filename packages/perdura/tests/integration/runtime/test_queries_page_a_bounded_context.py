@@ -95,7 +95,7 @@ _REPORT = "report.md"
 # child a task on their own Channel, and posts its log meanwhile.
 _POST_THE_LOG = execute_python_turn(
     "Asking, sending the report, delegating and posting the log.",
-    "me.dashboard.request_confirmation('Keep the log?', 'Keep it?')\n"
+    "me.dashboard.request_confirmation('Keep the log?', body='Keep it?')\n"
     f"report = me.agentdir / {_REPORT!r}\n"
     "report.write_text('# Log')\n"
     "await me.dashboard.send('The report is ready', files=[report], alert=True)\n"

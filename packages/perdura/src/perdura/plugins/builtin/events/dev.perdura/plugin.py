@@ -36,7 +36,6 @@ from perdura.plugins.builtin.events.events import (
     TimerAtSourceTool,
     TimerCronSourceTool,
     TimerEverySourceTool,
-    UnsubscribeTool,
     WebhookSourceTool,
     WorkItemSourceTool,
 )
@@ -50,7 +49,7 @@ def register(ctx: PluginContext) -> None:
     register_builtin_tool_module(
         ctx,
         "events",
-        tools=(ListSubscriptionsTool, SubscribeTool, UnsubscribeTool),
+        tools=(ListSubscriptionsTool, SubscribeTool),
         handles=(EventSubscriptionHandle,),
         module_docs=get_module_docs(),
         taught_passages=EVENTS_TAUGHT_PASSAGES,

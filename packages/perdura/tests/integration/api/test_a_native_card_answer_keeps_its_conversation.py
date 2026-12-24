@@ -41,15 +41,12 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 _OPTIONS = "[{'value': 'a', 'label': 'A'}, {'value': 'b', 'label': 'B'}]"
-_CONFIRM = "me.dashboard.request_confirmation('Pay?', 'Pay the invoice?')"
+_CONFIRM = "me.dashboard.request_confirmation('Pay?', body='Pay the invoice?')"
 _INPUT = (
-    "me.dashboard.request_input('Buyer', 'Who pays?', "
+    "me.dashboard.request_input('Buyer', body='Who pays?', "
     "fields=[{'key': 'buyer', 'label': 'Buyer'}])"
 )
-_SECRET = (
-    "me.dashboard.request_secret('Token', 'Enter it.', "
-    "fields=['TOKEN'], scope='context')"
-)
+_SECRET = "me.dashboard.request_secret('Token', body='Enter it.', fields=['TOKEN'])"
 
 # Each card, its answer, and what the Dashboard's answer request returns.
 _CARDS: tuple[tuple[str, dict[str, object], dict[str, object]], ...] = (
@@ -88,14 +85,12 @@ _CARDS: tuple[tuple[str, dict[str, object], dict[str, object]], ...] = (
     ),
     (_SECRET, {"rejected": True}, {"count": 0}),
     (
-        "me.dashboard.request_choice('Pick', 'Pick one.', question='Which?', "
-        f"options={_OPTIONS})",
+        f"me.dashboard.request_choice('Pick', body='Pick one.', options={_OPTIONS})",
         {"response": {"intent": "choose_one", "selected_value": "a"}},
         {"selected_value": "a"},
     ),
     (
-        "me.dashboard.request_choices('Pick', 'Pick any.', question='Which?', "
-        f"options={_OPTIONS})",
+        f"me.dashboard.request_choices('Pick', body='Pick any.', options={_OPTIONS})",
         {"response": {"intent": "choose_many", "selected_values": ["a", "b"]}},
         {"count": 2},
     ),

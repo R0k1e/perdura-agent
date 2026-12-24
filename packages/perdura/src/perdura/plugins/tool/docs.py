@@ -690,11 +690,12 @@ class ToolDocProvider:
         if name == "me":
             return (
                 "me\n"
-                "  me is this Context's own binding. [Me] describes its directories.\n"
-                "  me.context holds the lists of your context; your instructions are me.instructions.\n"
-                "  me.get(id) returns the Handle of an id you are shown. me.packages: see await man('packages').\n"
-                "  A ChannelHandle represents one conversation: send(text, reply_to=message_id) answers a message in it, and send(text) starts a new one.\n"
-                "  Human requests need a ChannelHandle with person_present: a person's message, me.dashboard or an available IM session."
+                "  me.get(id) returns the Handle of any id you are shown; await me.get(message_id).reply(text) answers that message.\n"
+                "  me.dashboard is the person's channel; me.parent the channel to the Agent above, when there is one.\n"
+                "  await me.history(refs=[ids]) reads those records whole; await me.history(limit=20, before=None) pages older ones.\n"
+                "  me.context.standing, .history, .tail and .state are the lists of your context; me.instructions are your instructions.\n"
+                "  await me.maintain(reason) asks for Maintenance; await me.capabilities() lists the Plugins you can use; me.started_at is when this CodeRun started.\n"
+                "  me.workspace, me.agentdir and me.userdir are directories; me.settings holds settings such as user_timezone; me.packages: see await man('packages')."
             )
         raise ValueError(f"Unknown concept: {name}")
 

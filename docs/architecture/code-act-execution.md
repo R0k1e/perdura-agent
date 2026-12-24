@@ -975,19 +975,9 @@ producers across cancellation and Host replacement. Startup refuses an active
 domain and preserves its markers until that producer ends, so an earlier
 worker cannot create a segment after recovery removed its ownership.
 
-`await verify(label, fn, case)` calls `fn(*case["args"])` and compares the
-result with `case["expected"]`. One call compares one case. The comparison
-authority is `perdura.abi.execution.verification`, and the call is one
-registered `@builtin_tool(module="")` primitive with `call_kind=LOCAL`
-(`perdura.plugins.builtin.primitives.verify_tools`): it performs no syscall,
-and every call records a Tool call in the CodeRun's audit trail, passing or
-failing. A failure raises `verify.CheckFailed`; the difference stays in the
-settlement. A pass prints nothing and wakes nobody; it hands the audit a
-bounded `VerifyPassReceipt`, which the settlement renders as one check-receipt
-line. World calls stay outside `fn`. A WorkItem completion cites shown
-items, not a complete-time Python runner; `verify`'s report is not itself the
-verdict, and the check receipt is a receipt rather than an observation, so
-citing one does not ground a WorkItem create.
+There is no `verify` primitive: an Agent checks its own values with ordinary
+Python. A Step-era `step.check_receipt` still decodes through
+`perdura.abi.execution.verification.VerifyPassReceipt`.
 
 Long work is a long-running CodeRun on the resident event loop; it does not
 block inference. An isolated program that must run outside the Agent's

@@ -87,13 +87,13 @@ The catalog, `me.tools` and `man()` all read it, so they name the same Tools. An
 absent name raises an error with that sentence, and `man(name)` states it. The
 catalog leaves out each sentence that names an absent one.
 
-A primitive (`man`, `show`, `verify`) is its description and its
+A primitive (`man`, `show`) is its description and its
 signature. A module Tool its tier signs (`ToolTier.SIGNED`, or every Tool of a
 `ModuleTier.CONTRACT` module) and a Handle method its type names in
 `HandleSpec.catalog_signed_methods` are written beneath their owner as the
 signature, with the complete description indented under it.
 The signed set is the calls Agents make without looking them up: `work.create`
-and `WorkItemHandle`'s `start`, `complete`, `cancel` and `update`;
+and `WorkItemHandle`'s `complete`, `reopen`, `cancel` and `update`;
 `wiki.read`, `wiki.search` and `wiki.write`; `mcp.connect`, `mcp.list`,
 `MCPHandle.call` and `MCPHandle.list`;
 `send` and `reply` on `ChannelHandle`; `web.request`, `web.search`
@@ -898,7 +898,7 @@ request cancellation of the shared Operation; `await handle.cancel()` does. The
 failure types are injected into the sandbox globals with
 `AGENT_OPERATION_FAILURES` and bind without import, as does the standard
 `TimeoutError` an operation's own timeout raises. `KernelError` is not injected
-as a catch-all. `CheckFailed` stays `verify.CheckFailed`.
+as a catch-all.
 
 `NeedsDecision` and `StaleSource` are injected with them.
 `raise NeedsDecision(reason, evidence=...)` settles the CodeRun
@@ -1067,7 +1067,7 @@ returns an AgentHandle. Creation makes an Agent and carries no work: work
 reaches it by `item = await child.delegate(task, done_when=[...],
 returns=..., inputs=..., parent=...)`, which creates the child's WorkItem when
 the child receives the delegation, and `await item` returns the completed
-`result` or raises with a failed cancellation's note. `parent` names the
+`result` or raises with a failed cancellation's note, when it has one. `parent` names the
 delegator's own WorkItem that the delegation serves. Delegate substantial,
 separable work with bounded scope, relevant inputs and a clear result; batch
 short mechanical work directly. Share filtered search findings once, and do not
@@ -1202,8 +1202,7 @@ serializable value. It makes no model inference call, for a WorkItem with any
 `done_when` list, and returns the WorkItem's after-state -- the one
 `work_item_state(handle)` builder every WorkItem mutation returns -- with no
 verdict key. The call asserts every current `done_when` clause; it does not
-evaluate them. `verify` checks values this Agent's own code produced and is not
-a completion condition.
+evaluate them.
 
 `item.cancel(result='abandoned' | 'failed' = 'abandoned', note=None)` is the
 other exit, and it states how the work ended. The default, `abandoned`, means
@@ -1272,9 +1271,9 @@ settlement wakes the model: `always`, `on_failure` (the default for
 subscriptions) or `never`. Personal subscribes only to its own messages and the
 end of its own WorkItems; timer, file and webhook sources belong to workspaces
 and their children. There are no message, spawn or program action builders:
-`handle.resume()` after a pause, `handle.unsubscribe()`,
-`events.unsubscribe(id)` and `events.list_subscriptions()` are the rest of the
-surface.
+`handle.resume()` after a pause, `handle.unsubscribe()` and
+`events.list_subscriptions()` are the rest of the surface; a listed row's
+`me.get(subscription_id)` returns its Handle.
 
 Every communication `send` returns
 `CommunicationMessageHandle(message_id=...)`, not a receipt value. That Handle
@@ -1393,16 +1392,17 @@ record in its owning Context's snapshot, including cancelled and exhausted
 subscriptions. Rendered Handle rows retain the same declared fields before
 and after settlement. Session close is idempotent after either closure or loss.
 Agent calls expose public operation failures, `TimeoutError`, `StaleSource`,
-the documented verify.CheckFailed with its report, or built-in argument errors;
+or built-in argument errors;
 developer exception classes remain in recorded diagnostics.
 
 Personal follow-up messages to its workspace are ordinary messages to that
 workspace. They retain Agent authority and grant neither permission nor
 approval.
 
-`await work.create(...)`, then `await item.start()` and
+`await work.create(...)`, which starts the item, and
 `await item.complete(...)` on the same WorkItem Handle record the ordinary
-WorkItem transitions from whichever CodeRun calls them.
+WorkItem transitions from whichever CodeRun calls them; `await item.reopen()`
+reopens a completed item.
 `await item.complete(files=[...])` resolves relative paths in the Agent
 process's working directory. The Host opens each source through the same
 process's held filesystem view and the current Context file policy before

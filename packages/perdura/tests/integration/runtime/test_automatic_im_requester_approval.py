@@ -100,7 +100,6 @@ def _bind_conversation(chat_id: str) -> str:
         'profile = next(p for p in profiles if p.platform == "feishu" and p.name == "main")\n'
         f'activation = profile.activate_for_context(chat_id={chat_id!r}, greeting="Connection ready.")\n'
         'binding_work = await work.create("Bind IM", refs=[], done_when="The confirmation has a terminal provider outcome.")\n'
-        "await binding_work.start()\n"
         "await suspend()"
     )
 

@@ -576,14 +576,14 @@ def _missed_occurrences(
 
     if not isinstance(source, RecurringTimerEventSource) or timer_fires_once(source):
         return 1, first_due, None
-    remaining = source.max_fires - fire_count
+    remaining = None if source.max_fires is None else source.max_fires - fire_count
     if isinstance(source, TimerEverySource):
         passed = int((float(observed_at) - float(first_due)) // source.seconds) + 1
         next_due = float(first_due) + passed * source.seconds
         while next_due <= float(observed_at):
             passed += 1
             next_due = float(first_due) + passed * source.seconds
-        count = min(passed, remaining)
+        count = passed if remaining is None else min(passed, remaining)
         last = float(first_due) + (count - 1) * source.seconds
         return count, OccurredAt(last), OccurredAt(next_due)
     count = 1
@@ -815,7 +815,7 @@ def _next_cron_due(
 def within_max_fires(
     source: RecurringTimerEventSource, next_ordinal: FireOrdinal
 ) -> bool:
-    return int(next_ordinal) <= source.max_fires
+    return source.max_fires is None or int(next_ordinal) <= source.max_fires
 
 
 def _job_log_caused_by(command: RecordExternalEventFire) -> MessageId | None:

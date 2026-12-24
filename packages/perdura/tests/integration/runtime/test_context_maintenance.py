@@ -2577,7 +2577,6 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 "Record the review work and complete it.",
                 "item = await work.create('Review invoice', "
                 "done_when='Invoice 42 has been checked.')\n"
-                "await item.start()\n"
                 "from pathlib import Path\n"
                 "Path('valid.txt').write_text('Checked.')\n"
                 "try:\n"
@@ -2592,7 +2591,7 @@ async def test_managed_python_creates_and_completes_its_work_item(
             "Invoice 42 has been checked.",
             execute_python_turn(
                 "Recheck the amount of the same invoice.",
-                "await item.start()\nawait item.complete()\n'second check'",
+                "await item.reopen()\nawait item.complete()\n'second check'",
             ),
             "I checked it again.",
             execute_python_turn(

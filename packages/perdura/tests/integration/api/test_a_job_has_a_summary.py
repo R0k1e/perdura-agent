@@ -30,8 +30,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 _ASK_TURN = execute_python_turn(
     "Ask the person to confirm.",
     'item = await work.create("Confirm the answer", done_when="The answer is confirmed.")\n'
-    "await item.start()\n"
-    'pending_request = me.dashboard.request_confirmation("Confirm", "Go ahead?")\n'
+    'pending_request = me.dashboard.request_confirmation("Confirm", body="Go ahead?")\n'
     "await item.update(waiting_for=pending_request)\n"
     f"{PARK_PROGRAM}",
 )
@@ -492,12 +491,12 @@ async def test_work_items_each_have_a_receipt_and_reconcile_workspace_totals(
         execute_python_turn(
             "Compare the columns.",
             'item = await work.create("Compare the columns", done_when="Column differences are known.")\n'
-            f"await item.start()\nawait item.complete()\n{return_expression('True')}",
+            f"await item.complete()\n{return_expression('True')}",
         ),
         execute_python_turn(
             "Count the pages.",
             'item = await work.create("Count the pages", done_when="The page count is known.")\n'
-            f"await item.start()\nawait item.complete()\n{return_expression('True')}",
+            f"await item.complete()\n{return_expression('True')}",
         ),
     )
     requests = ("Which columns are different?", "How many pages are there?")

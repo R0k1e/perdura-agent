@@ -39,7 +39,6 @@ def _setup_child(opening_id: str) -> ExecutePythonTurn:
 report = await work.create(
     "Keep the report", refs=[{opening_id!r}], done_when="The state report exists.",
 )
-await report.start()
 (me.agentdir / "first.md").write_text("first state")
 await report.complete(title="Initial state", files=[str(me.agentdir / "first.md")])""",
     )
@@ -150,8 +149,8 @@ assert await resolved.state() == frozen""",
                 child_route,
                 code_tool_turn(
                     "Cancel the timer and replace the delivered file.",
-                    """await events.unsubscribe(timer.subscription_id)
-await report.start()
+                    """await timer.unsubscribe()
+await report.reopen()
 (me.agentdir / "revised.md").write_text("updated state")
 await report.complete(title="Updated state", files=[str(me.agentdir / "revised.md")])""",
                 ),

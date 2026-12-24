@@ -1,7 +1,7 @@
 """Completing a WorkItem is a state transition that asks nobody.
 
 Every test here drives a real Task through the real public tool boundary --
-``work.create(..., done_when=<claim>)``, ``.start()``, ``.complete()`` --
+``work.create(..., done_when=<claim>)``, ``.complete()`` --
 over the full production stack (real HTTP host, real sandbox subprocess,
 scripted inference server), not a hand-called host internal.
 
@@ -78,7 +78,6 @@ _COMPLETE_IN_THE_WORKING_BLOCK = """claimed = await work.create(
     refs=[observation],
     done_when=["the report lists one row per catalogue entry"],
 )
-await claimed.start()
 rows = [{"entry": name} for name in ("alpha", "beta", "gamma")]
 assert len(rows) == 3
 claimed_result = await claimed.complete()
@@ -88,7 +87,6 @@ plain = await work.create(
     refs=[observation],
     done_when=["the run is recorded"],
 )
-await plain.start()
 plain_result = await plain.complete()
 
 claimed_state = await claimed.state()
@@ -110,7 +108,6 @@ _COMPLETE_WITH_AN_ARGUMENT = """item = await work.create(
     refs=[observation],
     done_when=["the report lists one row per catalogue entry"],
 )
-await item.start()
 
 keyword_error = ""
 try:

@@ -267,7 +267,7 @@ class TimerAtSource(InertEventSpec, DeferredBoundaryModel):
 
 
 class TimerEverySource(InertEventSpec, DeferredBoundaryModel):
-    """Re-arm one interval after each scheduled instant, for a positive fire bound."""
+    """Re-arm one interval after each scheduled instant, up to an optional fire bound."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -277,7 +277,8 @@ class TimerEverySource(InertEventSpec, DeferredBoundaryModel):
     # predicting the vocabulary of a relative timer writes `seconds=`, and the
     # observed failure trace lost three Steps to exactly that guess.
     seconds: float
-    max_fires: int = Field(ge=1, strict=True)
+    # None fires until the subscription is cancelled.
+    max_fires: int | None = Field(default=None, ge=1, strict=True)
 
     @model_validator(mode="after")
     def _validate_source(self) -> TimerEverySource:
@@ -301,7 +302,8 @@ class TimerCronSource(InertEventSpec, DeferredBoundaryModel):
     # renaming either to `seconds` would misstate what it holds.
     cron_expr: str
     timezone_name: str | None = None
-    max_fires: int = Field(ge=1, strict=True)
+    # None fires until the subscription is cancelled.
+    max_fires: int | None = Field(default=None, ge=1, strict=True)
 
     @model_validator(mode="after")
     def _validate_source(self) -> TimerCronSource:

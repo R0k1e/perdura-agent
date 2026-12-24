@@ -266,7 +266,7 @@ delegation with `parent=W` hangs the receiver's item under W, forming a tree
 across Agents; a parent never completes because its children did, and
 cancelling it sends a cancellation request to each open child. Completion with
 files records immutable result versions atomically with the phase change;
-reopening through `start` keeps earlier versions. When an Agent is idle with
+reopening through `reopen` keeps earlier versions. When an Agent is idle with
 no running code, no pending input and no declared wait while its own WorkItems
 are open, the Runtime reminds it once, listing them. WorkItem completion
 records the Agent's claim that the acceptance conditions are met without

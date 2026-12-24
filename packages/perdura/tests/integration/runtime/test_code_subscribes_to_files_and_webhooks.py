@@ -354,7 +354,7 @@ read"""
 
 _UNSUBSCRIBE = """for row in await events.list_subscriptions():
     if row["origin"] == "agent":
-        await events.unsubscribe(row["subscription_id"])
+        await me.get(row["subscription_id"]).unsubscribe()
 """
 
 

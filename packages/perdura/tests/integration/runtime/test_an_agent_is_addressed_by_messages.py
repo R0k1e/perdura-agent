@@ -86,7 +86,6 @@ def _deliver_report(opening_id: str, ending: str) -> ExecutePythonTurn:
     return code_tool_turn(
         "Delivering the work and ending the inference.",
         f"""report_item = await work.create("Report", refs=[{opening_id!r}], done_when="The report is published.")
-await report_item.start()
 (me.agentdir / "report.md").write_text("The work is done.")
 await report_item.complete(title="Finished report", files=[str(me.agentdir / "report.md")])
 sent = await me.dashboard.send("Delivered")
@@ -699,10 +698,9 @@ await me.dashboard.send(json.dumps({
 setup = me.get(setup_entry["sources"][0])
 timer = await events.subscribe(source=events.source.timer.every(86400.0, max_fires=3))
 ended = await events.subscribe(source=events.source.timer.every(172800.0, max_fires=3))
-await events.unsubscribe(ended.subscription_id)
+await ended.unsubscribe()
 request = next(row for row in (await me.parent.messages())["messages"] if row["data"].get("text") == "Initialize field log")
 result_item = await work.create("Publish field log", refs=[request["message_id"]], done_when="The field log is available for review.")
-await result_item.start()
 (me.agentdir / "setup.md").write_text("Field log ready")
 (me.agentdir / "other.md").write_text("A separate result")
 first = await result_item.complete(title="Initial setup", files=[str(me.agentdir / "setup.md")])
@@ -758,9 +756,9 @@ await setup.complete(title="Other result", files=[str(me.agentdir / "other.md")]
                     "Replace the earlier result and end its timer.",
                     """revision_entry = next(row for row in me.context.state if row["kind"] == "work_item" and "Revise field log" in row["text"])
 revision = me.get(revision_entry["sources"][0])
-await events.unsubscribe(timer.subscription_id)
+await timer.unsubscribe()
 assert result_item.result["version"] == 1
-await result_item.start()
+await result_item.reopen()
 (me.agentdir / "revised.md").write_text("Field log revised")
 replacement = await result_item.complete(title="Updated setup", files=[str(me.agentdir / "revised.md")])
 await revision.complete(result="revised")""",

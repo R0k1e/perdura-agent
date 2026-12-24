@@ -382,7 +382,7 @@ async def read_catalog(candidate):
             "requirements": error.details.get("requirements") if error is not None else None}}
 async def operator_checkpoint():
     pending = me.dashboard.request_confirmation(
-        title="Continue the MCP scenario?", body="Update access before the next operation.")
+        question="Continue the MCP scenario?", body="Update access before the next operation.")
     return pending
 unknown = type(server)(server_name=server.server_name, session_id="never-acquired")
 report = {{"before": await read_catalog(server), "unknown": await read_catalog(unknown)}}

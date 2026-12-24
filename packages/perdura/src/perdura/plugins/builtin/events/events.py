@@ -16,6 +16,7 @@ from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.json import JsonObject, project_boundary_models, validate_json_value
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventFunctionAction,
     EventSubscriptionOrigin,
@@ -270,45 +271,6 @@ def _cancellation_status(result: object) -> JsonObject:
 
 
 @builtin_tool(module="events")
-class UnsubscribeTool(Tool):
-    contract = tool_contract(
-        name="unsubscribe",
-        availability=AVAILABLE,
-        execution=CallableExecutionSpec(
-            kind=CallableExecutionKind.KERNEL_CALL,
-            kernel_ops=frozenset({_CANCEL_OP}),
-        ),
-        description=(
-            "Cancel one of this Context's subscriptions by the subscription_id of "
-            "its events.list_subscriptions() row, as "
-            "EventSubscriptionHandle.unsubscribe() does."
-        ),
-        signature=(
-            "await events.unsubscribe(subscription_id: str) -> ControlStatusDict"
-        ),
-        tier=ToolTier.NAMED,
-        call_kind=ToolCallKind.LOCAL,
-        return_kind=ToolReturnKind.VALUE,
-        gist=ToolGist.VALUE,
-        result_authority=MessageAuthority.RUNTIME,
-    )
-
-    def setup(self, ctx: ISandboxCtx) -> None:
-        self._ctx = ctx
-
-    async def __call__(self, subscription_id: str) -> JsonObject:
-        if not isinstance(subscription_id, str) or not subscription_id.strip():
-            raise ValueError(
-                "events.unsubscribe: subscription_id must be the non-empty str a "
-                "row of events.list_subscriptions() carries."
-            )
-        result = await self._ctx.sys_call(
-            _CANCEL_OP, {"subscription_id": subscription_id}
-        )
-        return _cancellation_status(result)
-
-
-@builtin_tool(module="events")
 class ListSubscriptionsTool(Tool):
     contract = tool_contract(
         name="list_subscriptions",
@@ -317,7 +279,10 @@ class ListSubscriptionsTool(Tool):
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({_LIST_OP}),
         ),
-        description="List this Context's subscriptions as rows, not Handles.",
+        description=(
+            "List this Context's subscriptions as rows; "
+            "me.get(row['subscription_id']) returns a row's Handle."
+        ),
         signature=("await events.list_subscriptions() -> list[EventSubscriptionDict]"),
         # CAT-002: events and its sub-modules are a name-only catalog entry,
         # resolved via man('events') -- the tool's name stays visible.
@@ -392,7 +357,8 @@ class SubscribeTool(Tool):
             "await events.subscribe(source: TimerAtSource | TimerCronSource | "
             "TimerEverySource | WebhookEventSource | FileEventSource | "
             "WorkItemEventSource | MessageEventSource, action: Callable[[dict], Awaitable[object]] | "
-            "None = None, *, notify: str = 'on_failure', name: str | None = None) "
+            "None = None, *, notify: Literal['always', 'on_failure', 'never'] = 'on_failure', "
+            "name: str | None = None) "
             "-> EventSubscriptionHandle"
         ),
         # CAT-002: events is a name-only catalog entry, resolved via
@@ -491,24 +457,28 @@ class WorkItemSourceTool(_ConstructorTool):
 class MessageSourceTool(_ConstructorTool):
     contract = _constructor_contract(
         "messages",
-        "events.source.messages(*, channel: str | None = None, sender: str | None = None, reply_to: object | None = None) -> MessageEventSource",
-        "The messages this Agent receives whose channel id, sender endpoint id "
-        "or replied-to message equal the given values (a card or message Handle "
-        "or its id for reply_to). A matching message runs the action instead of "
-        "waking you; raise NeedsDecision in the action to hand it to you.",
+        "events.source.messages(*, channel: ChannelHandle | str | None = None, sender: AgentHandle | str | None = None, reply_to: object | None = None) -> MessageEventSource",
+        "The messages this Agent receives on channel, from sender, or answering "
+        "reply_to (a card or message Handle or its id). A matching message runs "
+        "the action instead of waking you; raise NeedsDecision in the action to "
+        "hand it to you.",
         availability=AVAILABLE,
     )
 
     def __call__(
         self,
         *,
-        channel: str | None = None,
-        sender: str | None = None,
+        channel: object | None = None,
+        sender: object | None = None,
         reply_to: object | None = None,
     ) -> MessageEventSource:
+        channel_id = getattr(channel, "channel_id", channel)
+        agent_id = getattr(sender, "context_id", None)
         return MessageEventSource(
-            channel=channel,
-            sender=sender,
+            channel=None if channel_id is None else str(channel_id),
+            sender=context_endpoint_id(str(agent_id))
+            if agent_id is not None
+            else sender,
             reply_to=None if reply_to is None else waited_identity(reply_to),
         )
 
@@ -529,11 +499,13 @@ class TimerAfterSourceTool(_ConstructorTool):
 class TimerEverySourceTool(_ConstructorTool):
     contract = _constructor_contract(
         "every",
-        "events.source.timer.every(seconds: float, *, max_fires: int) -> TimerEverySource",
-        "Fire each time seconds pass, at most max_fires times; max_fires is a positive int.",
+        "events.source.timer.every(seconds: float, *, max_fires: int | None = None) -> TimerEverySource",
+        "Fire each time seconds pass, until cancelled or max_fires times.",
     )
 
-    def __call__(self, seconds: float, *, max_fires: int) -> TimerEverySource:
+    def __call__(
+        self, seconds: float, *, max_fires: int | None = None
+    ) -> TimerEverySource:
         return TimerEverySource(seconds=seconds, max_fires=max_fires)
 
 
@@ -559,9 +531,10 @@ class TimerAtSourceTool(_ConstructorTool):
 class TimerCronSourceTool(_ConstructorTool):
     contract = _constructor_contract(
         "cron",
-        "events.source.timer.cron(cron_expr: str, *, timezone_name: str | None = None, max_fires: int) -> TimerCronSource",
-        "Fire at each time cron_expr names, in timezone_name (UTC when None), at "
-        "most max_fires times; max_fires is a positive int.",
+        "events.source.timer.cron(cron_expr: str, *, timezone_name: str | None = None, max_fires: int | None = None) -> TimerCronSource",
+        "Fire at each time cron_expr names in timezone_name (UTC when None; "
+        "the person's is me.settings.user_timezone), until cancelled or "
+        "max_fires times.",
     )
 
     def __call__(
@@ -569,7 +542,7 @@ class TimerCronSourceTool(_ConstructorTool):
         cron_expr: str,
         *,
         timezone_name: str | None = None,
-        max_fires: int,
+        max_fires: int | None = None,
     ) -> TimerCronSource:
         return TimerCronSource(
             cron_expr=cron_expr,

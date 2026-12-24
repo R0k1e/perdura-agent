@@ -33,7 +33,6 @@ _GOAL = "Keep this unfinished report"
 _PROGRAM = (
     "import asyncio\n"
     f"item = await work.create({_GOAL!r}, done_when='The report is delivered.')\n"
-    "await item.start()\n"
     "await asyncio.sleep(120)\n"
     "await item.complete()"
 )

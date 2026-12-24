@@ -44,8 +44,7 @@ _START_HELPER = code_tool_turn(
 )
 _HELPER_PARKS = code_tool_turn(
     "Keep the ledger reconciliation open.",
-    "pending = await work.create('Reconcile the ledger', done_when='Reconciliation reviewed')\n"
-    "await pending.start()",
+    "pending = await work.create('Reconcile the ledger', done_when='Reconciliation reviewed')",
 )
 
 

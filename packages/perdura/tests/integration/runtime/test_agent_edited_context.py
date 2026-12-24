@@ -223,7 +223,7 @@ async def test_required_state_cannot_be_hidden(
             code_tool_turn(
                 "Track the invoice review.",
                 "item = await work.create('Review invoices', done_when='All checked')\n"
-                "await item.start()\nitem.work_item_id",
+                "item.work_item_id",
             ),
             "Tracked.",
             # The Runtime reminds the Agent of the open item each time it goes

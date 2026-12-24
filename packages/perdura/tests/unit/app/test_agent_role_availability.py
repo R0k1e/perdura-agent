@@ -100,7 +100,6 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
         {name for name in full if name.startswith("events.")}
         - {
             "events.subscribe",
-            "events.unsubscribe",
             "events.list_subscriptions",
             "events.source.messages",
         }

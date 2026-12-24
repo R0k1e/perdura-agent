@@ -37,15 +37,13 @@ _TURNS = (
     execute_python_turn("Set up the observation.", "marker = 1"),
     execute_python_turn(
         "Start the first item.",
-        'first = await work.create("First item", refs=[opening_request], done_when="The first check finished.")\n'
-        "await first.start()",
+        'first = await work.create("First item", refs=[opening_request], done_when="The first check finished.")',
         opening_reference=True,
     ),
     execute_python_turn("Finish the first item.", "await first.complete()"),
     execute_python_turn(
         "Start the second item.",
-        'second = await work.create("Second item", refs=[opening_request], done_when="The second check finished.")\n'
-        "await second.start()",
+        'second = await work.create("Second item", refs=[opening_request], done_when="The second check finished.")',
         opening_reference=True,
     ),
     execute_python_turn(

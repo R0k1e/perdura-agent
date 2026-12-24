@@ -231,7 +231,7 @@ def _crash_between_fact_and_receipt(
             monkeypatch.setattr(sqlite_adapter, "write_receipt_work_on", write_at_cut)
             program = (
                 'item = await work.create("Atomic receipt", done_when="The item is completed.")\n'
-                "await item.start()\nawait item.complete()\n"
+                "await item.complete()\n"
             )
             turn = code_tool_turn("Complete the receipt exercise.", program + "True")
             await run_and_record(

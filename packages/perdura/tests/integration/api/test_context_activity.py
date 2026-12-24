@@ -548,8 +548,7 @@ async def _run_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
         "Create, start and complete the review.",
         'tracked = await work.create(goal="Review evidence", refs=[opening_request], '
         'done_when=["The evidence has been reviewed."])\n'
-        "await tracked.start()\nawait tracked.complete()\n"
-        + return_expression('{"done": True}'),
+        "await tracked.complete()\n" + return_expression('{"done": True}'),
         opening_reference=True,
     )
     record_turn = execute_python_turn(
@@ -621,7 +620,6 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             "Complete the review and submit its report.",
             'tracked = await work.create(goal="Review evidence", refs=[opening_request], '
             'done_when=["The review report is ready."])\n'
-            "await tracked.start()\n"
             '(me.agentdir / "report.md").write_text("Reviewed evidence")\n'
             'submitted = await tracked.complete(title="Review report", '
             'files=[str(me.agentdir / "report.md")])\n'
@@ -630,7 +628,7 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
         ),
         execute_python_turn(
             "Publish the revised report as a separate immutable version.",
-            "await tracked.start()\n"
+            "await tracked.reopen()\n"
             '(me.agentdir / "report.md").write_text("Revised evidence")\n'
             'submitted = await tracked.complete(title="Revised review report", '
             'files=[str(me.agentdir / "report.md")])',
@@ -851,12 +849,12 @@ async def test_activity_results_preserve_each_submission_version(
     turns = (
         execute_python_turn(
             "Submit the first version.",
-            'tracked = await work.create("Publish result", refs=[opening_request], done_when="The content is published.")\nawait tracked.start()\n(me.agentdir / "first.md").write_text("First recorded content")\ninitial = await tracked.complete(title="First version", files=[str(me.agentdir / "first.md")])',
+            'tracked = await work.create("Publish result", refs=[opening_request], done_when="The content is published.")\n(me.agentdir / "first.md").write_text("First recorded content")\ninitial = await tracked.complete(title="First version", files=[str(me.agentdir / "first.md")])',
             opening_reference=True,
         ),
         execute_python_turn(
             "Replace the submission.",
-            '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.start()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
+            '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.reopen()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
         ),
         execute_python_turn(
             "Return the replacement.", return_expression("replacement")
@@ -871,13 +869,11 @@ async def test_activity_results_preserve_each_submission_version(
     refs=[opening_request],
     done_when=["The evidence has been reviewed."],
 )
-await tracked.start()
 follow_up = await work.create(
     goal="Review the next set of observations.",
     refs=[opening_request],
     done_when=["The next observations have been reviewed."],
 )
-await follow_up.start()
 subscription = await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=2),
 )
@@ -889,7 +885,7 @@ initial = await tracked.complete(
             ),
             execute_python_turn(
                 "Replace the submitted evidence review.",
-                '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.start()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
+                '(me.agentdir / "second.md").write_text("Second recorded content")\nawait tracked.reopen()\nreplacement = await tracked.complete(title="Second version", files=[str(me.agentdir / "second.md")])',
             ),
             execute_python_turn(
                 "Return the replacement.", return_expression("replacement")

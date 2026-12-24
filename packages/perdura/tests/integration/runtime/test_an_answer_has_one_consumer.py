@@ -39,7 +39,7 @@ from perdura.primitive.identities import ContextId, MessageId, OperationId
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 _CARD = (
-    "card = me.dashboard.request_choice('Pick', 'Pick one.', question='Which?', "
+    "card = me.dashboard.request_choice('Pick', body='Pick one.', "
     "options=[{'value': 'blue-option', 'label': 'Blue'}, "
     "{'value': 'red-option', 'label': 'Red'}])\n"
 )

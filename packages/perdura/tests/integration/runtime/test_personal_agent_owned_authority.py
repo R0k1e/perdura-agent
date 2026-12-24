@@ -475,7 +475,6 @@ request_id = request["message_id"]
 timer = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=1))
 watcher = await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]))
 outside_report = await work.create("Outside report", refs=[request_id], done_when="Publish the report")
-await outside_report.start()
 await outside_report.complete(title="Outside report", files=[{str(outside)!r}])
 for method in ["POST", "GET"]:
     try:

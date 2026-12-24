@@ -36,7 +36,7 @@ requests and validation. Maintainers own integration and release decisions.
 | do_not | because |
 | --- | --- |
 | Auto-confirm `request_choice`, `request_choices`, `request_input`, `request_secret`, or `request_approval` | Confirm-at-mint is plain `ConfirmationRequest` under `NON_INTERACTIVE` only |
-| Let a runtime notice reopen a completed WorkItem | Completion is the last decision of that work; only its owner's explicit `start` reopens it, and new delegated work is a new item |
+| Let a runtime notice reopen a completed WorkItem | Completion is the last decision of that work; only its owner's explicit `reopen` reopens it, and new delegated work is a new item |
 | Decide or persist which consumer takes an input when it arrives, or outside the one atomic Inbox claim | Arrival can overlap a live awaiting coroutine or a subscription; the claim takes the one consumer in fixed order (awaiting coroutine, matching message subscription, wake table) against current state |
 
 ## Execution model

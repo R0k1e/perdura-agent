@@ -77,10 +77,10 @@ files, without verification or inference. When the delegator declared
 `returns`, the result is validated and a non-conforming value raises in the
 owner's code, leaving the item open; its content is not judged. Without
 `returns` the result may be omitted or any serializable value. `await
-item.cancel(result="failed", note=...)` records attempted work that failed
-with the owner's bounded account; `result="abandoned"` records work no
+item.cancel(result="failed", note=...)` records attempted work that failed,
+with the owner's optional bounded account; `result="abandoned"` records work no
 longer needed. A cancelled item is not reopened; a completed one reopens only
-by its owner's `start`, keeping earlier versions.
+by its owner's `reopen`, keeping earlier versions.
 
 The delegator reads the owner's snapshot and never writes it; a late older
 version does not overwrite a newer state. `await item` returns the result or

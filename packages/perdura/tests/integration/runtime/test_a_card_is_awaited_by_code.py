@@ -28,8 +28,8 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 
 _ASK_AND_AWAIT = (
     "item = await work.create('Pick a color', done_when='The color is chosen.')\n"
-    "card = me.dashboard.request_choice('Choose color', 'Pick one color.', "
-    "question='Red or blue?', options=[{'value': 'blue', 'label': 'Blue'}, "
+    "card = me.dashboard.request_choice('Choose color', body='Pick one color.', "
+    "options=[{'value': 'blue', 'label': 'Blue'}, "
     "{'value': 'red', 'label': 'Red'}])\n"
     "await item.update(waiting_for=card)\n"
     "(await card)['value']"
@@ -133,8 +133,8 @@ async def test_a_channel_without_a_person_refuses_a_card(
                 "plain = type(dashboard)(channel_id=dashboard.channel_id, "
                 "owner_context_id=dashboard.owner_context_id)\n"
                 "try:\n"
-                "    await plain.request_choice('Choose', 'Pick one.', "
-                "question='Which?', options=[{'value': 'a', 'label': 'A'}])\n"
+                "    await plain.request_choice('Choose', body='Pick one.', "
+                "options=[{'value': 'a', 'label': 'A'}])\n"
                 "    refusal = None\n"
                 "except PermissionError as error:\n"
                 "    refusal = str(error)\n"
