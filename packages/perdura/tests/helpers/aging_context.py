@@ -315,7 +315,9 @@ class AgingContext:
         return inference_id
 
 
-def _composed_definitions() -> EffectiveMessageDefinitionRegistry:
+def aging_definitions() -> EffectiveMessageDefinitionRegistry:
+    """The Message definitions an aging Context's store is read with."""
+
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
@@ -325,12 +327,6 @@ def _composed_definitions() -> EffectiveMessageDefinitionRegistry:
     )
     registry.close()
     return EffectiveMessageDefinitionRegistry(registry)
-
-
-def aging_definitions() -> EffectiveMessageDefinitionRegistry:
-    """The Message definitions an aging Context's store is read with."""
-
-    return _composed_definitions()[0]
 
 
 def aging_record() -> ContextRecord:
@@ -366,7 +362,7 @@ async def open_aging_context(
         if initial_state is None
         else initial_state
     )
-    definitions = _composed_definitions()
+    definitions = aging_definitions()
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
         ExecutionConfig(runtime_operation_timeout_seconds=5),

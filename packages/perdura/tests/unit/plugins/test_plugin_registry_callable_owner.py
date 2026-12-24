@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from hashlib import sha256
+from importlib import import_module
 from pathlib import Path
 
 from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.declaration_document import PluginToolSurfaceDocument
 from perdura.abi.plugin.hooks import HookPhase, HookResult
 from perdura.abi.plugin.manifest import PluginManifest
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import (
     INSTANCE_CONTRIBUTION_OWNER,
     OwnerScopeKind,
@@ -21,8 +24,10 @@ from perdura.abi.tool.definition import (
     tool_contract,
 )
 from perdura.abi.tool.specification import ToolGist, ToolResultEmission, ToolTier
+from perdura.abi.tool.visible_handles import ApprovalRequestHandle
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
+from perdura.app.plugin_host.tool_admission import handle_class_spec
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.primitive.identities import PluginContentDigest, PluginName, PluginVersion
 
@@ -171,17 +176,43 @@ def test_repeated_tool_registration_cannot_transfer_static_owner() -> None:
     assert registry.resolve_callable_owner("unit.ping") == PluginName("plugin")
 
 
-def test_repeated_handle_registration_cannot_transfer_static_owner() -> None:
+def test_a_shared_handle_still_loads_after_one_owner_leaves() -> None:
     registry = PluginRegistry()
-    register_tool_classes(registry, "", handles=(IMSessionHandle,), owner="im")
-    register_tool_classes(registry, "", handles=(IMSessionHandle,), owner="job")
+    registry.handle_classes.bind_resolver(
+        lambda package, reference: getattr(
+            import_module(reference.module), reference.attribute
+        )
+    )
+    declared = handle_class_spec(ApprovalRequestHandle)
+    for owner in ("primitives", "im"):
+        package = PluginModulePackage(
+            name=PluginName(owner),
+            content_digest=PluginContentDigest("d" * 64),
+            root=Path(__file__).parent,
+        )
+        registry.register_tool_surface(
+            PluginToolSurfaceDocument(
+                module="",
+                handles=(
+                    declared.model_copy(
+                        update={
+                            "binding": declared.binding.model_copy(
+                                update={"package": package}
+                            )
+                        }
+                    ),
+                ),
+            ),
+            owner=owner,
+        )
 
-    registry.unregister_owner("job")
+    registry.unregister_owner("primitives")
 
-    assert registry.handle_classes.resolve("IMSessionHandle") is IMSessionHandle
+    held = registry.handle_classes.resolve("ApprovalRequestHandle")
+    assert held is ApprovalRequestHandle
     assert [
         spec.handle_type for spec in registry.list_plugin_handles_for_owner("im")
-    ] == ["IMSessionHandle"]
+    ] == ["ApprovalRequestHandle"]
 
 
 class _StubHook:
