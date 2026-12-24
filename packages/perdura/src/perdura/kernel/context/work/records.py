@@ -38,15 +38,11 @@ from pydantic import (
 
 
 class WorkPhase(StrEnum):
-    # A WorkItem is active from its creation; earlier builds stored a created
-    # item as "ready", which every stored record reads as active.
+    # A WorkItem is active from its creation; the upgrade of a released store
+    # turns an item it stored as created into an active one.
     ACTIVE = "active"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
-
-    @classmethod
-    def _missing_(cls, value: object) -> WorkPhase | None:
-        return cls.ACTIVE if value == "ready" else None
 
     @property
     def is_terminal(self) -> bool:

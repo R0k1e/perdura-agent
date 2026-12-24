@@ -221,7 +221,7 @@ def test_historical_string_claim_still_decodes() -> None:
             "context_id": str(_CONTEXT),
             "goal": "Ship the report",
             "done_when": _CLAIM,
-            "phase": "ready",
+            "phase": "active",
             "origin": "agent",
         }
     )
