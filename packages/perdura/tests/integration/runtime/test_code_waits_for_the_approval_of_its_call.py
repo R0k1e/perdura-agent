@@ -140,18 +140,6 @@ def _start_download(url: str) -> str:
     return f"download = web.download({url!r})\nawait download.state()\n"
 
 
-def _strings(value: object) -> list[str]:
-    """Every text in one JSON answer."""
-
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [text for item in value.values() for text in _strings(item)]
-    if isinstance(value, list):
-        return [text for item in value for text in _strings(item)]
-    return []
-
-
 async def _set_sandbox(host: LaneHost, mode: str) -> None:
     changed = await host.http.patch(
         "/ui-api/v1/settings/instance",
@@ -374,6 +362,17 @@ class _Chat:
             if str(call.terminal_message_id) in payload and "code_ended" in payload
         ]
         assert told
+
+    async def expect_the_model_read(self, sentence: str) -> None:
+        """A request to the model holds this sentence, whatever carried it."""
+
+        await self.wait(
+            lambda _: any(
+                sentence in json.dumps(payload)
+                for payload in self.inference.received_payloads
+            ),
+            "the model to read the reason",
+        )
 
     async def cancel_code(self) -> None:
         """Cancel the running CodeRun and nothing else of its Context."""
@@ -665,15 +664,21 @@ async def test_an_approval_does_not_restore_a_withdrawn_account(
 
 
 @pytest.mark.parametrize(
-    ("before", "after", "name"),
+    ("before", "after", "name", "bound"),
     [
-        ("full-access", "workspace-write", ".aws/credentials"),
-        ("workspace-write", "full-access", "bill.txt"),
+        ("full-access", "workspace-write", ".aws/credentials", ""),
+        ("full-access", "workspace-write", ".aws/credentials", "1"),
+        ("workspace-write", "full-access", "bill.txt", ""),
     ],
-    ids=["narrowed", "widened"],
+    ids=["narrowed", "narrowed-after-the-code", "widened"],
 )
 async def test_an_approved_send_reads_its_file_under_the_sandbox_of_that_moment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str, name: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    after: str,
+    name: str,
+    bound: str,
 ) -> None:
     file = tmp_path / "home" / name
     file.parent.mkdir(parents=True)
@@ -682,9 +687,15 @@ async def test_an_approved_send_reads_its_file_under_the_sandbox_of_that_moment(
     async with _chat(tmp_path, monkeypatch) as chat:
         await _set_sandbox(chat.host, before)
         await chat.ask(
-            "send-it", _send(chat.chat.channel_id, options=f", files=[{str(file)!r}]")
+            "send-it",
+            _send(
+                chat.chat.channel_id, bound=bound, options=f", files=[{str(file)!r}]"
+            ),
         )
         card = await chat.asked()
+        if bound:
+            # The code stops waiting and ends; its call still waits.
+            await chat.settled(1)
         await _set_sandbox(chat.host, after)
         await chat.decide(card, "approve")
         call = await chat.call_ended()
@@ -698,14 +709,21 @@ async def test_an_approved_send_reads_its_file_under_the_sandbox_of_that_moment(
                 call.error.model_dump_json()
             )
             assert name in call.error.agent_sentence
-            # The person reads the same reason in the Dashboard, and the Agent
-            # is told although the narrower sandbox ended its code.
+            # The person reads the same reason at the call in the Dashboard, and
+            # the Agent is told although the narrower sandbox ended its code.
+            ended = await chat.settled(1)
             shown = await chat.host.http.get(
-                f"/ui-api/v1/contexts/{chat.chat.context_id}/activity"
+                f"/ui-api/v1/contexts/{chat.chat.context_id}/code-runs/"
+                f"{ended.claim.code_run_id}"
             )
             assert shown.status_code == 200, shown.text
-            assert call.error.agent_sentence in _strings(shown.json()), shown.text
-            await chat.expect_the_model_was_told(call)
+            [reason] = [
+                operation["error_summary"]
+                for operation in shown.json()["code_run"]["operations"]
+                if operation["outcome"] == "failed"
+            ]
+            assert call.error.agent_sentence in reason
+            await chat.expect_the_model_read(call.error.agent_sentence)
         assert await chat.card_state(card) == "answered"
         assert (await chat.answer(card, "approve", attempt="again"))[0] == 409
         state = await chat.wait(lambda _: True, "the cards")

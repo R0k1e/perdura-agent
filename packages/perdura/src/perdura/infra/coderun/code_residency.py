@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
+from os.path import normpath
 from pathlib import Path
 from secrets import token_hex
 from typing import Protocol
@@ -139,6 +140,8 @@ from perdura.infra.runtime.context_agent_creation import (
 from perdura.infra.runtime.context_submission_files import (
     ManagedPublicationFileSource,
     PreparedPublicationFile,
+    protected_by_policy,
+    unpermitted_read,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
@@ -182,7 +185,10 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunFileLimit,
     CodeRunLoopBlock,
 )
-from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLookup
+from perdura.infra.runtime.sandbox.held_filesystem_view import (
+    FilesystemViewLookup,
+    UnpublishedHostStorageError,
+)
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -631,7 +637,15 @@ class _CodeSubmissionFiles:
         if caller.context_id != self.context_id:
             raise PermissionError("Publication belongs to another Context")
         policy = await self.policy_held()
-        file = await to_thread.run_sync(self.publications.read, path, policy)
+        try:
+            file = await to_thread.run_sync(self.publications.read, path, policy)
+        except UnpublishedHostStorageError as error:
+            # A process of the narrower sandbox cannot see a protected file
+            # either, and then it is refused as Host storage is.
+            named = Path(normpath(self.publications.projection.workdir / path))
+            if protected_by_policy(named, policy):
+                raise unpermitted_read(path) from error
+            raise
         return SubmissionFile(
             name=file.name,
             content=file.content,
