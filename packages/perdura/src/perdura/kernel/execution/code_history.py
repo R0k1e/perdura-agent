@@ -29,8 +29,7 @@ class CodeHistoryEntry(BaseModel):
     step_index: StepSeq
     canonical_code: str = Field(min_length=1)
     terminal_outcome: StepTerminalKind
-    # ParsedAgentCompletion.summary for the completion that produced this
-    # entry's code, copied from StepExecutionRecord.intent_summary at build
+    # The text beside the call that produced this entry's code, copied from StepExecutionRecord.intent_summary at build
     # time. None means no intent line was recorded, which is permitted.
     intent_summary: str | None = None
     failure_location: str | None = None

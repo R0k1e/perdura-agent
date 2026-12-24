@@ -328,9 +328,8 @@ class StepExecutionFacts(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     canonical_code: str = Field(min_length=1)
-    # ParsedAgentCompletion.summary for the completion that produced
-    # canonical_code, from the same parse. None means the completion carried
-    # no intent line, which parse_agent_completion permits; it is not unknown.
+    # The text beside the call that produced canonical_code. None means the
+    # completion carried no intent line; it is not unknown.
     # Non-empty and may span lines; a one-line surface escapes and bounds it.
     intent_summary: str | None = None
     # ModelCompletion.reasoning_content verbatim, from the same completion

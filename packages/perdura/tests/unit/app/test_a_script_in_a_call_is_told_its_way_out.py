@@ -32,14 +32,23 @@ def _refusal(code: str) -> str:
     return str(refused.value)
 
 
-def test_code_that_does_not_parse_is_refused_with_its_syntax_error() -> None:
-    assert "SyntaxError at line 1" in _refusal("if True print('x')")
-    assert "SyntaxError at line 2" in _refusal(_SCRIPT_IN_A_COMMAND)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="Only the deleted Step form named the way out: a file run by the Shell.",
-)
 def test_a_script_inside_a_command_is_told_to_go_to_a_file() -> None:
-    assert "file" in _refusal(_SCRIPT_IN_A_COMMAND)
+    refusal = _refusal(_SCRIPT_IN_A_COMMAND)
+
+    assert "SyntaxError at line 2" in refusal
+    assert "write a longer script to a file" in refusal
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param("if True print('x')", id="no script"),
+        pytest.param("total = 1 << 3\nif total print('x')", id="a shift"),
+        pytest.param("text = 'one\ntwo's'", id="a broken string, no command"),
+    ],
+)
+def test_any_other_code_that_does_not_parse_is_told_only_its_error(code: str) -> None:
+    refusal = _refusal(code)
+
+    assert "SyntaxError at line" in refusal
+    assert "script" not in refusal
