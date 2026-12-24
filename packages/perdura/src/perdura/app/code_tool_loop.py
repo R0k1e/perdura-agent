@@ -45,6 +45,7 @@ from perdura.kernel.execution.agent_provider_message import (
     required_reasoning,
 )
 from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
+from perdura.kernel.execution.models import StepProgress
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
 
@@ -261,7 +262,22 @@ def answer_messages(
     )
 
 
-def render_rejected_answer(problem: str, *, closed: bool) -> str:
+_LAST_ONE_NOTE = (
+    "Several consecutive answers made no progress. One more like them switches "
+    "code off until your next inference: change what you do, wait for an "
+    "event, or end this one."
+)
+
+
+def one_before_the_limit(progress: StepProgress | None, limit: int) -> bool:
+    """Whether one more answer without progress switches code off."""
+
+    return progress is not None and 0 < progress.streak == limit - 1
+
+
+def render_rejected_answer(
+    problem: str, *, closed: bool, last_one: bool = False
+) -> str:
     """What the model is told about an answer that could not run."""
 
     body: dict[str, object] = {"outcome": "not run", "error": problem}
@@ -271,6 +287,8 @@ def render_rejected_answer(problem: str, *, closed: bool) -> str:
             "until your next inference. End this one with a note of where you "
             "stopped."
         )
+    elif last_one:
+        body["note"] = _LAST_ONE_NOTE
     return json.dumps(body, ensure_ascii=False)
 
 
@@ -283,6 +301,7 @@ def render_code_tool_result(
     skill_update: str = "",
     waiting: tuple[MessageId, ...] = (),
     ended: CodeRunSettlement | None = None,
+    last_one: bool = False,
 ) -> str | tuple[JsonObject, ...]:
     """The code tool's result: the outcome, or that it runs on.
 
@@ -371,6 +390,8 @@ def render_code_tool_result(
             "until your next inference. End this one with a note of where you "
             "stopped."
         )
+    elif last_one:
+        body["note"] = _LAST_ONE_NOTE
     text = json.dumps(body, ensure_ascii=False)
     media = delivery.media
     if not media:
