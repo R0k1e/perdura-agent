@@ -87,6 +87,8 @@ class Ports:
     ):
         self.fail_release: set[ContextId] = set()
         self.fail_driver: set[ContextId] = set()
+        # A closing Context here waits until each named Context is CLOSED.
+        self.waits_for: dict[ContextId, frozenset[ContextId]] = {}
         self.fail_close = fail_close
         self.wait_for_cancel = False
         self.listening = Event()
@@ -268,7 +270,10 @@ class Ports:
         self.events.append(("begin-settlement", context_id))
 
     async def descendants_closed(self, context_id: ContextId) -> bool:
-        return True
+        return all(
+            self.states[item].record.lifecycle is ContextLifecycle.CLOSED
+            for item in self.waits_for.get(context_id, ())
+        )
 
     async def reclaim_cache(self) -> None:
         self.events.append(("reclaim", None))
@@ -777,6 +782,23 @@ async def test_a_closing_context_is_visited_at_every_advance_until_it_closes() -
     ports.fail_release.clear()
     await coordinator.reconcile(frozenset({ContextId("root")}))
     assert ports.states[owner].record.lifecycle is ContextLifecycle.CLOSED
+
+
+async def test_a_waiting_parent_closes_at_the_advance_of_its_last_child() -> None:
+    ports = Ports()
+    coordinator = ports.coordinator()
+    await coordinator.reconcile()
+    root = ContextId("root")
+    children = (ContextId("broken"), ContextId("healthy"))
+    ports.waits_for[root] = frozenset(children)
+    ports.states[root] = lifecycle_edit(ports.states[root], RequestContextClose)
+    await coordinator.reconcile(frozenset({root}))
+    for child in children:
+        assert ports.states[root].record.lifecycle is ContextLifecycle.CLOSING
+        closing = lifecycle_edit(ports.states[child], RequestContextClose)
+        ports.states[child] = lifecycle_edit(closing, FinalizeContextClose)
+        await coordinator.reconcile(frozenset({child}))
+    assert ports.states[root].record.lifecycle is ContextLifecycle.CLOSED
 
 
 async def test_an_open_child_agent_is_asked_for_reclaim_at_every_advance() -> None:
