@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from hashlib import sha256
 from typing import Protocol
 
 from anyio import to_thread
-from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.app.application_boundary import (
@@ -90,36 +88,6 @@ class PreparedSecretBinding(BaseModel):
     name: str
     revision: SecretRevision
     binding_identity: SecretBindingId = Field(min_length=1)
-
-
-async def remember_always_allow(
-    runtime: InstanceSettingsRuntime,
-    entries: tuple[AlwaysAllowEntry, ...],
-    *,
-    seed: str,
-) -> None:
-    """Store an idempotent union of Always allow entries on the instance."""
-
-    if not entries:
-        return
-    current = tuple(runtime.state.settings.always_allow)
-    merged = tuple(dict.fromkeys((*current, *entries)))
-    if merged == current:
-        return
-    key = IdempotencyKey(sha256(f"always-allow:{seed}".encode()).hexdigest())
-    command_id = derive_ingress_command_id(key, CHANGE_INSTANCE_SETTINGS_NAME)
-    await runtime.submit_instance(
-        Command(
-            command_id=command_id,
-            name=CHANGE_INSTANCE_SETTINGS_NAME,
-            data=ChangeInstanceSettings(
-                patch=InstanceSettingsPatch(always_allow=merged),
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=runtime.command_time(),
-                caused_by=None,
-            ),
-        )
-    )
 
 
 class InstanceSettingsRuntime(Protocol):

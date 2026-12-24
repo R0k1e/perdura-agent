@@ -50,6 +50,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
     TracingCaptureRuntimeConfig,
 )
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.app_command_ports import AppCommandDispatcher, RunAppShellInvocation
 from perdura.app.application_services import (
     ApplicationServices,
@@ -1360,6 +1361,7 @@ async def _open_live_host(
                         context.runtime,
                         workspaces=context.inbound_workspaces,
                         approval_grants=host.approval_grants,
+                        always_allow=AlwaysAllowSettings(runtime),
                     ),
                     owns_live_operation=app_shell.owns_operation,
                 )

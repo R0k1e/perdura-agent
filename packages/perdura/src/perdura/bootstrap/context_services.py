@@ -15,6 +15,7 @@ from perdura.abi.plugin.permission import (
     PluginBindingPermissionObject,
 )
 from perdura.abi.plugin.ui import PluginUiUnavailable
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.channel_use_cases import ChannelUseCases
 from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.context_activity_queries import ContextActivityQueries
@@ -56,7 +57,6 @@ from perdura.app.plugin_host.context_secrets import (
     ConfiguredContextSecretResolvers,
     SameRunSecretWrites,
 )
-from perdura.app.settings_use_cases import remember_always_allow
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
 from perdura.bootstrap.host_services import HostServices
 from perdura.bootstrap.instance_plugin_services import InstancePluginServices
@@ -528,9 +528,7 @@ def compose_context_services(
             context_access,
             approval_grants=host.approval_grants,
             reopen_reclaimed=ReclaimedWorkspaceMessages(context_access),
-            remember_always=lambda entries, seed: remember_always_allow(
-                runtime, entries, seed=seed
-            ),
+            always_allow=AlwaysAllowSettings(runtime),
         ),
         secret_interactions=SecretInteractionUseCases(
             context_access, instance.settings
