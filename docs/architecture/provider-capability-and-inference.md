@@ -201,6 +201,11 @@ failure after an earlier request retains that earlier call in `prior_attempts`. 
 `RetryWrappedLLMService` prepends earlier outer calls in order without replacing
 the adapter history. The recorded `model.infer` operation keeps them, and
 `perdura.kernel.execution.usage` counts every call of every settled request.
+The built-in adapters read the rules they have in common from two modules:
+`perdura.plugins.provider_inference` (request options, reported counts, the
+category of each failure code, HTTP refusals, re-reading a rejected login) and
+`perdura.plugins.provider_http` (login probe, model list fetch, search login).
+An adapter keeps its wire shapes, its login and its upstream error vocabulary.
 Provider adapters consume upstream streams privately; deltas and token callbacks
 never cross the Plugin ABI. Claude requires `message_stop`, and Responses
 requires its completed/incomplete terminal event unless a caller-declared local

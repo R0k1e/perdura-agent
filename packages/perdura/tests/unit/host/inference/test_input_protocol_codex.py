@@ -10,8 +10,6 @@ from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.messaging.idempotency import derive_resource_id
 from perdura.plugins.builtin.openai_codex_provider.input_protocol import (
     chat_messages_to_responses_input,
-    preflight_codex_api_kwargs,
-    preflight_codex_input_items,
 )
 from perdura.primitive.idempotency import IdempotencyKey
 
@@ -209,96 +207,6 @@ def test_chat_messages_to_responses_input_omits_captured_message_copies() -> Non
     assert message_items == []
 
 
-def test_preflight_codex_input_deduplicates_reasoning_ids() -> None:
-    normalized = preflight_codex_input_items(
-        [
-            {"role": "user", "content": [{"type": "input_text", "text": "hello"}]},
-            {"type": "reasoning", "id": "rs_xyz", "encrypted_content": "enc_a"},
-            {"type": "reasoning", "id": "rs_xyz", "encrypted_content": "enc_a"},
-            {"type": "reasoning", "id": "rs_zzz", "encrypted_content": "enc_b"},
-            {"role": "assistant", "content": "done"},
-        ]
-    )
-
-    reasoning_items = [it for it in normalized if it.get("type") == "reasoning"]
-    encrypted = [it["encrypted_content"] for it in reasoning_items]
-    assert len(reasoning_items) == 2
-    assert encrypted.count("enc_a") == 1
-    assert "enc_b" in encrypted
-
-
-def test_preflight_codex_api_kwargs_strips_function_call_id() -> None:
-    preflight = preflight_codex_api_kwargs(
-        {
-            "model": "gpt-5-codex",
-            "instructions": "You are Hermes.",
-            "input": [
-                {"role": "user", "content": "hi"},
-                {
-                    "type": "function_call",
-                    "id": "call_bad",
-                    "call_id": "call_good",
-                    "name": "terminal",
-                    "arguments": "{}",
-                },
-            ],
-            "tools": [],
-            "store": False,
-        }
-    )
-
-    normalized_input = preflight["input"]
-    assert isinstance(normalized_input, list)
-    fn_call = next(
-        item
-        for item in normalized_input
-        if isinstance(item, dict) and item.get("type") == "function_call"
-    )
-    assert fn_call["call_id"] == "call_good"
-
-
-def test_preflight_codex_api_kwargs_rejects_unsupported_function_call_output_without_call_id() -> (
-    None
-):
-    with pytest.raises(ValueError, match="function_call_output is missing call_id"):
-        preflight_codex_api_kwargs(
-            {
-                "model": "gpt-5-codex",
-                "instructions": "You are Hermes.",
-                "input": [{"type": "function_call_output", "output": "{}"}],
-                "tools": [],
-                "store": False,
-            }
-        )
-
-
-def test_preflight_codex_api_kwargs_rejects_unknown_fields() -> None:
-    with pytest.raises(ValueError, match="unsupported field"):
-        preflight_codex_api_kwargs(
-            {
-                "model": "gpt-5-codex",
-                "input": [{"role": "user", "content": "hi"}],
-                "store": False,
-                "unknown": "value",
-            }
-        )
-
-
-def test_preflight_codex_input_normalizes_fc_prefix_call_id() -> None:
-    normalized = preflight_codex_input_items(
-        [
-            {
-                "type": "function_call",
-                "call_id": "fc_abc123",
-                "name": "terminal",
-                "arguments": "{}",
-            }
-        ]
-    )
-
-    assert normalized[0]["call_id"] == "call_abc123"
-
-
 def test_chat_messages_to_responses_input_preserves_user_image_parts_as_input_image() -> (
     None
 ):
@@ -410,70 +318,6 @@ def test_chat_messages_to_responses_input_reports_media_boundary_hash_error(
     assert diagnostic.path == str(resource_path)
     assert diagnostic.expected_media_type == "image/png"
     assert diagnostic.plan_kind.value == "direct_image"
-
-
-def test_preflight_codex_input_normalizes_assistant_image_parts_without_stripping() -> (
-    None
-):
-    normalized = preflight_codex_input_items(
-        [
-            {
-                "role": "assistant",
-                "content": [
-                    {"type": "text", "text": "Here is the diagram."},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": "https://example.test/diagram.png"},
-                    },
-                ],
-            }
-        ]
-    )
-
-    assert normalized == [
-        {
-            "role": "assistant",
-            "content": [
-                {"type": "output_text", "text": "Here is the diagram."},
-                {
-                    "type": "input_image",
-                    "image_url": "https://example.test/diagram.png",
-                },
-            ],
-        }
-    ]
-
-
-def test_preflight_codex_input_preserves_user_input_image_parts() -> None:
-    normalized = preflight_codex_input_items(
-        [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "input_text", "text": "Inspect this receipt"},
-                    {
-                        "type": "input_image",
-                        "image_url": "data:image/png;base64,AAAA",
-                        "detail": "high",
-                    },
-                ],
-            }
-        ]
-    )
-
-    assert normalized == [
-        {
-            "role": "user",
-            "content": [
-                {"type": "input_text", "text": "Inspect this receipt"},
-                {
-                    "type": "input_image",
-                    "image_url": "data:image/png;base64,AAAA",
-                    "detail": "high",
-                },
-            ],
-        }
-    ]
 
 
 def test_a_replayed_call_keeps_its_media_result_without_earlier_reasoning(

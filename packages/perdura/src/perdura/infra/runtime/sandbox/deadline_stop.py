@@ -17,6 +17,7 @@ import ast
 import types
 from collections.abc import Callable
 from enum import StrEnum
+from itertools import count
 from pathlib import Path
 from typing import TypeGuard
 
@@ -154,11 +155,16 @@ def make_track_line(ctx: SandboxProcessContext) -> Callable[[int], None]:
     """Build the __track_line__ callable injected into the sandbox namespace.
 
     Each call updates ctx.current_line so the output buffer can record which
-    source line produced each output chunk.
+    source line produced each output chunk, and orders the scope's latest turn
+    among those of the other CodeRuns.
     """
 
+    turns = count(1)
+
     def __track_line__(lineno: int) -> None:
-        ctx.current_line = lineno
+        scope = ctx.submission_scope()
+        scope.current_line = lineno
+        scope.last_turn = next(turns)
         raise_pending_deadline_stop(ctx)
 
     return __track_line__

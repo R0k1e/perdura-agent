@@ -314,15 +314,3 @@ export function formatLifecycleParts(
 }
 
 // --- Sorting --------------------------------------------------------------
-
-/**
- * A numeric key that orders recorded instants chronologically and sorts
- * every unrecorded instant to the very beginning, so a list ordered by this
- * key never needs to ask "recorded or not" twice.
- */
-export function instantSortKey(epochSeconds: number | null | undefined): number {
-  if (!isRecordedInstant(epochSeconds)) {
-    return Number.NEGATIVE_INFINITY;
-  }
-  return epochSeconds * 1000;
-}

@@ -107,6 +107,22 @@ signal.raise_signal(signal.SIGABRT)
 {{"survey_marker": survey_marker}}""",
 )
 
+# The signal is raised by a callback in an empty context while the code waits, so
+# it always lands where the event loop's own work runs: between two turns of the
+# code. A CPU ceiling reaches the same point whenever it expires there.
+_DIE_BETWEEN_TURNS_CODE = execute_python_turn(
+    "Dying while the event loop does its own work.",
+    """import asyncio
+import contextvars
+import signal
+await man()
+survey_marker = "between-turns-marker"
+asyncio.get_running_loop().call_soon(
+    signal.raise_signal, signal.SIGXCPU, context=contextvars.Context()
+)
+await asyncio.Event().wait()""",
+)
+
 # The abort interrupts its CodeRun and the inference continues in a new
 # process; it settles only after this later return.
 _AFTER_ABORT_RETURN = execute_python_turn(
@@ -274,6 +290,40 @@ async def test_a_cpu_ceiling_death_interrupts_only_its_code(
         assert dump.last_syscalls
         assert all(entry.operation_id for entry in dump.last_syscalls)
         assert len(dump.last_syscalls) <= 20
+
+
+@pytest.mark.anyio
+async def test_a_death_between_the_turns_of_waiting_code_leaves_its_dump(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_root = tmp_path / "instance"
+    async with _execute(
+        store_root,
+        monkeypatch,
+        responses=(_DIE_BETWEEN_TURNS_CODE, _AFTER_CPU_CEILING_RETURN),
+        runtime=_no_system_restart_overlay(),
+        task="die while the event loop does its own work",
+    ) as died:
+        assert died.status is RunOutcomeStatus.RETURNED, died.error
+        context_id = ContextId(died.context_id)
+        state = await read_test_context_state(store_root, context_id)
+        code_run_id = state.code_runs.records[0].code_run_id
+        settled = state.code_runs.settlement(code_run_id)
+        assert settled is not None
+        assert settled.outcome is CodeRunOutcome.INTERRUPTED, settled
+
+        dumps = _core_dumps(store_root, context_id)
+        assert len(dumps) == 1, dumps
+        (dump,) = dumps
+        assert dump.code_run_id == code_run_id
+        assert dump.exit_signal is AgentSignal.SIGXCPU
+        assert dump.locals_snapshot["survey_marker"] == "'between-turns-marker'"
+        assert dump.last_syscalls
+        # The stack is the code's own, down to what it was waiting for.
+        assert dump.traceback is not None
+        assert CODE_RUN_FILENAME_PREFIX in dump.traceback
+        assert "in wait" in dump.traceback
 
 
 async def _no_death_observation(
