@@ -1,14 +1,11 @@
 """What one Playwright member is, as data the Agent surface is built from.
 
 The Agent-visible Locator, Page and session interfaces are Playwright's own.
-Nothing per member is written by hand: `locator_surface_generated` holds one
-table per Playwright class (`Locator`, `Page`, `BrowserContext`), produced from
-Playwright's signatures and docstrings by
-`tools/perdura_development/scripts/generation/generate_browser_locator_surface.py`,
-joined with the one classification row each member has in
-`locator_classification` and `page_classification`. This module owns only the
-shape of that data and the one binder that turns an Agent call into keyword
-arguments for it, so the sandbox and the Host cannot disagree about what binds.
+`locator_surface` builds one table per Playwright class from the classification
+row each member has and, where Playwright is installed, its signature and
+docstring. This module owns the shape of that data, the naming of an Agent
+call's arguments in the sandbox and their binding to Playwright's parameters on
+the Host.
 """
 
 from __future__ import annotations
@@ -178,6 +175,14 @@ class LocatorMember(BaseModel):
     description: str
     reason: str = ""
     parameters: tuple[MemberParameter, ...] = ()
+    """Playwright's parameters; empty where Playwright is not installed."""
+
+    positional: tuple[str, ...] = ()
+    """The parameter names a call may give by position, in order."""
+
+    defaults: dict[str, JsonConstant] = {}
+    """The surface's own defaults, sent when the call gives no value."""
+
     returns: str = "None"
     adapter: ResultAdapter = ResultAdapter.NONE
     waits: bool = False
@@ -268,6 +273,33 @@ class LocatorMember(BaseModel):
                 for parameter in self.parameters
             ]
         )
+
+
+def forward_arguments(
+    member: LocatorMember,
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+) -> dict[str, object]:
+    """Name one call's arguments for the Host, which binds them to Playwright.
+
+    A value of `None` means "not given", so two calls that differ only in how
+    they spell the same arguments (positional or by name) come out equal.
+    """
+    names = member.positional
+    if len(args) > len(names):
+        raise TypeError(
+            f"{member.operation}: takes {len(names)} positional arguments "
+            f"({', '.join(names)}) but {len(args)} were given"
+        )
+    named = dict(zip(names, args, strict=False))
+    repeated = sorted(named.keys() & kwargs.keys())
+    if repeated:
+        raise TypeError(f"{member.operation}: got {repeated} twice")
+    given = {name: value for name, value in {**named, **kwargs}.items()}
+    return {
+        **member.defaults,
+        **{name: value for name, value in given.items() if value is not None},
+    }
 
 
 def bind_member_arguments(
