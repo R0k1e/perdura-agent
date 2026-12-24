@@ -1,0 +1,299 @@
+"""A released Context store holds the same objects as rows after its upgrade."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
+from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
+from perdura.infra.persistence.message_log.released_upgrade import (
+    RELEASED_UPGRADE_TRANSFORMS,
+)
+from perdura.infra.persistence.message_log.released_upgrade.context_rows import (
+    write_context_rows,
+)
+from perdura.infra.persistence.message_log.released_upgrade.object_merge import (
+    merge_context_objects,
+)
+from perdura.infra.persistence.message_log.released_upgrade.object_tables import (
+    create_object_tables,
+)
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    add_partition,
+    drop_partition,
+    record_key,
+    released_owner,
+    released_records,
+    rewrite_record,
+)
+from perdura.kernel.context.context_sections import ContextSegment
+from perdura.kernel.context.rows import (
+    CODE_RUN_ARCHIVE,
+    CODE_RUN_RECORD,
+    GOAL_REVISION,
+    MESSAGE,
+    READ_CURSOR,
+    RESULT_VERSION,
+    SECTION_ENTRY,
+    SECTIONS,
+    WORK_ITEM,
+)
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import LogPosition
+from pydantic import JsonValue
+
+pytestmark = pytest.mark.contract_family("runtime.storage")
+
+_FIXTURES = Path(__file__).parents[3] / "fixtures" / "persisted"
+_STEPS = _FIXTURES / "released_step_work_1"
+_INPUTS = ("context.inbox_entry", "context.inbox_settled")
+
+
+def _with_most(partition: str) -> Path:
+    """The released Context store that holds the most of a partition."""
+
+    def held(store: Path) -> tuple[int, int]:
+        with closing(
+            sqlite3.connect(f"{store.as_uri()}?mode=ro&immutable=1", uri=True)
+        ) as connection:
+            count, size = connection.execute(
+                "SELECT COUNT(*), TOTAL(LENGTH(payload_json)) "
+                "FROM actor_state_record WHERE partition = ?",
+                (partition,),
+            ).fetchone()
+            return int(count), int(size)
+
+    return max(sorted(_STEPS.glob("*/instance/contexts/*/domain.db")), key=held)
+
+
+@pytest.fixture
+def released(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> Iterator[sqlite3.Connection]:
+    """A released store as the transforms before the rows leave it, without inputs."""
+
+    store = _with_most(getattr(request, "param", "context.step"))
+    shutil.copytree(store.parents[2], tmp_path / "instance", symlinks=True)
+    copy = tmp_path / "instance" / store.relative_to(store.parents[2])
+    with closing(sqlite3.connect(copy)) as connection:
+        for transform in RELEASED_UPGRADE_TRANSFORMS:
+            if transform is merge_context_objects:
+                break
+            transform(connection)
+        for partition in (*_INPUTS, "context.delivery", "context.delivery_circuit"):
+            drop_partition(connection, partition)
+        create_object_tables(connection)
+        yield connection
+
+
+def _written(connection: sqlite3.Connection) -> RowReader:
+    write_context_rows(connection)
+    return RowReader(SQLiteRows(connection, LogPosition(0)))
+
+
+def _position(connection: sqlite3.Connection) -> LogPosition:
+    owner = released_owner(connection)
+    assert owner is not None
+    return owner.position
+
+
+def _append_fact(connection: sqlite3.Connection, identity: str, payload: str) -> None:
+    """Commit one more `context.metadata_changed`, framed as the last fact is."""
+
+    connection.execute("CREATE TEMP TABLE fact AS SELECT * FROM message_log LIMIT 0")
+    connection.execute(
+        "INSERT INTO fact SELECT * FROM message_log ORDER BY seq DESC LIMIT 1"
+    )
+    connection.execute(
+        "UPDATE fact SET seq = seq + 1, message_id = ?, command_id = ?, "
+        "batch_index = 0, batch_size = 1, name = 'context.metadata_changed', "
+        "data_json = ?",
+        (identity, identity, encode_payload_bytes(payload)),
+    )
+    connection.execute("INSERT INTO message_log SELECT * FROM fact")
+    connection.execute("DROP TABLE fact")
+
+
+def test_the_work_of_an_agent_is_in_its_context_once_and_in_order(
+    released: sqlite3.Connection,
+) -> None:
+    rows = _written(released)
+
+    worked = [
+        (record.submitted_at, str(record.code_run_id))
+        for record in rows.all(CODE_RUN_RECORD)
+    ]
+    entries = [item.entry for item in rows.where(SECTION_ENTRY, "segment", "tail")]
+    assert len(worked) > 1
+    assert [entry.sources[0] for entry in entries if entry.kind == "code"] == [
+        code_run_id for _at, code_run_id in sorted(worked)
+    ]
+    assert {entry.sources[0] for entry in entries if entry.kind == "message"} == {
+        str(posted.message_id) for posted in rows.all(MESSAGE)
+    }
+    head = rows.get(SECTIONS, "singleton")
+    assert head is not None
+    assert head.seeded
+    assert head.carried_steps == len(worked)
+    tables = {
+        name
+        for (name,) in released.execute("SELECT name FROM sqlite_schema").fetchall()
+    }
+    assert not {name for name in tables if name.startswith("actor_state")}
+
+
+def test_a_summary_stands_for_the_steps_it_replaced(
+    released: sqlite3.Connection,
+) -> None:
+    archive = tuple(released_records(released, "context.code_run_archive"))
+    first = archive[0]
+    rewrite_record(
+        released,
+        "context.code_run_archive",
+        first.key,
+        {**first.fields, "history_summary": "The totals were added up."},
+    )
+
+    rows = _written(released)
+
+    (summary,) = (
+        item.entry
+        for item in rows.where(SECTION_ENTRY, "segment", ContextSegment.HISTORY.value)
+    )
+    assert "The totals were added up." in summary.text
+    assert summary.sources == (first.key,)
+    told = {
+        source
+        for item in rows.where(SECTION_ENTRY, "segment", "tail")
+        for source in item.entry.sources
+    }
+    assert first.key not in told
+    assert {record.key for record in archive[1:]} <= told
+    assert rows.get(CODE_RUN_ARCHIVE, first.key) is not None
+
+
+@pytest.mark.parametrize("released", ["context.work_item"], indirect=True)
+def test_a_work_item_says_when_its_facts_were_committed(
+    released: sqlite3.Connection,
+) -> None:
+    facts = released.execute(
+        "SELECT seq, name, occurred_at FROM message_log "
+        "WHERE name GLOB 'work.*' ORDER BY seq"
+    ).fetchall()
+
+    (item,) = _written(released).all(WORK_ITEM)
+
+    assert facts[0][1] == "work.created"
+    assert item.clock.created_at == facts[0][2]
+    assert (item.clock.position, item.clock.updated_at) == (facts[-1][0], facts[-1][2])
+    ended = [at for _seq, name, at in facts if name == "work.completed"]
+    assert item.clock.terminal_at == (ended[-1] if ended else None)
+
+
+def test_a_read_cursor_stands_on_the_row_of_its_message(
+    released: sqlite3.Connection,
+) -> None:
+    message = tuple(released_records(released, "context.communication_message"))[-1]
+    fields = message.fields
+    reader = str(fields["sender_endpoint_id"])
+    channel = str(fields["channel_id"])
+    drop_partition(released, "context.communication_read_cursor")
+    add_partition(
+        released,
+        "context.communication_read_cursor",
+        [
+            (
+                record_key(channel, reader),
+                {
+                    "channel_id": channel,
+                    "reader_endpoint_id": reader,
+                    "through_message_id": message.key,
+                    "through_index": 0,
+                },
+            )
+        ],
+        changed=_position(released),
+    )
+
+    rows = _written(released)
+
+    (cursor,) = rows.all(READ_CURSOR)
+    assert cursor.through_index == rows.number(MESSAGE, message.key)
+
+
+@pytest.mark.parametrize("released", ["context.result_store"], indirect=True)
+def test_the_result_of_a_goal_stays_among_the_results(
+    released: sqlite3.Connection,
+) -> None:
+    (held,) = released_records(released, "context.work_result_version")
+    stored = held.fields["version"]
+    assert isinstance(stored, dict)
+    of_work = stored["ref"]
+    assert isinstance(of_work, dict)
+
+    def of_goal(seq: int) -> tuple[str, dict[str, JsonValue]]:
+        identity = f"goal-{seq}"
+        ref = {**of_work, "version_id": identity}
+        return (
+            record_key("goal_result_version", identity),
+            {"seq": seq, "version": {**stored, "work_item_id": None, "ref": ref}},
+        )
+
+    drop_partition(released, "context.legacy_execution")
+    add_partition(
+        released,
+        "context.legacy_execution",
+        [of_goal(8), of_goal(7)],
+        changed=_position(released),
+    )
+
+    rows = _written(released)
+
+    assert [str(row.version.ref.version_id) for row in rows.all(RESULT_VERSION)] == [
+        str(of_work["version_id"]),
+        "goal-7",
+        "goal-8",
+    ]
+
+
+@pytest.mark.parametrize("name", ["previous_instructions", "previous_goal"])
+def test_revised_instructions_are_counted_under_both_of_their_names(
+    released: sqlite3.Connection, name: str
+) -> None:
+    for number, revised in enumerate((None, "Count the pears."), start=1):
+        _append_fact(
+            released, f"changed-{number}", json.dumps({"title": "Fruit", name: revised})
+        )
+
+    (revision,) = _written(released).all(GOAL_REVISION)
+
+    assert revision.value == 1
+
+
+def test_a_record_of_a_kind_no_release_wrote_refuses_the_store(
+    released: sqlite3.Connection,
+) -> None:
+    add_partition(
+        released, "context.unheard", [("one", {})], changed=_position(released)
+    )
+
+    with pytest.raises(ValueError, match=r"context\.unheard"):
+        write_context_rows(released)
+
+
+def test_an_input_that_a_retired_run_holds_refuses_the_store(
+    released: sqlite3.Connection,
+) -> None:
+    held: dict[str, JsonValue] = {"position": 1, "claimed_by": {"kind": "run"}}
+    add_partition(
+        released, "context.inbox_entry", [("held", held)], changed=_position(released)
+    )
+
+    with pytest.raises(ValueError, match=r"retired Run still holds.*held"):
+        write_context_rows(released)
