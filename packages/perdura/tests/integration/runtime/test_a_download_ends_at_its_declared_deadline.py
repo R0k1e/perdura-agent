@@ -158,12 +158,11 @@ async def test_a_trickling_download_times_out_at_its_declared_deadline(
                     host_server_state(host.app),
                     context_id=str(context_id),
                     predicate=lambda state: any(
-                        note.text == "The download ended."
-                        for note in state.code_runs.notes
+                        note.text == "The download ended." for note in state.notes
                     ),
                     what="the CodeRun reading the settled download",
                 )
-                (settled,) = observed.code_runs.settled
+                (settled,) = observed.code_run_ends
                 assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
                 assert await anyio.to_thread.run_sync(
                     origin.client_went_away.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -173,7 +172,7 @@ async def test_a_trickling_download_times_out_at_its_declared_deadline(
                         read_test_contextdir_file, context_id, "deadline-report.json"
                     )
                 )
-                operation = observed.operations.get(OperationId(report["operation_id"]))
+                operation = observed.find_operation(OperationId(report["operation_id"]))
                 assert (
                     operation is not None
                     and operation.outcome is OperationOutcome.TIMED_OUT

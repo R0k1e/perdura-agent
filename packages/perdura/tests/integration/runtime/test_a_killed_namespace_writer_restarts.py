@@ -11,7 +11,6 @@ import httpx
 import perdura.infra.runtime.sandbox.namespace_generation_store as namespace_store
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
-from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -27,7 +26,6 @@ from helpers.queued_inference import (
 from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
@@ -42,11 +40,9 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationOwner,
     NamespaceGenerationRef,
 )
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.run.commands import RecordStepExit
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId, RunId
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -165,14 +161,13 @@ def _namespace_host_at_cut(root: Path, connection: Connection, cut: str) -> None
                     host_server_state(app),
                     context_id=str(context_id),
                     predicate=lambda state: run_outcome(state).status
-                    is not RunOutcomeStatus.PENDING
-                    and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                    is not RunOutcomeStatus.PENDING,
                     what="the seeded Context's Run to settle",
                 )
                 first = run_outcome(snapshot)
                 assert first.status is RunOutcomeStatus.RETURNED
                 assert first.output == {"seeded": True}
-                (seed,) = snapshot.code_runs.admissions
+                (seed,) = snapshot.inferences
                 seed_run_id = RunId(str(inference_public_id(seed.origin)))
                 active: _NamespaceCut | None = None
                 original_write = namespace_store.write_new_file
@@ -212,13 +207,6 @@ def _namespace_host_at_cut(root: Path, connection: Connection, cut: str) -> None
                     base: NamespaceGenerationRef | None = None,
                 ) -> NamespaceGenerationRef:
                     nonlocal active
-                    if (
-                        isinstance(owner, NamespaceCodeRunOwner)
-                        and not native_execution()
-                    ):
-                        return original_generation(
-                            self, context, owner, manifest, base=base
-                        )
                     # The seed has settled before these hooks are installed.
                     # A native generation names its CodeRun claim; a legacy
                     # generation names the Run that owns its terminal Step.
@@ -273,7 +261,6 @@ def _namespace_host_at_cut(root: Path, connection: Connection, cut: str) -> None
                         )
                     if (
                         cut == "after-terminal"
-                        and native_execution()
                         and isinstance(data, SettleCodeRun)
                         and context == context_id
                         and data.settlement.namespace_commit is not None
@@ -351,38 +338,18 @@ async def test_a_killed_namespace_writer_restores_only_committed_values(
             ):
                 reopened = await http.get(f"/ui-api/v1/contexts/{evidence.context_id}")
                 assert reopened.status_code == 200, reopened.text
-                if native_execution():
-                    claim_id = evidence.code_claim_id
-                    assert claim_id is not None
-                    snapshot = await wait_for_context_state(
-                        host_server_state(app),
-                        context_id=evidence.context_id,
-                        predicate=lambda state: any(
-                            item.claim.claim_id == claim_id
-                            for item in state.code_runs.settled
-                        )
-                        and inference.unserved_turns == 0
-                        and run_outcome(state).status is RunOutcomeStatus.RETURNED
-                        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
-                        what="the interrupted CodeRun and recovery inference to settle",
+                claim_id = evidence.code_claim_id
+                assert claim_id is not None
+                snapshot = await wait_for_context_state(
+                    host_server_state(app),
+                    context_id=evidence.context_id,
+                    predicate=lambda state: any(
+                        item.claim.claim_id == claim_id for item in state.code_run_ends
                     )
-                else:
-                    old_run_id = evidence.run_id
-                    assert old_run_id is not None
-                    snapshot = await wait_for_context_state(
-                        host_server_state(app),
-                        context_id=evidence.context_id,
-                        predicate=lambda state: run_by_id(state, old_run_id).phase
-                        in SETTLED_RUN_PHASES
-                        and any(
-                            run.invocation.run_id != evidence.seed_run_id
-                            and (run.invocation.run_id == old_run_id)
-                            == (cut == "after-terminal")
-                            and run.phase is RunPhase.SUCCEEDED
-                            for run in state.runs
-                        ),
-                        what="a fresh namespace recovery execution to settle",
-                    )
+                    and inference.unserved_turns == 0
+                    and run_outcome(state).status is RunOutcomeStatus.RETURNED,
+                    what="the interrupted CodeRun and recovery inference to settle",
+                )
                 # A kill after a committed settlement preserves that generation;
                 # the in-flight writer has no committed generation before it.
                 # The legacy Run may continue or need a successor, while a
@@ -412,44 +379,26 @@ async def test_a_killed_namespace_writer_restores_only_committed_values(
                     pid not in {os.getpid(), evidence.host_pid} for pid in decoded_pids
                 )
                 assert report["pid"] != os.getpid()
-                if native_execution():
-                    (interrupted_code,) = (
-                        item
-                        for item in snapshot.code_runs.settled
-                        if item.claim.claim_id == evidence.code_claim_id
-                    )
-                    assert interrupted_code.outcome is (
-                        CodeRunOutcome.SUCCEEDED
-                        if between_steps
-                        else CodeRunOutcome.INTERRUPTED
-                    )
+                (interrupted_code,) = (
+                    item
+                    for item in snapshot.code_run_ends
+                    if item.claim.claim_id == evidence.code_claim_id
+                )
+                assert interrupted_code.outcome is (
+                    CodeRunOutcome.SUCCEEDED
+                    if between_steps
+                    else CodeRunOutcome.INTERRUPTED
+                )
+                assert (interrupted_code.namespace_commit is not None) == between_steps
+                if interrupted_code.namespace_commit is not None:
                     assert (
-                        interrupted_code.namespace_commit is not None
-                    ) == between_steps
-                    if interrupted_code.namespace_commit is not None:
-                        assert (
-                            interrupted_code.namespace_commit.generation.step_terminal_message_id
-                            == evidence.terminal_message_id
-                        )
-                    assert len(snapshot.code_runs.records) == 3
-                else:
-                    assert evidence.run_id is not None
-                    assert len(snapshot.steps_of(evidence.run_id)) == (
-                        2 if between_steps else 1
+                        interrupted_code.namespace_commit.generation.step_terminal_message_id
+                        == evidence.terminal_message_id
                     )
-                    if between_steps:
-                        assert {run.invocation.run_id for run in snapshot.runs} == {
-                            evidence.seed_run_id,
-                            evidence.run_id,
-                        }
-                    interrupted = snapshot.steps_of(evidence.run_id)[0]
-                    assert interrupted.terminal is not None
-                    assert (
-                        interrupted.terminal.namespace_manifest_sha256 is not None
-                    ) == (cut == "after-terminal")
+                assert len(snapshot.code_runs) == 3
                 if cut != "after-terminal":
                     assert not published.exists()
                 if staging is not None:
                     assert not staging.exists()
-        assert inference.request_count == 3 + 2 * int(native_execution())
+        assert inference.request_count == 5
         assert inference.exhausted_requests == 0

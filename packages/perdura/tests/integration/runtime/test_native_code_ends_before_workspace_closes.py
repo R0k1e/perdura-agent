@@ -4,6 +4,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -19,8 +20,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.context.code_run_definitions import CLAIM_CODE_RUN
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId
@@ -38,8 +37,8 @@ from returns.result import Success
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
 
-def _last_inference_succeeded(state: ContextState) -> bool:
-    facts = inference_read_facts(state)
+def _last_inference_succeeded(state: ContextView) -> bool:
+    facts = state.inference_facts
     return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED
 
 
@@ -83,15 +82,15 @@ async def test_archive_lets_waiting_code_finish_its_cancellation_cleanup(
             running = await wait_for_context_state(
                 server,
                 context_id=str(owner),
-                predicate=lambda state: bool(state.code_runs.running)
+                predicate=lambda state: bool(state.running_code)
                 and _last_inference_succeeded(state)
                 and any(
                     getattr(message.content, "text", None) == "Waiting for archive."
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                 ),
                 what="live code awaiting archive",
             )
-            (claim,) = running.code_runs.running
+            (claim,) = running.running_code
             archived = await host.sdk.workspaces.archive(
                 PublicContextId(owner),
                 PublicWorkspaceArchiveRequest(
@@ -101,11 +100,11 @@ async def test_archive_lets_waiting_code_finish_its_cancellation_cleanup(
                 idempotency_key=IdempotencyKey("archive-waiting-code"),
             )
             assert archived.unwrap().lifecycle is PublicContextLifecycle.CLOSED
-            closed = server.services.runtime.resident_state(ContextId(owner))
+            closed = await view_context(server.services.runtime, ContextId(owner))
             assert closed.record.lifecycle is ContextLifecycle.CLOSED
-            assert not closed.code_runs.pending
-            assert not closed.code_runs.running
-            (settlement,) = closed.code_runs.settled
+            assert not closed.open_code_runs
+            assert not closed.running_code
+            (settlement,) = closed.code_run_ends
             assert settlement.claim == claim
             assert settlement.outcome is CodeRunOutcome.CANCELLED
             assert "Cancellation cleanup completed." in settlement.stdout_tail
@@ -174,9 +173,9 @@ async def test_archive_settles_code_that_has_not_claimed_execution(
                 is ContextLifecycle.CLOSED,
                 what="the Context to close after queued code settles",
             )
-            assert not closed.code_runs.pending
-            assert not closed.code_runs.running
-            (settlement,) = closed.code_runs.settled
+            assert not closed.open_code_runs
+            assert not closed.running_code
+            (settlement,) = closed.code_run_ends
             assert settlement.claim.code_run_id == submission.code_run_id
             assert settlement.outcome is CodeRunOutcome.CANCELLED
             assert not settlement.operations
@@ -199,12 +198,12 @@ async def test_archive_settles_code_that_has_not_claimed_execution(
                 idempotency_key=IdempotencyKey("restore-with-no-queued-code"),
             )
             assert reopened.unwrap().lifecycle is PublicContextLifecycle.OPEN
-            after = server.services.runtime.resident_state(ContextId(owner))
-            assert not after.code_runs.pending
-            assert not after.code_runs.running
-            assert after.code_runs.settled == closed.code_runs.settled
+            after = await view_context(server.services.runtime, ContextId(owner))
+            assert not after.open_code_runs
+            assert not after.running_code
+            assert after.code_run_ends == closed.code_run_ends
             assert not any(
                 getattr(message.content, "text", None)
                 == "This code must never execute."
-                for message in after.communication.all_messages()
+                for message in after.messages
             )

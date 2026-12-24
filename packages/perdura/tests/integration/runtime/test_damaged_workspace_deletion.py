@@ -10,6 +10,7 @@ import anyio
 import httpx
 import pytest
 from helpers.computing_step import COMPUTE_UNTIL_RELEASED, release_computing_step
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -30,8 +31,6 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.runtime import context_deletion as deletion_runtime
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -380,9 +379,9 @@ async def test_a_primary_writer_fault_with_released_execution_can_be_deleted(
                 state,
                 context_id=owner,
                 predicate=lambda snapshot: any(
-                    note.text == turn for note in snapshot.code_runs.notes
+                    note.text == turn for note in snapshot.notes
                 )
-                and not snapshot.code_runs.pending,
+                and not snapshot.open_code_runs,
                 what="the workspace inference to conclude",
             )
             await _fault(host, tmp_path, owner, "writer-fault-after-execution")
@@ -417,19 +416,19 @@ def _computing_child_turn():
     )
 
 
-def _child_is_computing(snapshot: ContextState) -> bool:
-    for fact in inference_read_facts(snapshot):
+def _child_is_computing(snapshot: ContextView) -> bool:
+    for fact in snapshot.inference_facts:
         if fact.error is not None:
             raise AssertionError(
                 f"Child inference failed before deletion: {fact.error}"
             )
-    for settled in snapshot.code_runs.settled:
+    for settled in snapshot.code_run_ends:
         if settled.outcome is not CodeRunOutcome.SUCCEEDED:
             raise AssertionError(
                 f"Child code ended before deletion: {settled.traceback}"
             )
-    return bool(snapshot.code_runs.running) and any(
-        item.phase is WorkPhase.ACTIVE for item in snapshot.work.items
+    return bool(snapshot.running_code) and any(
+        item.phase is WorkPhase.ACTIVE for item in snapshot.work_items
     )
 
 
@@ -554,6 +553,6 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
                     await wait_for_context_state(
                         state,
                         context_id=child,
-                        predicate=lambda snapshot: not snapshot.code_runs.running,
+                        predicate=lambda snapshot: not snapshot.running_code,
                         what="the released child code to end before Host teardown",
                     )

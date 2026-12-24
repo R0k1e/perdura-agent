@@ -40,7 +40,6 @@ from perdura.infra.runtime.execution.network_routes import (
     no_session_network_routes,
 )
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
@@ -55,6 +54,7 @@ from perdura.sdk._generated.models import (
 )
 from returns.result import Success
 
+from helpers.context_view import ContextView, view_context
 from helpers.host_state import host_server_state
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.permissions_preview import state_harness_permissions
@@ -62,7 +62,6 @@ from helpers.recorded_step import (
     RecordedStep,
     RecordedStepPrompt,
     native_code_run_prompt,
-    step_decision_prompt,
 )
 
 test_operator_http: contextvars.ContextVar[httpx.AsyncClient | None] = (
@@ -340,17 +339,8 @@ async def read_test_context_step_detail(
 async def read_test_context_step_context(
     store_root: Path, context_id: ContextId | PublicContextId, step_id: StepId
 ) -> RecordedStepPrompt:
-    """The prompt one Step's decision, or one CodeRun's inference, was given.
+    """The Provider messages the Dashboard serves for one CodeRun."""
 
-    A Step's is assembled from the committed state; a CodeRun's is the
-    Provider messages the Dashboard serves for it.
-    """
-
-    state = await read_test_context_state(
-        store_root, ContextId(_context_text(context_id))
-    )
-    if state.find_step(step_id) is not None:
-        return step_decision_prompt(state, step_id)
     detail = await read_test_context_step_detail(store_root, context_id, step_id)
     content = await _read_test_dashboard_response(
         store_root,
@@ -405,7 +395,7 @@ def known_test_client(client: Client, store_root: Path) -> Iterator[None]:
 
 async def read_client_context_state(
     client: Client, context_id: ContextId
-) -> ContextState:
+) -> ContextView:
     """Read committed Context state of the Host an open test client talks to."""
 
     store_root = _TEST_CLIENT_ROOTS.get(id(client))
@@ -425,7 +415,7 @@ async def read_client_context_state(
 
 async def read_test_context_state(
     store_root: Path, context_id: ContextId
-) -> ContextState:
+) -> ContextView:
     """Read committed Context state through the explicitly owned Host lifetime.
 
     For recorded facts no public plane projects, such as an Operation deadline.
@@ -433,7 +423,7 @@ async def read_test_context_state(
     """
 
     app, host_loop = _live_test_app(store_root)
-    read = host_server_state(app).services.runtime.snapshot(context_id)
+    read = view_context(host_server_state(app).services.runtime, context_id)
     if host_loop is asyncio.get_running_loop():
         return await read
     return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(read, host_loop))

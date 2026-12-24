@@ -10,6 +10,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -25,16 +26,15 @@ from perdura.kernel.context.code_run_state import (
     CODE_RUN_STILL_RUNNING,
     CodeRunStillRunning,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.inference_prompt import blocked_loop_note
 
 
-def _loop_reminders(state: ContextState) -> list[CodeRunStillRunning]:
+def _loop_reminders(state: ContextView) -> list[CodeRunStillRunning]:
     """The still-running reminders that name a blocked event loop."""
 
     reminders = (
         CodeRunStillRunning.model_validate(frame.body)
-        for frame in state.inbox.all_entries()
+        for frame in state.inputs
         if frame.meta.name == CODE_RUN_STILL_RUNNING
     )
     return [item for item in reminders if item.blocked_loop_seconds is not None]
@@ -90,7 +90,7 @@ async def test_the_model_hears_which_code_run_blocks_the_loop(
             assert reminder.stopped_at.line in {3, 4}, reminder.stopped_at
             # The code still runs when the model is told.
             assert any(
-                claim.claim_id == reminder.claim_id for claim in told.code_runs.running
+                claim.claim_id == reminder.claim_id for claim in told.running_code
             )
             note = blocked_loop_note(reminder)
             assert note is not None
@@ -101,6 +101,6 @@ async def test_the_model_hears_which_code_run_blocks_the_loop(
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the blocking code to finish",
             )

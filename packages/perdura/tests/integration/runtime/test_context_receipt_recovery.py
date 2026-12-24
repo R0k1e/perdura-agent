@@ -445,7 +445,7 @@ async def _aged_buckets(
         return await reads.logs[owner].read_receipt_buckets(state.log_position)
     facts = tuple(
         ReceiptCodeRunFact.from_record(state, record)
-        for record in state.code_runs.records
+        for record in state.code_runs
         if record.settled_at is not None
     )
     return ReceiptBuckets.from_rows(ReceiptBuckets().adding(_with_shared_steps(facts)))
@@ -498,7 +498,7 @@ async def test_receipts_kept_step_by_step_equal_a_rebuild(
         kept = ReceiptBuckets()
         facts = tuple(
             ReceiptCodeRunFact.from_record(state, record)
-            for record in state.code_runs.records
+            for record in state.code_runs
             if record.settled_at is not None
         )
         if shared:

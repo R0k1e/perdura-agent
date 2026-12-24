@@ -58,13 +58,11 @@ from perdura.contracts.config.models import ModelEntryPatch
 from perdura.infra.setup.constants import (
     SETUP_PROVIDER_TEST_INSTRUCTIONS,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.inbox.inputs import is_opening_input
-from perdura.kernel.legacy.runs import original_invocation
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import MessageId, PrincipalId, RequestId
 from returns.result import Failure
 
+from helpers.context_view import ContextView
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -132,18 +130,14 @@ def execute_python_turn(
     )
 
 
-def opening_work_reference(state: ContextState) -> MessageId:
+def opening_work_reference(state: ContextView) -> MessageId:
     """The exact opening citation used in the Context's first execution.
 
-    A native inference cites its actual input, which may be the creation
-    Message; a retained Context cites its first Run's.
+    It is the input its first inference read, which may be the creation Message.
     """
 
-    if state.code_runs.admissions:
-        message_id = state.code_runs.admissions[0].origin.input_message_id
-    else:
-        message_id = original_invocation(state, state.runs[0]).input_message_id
-    assert message_id is not None and is_opening_input(state, message_id)
+    message_id = state.inferences[0].origin.input_message_id
+    assert message_id is not None and state.opened_with(message_id)
     return message_id
 
 

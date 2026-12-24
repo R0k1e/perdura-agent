@@ -78,11 +78,10 @@ async def _reported(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.settled) == 3
-                and parked(state),
+                predicate=lambda state: len(state.code_run_ends) == 3 and parked(state),
                 what="the three CodeRuns and their Inferences to settle",
             )
-            (item,) = state.work.items
+            (item,) = state.work_items
             yield host, context, item.work_item_id
 
 
@@ -187,13 +186,13 @@ async def test_each_task_keeps_its_own_delivery_of_an_identical_file(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="both deliveries",
             )
-            (run,) = state.code_runs.settled
+            (run,) = state.code_run_ends
             assert run.traceback is None
             delivered = {}
-            for item in state.work.items:
+            for item in state.work_items:
                 receipt = await _read(
                     host, f"contexts/{context}/receipts/{item.work_item_id}"
                 )
@@ -227,7 +226,7 @@ async def test_each_task_keeps_its_own_delivery_of_an_identical_file(
                 if row["kind"] == "result_submission"
             ]
             assert {row["work_item_id"] for row in submissions} == {
-                item.work_item_id for item in state.work.items
+                item.work_item_id for item in state.work_items
             }
 
 
@@ -266,20 +265,20 @@ async def test_a_card_makes_the_task_it_was_asked_for_wait_on_the_person(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled)
+                predicate=lambda state: bool(state.code_run_ends)
                 or (
                     sum(
                         isinstance(message.content, InteractionRequestContent)
-                        for message in state.communication.all_messages()
+                        for message in state.messages
                     )
                     == 3
-                    and any(item.waiting_for is not None for item in state.work.items)
+                    and any(item.waiting_for is not None for item in state.work_items)
                 ),
                 what="the three cards",
             )
-            assert [run.traceback for run in state.code_runs.settled] == []
+            assert [run.traceback for run in state.code_run_ends] == []
             outcomes = {}
-            for item in state.work.items:
+            for item in state.work_items:
                 receipt = await _read(
                     host, f"contexts/{context}/receipts/{item.work_item_id}"
                 )

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from anyio import fail_after, sleep
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -18,7 +19,6 @@ from helpers.streaming_origin import StreamingOrigin
 from perdura.abi.execution.syscall import OperationPhase, OperationRecord
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -37,18 +37,18 @@ def _fetch(url: str) -> str:
     return f"path = await web.download({url!r})\nlen(open(path, 'rb').read())"
 
 
-def _calls(state: ContextState) -> tuple[OperationRecord, ...]:
+def _calls(state: ContextView) -> tuple[OperationRecord, ...]:
     """The downloads code asked for, without the transfers they started."""
 
     return tuple(
         operation
-        for operation in state.current_operations.operations
+        for operation in state.operations
         if operation.request.name == "web.download"
         and operation.authorization is not None
     )
 
 
-def _waiting(state: ContextState) -> tuple[OperationRecord, ...]:
+def _waiting(state: ContextView) -> tuple[OperationRecord, ...]:
     return tuple(
         call for call in _calls(state) if call.phase is OperationPhase.REQUEST_COMMITTED
     )
@@ -87,12 +87,12 @@ async def _transfers(
 ) -> tuple[OperationRecord, ...]:
     """The ended transfers of one call. Ended code leaves them in history."""
 
-    state = await host_server_state(host.app).services.runtime.snapshot(
-        ContextId(context)
+    state = await view_context(
+        host_server_state(host.app).services.runtime, ContextId(context)
     )
     return tuple(
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if getattr(operation, "host_handle_source_operation_id", None)
         == call.operation_id
         and operation.outcome is not None
@@ -128,7 +128,7 @@ async def test_one_approval_lets_one_of_two_code_runs_proceed(
                 context = await personal_context_id(host)
                 server = host_server_state(host.app)
 
-                async def wait(predicate, what: str) -> ContextState:
+                async def wait(predicate, what: str) -> ContextView:
                     return await wait_for_context_state(
                         server, context_id=context, predicate=predicate, what=what
                     )
@@ -145,10 +145,10 @@ async def test_one_approval_lets_one_of_two_code_runs_proceed(
                 # The later call is answered first: the earlier one still waits.
                 await _answer(host, context, _card(second), "approve")
                 one = await wait(
-                    lambda state: bool(state.code_runs.settled),
+                    lambda state: bool(state.code_run_ends),
                     "the approved fetch to end its code",
                 )
-                (proceeded,) = one.code_runs.settled
+                (proceeded,) = one.code_run_ends
                 assert proceeded.outcome is CodeRunOutcome.SUCCEEDED, (
                     proceeded.traceback
                 )
@@ -159,10 +159,10 @@ async def test_one_approval_lets_one_of_two_code_runs_proceed(
 
                 await _answer(host, context, _card(first), "deny")
                 both = await wait(
-                    lambda state: len(state.code_runs.settled) == 2,
+                    lambda state: len(state.code_run_ends) == 2,
                     "the denied fetch to end its code",
                 )
-                denied = both.code_runs.settled[-1]
+                denied = both.code_run_ends[-1]
                 assert denied.outcome is CodeRunOutcome.FAILED
                 assert not _waiting(both)
 
@@ -201,7 +201,7 @@ async def test_an_approved_download_starts_after_a_restart_ended_its_code(
                 await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: bool(state.code_runs.settled),
+                    predicate=lambda state: bool(state.code_run_ends),
                     what="the interrupted code to be recorded",
                 )
                 await _answer(host, context, _card(call), "approve")

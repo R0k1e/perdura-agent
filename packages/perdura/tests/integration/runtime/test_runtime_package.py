@@ -11,6 +11,7 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -34,7 +35,6 @@ from perdura.abi.tool.handle_ready import RuntimePackageIdentity
 from perdura.abi.tool.results import ShellResult
 from perdura.infra.runtime.sandbox.shell_runtime_ports import ManagedPackageCommands
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, OperationId, RunId
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from pydantic import BaseModel, ConfigDict, TypeAdapter
@@ -148,10 +148,10 @@ def _package_host_before_acknowledgement(
             counter.write_text(str(previous + 1))
             result = await original(self, prepared, ctx, operation_id=operation_id)
             assert result.exit_code == 0, result
-            snapshot = host_server_state(app).services.runtime.resident_state(
-                ctx.context_id
+            snapshot = await view_context(
+                host_server_state(app).services.runtime, ctx.context_id
             )
-            operation = snapshot.operations.require(OperationId(operation_id))
+            operation = snapshot.operation(OperationId(operation_id))
             assert operation.phase is OperationPhase.EXECUTING
             identity = RuntimePackageIdentity.model_validate(
                 operation.request.arguments["identity"]
@@ -190,11 +190,11 @@ def _package_host_before_acknowledgement(
                         host_server_state(app),
                         context_id=admitted.context_id,
                         predicate=lambda snapshot: parked(snapshot)
-                        and bool(snapshot.code_runs.settled),
+                        and bool(snapshot.code_run_ends),
                         what="package evidence or the Context's work to stop",
                     )
                     connection.send_bytes(
-                        _PackageCrashFailure(code_runs=terminal.code_runs.settled)
+                        _PackageCrashFailure(code_runs=terminal.code_run_ends)
                         .model_dump_json()
                         .encode("utf-8")
                     )
@@ -289,11 +289,8 @@ async def test_restarted_package_operation_keeps_its_identity_without_replaying(
                 response = await dashboard.get(f"/ui-api/v1/contexts/{context_id}")
                 assert response.status_code == 200, response.text
 
-            def recovered_settled(snapshot: ContextState) -> bool:
-                return (
-                    snapshot.operations.require(operation_id).phase
-                    is OperationPhase.SETTLED
-                )
+            def recovered_settled(snapshot: ContextView) -> bool:
+                return snapshot.operation(operation_id).phase is OperationPhase.SETTLED
 
             recovered = await wait_for_context_state(
                 host_server_state(reopened),
@@ -301,7 +298,7 @@ async def test_restarted_package_operation_keeps_its_identity_without_replaying(
                 predicate=recovered_settled,
                 what="the original package operation to settle after Host loss",
             )
-            operation = recovered.operations.require(OperationId(operation_id))
+            operation = recovered.operation(OperationId(operation_id))
             assert operation.context_id == recovered.record.context_id
             assert operation.run_id == run_id
             assert operation.outcome is OperationOutcome.OUTCOME_UNKNOWN

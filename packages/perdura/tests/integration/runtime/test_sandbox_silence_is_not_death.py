@@ -31,6 +31,7 @@ from helpers.computing_step import (
     private_marker,
     release_computing_step,
 )
+from helpers.context_view import ContextView, view_context
 from helpers.execution_path import native_execution
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -46,10 +47,7 @@ from perdura.app.application_services import ApplicationRuntime
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import (
-    InferenceReadFacts,
-    inference_read_facts,
-)
+from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -213,7 +211,7 @@ def _names(messages: Sequence[Message]) -> tuple[str, ...]:
 def _inferences(
     runtime: ApplicationRuntime, context_id: ContextId
 ) -> tuple[InferenceReadFacts, ...]:
-    return inference_read_facts(runtime.resident_state(context_id))
+    return ContextView(runtime.resident_state(context_id)).inference_facts
 
 
 def _inference(
@@ -396,7 +394,7 @@ async def test_a_busy_sandbox_is_not_killed_for_being_slow(
                 phase = _run_phase(runtime, context_id, run_id)
                 failures = _run_failures(runtime, context_id, run_id)
                 if native_execution():
-                    (code,) = runtime.resident_state(context_id).code_runs.settled
+                    (code,) = (await view_context(runtime, context_id)).code_run_ends
                     assert code.outcome is CodeRunOutcome.SUCCEEDED
                     assert code.namespace_commit is not None
 
@@ -467,12 +465,14 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                             context_id,
                             expectation="the stopped CodeRun's settlement",
                             reached=lambda _: bool(
-                                runtime.resident_state(context_id).code_runs.settled
+                                ContextView(
+                                    runtime.resident_state(context_id)
+                                ).code_run_ends
                             ),
                         )
-                        interrupted = runtime.resident_state(
-                            context_id
-                        ).code_runs.settled[0]
+                        interrupted = (
+                            await view_context(runtime, context_id)
+                        ).code_run_ends[0]
                         assert interrupted.outcome is CodeRunOutcome.INTERRUPTED
                         assert interrupted.namespace_commit is None
                         assert "unreachable" in interrupted.detail, interrupted
@@ -481,7 +481,9 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                             context_id,
                             expectation="the replacement code and inference to settle",
                             reached=lambda _: len(
-                                runtime.resident_state(context_id).code_runs.settled
+                                ContextView(
+                                    runtime.resident_state(context_id)
+                                ).code_run_ends
                             )
                             >= 2
                             and all(
@@ -489,14 +491,12 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
                                 for fact in _inferences(runtime, context_id)
                             ),
                         )
-                        state = runtime.resident_state(context_id)
-                        first, recovered = state.code_runs.settled
+                        state = await view_context(runtime, context_id)
+                        first, recovered = state.code_run_ends
                         assert first == interrupted
                         assert recovered.outcome is CodeRunOutcome.SUCCEEDED
                         assert recovered.namespace_commit is not None
-                        assert (
-                            inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED
-                        )
+                        assert state.inference_facts[-1].phase is RunPhase.SUCCEEDED
                         return
                     committed = await _await_run_at_rest(runtime, context_id, run_id)
                     phase = _run_phase(runtime, context_id, run_id)
@@ -564,10 +564,10 @@ async def test_a_sandbox_that_closes_its_channel_ends_its_waiting_request(
                     context_id,
                     expectation="the CodeRun without a channel to settle",
                     reached=lambda _: bool(
-                        runtime.resident_state(context_id).code_runs.settled
+                        ContextView(runtime.resident_state(context_id)).code_run_ends
                     ),
                 )
-                interrupted = runtime.resident_state(context_id).code_runs.settled[0]
+                interrupted = (await view_context(runtime, context_id)).code_run_ends[0]
 
     assert interrupted.outcome is CodeRunOutcome.INTERRUPTED, interrupted
     assert interrupted.namespace_commit is None

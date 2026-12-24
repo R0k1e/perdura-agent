@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_view import view_context
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -112,14 +113,14 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                     members = (parent, *directory.descendant_context_ids(parent))
                     assert len(members) == 3
                     for member in members[1:]:
-                        await runtime.snapshot(member)
+                        await view_context(runtime, member)
                         waiting = await wait_for_context_state(
                             state,
                             context_id=str(member),
                             predicate=parked,
                             what="the child Context to wait",
                         )
-                        (opening,) = waiting.code_runs.admissions
+                        (opening,) = waiting.inferences
                         assert opening.lifecycle is not None
                         assert opening.lifecycle.settled_at is not None
                     entries = tuple(
@@ -130,7 +131,9 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                     assert len(entries) == len(members)
                     evidence = _Evidence(
                         entries=entries,
-                        close_revision=runtime.resident_state(parent).record.revision,
+                        close_revision=(
+                            await view_context(runtime, parent)
+                        ).record.revision,
                     )
                     if cut == "cascade":
                         original_submit = ContextCommandAdmission.submit_held
@@ -153,7 +156,9 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                                 # parent: the first is closing, the second is
                                 # still open.
                                 lifecycles = tuple(
-                                    runtime.resident_state(member).record.lifecycle
+                                    (
+                                        await view_context(runtime, member)
+                                    ).record.lifecycle
                                     for member in members
                                 )
                                 assert lifecycles[1] is not ContextLifecycle.OPEN

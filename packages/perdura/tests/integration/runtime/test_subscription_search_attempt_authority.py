@@ -25,6 +25,7 @@ from helpers.builtin_plugins import (
     builtin_plugin_package_snapshot,
 )
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.context_view import view_context
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -40,6 +41,7 @@ from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
     read_written_json_object,
 )
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.search_admission import ModelSearchAdmission
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.declaration_document import PluginProviderMetadata
@@ -56,10 +58,9 @@ from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
-from perdura.kernel.execution.models import StepTerminalKind
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.plugins.builtin.openai_codex_provider.credentials import CodexCredentials
 from perdura.primitive.identities import ContextId, ModelId
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -178,26 +179,25 @@ async def _wait_for_first_attempt(
 
     async def observe_failure() -> None:
         while True:
-            snapshot = runtime.resident_state(context_id)
-            terminal_runs = tuple(
-                run.phase.value
-                for run in snapshot.runs
-                if run.phase in SETTLED_RUN_PHASES
+            snapshot = await view_context(runtime, context_id)
+            failed = tuple(
+                fact.inference_id
+                for fact in snapshot.inference_facts
+                if fact.phase is RunPhase.FAILED
             )
-            failed_steps = tuple(
-                (step.step_id, step.terminal.kind.value)
-                for step in snapshot.steps
-                if step.terminal is not None
-                and step.terminal.kind is not StepTerminalKind.COMPLETED
+            failed_code = tuple(
+                (item.claim.code_run_id, item.detail)
+                for item in snapshot.code_run_ends
+                if item.outcome is not CodeRunOutcome.SUCCEEDED
             )
-            if terminal_runs or failed_steps:
+            if failed or failed_code:
                 codes = tuple(
                     str(record.error.code)
-                    for record in snapshot.operations.operations
+                    for record in snapshot.operations
                     if record.error is not None
                 )
                 faults.append(
-                    f"Native source settled before search HTTP: runs={terminal_runs!r} steps={failed_steps!r} codes={codes!r}"
+                    f"Native source settled before search HTTP: inferences={failed!r} code={failed_code!r} codes={codes!r}"
                 )
                 finished.set()
                 return
@@ -377,10 +377,10 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                 started = created.unwrap()
                 context_id = ContextId(started.context_id)
                 await _wait_for_first_attempt(state, context_id, first_attempt)
-                snapshot = await state.services.runtime.snapshot(context_id)
+                snapshot = await view_context(state.services.runtime, context_id)
                 handles = tuple(
                     record
-                    for record in snapshot.operations.operations
+                    for record in snapshot.operations
                     if isinstance(record, NativeOperationRecord)
                     and isinstance(record.host_admission, ModelSearchAdmission)
                 )
@@ -460,8 +460,8 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                 assert completion.unwrap().status is RunOutcomeStatus.RETURNED, (
                     completion.unwrap().error
                 )
-                settled = await state.services.runtime.snapshot(context_id)
-                record = settled.operations.require(admitted.operation_id)
+                settled = await view_context(state.services.runtime, context_id)
+                record = settled.operation(admitted.operation_id)
                 report = await read_written_json_object(
                     root, context_id, context="subscription attempt authority"
                 )
@@ -486,9 +486,7 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                             == PermissionUnavailableReason.SOURCE_NOT_LIVE.value
                         )
                 assert (
-                    settled.operations.require(
-                        admitted.operation_id
-                    ).host_source_operation_id
+                    settled.operation(admitted.operation_id).host_source_operation_id
                     == admitted.host_source_operation_id
                 )
         # Verify the selected model IDs really name durable native settings Messages.

@@ -48,7 +48,6 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_context_completion,
 )
-from helpers.execution_path import NoNativeEquivalent
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_state,
@@ -62,7 +61,6 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
     scripted_inference,
-    step_report_file_name,
 )
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
@@ -329,20 +327,10 @@ async def read_written_json_object(
     context_id: ContextId,
     *,
     context: str,
-    step_index: int | None = None,
 ) -> JsonObject:
-    """Read a live CodeRun report or an explicitly named retained Step report."""
+    """Read the report the latest CodeRun wrote."""
     name = NATIVE_REPORT_FILE_NAME
     report = "the latest CodeRun"
-    if step_index is not None:
-        state = await read_test_context_state(store_root, context_id)
-        if not any(int(step.seq) == step_index for step in state.steps):
-            raise NoNativeEquivalent(
-                f"The report of Step {step_index}",
-                instead="only the latest CodeRun report is kept; read it without a number",
-            )
-        name = step_report_file_name(step_index)
-        report = f"retained Step {step_index}"
     try:
         content = await read_test_contextdir_file(store_root, context_id, name)
     except httpx.HTTPStatusError as error:
@@ -354,7 +342,7 @@ async def read_written_json_object(
             how = (
                 "; ".join(
                     f"a CodeRun ended {ended.outcome.value}: {ended.traceback}"
-                    for ended in state.code_runs.settled
+                    for ended in state.code_run_ends
                 )
                 or "no CodeRun ended"
             )

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -23,8 +24,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.sdk import (
     ChannelId,
@@ -91,10 +90,10 @@ async def _call(client, host, created, number, *, send=True):
         )
         assert isinstance(sent, Success), sent
 
-    def finished(state: ContextState):
+    def finished(state: ContextView):
         calls = tuple(
             record
-            for record in state.operations.operations
+            for record in state.operations
             if record.request.name == "web.request_start"
         )
         return (
@@ -109,22 +108,20 @@ async def _call(client, host, created, number, *, send=True):
         predicate=finished,
         what="the exact new Web call to settle",
     )
-    return await runtime.snapshot(created.context_id)
+    return await view_context(runtime, created.context_id)
 
 
-def _idle(state: ContextState) -> bool:
+def _idle(state: ContextView) -> bool:
     """Whether every admitted inference ended and no code waits to run."""
     return (
-        bool(state.code_runs.admissions)
-        and state.code_runs.active_inference() is None
-        and not state.code_runs.pending
+        bool(state.inferences)
+        and state.active_inference is None
+        and not state.open_code_runs
     )
 
 
-def _ended_inferences(state: ContextState) -> int:
-    return sum(
-        1 for fact in inference_read_facts(state) if fact.phase is RunPhase.SUCCEEDED
-    )
+def _ended_inferences(state: ContextView) -> int:
+    return sum(1 for fact in state.inference_facts if fact.phase is RunPhase.SUCCEEDED)
 
 
 @pytest.mark.anyio
@@ -180,7 +177,7 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                         "bind-old",
                         value=_OLD_VALUE,
                     )
-                    old = await runtime.snapshot(created.context_id)
+                    old = await view_context(runtime, created.context_id)
                     old_binding = next(
                         item
                         for item in old.record.declarations.secret_bindings
@@ -196,7 +193,7 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                         "bind-new",
                         value=_NEW_VALUE,
                     )
-                    rebound = await runtime.snapshot(created.context_id)
+                    rebound = await view_context(runtime, created.context_id)
                     new_binding = next(
                         item
                         for item in rebound.record.declarations.secret_bindings
@@ -208,11 +205,11 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     (request,) = origin.requests_for("/probe")
                     assert dict(request.headers)["x-synthetic-token"] == _NEW_VALUE
                     assert _OLD_VALUE not in json.dumps(dict(request.headers))
-                    assert _NEW_VALUE not in admitted.model_dump_json()
+                    assert _NEW_VALUE not in admitted.recorded_text()
                     assert not any(
                         isinstance(message.content, InteractionRequestContent)
                         and isinstance(message.content.request, ApprovalRequest)
-                        for message in admitted.communication.all_messages()
+                        for message in admitted.messages
                     )
                     await _decide_secret(
                         operator, created.context_id, "inherit", "remove-current"
@@ -232,11 +229,11 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                         what="the removed binding to stay unavailable without an HTTP request",
                     )
                     assert len(origin.requests_for("/probe")) == 1
-                    assert _NEW_VALUE not in final.model_dump_json()
+                    assert _NEW_VALUE not in final.recorded_text()
                     assert (
                         sum(
                             1
-                            for message in final.communication.all_messages()
+                            for message in final.messages
                             if isinstance(message.content, InteractionRequestContent)
                             and isinstance(message.content.request, ApprovalRequest)
                         )

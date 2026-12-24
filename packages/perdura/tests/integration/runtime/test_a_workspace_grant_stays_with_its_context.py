@@ -14,6 +14,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.counting_origin import CountingOrigin
 from helpers.host_context_observation import (
@@ -37,8 +38,6 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.api.http.deps import HostServerState
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -72,25 +71,22 @@ async def _restrict_network(host: LaneHost) -> None:
     assert response.status_code == 200, response.text
 
 
-def _cards(state: ContextState) -> list[str]:
+def _cards(state: ContextView) -> list[str]:
     return [
         str(message.message_id)
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
 
 
-def _unanswered(state: ContextState) -> bool:
-    return any(
-        interaction_response_for(state.communication, message_id) is None
-        for message_id in _cards(state)
-    )
+def _unanswered(state: ContextView) -> bool:
+    return any(state.answer_to(message_id) is None for message_id in _cards(state))
 
 
-def _waiting_after(code_runs: int) -> Callable[[ContextState], bool]:
-    def waiting(state: ContextState) -> bool:
-        return len(state.code_runs.settled) >= code_runs and parked(state)
+def _waiting_after(code_runs: int) -> Callable[[ContextView], bool]:
+    def waiting(state: ContextView) -> bool:
+        return len(state.code_run_ends) >= code_runs and parked(state)
 
     return waiting
 
@@ -102,14 +98,14 @@ def _network(origin: CountingOrigin) -> AlwaysAllowEntry:
 
 
 async def _answer_for_workspace(
-    host: LaneHost, context_id: str, state: ContextState
+    host: LaneHost, context_id: str, state: ContextView
 ) -> None:
     card = next(
         message
-        for message in reversed(state.communication.all_messages())
+        for message in reversed(state.messages)
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
-        and interaction_response_for(state.communication, message.message_id) is None
+        and state.answer_to(message.message_id) is None
     )
     answered = await host.http.post(
         f"/api/v1/contexts/{context_id}/channels/messages/respond",
@@ -253,14 +249,16 @@ async def _children(
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         while True:
             found = await _child_of(state, parent_id)
-            if len(found) >= count and all(_opened(state, child) for child in found):
+            if len(found) >= count and all(
+                await _opened(state, child) for child in found
+            ):
                 return found
             await anyio.sleep(0.01)
 
 
-def _opened(state: HostServerState, context_id: str) -> bool:
+async def _opened(state: HostServerState, context_id: str) -> bool:
     try:
-        current = state.services.runtime.resident_state(ContextId(context_id))
+        current = await view_context(state.services.runtime, ContextId(context_id))
     except ContextRuntimeUnavailableError:
         return False
     return current.record.opened_message_id is not None
@@ -351,7 +349,9 @@ async def test_a_child_starts_with_its_parents_workspace_grants_and_keeps_its_ow
                 assert second.paths == ["/late", "/grand"]
                 # A child's grant stays on it; a later grant of the parent
                 # never reached the child that already existed.
-                parent = state.services.runtime.resident_state(ContextId(parent_id))
-                early = state.services.runtime.resident_state(ContextId(early_id))
+                parent = await view_context(
+                    state.services.runtime, ContextId(parent_id)
+                )
+                early = await view_context(state.services.runtime, ContextId(early_id))
                 assert parent.workspace_grants == (_network(first),)
                 assert early.workspace_grants == ()

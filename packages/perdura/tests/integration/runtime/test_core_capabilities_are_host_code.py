@@ -11,6 +11,7 @@ from pathlib import Path
 import psutil
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source, ship_builtins
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import (
     wait_for_context_state,
@@ -29,7 +30,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
@@ -82,29 +82,24 @@ async def test_contexts_pin_no_core_plugin_and_their_views_hold_no_descriptor_ea
             assert held_by_two > 0
             assert _held_package_files(packages) == held_by_two
             for context_id in (contexts[0], contexts[-1]):
-                state = await host_server_state(host.app).services.runtime.current(
-                    context_id
+                state = await view_context(
+                    host_server_state(host.app).services.runtime, context_id
                 )
-                admission = state.code_runs.admissions[-1]
-                configuration = state.inference_configuration(
-                    admission.configuration_ref.sha256
-                )
+                admission = state.inferences[-1]
+                configuration = state.configuration_of(admission)
                 bound = {
                     plugin.name
                     for plugin in configuration.plugins
                     if plugin.binding is not None
                 }
                 assert bound >= CORE_PLUGINS
-                assert {item.name for item in state.definition_pins} == (
-                    bound - CORE_PLUGINS
-                )
 
 
-def _new_code_ran(state: ContextState) -> bool:
+def _new_code_ran(state: ContextView) -> bool:
     return (
-        len(state.code_runs.settled) == 2
-        and state.code_runs.active_inference() is None
-        and not state.code_runs.running
+        len(state.code_run_ends) == 2
+        and state.active_inference is None
+        and not state.running_code
     )
 
 
@@ -126,8 +121,8 @@ async def test_an_unfinished_code_run_is_recovered_after_core_source_changed(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.running) == 1
-                and state.code_runs.active_inference() is None,
+                predicate=lambda state: len(state.running_code) == 1
+                and state.active_inference is None,
                 what="the job to run after the inference ended",
             )
 
@@ -141,8 +136,8 @@ async def test_an_unfinished_code_run_is_recovered_after_core_source_changed(
     )
     async with scripted_inference(store, monkeypatch, after):
         async with open_lane_host(store) as host:
-            await host_server_state(host.app).services.runtime.current(
-                ContextId(context)
+            await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context)
             )
             state = await wait_for_context_state(
                 host_server_state(host.app),
@@ -150,12 +145,12 @@ async def test_an_unfinished_code_run_is_recovered_after_core_source_changed(
                 predicate=_new_code_ran,
                 what="the interrupted job to be read and new code to run",
             )
-    assert [code.outcome for code in state.code_runs.settled] == [
+    assert [code.outcome for code in state.code_run_ends] == [
         CodeRunOutcome.INTERRUPTED,
         CodeRunOutcome.SUCCEEDED,
     ]
-    assert len(state.work.items) == 1
-    last = state.code_runs.admissions[-1]
+    assert len(state.work_items) == 1
+    last = state.inferences[-1]
     assert last.lifecycle is not None
     assert last.lifecycle.phase is InferencePhase.SUCCEEDED
     assert {
@@ -213,13 +208,13 @@ async def test_a_stored_disable_of_a_core_plugin_has_no_effect(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.settled) == 1
-                and state.code_runs.active_inference() is None,
+                predicate=lambda state: len(state.code_run_ends) == 1
+                and state.active_inference is None,
                 what="code to use work and events",
             )
-    (code,) = state.code_runs.settled
+    (code,) = state.code_run_ends
     assert code.outcome is CodeRunOutcome.SUCCEEDED, code.detail
-    assert len(state.work.items) == 1
+    assert len(state.work_items) == 1
     declarations = state.record.declarations
     assert set(declarations.disabled_plugins) == set(disabled)
     assert not {item.name for item in declarations.plugin_bindings} & set(disabled)

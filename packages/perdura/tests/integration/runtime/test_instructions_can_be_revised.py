@@ -115,7 +115,7 @@ async def test_instructions_are_revised_between_inferences(
                     state,
                     context_id=context_id,
                     predicate=lambda snapshot: any(
-                        note.text == text for note in snapshot.code_runs.notes
+                        note.text == text for note in snapshot.notes
                     ),
                     what=f"the inference to end with {text!r}",
                 )
@@ -142,13 +142,13 @@ async def test_instructions_are_revised_between_inferences(
             assert detail.json()["instructions"] == _LATER
             assert all(
                 settled.outcome is CodeRunOutcome.SUCCEEDED
-                for settled in woken.code_runs.settled
+                for settled in woken.code_run_ends
             )
             assert [
                 ast.literal_eval(settled.value_excerpt)
-                for settled in woken.code_runs.settled
+                for settled in woken.code_run_ends
             ] == [_ORIGINAL, _REVISED, _REVISED, _LATER]
-            notes = woken.code_runs.notes
+            notes = woken.notes
             assert (
                 len(notes) == 4 and len({note.input_message_id for note in notes}) == 4
             )

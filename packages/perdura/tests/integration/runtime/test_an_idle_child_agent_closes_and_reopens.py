@@ -9,6 +9,7 @@ parent delegates reopens it with the names its earlier code bound.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -21,8 +22,6 @@ from helpers.queued_inference import (
 )
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -52,13 +51,13 @@ def _child_of(host: LaneHost, parent_id: str) -> str:
     return str(child)
 
 
-def _settled(state: ContextState) -> bool:
-    facts = inference_read_facts(state)
+def _settled(state: ContextView) -> bool:
+    facts = state.inference_facts
     return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED
 
 
 def _returned(tasks: int):
-    def returned(state: ContextState) -> bool:
+    def returned(state: ContextView) -> bool:
         ended = [item for item in state.delegations if item.outcome is not None]
         return len(ended) == tasks
 
@@ -66,9 +65,9 @@ def _returned(tasks: int):
 
 
 def _closed_after(tasks: int):
-    def closed(state: ContextState) -> bool:
+    def closed(state: ContextView) -> bool:
         completed = [
-            item for item in state.work.items if item.phase is WorkPhase.COMPLETED
+            item for item in state.work_items if item.phase is WorkPhase.COMPLETED
         ]
         return (
             len(completed) == tasks
@@ -139,10 +138,10 @@ async def test_a_task_reopens_the_child_perdura_closed_with_its_variables(
                 assert workspace.record.lifecycle is ContextLifecycle.OPEN
             assert [
                 None if item.returned is None else item.returned.value
-                for item in child.work.items
+                for item in child.work_items
             ] == [20, 21]
             # A Workspace persists while its idle child closes.
-            workspace = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(workspace_id)
+            workspace = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(workspace_id)
             )
             assert workspace.record.lifecycle is ContextLifecycle.OPEN

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.holding_inference import HELD_TURN, HoldingInference
 from helpers.host_context_observation import wait_for_context_state
@@ -28,8 +29,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     InferencePhase,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.inbox.inputs import conversation_input, inbox_id
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.legacy.runs import open_runs
 from perdura.primitive.identities import ContextId, MessageId, OperationId
@@ -57,74 +56,74 @@ _ASK_AND_WAIT_LATER = (
 _ASK_AND_LEAVE = _CARD + "await me.dashboard.send('Ready?')"
 
 
-def _cards(state: ContextState) -> list[str]:
+def _cards(state: ContextView) -> list[str]:
     return [
         str(message.message_id)
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
     ]
 
 
-def _question(state: ContextState) -> str | None:
+def _question(state: ContextView) -> str | None:
     return next(
         (
             str(message.message_id)
-            for message in state.communication.all_messages()
+            for message in state.messages
             if getattr(message.content, "text", None) == "Ready?"
         ),
         None,
     )
 
 
-def _awaited_cards(state: ContextState) -> int:
+def _awaited_cards(state: ContextView) -> int:
     return sum(
         operation.request.name == InteractionOperation.GET.value
-        for operation in state.unsettled_operations()
+        for operation in state.open_operations()
     )
 
 
-def _quiet(state: ContextState) -> bool:
+def _quiet(state: ContextView) -> bool:
     """Nothing runs and every input has the consumer it will ever have."""
 
     return (
-        not state.code_runs.pending
-        and state.code_runs.active_inference() is None
+        not state.open_code_runs
+        and state.active_inference is None
         # An unclaimed input is live.
-        and all(not item.unowned for item in state.inbox.entries)
+        and all(not item.unowned for item in state.open_inputs)
     )
 
 
-def _answer_input(state: ContextState, answer: str) -> InboxEntry:
-    item = conversation_input(state, MessageId(answer))
+def _answer_input(state: ContextView, answer: str) -> InboxEntry:
+    item = state.find_input(MessageId(answer))
     assert item is not None
     return item
 
 
-def _read_by_its_own_inference(state: ContextState, answer: str) -> bool:
+def _read_by_its_own_inference(state: ContextView, answer: str) -> bool:
     """Whether an Inference the answer started read it, and ended."""
 
     claim = _answer_input(state, answer).claimed_by
     if claim is None or claim.kind is not InputClaimKind.INFERENCE:
         return False
-    reader = state.code_runs.inference_admission(OperationId(claim.consumer_id))
+    reader = state.find_inference(OperationId(claim.consumer_id))
     return (
         reader is not None
         and reader.lifecycle is not None
         and reader.lifecycle.phase is InferencePhase.SUCCEEDED
         and answer
         in {
-            str(inbox_id(state, reader.origin.input_message_id)),
+            str(state.input_id(reader.origin.input_message_id)),
             *map(str, reader.additional_input_ids),
         }
     )
 
 
-def _claimed_by_code(state: ContextState, answer: str) -> bool:
+def _claimed_by_code(state: ContextView, answer: str) -> bool:
     claim = _answer_input(state, answer).claimed_by
     return claim is not None and claim.kind is InputClaimKind.CODE
 
 
-async def _until(host: LaneHost, context: str, predicate, what: str) -> ContextState:
+async def _until(host: LaneHost, context: str, predicate, what: str) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app), context_id=context, predicate=predicate, what=what
     )
@@ -204,10 +203,10 @@ async def test_an_answer_taken_by_code_starts_no_model_call(
             settled = await _until(
                 host,
                 context,
-                lambda state: bool(state.code_runs.settled),
+                lambda state: bool(state.code_run_ends),
                 "the code to receive the answer",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
             assert run.value_excerpt == "'red-option'"
             assert _claimed_by_code(settled, answer)
@@ -247,7 +246,7 @@ async def test_two_waiting_codes_each_take_their_own_card(
             first, second = _cards(waiting)
             order = {
                 submission.code_run_id: index
-                for index, submission in enumerate(waiting.code_runs.pending)
+                for index, submission in enumerate(waiting.open_code_runs)
             }
             answers = [
                 await _choose(host, context, second, "red-option"),
@@ -257,7 +256,7 @@ async def test_two_waiting_codes_each_take_their_own_card(
             quiet = await _until(host, context, _quiet, "both codes to end")
             values = {
                 order[run.claim.code_run_id]: run.value_excerpt
-                for run in quiet.code_runs.settled
+                for run in quiet.code_run_ends
             }
             assert values == {0: "'blue-option'", 1: "'red-option'"}
             assert all(_claimed_by_code(quiet, answer) for answer in answers)
@@ -304,22 +303,21 @@ async def test_an_answer_lost_with_its_code_is_read_with_the_interruption(
                 stored = await _until(
                     host,
                     context,
-                    lambda state: conversation_input(state, MessageId(answer))
-                    is not None,
+                    lambda state: state.find_input(MessageId(answer)) is not None,
                     "the answer to be stored",
                 )
                 assert _claimed_by_code(stored, answer)
-                assert not stored.code_runs.settled
+                assert not stored.code_run_ends
         assert inference.request_count == 2
         async with open_lane_host(tmp_path) as host:
             assert await personal_context_id(host) == context
             quiet = await _until(
                 host,
                 context,
-                lambda state: bool(state.code_runs.settled) and _quiet(state),
+                lambda state: bool(state.code_run_ends) and _quiet(state),
                 "the interruption and the answer to be read",
             )
-            (run,) = quiet.code_runs.settled
+            (run,) = quiet.code_run_ends
             assert run.outcome is CodeRunOutcome.INTERRUPTED
             assert _read_by_its_own_inference(quiet, answer)
         assert inference.request_count == 3
@@ -351,7 +349,7 @@ async def test_an_answer_no_code_takes_wakes_the_model_once(
                 host,
                 context,
                 lambda state: _question(state) is not None
-                and not state.code_runs.pending
+                and not state.open_code_runs
                 and (in_flight or not open_runs(state)),
                 "the code to ask and end",
             )
@@ -361,7 +359,7 @@ async def test_an_answer_no_code_takes_wakes_the_model_once(
             quiet = await _until(
                 host,
                 context,
-                lambda state: conversation_input(state, MessageId(answer)) is not None
+                lambda state: state.find_input(MessageId(answer)) is not None
                 and _quiet(state),
                 "the answer to be read",
             )

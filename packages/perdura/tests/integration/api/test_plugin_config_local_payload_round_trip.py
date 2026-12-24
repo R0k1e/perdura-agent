@@ -269,7 +269,7 @@ async def _editors_observation(
                     host_server_state(host.app),
                     context_id=str(context_id),
                     predicate=lambda state: any(
-                        note.text == _OPEN_CONTEXT for note in state.code_runs.notes
+                        note.text == _OPEN_CONTEXT for note in state.notes
                     ),
                     what="the configured Context to finish its opening inference",
                 )

@@ -10,6 +10,7 @@ The Workspace is never closed.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -23,8 +24,6 @@ from helpers.queued_inference import (
 )
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -63,29 +62,29 @@ def _child(host: LaneHost, parent_id: str, instructions: str) -> str:
     return str(child)
 
 
-def _settled(state: ContextState) -> bool:
-    facts = inference_read_facts(state)
+def _settled(state: ContextView) -> bool:
+    facts = state.inference_facts
     return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED
 
 
-def _quiet(state: ContextState) -> bool:
-    facts = inference_read_facts(state)
+def _quiet(state: ContextView) -> bool:
+    facts = state.inference_facts
     return (
         bool(facts)
         and all(fact.settled_at is not None for fact in facts)
-        and state.code_runs.active_inference() is None
-        and not state.code_runs.pending
+        and state.active_inference is None
+        and not state.open_code_runs
     )
 
 
-def _closed_with_its_task_done(state: ContextState) -> bool:
+def _closed_with_its_task_done(state: ContextView) -> bool:
     return state.record.lifecycle is ContextLifecycle.CLOSED and any(
-        item.phase is WorkPhase.COMPLETED for item in state.work.items
+        item.phase is WorkPhase.COMPLETED for item in state.work_items
     )
 
 
-def _idle_with_its_task_open(state: ContextState) -> bool:
-    return bool(state.work.open_items(state.record.context_id)) and _quiet(state)
+def _idle_with_its_task_open(state: ContextView) -> bool:
+    return bool(state.open_work) and _quiet(state)
 
 
 @pytest.mark.anyio
@@ -137,8 +136,8 @@ async def test_only_an_idle_child_without_open_work_is_closed(
                 what="the helper holding an open task to go idle",
             )
             assert holder.record.lifecycle is ContextLifecycle.OPEN
-            workspace = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(workspace_id)
+            workspace = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(workspace_id)
             )
             assert workspace.record.lifecycle is ContextLifecycle.OPEN
 
@@ -146,7 +145,7 @@ async def test_only_an_idle_child_without_open_work_is_closed(
         async with open_lane_host(tmp_path) as host:
             holder = await host.read(read_test_context_state, ContextId(holder_id))
             assert holder.record.lifecycle is ContextLifecycle.OPEN
-            assert holder.work.open_items(holder.record.context_id)
+            assert holder.open_work
             finisher = await host.read(read_test_context_state, ContextId(finisher_id))
             assert finisher.record.lifecycle is ContextLifecycle.CLOSED
             workspace = await host.read(

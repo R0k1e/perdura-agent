@@ -49,14 +49,13 @@ async def test_the_handle_reads_the_records_its_refs_name(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda current: len(current.code_runs.settled) == 2
+                predicate=lambda current: len(current.code_run_ends) == 2
                 and parked(current),
                 what="both CodeRuns to settle",
             )
             assert all(
-                item.outcome is CodeRunOutcome.SUCCEEDED
-                for item in state.code_runs.settled
-            ), [(item.outcome, item.detail) for item in state.code_runs.settled]
+                item.outcome is CodeRunOutcome.SUCCEEDED for item in state.code_run_ends
+            ), [(item.outcome, item.detail) for item in state.code_run_ends]
             report = await read_written_json_object(
                 tmp_path, ContextId(context), context="history refs report"
             )

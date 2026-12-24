@@ -13,6 +13,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.computing_step import private_marker
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     permitted_workspace_context,
     post_directed_message,
@@ -32,7 +33,7 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context import actor
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import CurrentContextState
 from perdura.primitive.identities import ContextId
 
 _IDLE_SECONDS = 0.5
@@ -72,16 +73,14 @@ slow = await shell.spawn(["bash", "-c", wait, str(marker)]).handle()"""
 
 
 async def _idle_past_the_limit(
-    host: LaneHost, context_id: str, predicate: Callable[[ContextState], bool]
+    host: LaneHost, context_id: str, predicate: Callable[[ContextView], bool]
 ) -> None:
     """Let the Context stay idle well past the time its history is kept."""
 
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: (
-            state.code_runs.active_inference() is None and predicate(state)
-        ),
+        predicate=lambda state: (state.active_inference is None and predicate(state)),
         what="the inference to end",
     )
     await anyio.sleep(4 * _IDLE_SECONDS)
@@ -93,17 +92,17 @@ def _go_on(root: Path, context_id: str) -> None:
     ).write_text("now")
 
 
-def _cards(state: ContextState) -> list[str]:
+def _cards(state: ContextView) -> list[str]:
     return [
         str(message.message_id)
-        for message in state.communication.messages
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
     ]
 
 
 async def _pick_red(host: LaneHost, context_id: str) -> None:
-    state = host_server_state(host.app).services.runtime.resident_state(
-        ContextId(context_id)
+    state = await view_context(
+        host_server_state(host.app).services.runtime, ContextId(context_id)
     )
     (card,) = _cards(state)
     replied = await host.http.post(
@@ -124,12 +123,12 @@ async def _settled(
     ended = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: len(state.code_runs.settled) >= count,
+        predicate=lambda state: len(state.code_run_ends) >= count,
         what=f"{count} CodeRuns to end",
     )
-    for code in ended.code_runs.settled:
+    for code in ended.code_run_ends:
         assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
-    return ended.code_runs.settled
+    return ended.code_run_ends
 
 
 async def _history_dropped(host: LaneHost, context_id: str) -> None:
@@ -157,7 +156,7 @@ async def test_code_that_waited_past_the_idle_time_makes_a_call(
             context_id = await permitted_workspace_context(host)
             await post_directed_message(host, context_id, "Wait for me")
             await _idle_past_the_limit(
-                host, context_id, lambda state: bool(state.code_runs.running)
+                host, context_id, lambda state: bool(state.running_code)
             )
             _go_on(tmp_path, context_id)
             await _settled(host, context_id, 1)
@@ -186,10 +185,10 @@ async def test_a_call_that_outlives_its_code_records_its_outcome(
 ) -> None:
     monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
 
-    def executing(state: ContextState) -> bool:
+    def executing(state: ContextView) -> bool:
         return any(
             operation.phase is OperationPhase.EXECUTING
-            for operation in state.current_operations.operations
+            for operation in state.operations
         )
 
     turns: tuple[ScriptedTurn, ...] = (
@@ -205,8 +204,8 @@ async def test_a_call_that_outlives_its_code_records_its_outcome(
             await _idle_past_the_limit(
                 host,
                 context_id,
-                lambda state: bool(state.code_runs.settled)
-                and not state.code_runs.running
+                lambda state: bool(state.code_run_ends)
+                and not state.running_code
                 and executing(state),
             )
             _go_on(tmp_path, context_id)

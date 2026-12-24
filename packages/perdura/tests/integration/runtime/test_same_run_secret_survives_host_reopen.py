@@ -92,13 +92,11 @@ async def test_new_secret_is_usable_by_the_context_after_host_reopen(
             read = await wait_for_context_state(
                 host_server_state(reopened.app),
                 context_id=started.context_id,
-                predicate=lambda state: len(state.code_runs.settled) == 2
-                and parked(state),
+                predicate=lambda state: len(state.code_run_ends) == 2 and parked(state),
                 what="the next inference to read the saved reference",
             )
             assert all(
-                item.outcome is CodeRunOutcome.SUCCEEDED
-                for item in read.code_runs.settled
+                item.outcome is CodeRunOutcome.SUCCEEDED for item in read.code_run_ends
             ), describe_context_progress(read)
             assert await read_written_json_object(
                 store_root,

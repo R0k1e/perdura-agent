@@ -8,6 +8,7 @@ task.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -43,10 +44,10 @@ async def test_personal_opens_a_workspace_and_takes_its_result(
             personal = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="Personal's code to take the workspace's result",
             )
-            (outcome,) = personal.code_runs.settled
+            (outcome,) = personal.code_run_ends
             assert outcome.value_excerpt == "42", outcome.detail
             runtime = host_server_state(host.app).services.runtime
             (opened,) = (
@@ -55,7 +56,7 @@ async def test_personal_opens_a_workspace_and_takes_its_result(
                 if entry.intent.parent_context_id == ContextId(personal_id)
             )
             assert opened.layer is AgentRole.WORKSPACE
-            (task,) = runtime.resident_state(opened.context_id).work.items
+            (task,) = (await view_context(runtime, opened.context_id)).work_items
             assert task.returned is not None
             assert task.returned.value == 42
 

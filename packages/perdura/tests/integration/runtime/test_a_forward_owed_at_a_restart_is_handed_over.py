@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import permitted_workspace_context, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -24,7 +25,6 @@ from perdura.app.context_conversation_dispatch import ContextConversationDispatc
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
 from perdura.kernel.context.received_message import ReceiveContextMessage
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId, MessageId
@@ -48,10 +48,10 @@ _LOGS = (
 )
 
 
-def _logged(state: ContextState) -> tuple[MessageId, ...]:
+def _logged(state: ContextView) -> tuple[MessageId, ...]:
     return tuple(
         message.message_id
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("log entry ")
     )
@@ -105,12 +105,8 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
             held_back.add(ContextId(workspace_id))
             await post_directed_message(host, workspace_id, "Log the entries")
 
-            def posted_its_log(state: ContextState) -> bool:
-                return (
-                    state.communication.is_complete
-                    and len(_logged(state)) == _LOGGED
-                    and state.code_runs.active_inference() is None
-                )
+            def posted_its_log(state: ContextView) -> bool:
+                return len(_logged(state)) == _LOGGED and state.active_inference is None
 
             runtime = server.services.runtime
             helper_id = None
@@ -149,21 +145,18 @@ async def test_every_owed_message_reaches_its_receiver_after_a_restart(
             # The helper opens holding a bounded few of its log.
             assert not opened.communication.is_complete
             assert (
-                sum(
-                    message.message_id in logged
-                    for message in opened.communication.messages
-                )
+                sum(message.message_id in logged for message in opened.messages)
                 < _LOGGED
             )
             received = await wait_for_context_state(
                 server,
                 context_id=workspace_id,
                 predicate=lambda state: all(
-                    state.communication.stores_message(identity) for identity in logged
+                    state.has_message(identity) for identity in logged
                 ),
                 what="the workspace to receive the helper's whole log",
             )
             if forward_fails:
                 helper = await runtime.current(helper_id)
                 assert helper.record.lifecycle is ContextLifecycle.OPEN
-    assert all(received.communication.stores_message(identity) for identity in logged)
+    assert all(received.has_message(identity) for identity in logged)

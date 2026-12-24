@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.context_view import ContextView
 from helpers.http_app import open_test_http_client, read_test_context_state
 from helpers.queued_inference import (
     code_tool_turn,
@@ -22,7 +23,6 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
@@ -91,8 +91,8 @@ async def _run(client: Client, task: str):
     return result.unwrap()
 
 
-def _failed_code_run(state: ContextState) -> CodeRunSettlement:
-    (settled,) = state.code_runs.settled
+def _failed_code_run(state: ContextView) -> CodeRunSettlement:
+    (settled,) = state.code_run_ends
     assert settled.outcome is CodeRunOutcome.FAILED, settled
     return settled
 
@@ -166,7 +166,7 @@ async def test_a_last_statement_raise_over_open_work_fails_the_code_run(
             assert _REASON in _stated_reason(_failed_code_run(result.state))
 
             state = await read_test_context_state(store_root, result.context_id)
-            (left_open,) = state.work.open_items(result.context_id)
+            (left_open,) = state.open_work
             assert left_open.goal == "Find the record."
             assert left_open.phase is WorkPhase.ACTIVE
 

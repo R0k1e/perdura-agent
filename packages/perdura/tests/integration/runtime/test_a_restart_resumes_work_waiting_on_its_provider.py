@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import (
     PARK_PROGRAM,
     parked,
@@ -48,8 +49,6 @@ from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import MessageId, OccurredAt
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -101,29 +100,29 @@ async def _listed(host: LaneHost, context_id: str) -> dict[str, object]:
     return item
 
 
-def _tick(state: ContextState) -> EventSubscriptionRecord:
+def _tick(state: ContextView) -> EventSubscriptionRecord:
     (record,) = (
         record
-        for record in state.events.subscriptions
+        for record in state.subscriptions
         if record.subscription.origin is EventSubscriptionOrigin.AGENT
     )
     return record
 
 
-def _reading(state: ContextState, firing: MessageId) -> InferenceAdmission | None:
+def _reading(state: ContextView, firing: MessageId) -> InferenceAdmission | None:
     """The inference that took the firing as its input."""
 
     return next(
         (
             admission
-            for admission in state.code_runs.admissions
+            for admission in state.inferences
             if admission.origin.input_message_id == firing
         ),
         None,
     )
 
 
-def _completed_with(state: ContextState, firing: MessageId) -> bool:
+def _completed_with(state: ContextView, firing: MessageId) -> bool:
     """The firing's inference ran its code and ended, and nothing runs since."""
 
     admission = _reading(state, firing)
@@ -134,7 +133,7 @@ def _completed_with(state: ContextState, firing: MessageId) -> bool:
         and any(
             record.inference_id == admission.origin.operation_id
             and record.settled_message_id is not None
-            for record in state.code_runs.records
+            for record in state.code_runs
         )
         and parked(state)
     )
@@ -248,8 +247,7 @@ async def _stop_during_retry_and_restart(
             await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: bool(state.events.subscriptions)
-                and parked(state),
+                predicate=lambda state: bool(state.subscriptions) and parked(state),
                 what="the registering inference to park with its timer",
             )
             await fire_next(host, context_id)
@@ -269,14 +267,14 @@ async def _stop_during_retry_and_restart(
                 context_id=context_id,
                 predicate=lambda state: (
                     (firing := _tick(state).last_fired_message_id) is not None
-                    and (active := state.code_runs.active_inference()) is not None
+                    and (active := state.active_inference) is not None
                     and active == _reading(state, firing)
                 ),
                 what="the first firing's inference to wait on its provider",
             )
             first_firing = _tick(retrying).last_fired_message_id
             assert first_firing is not None
-            waiting = retrying.code_runs.active_inference()
+            waiting = retrying.active_inference
             assert waiting is not None
             # No model call answered, so nothing of the firing's code began.
             assert not retrying.code_runs.turns_for_inference(
@@ -311,11 +309,10 @@ async def _stop_during_retry_and_restart(
             assert continued.origin.operation_id == waiting.origin.operation_id
             assert not any(
                 admission.continued_from == waiting.origin.operation_id
-                for admission in resumed.code_runs.admissions
+                for admission in resumed.inferences
             )
             assert all(
-                fact.phase is not RunPhase.FAILED
-                for fact in inference_read_facts(resumed)
+                fact.phase is not RunPhase.FAILED for fact in resumed.inference_facts
             )
             await _assert_nothing_failed(host, context_id)
             assert errors[errors_before_stop:] == []
@@ -356,11 +353,11 @@ async def test_a_provider_answering_503_until_retries_run_out_is_unavailable(
             failed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(facts := inference_read_facts(state))
+                predicate=lambda state: bool(facts := state.inference_facts)
                 and facts[-1].phase is RunPhase.FAILED,
                 what="the inference to fail once its retries run out",
             )
-            error = inference_read_facts(failed)[-1].error
+            error = failed.inference_facts[-1].error
             assert error is not None
             assert error.model_failure is not None
             assert error.model_failure.code is ProviderErrorCode.UNAVAILABLE

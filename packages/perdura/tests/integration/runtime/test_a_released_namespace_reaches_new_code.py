@@ -20,6 +20,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
@@ -40,7 +41,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -138,27 +138,27 @@ def _released_names(
     ) - unkept, unkept
 
 
-async def _state(server: HostServerState, context_id: ContextId) -> ContextState:
+async def _state(server: HostServerState, context_id: ContextId) -> ContextView:
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        return await server.services.runtime.snapshot(context_id)
+        return await view_context(server.services.runtime, context_id)
 
 
-def _input_name(state: ContextState, admission: InferenceAdmission) -> str:
+def _input_name(state: ContextView, admission: InferenceAdmission) -> str:
     """What an Inference answers: the person, or the name of a notice."""
 
     input_id = admission.origin.input_message_id
-    if any(item.message_id == input_id for item in state.communication.messages):
+    if any(item.message_id == input_id for item in state.messages):
         return "the person"
-    for entry in (*state.inbox.entries, *state.inbox.settled):
+    for entry in state.inputs:
         if entry.message_id == input_id:
             return str(entry.frame.meta.name)
     return str(input_id)
 
 
-def _listed(state: ContextState) -> frozenset[str] | None:
+def _listed(state: ContextView) -> frozenset[str] | None:
     listed = [
         message.content.text
-        for message in state.communication.messages
+        for message in state.messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("names: ")
     ]
@@ -183,7 +183,7 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
             for context_id in contexts:
                 held = _released_names(scenario, context_id)
                 state = await _state(server, context_id)
-                head = state.namespace_head
+                head = state.namespace
                 if held is None:
                     assert head is None
                 else:
@@ -231,7 +231,7 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                 state = await _state(server, context_id)
                 woken = {
                     _input_name(state, item)
-                    for item in state.code_runs.admissions
+                    for item in state.inferences
                     if item.lifecycle is not None
                     and item.lifecycle.settled_at is not None
                     and item.lifecycle.settled_at >= opened_at

@@ -13,6 +13,7 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_context_completion,
 )
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import (
     describe_context_progress,
@@ -45,8 +46,6 @@ from perdura.abi.plugin.permission import PermissionLevel
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import inference_public_id
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import InferenceAddress, MessageId
 from perdura.sdk import (
@@ -66,7 +65,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 
-def _settled(state: ContextState) -> bool:
+def _settled(state: ContextView) -> bool:
     """The latest Run reached its outcome."""
 
     return run_outcome(state).status is not RunOutcomeStatus.PENDING
@@ -143,13 +142,11 @@ async def test_denial_and_cancellation_settle_the_original_call_distinctly(
             stopped = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda state: state.operations.require(
-                    operation.operation_id
-                ).phase
+                predicate=lambda state: state.operation(operation.operation_id).phase
                 is OperationPhase.SETTLED,
                 what="the operator decision to settle the original operation",
             )
-            terminal = stopped.operations.require(operation.operation_id)
+            terminal = stopped.operation(operation.operation_id)
             assert terminal.request == operation.request
             assert terminal.outcome is expected
             assert terminal.error is not None
@@ -162,10 +159,10 @@ async def test_denial_and_cancellation_settle_the_original_call_distinctly(
             assert len(_cards(stopped)) == 1
 
 
-def _cards(state: ContextState):
+def _cards(state: ContextView):
     return [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     ]
@@ -187,10 +184,10 @@ class _HoldContinuation(QueuedInferenceServer):
         return super()._select_response()
 
 
-def _awaiting(state: ContextState):
+def _awaiting(state: ContextView):
     return tuple(
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if operation.phase is OperationPhase.REQUEST_COMMITTED
         and operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
@@ -205,15 +202,15 @@ def _calling_code(operation: OperationRecord) -> MessageId:
     return origin.claim_message_id
 
 
-def _inference_open(state: ContextState, inference_id: InferenceAddress) -> bool:
+def _inference_open(state: ContextView, inference_id: InferenceAddress) -> bool:
     return any(
         fact.inference_id == inference_id and fact.phase not in SETTLED_RUN_PHASES
-        for fact in inference_read_facts(state)
+        for fact in state.inference_facts
     )
 
 
 def _inference_running_code(
-    state: ContextState, claim_id: MessageId
+    state: ContextView, claim_id: MessageId
 ) -> InferenceAddress:
     """The open Inference whose CodeRun is running under this claim."""
 
@@ -226,8 +223,8 @@ def _inference_running_code(
     return inference_id
 
 
-def _code_ended(state: ContextState, claim_id: MessageId) -> bool:
-    return any(item.claim.claim_id == claim_id for item in state.code_runs.settled)
+def _code_ended(state: ContextView, claim_id: MessageId) -> bool:
+    return any(item.claim.claim_id == claim_id for item in state.code_run_ends)
 
 
 async def _answer(host, context_id, card, decision, termination=None):
@@ -319,7 +316,7 @@ else:
             )
             server = host_server_state(host.app)
 
-            def settled(state: ContextState) -> bool:
+            def settled(state: ContextView) -> bool:
                 return parked(state)
 
             waiting = await wait_for_context_state(
@@ -395,7 +392,7 @@ else:
                 predicate=settled,
                 what="the original file operation and later effects to settle",
             )
-            assert inference_read_facts(final)[-1].phase is RunPhase.SUCCEEDED, (
+            assert final.inference_facts[-1].phase is RunPhase.SUCCEEDED, (
                 describe_context_progress(final)
             )
             assert len(_cards(final)) in (
@@ -489,11 +486,11 @@ async def test_python_file_approval_continues_the_original_call(
             context_id = created.unwrap().context_id
 
             def awaiting_approval(state):
-                facts = inference_read_facts(state)
+                facts = state.inference_facts
                 if facts and facts[-1].phase is RunPhase.FAILED and not _cards(state):
                     errors = tuple(
                         op.error.developer.summary
-                        for op in state.operations.operations
+                        for op in state.operations
                         if op.error is not None
                     )
                     raise AssertionError(
@@ -508,9 +505,9 @@ async def test_python_file_approval_continues_the_original_call(
                 what="the outside write awaiting its approval",
             )
             [card] = _cards(observed)
-            [blocked_code] = observed.code_runs.running
+            [blocked_code] = observed.running_code
             assert not _settled(observed)
-            assert inference_read_facts(observed)[-1].phase is not RunPhase.FAILED
+            assert observed.inference_facts[-1].phase is not RunPhase.FAILED
             assert source.read_text() == "approved bytes"
             assert not destination.exists()
             requested_requirements = tuple(
@@ -545,7 +542,7 @@ async def test_python_file_approval_continues_the_original_call(
                         host_server_state(host.app),
                         context_id=context_id,
                         predicate=lambda state, seen=answered: len(_cards(state)) > seen
-                        or not state.code_runs.running,
+                        or not state.running_code,
                         what="copy2's next metadata write or its end",
                     )
                     if len(_cards(asked)) == answered:
@@ -562,7 +559,7 @@ async def test_python_file_approval_continues_the_original_call(
             final = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: _settled(state) and not state.code_runs.running,
+                predicate=lambda state: _settled(state) and not state.running_code,
                 what="the original file call completing after approval",
             )
             result = await wait_for_context_completion(host.sdk, ContextId(context_id))
@@ -576,8 +573,8 @@ async def test_python_file_approval_continues_the_original_call(
                 and item.level is PermissionLevel.READ_WRITE
                 for item in requested_requirements
             )
-            assert len(final.code_runs.settled) == (2 if api == "show" else 1)
-            assert final.code_runs.settled[0].claim == blocked_code
+            assert len(final.code_run_ends) == (2 if api == "show" else 1)
+            assert final.code_run_ends[0].claim == blocked_code
             assert len(_cards(final)) == answered
             rules = final.record.declarations.permissions.rules
             targets = {str(source), str(destination)}
@@ -701,9 +698,9 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
             assert not destination.exists()
         async with open_lane_host(instance) as restarted:
 
-            def _still_waiting(state: ContextState) -> bool:
+            def _still_waiting(state: ContextView) -> bool:
                 try:
-                    preserved_operation = state.operations.get(operation_id)
+                    preserved_operation = state.find_operation(operation_id)
                 except LookupError:
                     # The restarted Host has not loaded this history yet.
                     return False
@@ -720,7 +717,7 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
                 predicate=_still_waiting,
                 what="the same authorization wait to remain after Host restart",
             )
-            preserved = resumed.operations.require(operation_id)
+            preserved = resumed.operation(operation_id)
             assert preserved.authorization is not None
             assert preserved.authorization.state is OperationAuthorizationState.AWAITING
             assert preserved.request == operation.request
@@ -736,12 +733,11 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
                 host_server_state(restarted.app),
                 context_id=context_id,
                 predicate=lambda state: (
-                    state.operations.require(operation_id).phase
-                    is OperationPhase.SETTLED
+                    state.operation(operation_id).phase is OperationPhase.SETTLED
                 ),
                 what="the original write to finish once after approval",
             )
-            completed = finished.operations.require(operation_id)
+            completed = finished.operation(operation_id)
             # Path.write_text is an open, then a later write of the bytes.
             # Only the open was waiting. The bytes died with the caller, so
             # the restart must not create the destination or report success.
@@ -756,7 +752,7 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
             assert (
                 sum(
                     1
-                    for item in finished.operations.operations
+                    for item in finished.operations
                     if item.request == operation.request
                     and item.outcome is OperationOutcome.SUCCEEDED
                 )
@@ -817,9 +813,9 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
             assert not destination.exists()
         async with open_lane_host(instance) as restarted:
 
-            def _still_waiting(state: ContextState) -> bool:
+            def _still_waiting(state: ContextView) -> bool:
                 try:
-                    preserved_operation = state.operations.get(operation_id)
+                    preserved_operation = state.find_operation(operation_id)
                 except LookupError:
                     # The restarted Host has not loaded this history yet.
                     return False
@@ -838,7 +834,7 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
                 predicate=_still_waiting,
                 what="the same directory authorization to remain after Host restart",
             )
-            preserved = resumed.operations.require(operation_id)
+            preserved = resumed.operation(operation_id)
             assert preserved.request == operation.request
             assert not destination.exists()
             assert len(_cards(resumed)) == 1
@@ -852,13 +848,12 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
                 host_server_state(restarted.app),
                 context_id=context_id,
                 predicate=lambda state: (
-                    state.operations.require(operation_id).phase
-                    is OperationPhase.SETTLED
+                    state.operation(operation_id).phase is OperationPhase.SETTLED
                     and _settled(state)
                 ),
                 what="the original directory creation to finish once after approval",
             )
-            completed = finished.operations.require(operation_id)
+            completed = finished.operation(operation_id)
             assert completed.outcome is OperationOutcome.SUCCEEDED
             assert completed.error is None
             assert completed.request == operation.request
@@ -866,7 +861,7 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
             assert (
                 sum(
                     1
-                    for item in finished.operations.operations
+                    for item in finished.operations
                     if item.request == operation.request
                     and item.outcome is OperationOutcome.SUCCEEDED
                 )
@@ -984,11 +979,11 @@ async def test_protected_python_reads_wait_before_reading_and_keep_the_original_
                 predicate=lambda current: bool(_cards(current)) or _settled(current),
                 what="the protected read to await its actual approval",
             )
-            assert len(_cards(waiting)) == 1, waiting.model_dump_json()
+            assert len(_cards(waiting)) == 1, waiting.recorded_text()
             (card,) = _cards(waiting)
-            (code,) = waiting.code_runs.running
+            (code,) = waiting.running_code
             assert reads == []
-            assert contents not in waiting.model_dump_json()
+            assert contents not in waiting.recorded_text()
             await _answer(host, context_id, card, decision)
             finished = await wait_for_context_state(
                 host_server_state(host.app),
@@ -1002,11 +997,11 @@ async def test_protected_python_reads_wait_before_reading_and_keep_the_original_
             assert result.unwrap().output == (
                 {"value": contents} if decision == "approve" else {"refused": True}
             )
-            assert len(finished.code_runs.settled) == 2
-            assert finished.code_runs.settled[0].claim == code
+            assert len(finished.code_run_ends) == 2
+            assert finished.code_run_ends[0].claim == code
             assert len(_cards(finished)) == 1
             if decision == "approve":
                 assert reads
             else:
                 assert reads == []
-                assert contents not in finished.model_dump_json()
+                assert contents not in finished.recorded_text()

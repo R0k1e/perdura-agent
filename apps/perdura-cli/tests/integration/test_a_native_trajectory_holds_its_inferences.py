@@ -16,6 +16,7 @@ from zipfile import ZipFile
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
@@ -474,16 +475,16 @@ async def test_a_code_run_still_running_leaves_the_trajectory_incomplete(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.code_runs.running),
+                predicate=lambda state: bool(state.running_code),
                 what="the background CodeRun to start",
             )
             files = await _export(root, context_id, tmp_path / "trajectory.zip")
             # Reading the Instance leaves the code its live Host runs alone.
-            state = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
-            assert state.code_runs.running
-            assert not state.code_runs.settled
+            assert state.running_code
+            assert not state.code_run_ends
 
     (code_run,) = _rows(files, "code_runs.jsonl")
     assert code_run["outcome"] is None
@@ -519,7 +520,7 @@ async def test_an_inference_that_ran_full_is_named_by_the_one_that_continues(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: len(state.code_runs.turns) == 4,
+                predicate=lambda state: len(state.turns) == 4,
                 what="the work to go on after Maintenance",
             )
     files = await _export(root, context_id, tmp_path / "trajectory.zip")
@@ -565,14 +566,14 @@ async def test_a_request_asked_again_after_a_restart_names_its_own_prompt(
         inference.release_first_response()
         rules.write_text("Quote every price in yen.\n", encoding="utf-8")
         async with open_lane_host(root) as host:
-            await host_server_state(host.app).services.runtime.snapshot(
-                ContextId(context_id)
+            await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.code_runs.admissions)
-                and state.code_runs.active_inference() is None,
+                predicate=lambda state: bool(state.inferences)
+                and state.active_inference is None,
                 what="the request asked again to be answered",
             )
     files = await _export(root, context_id, tmp_path / "trajectory.zip")

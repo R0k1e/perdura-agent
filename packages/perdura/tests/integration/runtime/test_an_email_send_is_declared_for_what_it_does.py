@@ -27,6 +27,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.queued_inference import (
     QueuedInferenceServer,
@@ -51,8 +52,6 @@ from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
@@ -131,10 +130,10 @@ observation_report["changed_source_sha256"] = sha256(report.read_bytes()).hexdig
 _SEND_PROGRAM = _send_program()
 
 
-def _send_operations(snapshot: ContextState) -> tuple[OperationRecord, ...]:
+def _send_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
     return tuple(
         operation
-        for operation in snapshot.operations.operations
+        for operation in snapshot.operations
         if str(operation.request.name) == "email.send"
     )
 
@@ -195,7 +194,7 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: bool(_send_operations(snapshot))
-                and context_execution_status(snapshot)
+                and snapshot.status
                 in {
                     RuntimeContextExecutionStatus.IDLE,
                     RuntimeContextExecutionStatus.FAILED,
@@ -203,7 +202,7 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                 what="the email send code to settle",
             )
             assert_default_mailbox_profile_admitted(child_snapshot)
-            send_code = child_snapshot.code_runs.settled[-1]
+            send_code = child_snapshot.code_run_ends[-1]
             assert send_code.outcome is CodeRunOutcome.SUCCEEDED, send_code.traceback
             receipt = await read_written_json_object(
                 tmp_path / "instance",
@@ -220,7 +219,7 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
             assert smtp.accepted_connections == 2
             assert smtp.data_exchanges_begun == 1
             assert smtp.accepted_messages == ()
-            (delivery,) = child_snapshot.delivery.deliveries
+            (delivery,) = child_snapshot.deliveries
             assert delivery.phase is not DeliveryPhase.SUCCEEDED
 
             before_results = child_snapshot.results
@@ -264,11 +263,11 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                 context_id=started.context_id,
                 predicate=lambda snapshot: all(
                     record.phase is DeliveryPhase.SUCCEEDED
-                    for record in snapshot.delivery.deliveries
+                    for record in snapshot.deliveries
                 ),
                 what="every durable delivery succeeded",
             )
-            delivered = settled.delivery.deliveries
+            delivered = settled.deliveries
             assert settled.results == before_results
             assert settled.resources == child_snapshot.resources
             assert resource_store.read(frozen_resource) == bytes(range(256)) * 4096

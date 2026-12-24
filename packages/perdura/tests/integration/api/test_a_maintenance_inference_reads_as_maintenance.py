@@ -38,7 +38,7 @@ async def test_a_maintenance_inference_is_labelled_as_maintenance(
                     admission.maintenance
                     and admission.lifecycle is not None
                     and admission.lifecycle.phase is InferencePhase.SUCCEEDED
-                    for admission in state.code_runs.admissions
+                    for admission in state.inferences
                 ),
                 what="the Maintenance inference to end",
             )

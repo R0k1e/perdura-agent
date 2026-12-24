@@ -57,10 +57,7 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunSettlement
-from perdura.kernel.context.inference_reading import (
-    InferenceReadFacts,
-    inference_read_facts,
-)
+from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -190,14 +187,12 @@ async def _follow_up(
         context_id=context_id,
         predicate=lambda snapshot: any(
             str(fact.inference_id) not in before and fact.phase in SETTLED_RUN_PHASES
-            for fact in inference_read_facts(snapshot)
+            for fact in snapshot.inference_facts
         ),
         what="the message-admitted execution to settle",
     )
     later = next(
-        fact
-        for fact in inference_read_facts(settled)
-        if str(fact.inference_id) not in before
+        fact for fact in settled.inference_facts if str(fact.inference_id) not in before
     )
     assert later.phase is RunPhase.SUCCEEDED, (
         later.error.developer.summary if later.error is not None else None
@@ -216,12 +211,12 @@ async def _settled_since(
     """The CodeRun settlements committed after the first `before` ones."""
 
     state = await host.read(read_test_context_state, ContextId(context_id))
-    return tuple(state.code_runs.settled[before:])
+    return tuple(state.code_run_ends[before:])
 
 
 async def _settled_count(host: LaneHost, context_id: str) -> int:
     state = await host.read(read_test_context_state, ContextId(context_id))
-    return len(state.code_runs.settled)
+    return len(state.code_run_ends)
 
 
 def _restore_notes(settled: tuple[CodeRunSettlement, ...]) -> tuple[str, ...]:
@@ -301,8 +296,7 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
                     host_server_state(host.app),
                     context_id=context_id,
                     predicate=lambda snapshot: (
-                        len(snapshot.code_runs.settled) >= 2
-                        and bool(snapshot.code_runs.running)
+                        len(snapshot.code_run_ends) >= 2 and bool(snapshot.running_code)
                     ),
                     what="the sleeping CodeRun after the bound frame",
                 )
@@ -319,7 +313,7 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: not snapshot.code_runs.running,
+                predicate=lambda snapshot: not snapshot.running_code,
                 what="every CodeRun of the first execution to settle",
             )
             before = await _settled_count(host, context_id)

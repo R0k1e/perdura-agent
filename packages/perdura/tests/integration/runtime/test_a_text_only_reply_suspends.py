@@ -63,7 +63,7 @@ async def test_a_reply_without_a_call_ends_the_inference_and_runs_nothing(
     run = await _run(host, "end on a reply " + repr(reply))
     assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert inference.request_count == 1
-    assert run.state.code_runs.records == ()
+    assert run.state.code_runs == ()
 
 
 @pytest.mark.asyncio(loop_scope="session")

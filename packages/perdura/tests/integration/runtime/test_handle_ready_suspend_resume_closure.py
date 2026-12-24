@@ -13,6 +13,7 @@ import anyio
 import httpx
 import pytest
 from helpers.context_completion import wait_for_context_completion
+from helpers.context_view import view_context
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -49,7 +50,6 @@ from perdura.abi.plugin.permission import (
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
@@ -324,10 +324,12 @@ async def _wait_for_confirmation(
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             while True:
-                snapshot = state.services.runtime.resident_state(runtime_context_id)
+                snapshot = await view_context(
+                    state.services.runtime, runtime_context_id
+                )
                 failed = [
                     settled
-                    for settled in snapshot.code_runs.settled
+                    for settled in snapshot.code_run_ends
                     if settled.outcome is not CodeRunOutcome.SUCCEEDED
                 ]
                 assert not failed, failed
@@ -409,8 +411,7 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                     state,
                     context_id=owner,
                     predicate=lambda snapshot: any(
-                        note.text == _AWAIT_CONFIRMATION
-                        for note in snapshot.code_runs.notes
+                        note.text == _AWAIT_CONFIRMATION for note in snapshot.notes
                     )
                     and parked(snapshot),
                     what="the confirmation inference to end before the human reply",
@@ -437,7 +438,7 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                     context_id=owner,
                     predicate=lambda snapshot: any(
                         note.text == NATIVE_REPORT_RETURN_REPLY
-                        for note in snapshot.code_runs.notes
+                        for note in snapshot.notes
                     ),
                     what="the inference the confirmation woke to finish",
                 )
@@ -464,22 +465,22 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                 assert len(authored["packed_digest"]) == 64
                 assert authored["binding_version"] == _PLUGIN_VERSION
                 assert authored["disabled"] is False
-                snapshot = state.services.runtime.resident_state(owner)
-                assert inference_read_facts(snapshot)[-1].phase is RunPhase.SUCCEEDED
+                snapshot = await view_context(state.services.runtime, owner)
+                assert snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED
                 assert any(
                     binding.name == _PLUGIN_NAME and binding.version == _PLUGIN_VERSION
                     for binding in snapshot.record.declarations.plugin_bindings
                 )
                 assert any(
                     operation.request.name == ContextHostOperation.ENABLE_PLUGIN.value
-                    for operation in snapshot.operations.operations
+                    for operation in snapshot.operations
                 )
                 plugin_operations = {
                     operation.value: operation for operation in PluginOperation
                 }
                 assert frozenset(
                     plugin_operations[str(operation.request.name)]
-                    for operation in snapshot.operations.operations
+                    for operation in snapshot.operations
                     if str(operation.request.name) in plugin_operations
                 ) == frozenset(
                     {
@@ -492,12 +493,12 @@ async def test_shell_inspection_readiness_resumes_authoring_through_context_bind
                 # Four CodeRuns: the inspection, the scaffold read and the
                 # proposal in the opening inference, then the completion in the
                 # inference the confirmation woke.
-                settled = snapshot.code_runs.settled
+                settled = snapshot.code_run_ends
                 assert len(settled) == 4, settled
                 assert all(
                     item.outcome is CodeRunOutcome.SUCCEEDED for item in settled
                 ), settled
-                records = snapshot.code_runs.records
+                records = snapshot.code_runs
                 assert len({record.inference_id for record in records}) == 2, records
 
 
@@ -518,11 +519,11 @@ async def _released_and_read(
         wait_for_context_state,
         state,
         context_id=owner,
-        predicate=lambda current: len(current.code_runs.settled) == 1
-        and bool(current.code_runs.running),
+        predicate=lambda current: len(current.code_run_ends) == 1
+        and bool(current.running_code),
         what="the next CodeRun to await the running command",
     )
-    (started,) = waiting.code_runs.settled
+    (started,) = waiting.code_run_ends
     assert started.outcome is CodeRunOutcome.SUCCEEDED, started.traceback
     assert lane_inference.request_count == 2
     release = context_shared_root(host.store_root, owner) / marker
@@ -532,14 +533,14 @@ async def _released_and_read(
         wait_for_context_state,
         state,
         context_id=owner,
-        predicate=lambda current: len(current.code_runs.settled) == 2
-        and bool(inference_read_facts(current))
-        and inference_read_facts(current)[-1].phase is RunPhase.SUCCEEDED,
+        predicate=lambda current: len(current.code_run_ends) == 2
+        and bool(current.inference_facts)
+        and current.inference_facts[-1].phase is RunPhase.SUCCEEDED,
         what="the awaiting CodeRun to read the command result",
     )
-    ended = read.code_runs.settled[-1]
+    ended = read.code_run_ends[-1]
     assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
-    assert len(inference_read_facts(read)) == 1
+    assert len(read.inference_facts) == 1
     # The two code turns and the reply after the report.
     assert lane_inference.request_count == 3
 

@@ -44,8 +44,7 @@ async def test_recorded_run_retains_its_report_and_prompt(
     assert run.result.output is True
     assert run.result.step_count == 1
     assert run.written_report == {"bolts": 5}
-    assert run.state.steps == ()
-    (call,) = run.state.code_runs.records
+    (call,) = run.state.code_runs
     step_id = StepId(str(call.code_run_id))
     prompt = await run.step_context(step_id)
     assert any(

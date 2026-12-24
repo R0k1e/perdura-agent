@@ -66,15 +66,14 @@ def _stop_while_code_works(root: Path, connection: Connection, cut: str) -> None
                         # The running CodeRun's record keeps the WorkItem its
                         # create call made once that call has succeeded.
                         predicate=lambda state: any(
-                            (record := state.code_runs.record(claim.code_run_id))
-                            is not None
+                            (record := state.code_run(claim.code_run_id)) is not None
                             and bool(record.work_item_ids)
-                            for claim in state.code_runs.running
+                            for claim in state.running_code
                         ),
                         what="the running code to create its WorkItem",
                     )
-                    (claim,) = state.code_runs.running
-                    (item,) = state.work.items
+                    (claim,) = state.running_code
+                    (item,) = state.work_items
                     assert item.phase is WorkPhase.ACTIVE
                     hold_host_at_cut(
                         connection,

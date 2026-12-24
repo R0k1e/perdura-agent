@@ -16,6 +16,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -42,9 +43,6 @@ from perdura.abi.plugin.permission import (
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, PluginName
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -130,26 +128,26 @@ def _report(host: LaneHost, context_id: str, name: str) -> object:
     )
 
 
-def _current(host: LaneHost, context_id: str) -> ContextState:
-    return host_server_state(host.app).services.runtime.resident_state(
-        ContextId(context_id)
+async def _current(host: LaneHost, context_id: str) -> ContextView:
+    return await view_context(
+        host_server_state(host.app).services.runtime, ContextId(context_id)
     )
 
 
-def _cards(state: ContextState) -> list[object]:
+def _cards(state: ContextView) -> list[object]:
     return [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
 
 
-def _unanswered(state: ContextState) -> list[object]:
+def _unanswered(state: ContextView) -> list[object]:
     return [
         message
         for message in _cards(state)
-        if interaction_response_for(state.communication, message.message_id) is None
+        if state.answer_to(message.message_id) is None
     ]
 
 
@@ -163,9 +161,9 @@ def _named(request: ApprovalRequest) -> list[tuple[str, str]]:
 
 
 def _settled_after(runs: int):
-    return lambda state: len(
-        inference_read_facts(state)
-    ) > runs and inference_read_facts(state)[-1].phase.value in {
+    return lambda state: len(state.inference_facts) > runs and state.inference_facts[
+        -1
+    ].phase.value in {
         "succeeded",
         "failed",
     }
@@ -177,8 +175,8 @@ async def _phase(
     """Run one phase; answer its card with ``decision``, or expect none."""
 
     state = host_server_state(host.app)
-    runs = len(inference_read_facts(_current(host, personal_id)))
-    cards = len(_cards(_current(host, personal_id)))
+    runs = len((await _current(host, personal_id)).inference_facts)
+    cards = len(_cards(await _current(host, personal_id)))
     await post_directed_message(host, personal_id, f"PHASE-{name.upper()}")
     request = None
     if decision is not None:
@@ -206,9 +204,7 @@ async def _phase(
         predicate=_settled_after(runs),
         what=f"Personal finishing {name}",
     )
-    assert inference_read_facts(ended)[-1].error is None, inference_read_facts(ended)[
-        -1
-    ]
+    assert ended.inference_facts[-1].error is None, ended.inference_facts[-1]
     assert len(_cards(ended)) == cards + (decision is not None)
     return request
 
@@ -433,11 +429,11 @@ async def test_a_workspace_agent_keeps_its_own_scope(
                 context_id=workspace_id,
                 predicate=lambda state: run_outcome(state).status
                 is not RunOutcomeStatus.PENDING
-                or any(run.error is not None for run in inference_read_facts(state)),
+                or any(run.error is not None for run in state.inference_facts),
                 what="the workspace reaching for the instance",
             )
-            assert all(run.error is None for run in inference_read_facts(ended)), (
-                inference_read_facts(ended)
+            assert all(run.error is None for run in ended.inference_facts), (
+                ended.inference_facts
             )
             outcomes = _report(host, workspace_id, "attempts")
             assert isinstance(outcomes, dict)

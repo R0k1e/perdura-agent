@@ -11,6 +11,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
@@ -23,8 +24,6 @@ from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.inbox.entries import inbox_entries_named
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -44,10 +43,10 @@ path.write_text("<h1>Tracker</h1>")
 await item.complete(result="built", files=[path])"""
 
 
-def _settled(state: ContextState) -> bool:
+def _settled(state: ContextView) -> bool:
     """The released Run ended, and the upgrade made it an ended Inference."""
 
-    admissions = state.code_runs.admissions
+    admissions = state.inferences
     return (
         bool(admissions)
         and all(item.origin.run_id is not None for item in admissions)
@@ -56,7 +55,7 @@ def _settled(state: ContextState) -> bool:
     )
 
 
-def _answered(state: ContextState) -> bool:
+def _answered(state: ContextView) -> bool:
     """The latest native Inference ended and no code waits to run.
 
     A native Inference is no Run: the Step-era Runs keep the phase they ended in.
@@ -102,17 +101,17 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             for _ in range(3):
                 inference.enqueue_response("The app is ready.")
             assert await personal_context_id(host) == personal_id
-            before = await state.services.runtime.snapshot(ContextId(personal_id))
-            old_workspace = await state.services.runtime.snapshot(
-                ContextId(workspace_id)
+            before = await view_context(state.services.runtime, ContextId(personal_id))
+            old_workspace = await view_context(
+                state.services.runtime, ContextId(workspace_id)
             )
             assert old_workspace.record.parent_context_id == ContextId(personal_id)
             assert _settled(before) and _settled(old_workspace)
             # Each Step the released build ran is a settled CodeRun now.
-            assert before.code_runs.records and old_workspace.code_runs.records
+            assert before.code_runs and old_workspace.code_runs
             request = await post_directed_message(host, personal_id, "make-the-app")
 
-            def answered(current: ContextState) -> bool:
+            def answered(current: ContextView) -> bool:
                 return bool(
                     current.delegations and current.delegations[0].outcome
                 ) and _answered(current)
@@ -130,19 +129,19 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
                 what="the Workspace to go idle",
             )
 
-            personal_history = await state.services.runtime.snapshot(
-                ContextId(personal_id)
+            personal_history = await view_context(
+                state.services.runtime, ContextId(personal_id)
             )
-            workspace_history = await state.services.runtime.snapshot(
-                ContextId(workspace_id)
+            workspace_history = await view_context(
+                state.services.runtime, ContextId(workspace_id)
             )
             for history, earlier in (
                 (personal_history, before),
                 (workspace_history, old_workspace),
             ):
-                kept = history.code_runs.records[: len(earlier.code_runs.records)]
-                assert kept == earlier.code_runs.records
-            assert [version.ref.name for version in workspace.results.versions] == [
+                kept = history.code_runs[: len(earlier.code_runs)]
+                assert kept == earlier.code_runs
+            assert [version.ref.name for version in workspace.results] == [
                 "tracker.html"
             ]
             # The model reads what its code printed: the result and the file.
@@ -154,23 +153,20 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             assert "tracker.html" in answering
             (receipt,) = (
                 message
-                for message in personal.communication.all_messages()
+                for message in personal.messages
                 if str(message.reply_to) == request and message.code_run_id is None
             )
             assert isinstance(receipt.content, TextMessageContent)
             assert receipt.content.text == "built"
             assert [item.name for item in receipt.attachments] == ["tracker.html"]
-            assert inbox_entries_named(personal, CONTEXT_RESULT_DELIVERED) == ()
-            assert (
-                len(personal.code_runs.admissions)
-                == len(before.code_runs.admissions) + 1
-            )
+            assert personal.inputs_named(CONTEXT_RESULT_DELIVERED) == ()
+            assert len(personal.inferences) == len(before.inferences) + 1
             # The awaiting code is the recorded consumer of the result, although
             # it arrived while the inference that ran the code was in flight.
             (result,) = (
                 item
-                for item in personal.inbox.all_entries()
-                if personal.inbox.get(item.message_id).meta.name == DELEGATION_SETTLED
+                for item in personal.inputs
+                if personal.find_input(item.message_id).meta.name == DELEGATION_SETTLED
             )
             assert result.claimed_by is not None
             assert result.claimed_by.kind is InputClaimKind.CODE

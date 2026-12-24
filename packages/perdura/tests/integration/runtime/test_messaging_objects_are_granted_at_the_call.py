@@ -15,6 +15,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.execution_path import native_execution
 from helpers.host_context_observation import (
     describe_context_progress,
@@ -33,7 +34,6 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationOutcome,
@@ -53,9 +53,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
@@ -120,28 +118,22 @@ async def _mail_script(
         yield
 
 
-def _count_code(state: ContextState) -> int:
-    return len(state.code_runs.settled) if native_execution() else len(state.steps)
+def _count_code(state: ContextView) -> int:
+    return len(state.code_run_ends)
 
 
-def _code_finished(state: ContextState, after: int) -> bool:
-    if native_execution():
-        return (
-            _count_code(state) > after
-            and not state.code_runs.pending
-            and not state.code_runs.running
-        )
+def _code_finished(state: ContextView, after: int) -> bool:
     return (
-        bool(state.runs)
-        and _count_code(state) > after
-        and state.runs[-1].phase in SETTLED_RUN_PHASES
+        _count_code(state) > after
+        and not state.open_code_runs
+        and not state.running_code
     )
 
 
-def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
+def _cards(state: ContextView) -> tuple[PostedCommunicationMessage, ...]:
     return tuple(
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     )
@@ -159,10 +151,10 @@ def _requirements(
     )
 
 
-def _awaiting(state: ContextState, name: str):
+def _awaiting(state: ContextView, name: str):
     return tuple(
         operation
-        for operation in state.current_operations.operations
+        for operation in state.operations
         if str(operation.request.name) == name
         and operation.phase is OperationPhase.REQUEST_COMMITTED
         and operation.authorization is not None
@@ -170,7 +162,7 @@ def _awaiting(state: ContextState, name: str):
     )
 
 
-async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextState:
+async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextView:
     try:
         return await wait_for_context_state(
             host_server_state(host.app),
@@ -179,15 +171,15 @@ async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextSta
             what=what,
         )
     except AssertionError as error:
-        resident = host_server_state(host.app).services.runtime.resident_state(
-            ContextId(owner)
+        resident = await view_context(
+            host_server_state(host.app).services.runtime, ContextId(owner)
         )
         raise AssertionError(
             f"{what}: cards={len(_cards(resident))} code_count={_count_code(resident)} "
             f"last={[(c.content.request.waits_for_decision, len(c.content.request.blocks)) for c in _cards(resident)]} "
-            f"ops={[(str(o.request.name), str(o.phase), None if o.authorization is None else str(o.authorization.state)) for o in resident.current_operations.operations if str(o.request.name).startswith('email')]} "
-            f"awaiting={[str(o.request.name) + str(o.phase) for o in resident.current_operations.operations if o.authorization is not None and o.authorization.state is OperationAuthorizationState.AWAITING]} "
-            f"code={[(item.outcome.value, item.traceback) for item in resident.code_runs.settled]} "
+            f"ops={[(str(o.request.name), str(o.phase), None if o.authorization is None else str(o.authorization.state)) for o in resident.operations if str(o.request.name).startswith('email')]} "
+            f"awaiting={[str(o.request.name) + str(o.phase) for o in resident.operations if o.authorization is not None and o.authorization.state is OperationAuthorizationState.AWAITING]} "
+            f"code={[(item.outcome.value, item.traceback) for item in resident.code_run_ends]} "
             f"asks={[[(r.object.model_dump(mode='json'), r.level.value) for r in _requirements(c)] for c in _cards(resident)]} "
             f"{describe_context_progress(resident)[:300]}"
         ) from error
@@ -195,7 +187,7 @@ async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextSta
 
 async def _asked(
     host: LaneHost, owner: str, cards: int, operation: str, what: str
-) -> ContextState:
+) -> ContextView:
     return await _until(
         host,
         owner,
@@ -207,8 +199,8 @@ async def _asked(
 
 
 async def _parked(
-    host: LaneHost, owner: str, cards: int, what: str, *, after: ContextState | None
-) -> ContextState:
+    host: LaneHost, owner: str, cards: int, what: str, *, after: ContextView | None
+) -> ContextView:
     floor = _count_code(after) if after is not None else 0
     state = await _until(
         host,
@@ -216,12 +208,7 @@ async def _parked(
         lambda state: len(_cards(state)) == cards and _code_finished(state, floor),
         what,
     )
-    if native_execution():
-        assert state.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
-    else:
-        assert state.runs[-1].phase is RunPhase.WAITING, describe_context_progress(
-            state
-        )
+    assert state.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
     return state
 
 
@@ -426,7 +413,7 @@ async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_la
                 if not native_execution():
                     connects = [
                         operation
-                        for operation in connected.operations.operations
+                        for operation in connected.operations
                         if str(operation.request.name) == "email.connect"
                     ]
                     assert connects and all(
@@ -518,8 +505,8 @@ _COUNTERPART_ATTEMPTS = (
 
 
 async def _deny_every_card(
-    host: LaneHost, owner: str, seen: int, floor: ContextState
-) -> tuple[ContextState, set]:
+    host: LaneHost, owner: str, seen: int, floor: ContextView
+) -> tuple[ContextView, set]:
     """Deny each blocking card the revoked attempts raise until the Agent parks."""
 
     blocked = set()
@@ -537,7 +524,7 @@ async def _deny_every_card(
                 and not any(
                     operation.authorization is not None
                     and operation.phase is OperationPhase.REQUEST_COMMITTED
-                    for operation in state.current_operations.operations
+                    for operation in state.operations
                 )
             ),
             "a blocking card or the parked Agent",
@@ -552,28 +539,19 @@ async def _deny_every_card(
         await _answer(host, owner, card, "deny")
 
 
-def _refusals(state: ContextState, since: int) -> list[str]:
-    if native_execution():
-        return [
-            str(operation.error.code)
-            for settled in state.code_runs.settled[since:]
-            for operation in state.operations.of_code_run(settled.claim.claim_id)
-            if operation.error is not None
-            and str(operation.request.name).startswith("email.")
-        ]
+def _refusals(state: ContextView, since: int) -> list[str]:
     return [
         str(operation.error.code)
-        for operation in state.operations.operations
+        for settled in state.code_run_ends[since:]
+        for operation in state.operations_of(settled.claim.claim_id)
         if operation.error is not None
         and str(operation.request.name).startswith("email.")
-        and state.operations.origin_step_id(operation)
-        in {step.step_id for step in state.steps[since:]}
     ]
 
 
 async def _granted_mailbox(
     host: LaneHost, owner: str, smtp: ScriptedSMTPServer
-) -> tuple[ContextState, object, object]:
+) -> tuple[ContextView, object, object]:
     await _continue(host, owner, "revoke-kickoff")
     account_card = _cards(
         await _asked(host, owner, 1, "email.connect", "the account card")

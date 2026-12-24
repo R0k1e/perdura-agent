@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -52,25 +53,25 @@ async def test_a_replayed_wait_reports_its_interrupted_code(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.running)
-                and state.code_runs.active_inference() is not None,
+                predicate=lambda state: bool(state.running_code)
+                and state.active_inference is not None,
                 what="the inference to wait on its running code",
             )
     replies = ("The job stopped with the Host.", "Nothing more.", "Nothing more.")
     async with scripted_inference(root, monkeypatch, replies) as inference:
         async with open_lane_host(root) as host:
-            await host_server_state(host.app).services.runtime.current(
-                ContextId(context)
+            await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context)
             )
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled)
-                and state.code_runs.active_inference() is None
+                predicate=lambda state: bool(state.code_run_ends)
+                and state.active_inference is None
                 and inference.request_count > 0,
                 what="the replayed inference to end",
             )
-            (settled,) = state.code_runs.settled
+            (settled,) = state.code_run_ends
             assert settled.outcome is CodeRunOutcome.INTERRUPTED
             assert not settled.claimed_inline
             (result,) = _code_results(inference.received_payloads[0])

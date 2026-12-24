@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -18,7 +19,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -62,32 +62,32 @@ async def test_a_call_submits_without_await_and_a_later_code_run_awaits_it(
                 started = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: len(state.code_runs.settled) == 1,
+                    predicate=lambda state: len(state.code_run_ends) == 1,
                     what="the CodeRun that only submits the download to settle",
                 )
-                (submitting,) = started.code_runs.settled
+                (submitting,) = started.code_run_ends
                 assert submitting.outcome is CodeRunOutcome.SUCCEEDED, (
                     submitting.traceback
                 )
                 assert any(
                     operation.request.name == "web.download"
-                    for operation in started.operations.operations
+                    for operation in started.operations
                 )
                 await post_directed_message(host, context, "Read the file")
                 settled = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: len(state.code_runs.settled) == 2,
+                    predicate=lambda state: len(state.code_run_ends) == 2,
                     what="the later CodeRun to await the stored download Handle",
                 )
-                reading = settled.code_runs.settled[-1]
+                reading = settled.code_run_ends[-1]
                 assert reading.outcome is CodeRunOutcome.SUCCEEDED, reading.traceback
                 assert reading.value_excerpt == "'hello'"
 
 
-def _own_message(state: ContextState, text: str) -> MessageId | None:
+def _own_message(state: ContextView, text: str) -> MessageId | None:
     own = context_endpoint_id(state.record.context_id)
-    for message in state.communication.all_messages():
+    for message in state.messages:
         content = message.content
         if (
             message.sender_endpoint_id == own
@@ -98,10 +98,10 @@ def _own_message(state: ContextState, text: str) -> MessageId | None:
     return None
 
 
-def _executing(state: ContextState, name: str) -> bool:
+def _executing(state: ContextView, name: str) -> bool:
     return any(
         operation.request.name == name and operation.phase is OperationPhase.EXECUTING
-        for operation in state.operations.operations
+        for operation in state.operations
     )
 
 
@@ -140,10 +140,10 @@ async def test_me_get_returns_the_handle_an_id_names_and_refuses_a_code_run_id(
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the CodeRun that resolves ids to settle",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
             assert run.value_excerpt == (
                 "('WorkItemHandle', True, 'CommunicationMessageHandle', True, True)"
@@ -191,10 +191,10 @@ async def test_a_sent_message_response_returns_the_reply(
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the reply to resume the awaiting CodeRun",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
             assert run.value_excerpt == "'invoice.pdf'"
 
@@ -229,19 +229,19 @@ async def test_a_work_item_shows_the_question_it_waits_for_until_it_is_answered(
             waiting = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled)
+                predicate=lambda state: bool(state.code_run_ends)
                 or (
-                    any(item.waiting_for is not None for item in state.work.items)
+                    any(item.waiting_for is not None for item in state.work_items)
                     and _executing(state, AWAIT_MESSAGE_REPLY)
                 ),
                 what="the WorkItem to record the question its code awaits",
             )
-            assert not waiting.code_runs.settled, [
+            assert not waiting.code_run_ends, [
                 (run.outcome, run.detail, run.traceback)
-                for run in waiting.code_runs.settled
+                for run in waiting.code_run_ends
             ]
             (item,) = (
-                item for item in waiting.work.items if item.waiting_for is not None
+                item for item in waiting.work_items if item.waiting_for is not None
             )
             assert item.waiting_for is not None
             question = _own_message(waiting, "Pay invoice 42?")
@@ -256,10 +256,10 @@ async def test_a_work_item_shows_the_question_it_waits_for_until_it_is_answered(
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the answer to resume the CodeRun",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
             assert run.value_excerpt == "'Approved.'"
-            assert settled.work.get(item.work_item_id).waiting_for is None
+            assert settled.find_work_item(item.work_item_id).waiting_for is None
