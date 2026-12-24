@@ -28,6 +28,7 @@ from perdura.app.application_boundary import (
     BoundaryProblem,
     IdempotencyConflictBoundaryError,
     MutationCallContext,
+    ValidationBoundaryError,
     authorize_operator_call,
     boundary_result,
     boundary_result_passthrough,
@@ -38,7 +39,11 @@ from perdura.app.config.scoped_settings_document import (
     build_context_settings_document,
     context_settings_intent,
 )
-from perdura.app.context_permission_rules import materialize_permission_rules
+from perdura.app.context_permission_rules import (
+    materialize_permission_rules,
+    rule_can_name,
+    rule_without_effect,
+)
 from perdura.app.execution.sandbox_capability import (
     resolve_execution_policy_patch,
 )
@@ -581,7 +586,11 @@ class ContextSettingsUseCases:
                     for plugin in resolved.plugins
                     if plugin.binding is not None
                 )
-            unique = {object.model_dump_json(): object for object in objects}
+            unique = {
+                object.model_dump_json(): object
+                for object in objects
+                if rule_can_name(object)
+            }
             return DashboardPermissionObjectCatalogView(
                 context_id=context_id,
                 revision=state.record.revision,
@@ -598,6 +607,11 @@ class ContextSettingsUseCases:
     ) -> Result[DashboardContextPermissionsView, BoundaryError]:
         async def operation() -> Result[DashboardContextPermissionsView, BoundaryError]:
             authorize_operator_call(call.call)
+            refusal = rule_without_effect(request.permissions)
+            if refusal is not None:
+                return Failure(
+                    ValidationBoundaryError(problem=BoundaryProblem(message=refusal))
+                )
             command_name = CommandName("context.change_permissions")
             command_id = derive_ingress_command_id(call.idempotency_key, command_name)
             message_id = derive_message_id(command_id, 0)

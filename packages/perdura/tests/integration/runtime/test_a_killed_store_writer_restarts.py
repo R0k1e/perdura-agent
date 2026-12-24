@@ -22,10 +22,8 @@ from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import run_and_record
 from helpers.sqlite_transaction import sqlite_transaction
-from helpers.tool_sandbox_lane_support import network_endpoint_rule
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
-from perdura.abi.plugin.permission import PermissionRulesDraft
 from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
@@ -39,7 +37,6 @@ from perdura.infra.persistence.message_log.record_payload import unpack_record_p
 from perdura.infra.runtime.sandbox import process_ipc
 from perdura.kernel.context.metadata_commands import CHANGE_CONTEXT_METADATA
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -51,7 +48,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
 )
-from perdura.sdk._generated.models import NetworkNamespace
 from pydantic import BaseModel, ConfigDict
 
 pytestmark = pytest.mark.contract_family("runtime.storage")
@@ -447,16 +443,6 @@ def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
                     monkeypatch,
                     (_web_request_step(origin),),
                     task="settle a durable result body",
-                    permissions=PermissionRulesDraft(
-                        rules=[
-                            network_endpoint_rule(
-                                instance_id=str(LOCAL_INSTANCE_ID),
-                                namespace=NetworkNamespace.TASK,
-                                host=origin.host,
-                                port=origin.port,
-                            )
-                        ]
-                    ),
                 )
         raise AssertionError("Syscall settlement missed the result body cut")
 

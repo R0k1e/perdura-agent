@@ -47,17 +47,8 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.tool_sandbox_lane_support import network_endpoint_rule
-from perdura.abi.plugin.permission import (
-    PermissionRulesDraft,
-)
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
-from perdura.sdk._generated.models import (
-    NetworkNamespace,
-    PermissionLevel,
-)
 from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -200,21 +191,6 @@ def _capture_unhandled_loop_errors() -> Iterator[_UnhandledLoopErrors]:
         yield unhandled
     finally:
         loop.set_exception_handler(previous)
-
-
-def _fixture_endpoint_permissions(port: int) -> PermissionRulesDraft:
-    """Authorize only reads from the actual allocated download origin."""
-    return PermissionRulesDraft(
-        rules=[
-            network_endpoint_rule(
-                instance_id=str(LOCAL_INSTANCE_ID),
-                namespace=NetworkNamespace.TASK,
-                host=_HeldOriginFixture.ORIGIN_HOST,
-                port=port,
-                level=PermissionLevel.READ,
-            )
-        ]
-    )
 
 
 async def _run(client: Client, task: str, port: int) -> object:

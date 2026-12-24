@@ -269,7 +269,8 @@ protected paths and write the roots that mode names, including the current
 context's package cache and `/tmp`. `full-access` has no filesystem boundary.
 `on-request` asks for a leaving and waits. `never` refuses and states the
 boundary, why, and what is still possible. Stored object rules do not decide
-a leaving. Rules that name a leaving are migrated to Always-allow entries.
+a leaving, and a rule on a file, a network address, a Plugin change or a
+command is refused.
 An account and a counterpart remain authorization objects: a grant of that
 exact object authorizes it, a revocation refuses it, and a sandbox mode,
 always-allow entry, or all-objects grant does not.

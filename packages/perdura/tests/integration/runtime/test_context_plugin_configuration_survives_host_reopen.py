@@ -26,9 +26,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.permission import PluginBindingPermissionObject
 from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
@@ -163,32 +161,6 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
                 )
                 assert isinstance(started_result, Success), started_result
                 parent = started_result.unwrap()
-                permissions = await host.http.get(
-                    f"/ui-api/v1/contexts/{parent.context_id}/permissions"
-                )
-                assert permissions.status_code == 200, permissions.text
-                target = PluginBindingPermissionObject(
-                    instance_id=LOCAL_INSTANCE_ID,
-                    context_id=ContextId(parent.context_id),
-                    package_name="telegram",
-                )
-                granted = await host.http.patch(
-                    f"/ui-api/v1/contexts/{parent.context_id}/permissions",
-                    headers={"Idempotency-Key": "grant-context-telegram-binding"},
-                    json={
-                        "expected_revision": permissions.json()["revision"],
-                        "permissions": {
-                            "rules": [
-                                {
-                                    "object": target.model_dump(mode="json"),
-                                    "level": "read_write",
-                                    "lifetime": "continuing",
-                                }
-                            ]
-                        },
-                    },
-                )
-                assert granted.status_code == 200, granted.text
                 await allow_instance_leavings(
                     host.http,
                     (("plugin-change", "telegram"),),

@@ -257,7 +257,6 @@ from perdura.infra.runtime.context_external_bootstrap import ExternalContextBoot
 from perdura.infra.runtime.context_external_creation import LocalExternalContextCreation
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_initialization import (
-    default_file_refusals,
     personal_context_intent,
 )
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
@@ -302,9 +301,6 @@ from perdura.infra.runtime.instance_lifecycle import (
 from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.message_history import LocalMessageHistoryReads
-from perdura.infra.runtime.permission_rule_migration import (
-    migrate_stored_permission_rules,
-)
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.provider_delivery import ProviderDeliveryResolverFactory
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
@@ -1504,24 +1500,8 @@ async def _open_context_services(
                 context_id=ContextId(new_object_id(ObjectKind.AGENT)),
                 operation_id=OperationId(new_object_id(ObjectKind.OPERATION)),
                 builtin_packages=builtin_package_identities,
-                file_refusals=default_file_refusals(host_home=Path.home()),
             )
             await provisioner.create(intent)
-            security = runtime.host_security()
-            migration_started = monotonic()
-            await migrate_stored_permission_rules(
-                contexts=contexts,
-                instance=runtime,
-                home=Path.home(),
-                instance_private_root=security.instance_private_root,
-                timeout_seconds=(
-                    bootstrap.runtime.execution.runtime_operation_timeout_seconds
-                ),
-            )
-            logger.debug(
-                "[startup] Context permission migration took {:.3f} s",
-                monotonic() - migration_started,
-            )
             yield ContextServices(
                 open_requests=open_requests,
                 service=context_service,

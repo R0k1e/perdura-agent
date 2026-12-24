@@ -21,14 +21,9 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
-    network_endpoint_rule,
     read_written_json_object,
 )
 from helpers.wire_recording_origin import WireRecordingOrigin
-from perdura.abi.plugin.permission import (
-    PermissionRulesDraft,
-)
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -36,10 +31,6 @@ from perdura.sdk import (
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as RemoteContextId
-from perdura.sdk._generated.models import (
-    NetworkNamespace,
-    PermissionLevel,
-)
 from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -145,22 +136,6 @@ except BaseException as exc:
 
 
 _COLLECT_TURN = _collect_turn()
-
-
-def _origin_permission(
-    origin: WireRecordingOrigin, *, level: PermissionLevel = PermissionLevel.READ_WRITE
-) -> PermissionRulesDraft:
-    return PermissionRulesDraft(
-        rules=[
-            network_endpoint_rule(
-                instance_id=str(LOCAL_INSTANCE_ID),
-                namespace=NetworkNamespace.TASK,
-                host=origin.host,
-                port=origin.port,
-                level=level,
-            )
-        ]
-    )
 
 
 @pytest.mark.asyncio(loop_scope="session")

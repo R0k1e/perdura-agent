@@ -20,20 +20,10 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
-from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    FilesystemPermissionObject,
-    ObjectPermissionRuleDraft,
-    PermissionLevel,
-    PermissionRuleLifetime,
-    PermissionRulesDraft,
-)
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
-from perdura.sdk import FilesystemNamespace
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -109,11 +99,11 @@ async def test_the_personal_root_uses_the_workspace_creation_default(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Fixed Python reads use a temporary report outside the workspace. A stale filesystem none is stored and the same read is repeated; no installer is emitted.",
+    reason="Fixed Python reads use a temporary report outside the workspace. no installer is emitted.",
 )
 @pytest.mark.anyio
 @pytest.mark.parametrize("owner_position", ("personal", "workspace"))
-async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_stop_it(
+async def test_an_ordinary_host_read_needs_no_grant(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     owner_position: str,
@@ -121,12 +111,11 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
 ) -> None:
     """An ordinary file outside the workspace is readable without a grant.
 
-    Each Agent reads through its own CodeRun. The child stays idle while the
-    filesystem none is stored; the timer it subscribed to keeps it open, because
-    Perdura closes an idle child Agent nothing uses. Its standing instructions
-    route its turns; the owner's turns stay on the FIFO script.
-    A stored filesystem none does not stop the second read. Allow once and
-    Always for a real leaving stay in test_approvals_carry_and_cover_the_task.
+    Each Agent reads through its own CodeRun. The timer the child subscribed
+    to keeps it open, because Perdura closes an idle child Agent nothing uses.
+    Its standing instructions route its turns; the owner's turns stay on the
+    FIFO script. Allow once and Always for a real leaving stay in
+    test_approvals_carry_and_cover_the_task.
     """
 
     root = tmp_path / "approval-owner"
@@ -248,46 +237,6 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
             child_before = await host.http.get(child_policy)
             assert child_before.status_code == 200, child_before.text
             assert child_before.json()["local_permissions"]["rules"] == []
-            changed = await host.http.patch(
-                child_policy,
-                json={
-                    "expected_revision": child_before.json()["revision"],
-                    "permissions": _filesystem_none(report),
-                },
-                headers=headers("stale-filesystem-none", "stale-filesystem-none"),
-            )
-            assert changed.status_code == 200, changed.text
-            stored_rules = changed.json()["local_permissions"]["rules"]
-            assert stored_rules
-            assert stored_rules[0]["level"] == "none"
-            inference.enqueue_for(
-                child_turns,
-                code_tool_turn(
-                    "Read again after a stale filesystem none.",
-                    read + "value",
-                ),
-            )
-            inference.enqueue_for(child_turns, "The stale rule did not stop the read.")
-            await post_directed_message(
-                host, str(child_id), "Read the report after the stale rule."
-            )
-            finished = await wait_for_context_state(
-                server,
-                context_id=child_id,
-                predicate=lambda state: len(inference_read_facts(state))
-                > len(inference_read_facts(child))
-                and inference_read_facts(state)[-1].phase.value
-                in {"succeeded", "failed"},
-                what="the read after the stale filesystem none",
-            )
-            assert inference_read_facts(finished)[-1].error is None, (
-                inference_read_facts(finished)[-1].error
-            )
-            returned = run_outcome(finished)
-            assert returned.status is RunOutcomeStatus.RETURNED, finished
-            assert returned.output == "approved", finished
-            assert finished.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
-            assert _approval_cards(finished) == []
             assert report.read_text(encoding="utf-8") == "approved"
 
 
@@ -298,24 +247,6 @@ def _approval_cards(state) -> list[object]:
         if message.content.kind.value == "interaction_request"
         and message.content.request.intent.value == "approval"
     ]
-
-
-def _filesystem_none(path: Path) -> dict[str, object]:
-    return PermissionRulesDraft(
-        rules=(
-            ObjectPermissionRuleDraft(
-                object=FilesystemPermissionObject(
-                    instance_id=LOCAL_INSTANCE_ID,
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path=str(path),
-                    extent=FilesystemObjectExtent.EXACT,
-                ),
-                level=PermissionLevel.NONE,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            ),
-        )
-    ).model_dump(mode="json")
 
 
 @pytest.mark.anyio

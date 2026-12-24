@@ -141,9 +141,16 @@ def _boundary(tmp_path, monkeypatch, *, answered=False, principal="operator"):
     return app, state, host, task
 
 
-async def test_catalog_preserves_answerable_objects_realms_and_deduplicates(
-    tmp_path, monkeypatch
-):
+# The sandbox mode and always-allow decide these; no rule does.
+_DECIDED_ELSEWHERE = {
+    "filesystem",
+    "network_endpoint",
+    "plugin_binding",
+    "execution_environment",
+}
+
+
+async def test_catalog_offers_only_objects_a_rule_can_decide(tmp_path, monkeypatch):
     app, state, host, task = _boundary(tmp_path, monkeypatch)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://catalog.test"
@@ -156,8 +163,8 @@ async def test_catalog_preserves_answerable_objects_realms_and_deduplicates(
     assert body["context_id"] == str(state.record.context_id)
     assert body["revision"] == state.record.revision
     objects = body["objects"]
-    assert objects.count(host.model_dump(mode="json")) == 1
-    assert objects.count(task.model_dump(mode="json")) == 1
+    assert host.model_dump(mode="json") not in objects
+    assert task.model_dump(mode="json") not in objects
     assert {"kind": "all", "instance_id": str(LOCAL_INSTANCE_ID)} in objects
     assert {
         "kind": "context",
@@ -165,6 +172,7 @@ async def test_catalog_preserves_answerable_objects_realms_and_deduplicates(
         "context_id": str(state.record.context_id),
     } in objects
     assert any(object["kind"] == "channel" for object in objects)
+    assert not {object["kind"] for object in objects} & _DECIDED_ELSEWHERE
 
 
 async def test_catalog_keeps_recorded_rule_targets_after_the_request_is_answered(
@@ -182,7 +190,6 @@ async def test_catalog_keeps_recorded_rule_targets_after_the_request_is_answered
     assert host.model_dump(mode="json") not in objects
     assert task.model_dump(mode="json") not in objects
     assert state.record.declarations.permissions.rules == ()
-    assert any(item["kind"] == "plugin_binding" for item in objects)
     assert any(item["kind"] == "context" for item in objects)
 
 

@@ -60,7 +60,6 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
-    always_allow_from_rules,
     bind_approval_grants,
     grant_scope_options,
     note_allow_once,
@@ -1154,82 +1153,6 @@ def test_execution_settings_migrate_without_a_notice_or_an_invented_network() ->
     )
     assert narrowed.sandbox is SandboxMode.READ_ONLY
     assert narrowed.approval is ApprovalPolicy.ON_REQUEST
-
-
-def test_stored_rules_that_name_a_leaving_become_always_allow_entries() -> None:
-    def rule(object_, level: PermissionLevel, name: str) -> ObjectPermissionRule:
-        return ObjectPermissionRule(
-            id=name,
-            object=object_,
-            level=level,
-            lifetime=PermissionRuleLifetime.CONTINUING,
-            owner_context_id=_ROOT,
-            provenance=PermissionRuleProvenance.OPERATOR_EDIT,
-        )
-
-    ssh = str(_HOME / ".ssh" / "id_rsa")
-    entries = always_allow_from_rules(
-        (
-            rule(
-                FilesystemPermissionObject(
-                    instance_id=_INSTANCE,
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path=ssh,
-                ),
-                PermissionLevel.READ,
-                "ssh-read",
-            ),
-            rule(
-                FilesystemPermissionObject(
-                    instance_id=_INSTANCE,
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path="/srv/notes.txt",
-                ),
-                PermissionLevel.READ,
-                "ordinary-read",
-            ),
-            rule(
-                FilesystemPermissionObject(
-                    instance_id=_INSTANCE,
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path="/srv/notes.txt",
-                ),
-                PermissionLevel.READ_WRITE,
-                "outside-write",
-            ),
-            rule(
-                ContextPermissionObject(instance_id=_INSTANCE, context_id=_ROOT),
-                PermissionLevel.NONE,
-                "denial",
-            ),
-            rule(
-                AllPermissionObjects(instance_id=_INSTANCE),
-                PermissionLevel.READ_WRITE,
-                "everything",
-            ),
-        ),
-        home=_HOME,
-        instance_private_root=_PRIVATE,
-    )
-    assert AlwaysAllowEntry(kind=EscalationKind.READ_PROTECTED, target=ssh) in entries
-    assert (
-        AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/notes.txt")
-        in entries
-    )
-    assert all(
-        entry.target != "/srv/notes.txt" or entry.kind is EscalationKind.WRITE_OUTSIDE
-        for entry in entries
-    )
-    assert not any(
-        entry.kind is EscalationKind.READ_PROTECTED and entry.target == "/srv/notes.txt"
-        for entry in entries
-    )
-    assert all(
-        AlwaysAllowEntry(kind=kind, target="*") in entries for kind in EscalationKind
-    )
 
 
 @pytest.mark.parametrize("permissions", ("off", "preview"))

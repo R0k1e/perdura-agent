@@ -41,24 +41,13 @@ from perdura.abi.plugin.events import (
     FileEventSource,
     FileEventValue,
 )
-from perdura.abi.plugin.permission import (
-    FilesystemPermissionObject,
-    ObjectPermissionRuleDraft,
-    PermissionRuleLifetime,
-)
 from perdura.api.http.deps import HostServerState
 from perdura.infra.runtime.native_notification import NativeNotificationRoot
 from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
-from perdura.sdk._generated.models import (
-    FilesystemNamespace,
-    FilesystemObjectExtent,
-    PermissionLevel,
-)
 from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -157,20 +146,6 @@ async def _until_quiet(state: HostServerState, context_id: str) -> None:
         elif anyio.current_time() - unchanged_since >= _QUIET_SECONDS:
             return
     raise AssertionError(f"Context {context_id} kept advancing after it parked")
-
-
-def _folder_rule(folder: Path) -> ObjectPermissionRuleDraft:
-    return ObjectPermissionRuleDraft(
-        object=FilesystemPermissionObject(
-            instance_id=str(LOCAL_INSTANCE_ID),
-            namespace=FilesystemNamespace.HOST,
-            owner_context_id=None,
-            path=str(folder.resolve()),
-            extent=FilesystemObjectExtent.DIRECTORY,
-        ),
-        level=PermissionLevel.READ,
-        lifetime=PermissionRuleLifetime.TASK,
-    )
 
 
 def _downloads(tmp_path: Path) -> Path:

@@ -10,7 +10,6 @@ from functools import partial
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 import httpx
@@ -71,11 +70,8 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
     Client,
-    FilesystemPermissionObject,
     IdempotencyKey,
     MessageRequest,
-    NetworkEndpointPermissionObject,
-    NetworkNamespace,
     PermissionLevel,
     ServicePermissionObject,
 )
@@ -119,18 +115,6 @@ async def _grant_context_bindings(
 ):
     rules = (
         *_catalog_permissions().rules,
-        *(
-            ObjectPermissionRuleDraft(
-                object=PluginBindingPermissionObject(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    context_id=context_id,
-                    package_name=name,
-                ),
-                level=PermissionLevel.READ_WRITE,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            )
-            for name in names
-        ),
         *extra,
     )
     path = f"/ui-api/v1/contexts/{context_id}/permissions"
@@ -138,15 +122,15 @@ async def _grant_context_bindings(
     assert current.status_code == 200, current.text
     patched = await operator.patch(
         path,
-        headers={"Idempotency-Key": "grant-catalog-and-exact-bindings"},
+        headers={"Idempotency-Key": "grant-catalog"},
         json={
             "expected_revision": current.json()["revision"],
             "permissions": PermissionRulesDraft(rules=rules).model_dump(mode="json"),
         },
     )
     assert patched.status_code == 200, patched.text
-    # The binding rule stays stored. Installing or enabling the package is a
-    # sandbox leaving, so always-allow of that package admits it.
+    # Installing or enabling the package is a sandbox leaving, so always-allow
+    # of that package admits it.
     leavings = [("plugin-change", name) for name in names]
     leavings.extend(also_allow)
     await allow_instance_leavings(
@@ -227,7 +211,6 @@ async def _grant_remote_sources(operator, created, *, executors):
     executor, cli_endpoint = _scenario_cli_executor(
         executors, executable_name=executable_name
     )
-    context_id = ContextId(str(created.context_id))
     repository = _codex_repository()
     source_identity = (
         "plugin-marketplace:"
@@ -254,23 +237,6 @@ async def _grant_remote_sources(operator, created, *, executors):
             "read",
         )
     ]
-    # An endpoint is its host and port, so both URLs may name one object.
-    endpoints = {
-        (parsed.hostname, parsed.port or 443)
-        for parsed in map(urlsplit, (repository.manifest_url, repository.archive_url))
-    }
-    for host, port in sorted(endpoints):
-        rules.append(
-            rule(
-                NetworkEndpointPermissionObject(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    namespace=NetworkNamespace.HOST,
-                    host=host,
-                    port=port,
-                ),
-                "read",
-            )
-        )
     resources = HostFilesystemResources(None, instance_id=LOCAL_INSTANCE_ID)
     host_execution = False
     try:
@@ -295,21 +261,6 @@ async def _grant_remote_sources(operator, created, *, executors):
                 rules.extend(
                     (
                         rule(
-                            FilesystemPermissionObject.model_validate(
-                                {
-                                    **target.identity.model_dump(mode="json"),
-                                    "extent": "exact",
-                                }
-                            ),
-                            "read",
-                        ),
-                        rule(
-                            executor.execution_environment(
-                                instance_id=LOCAL_INSTANCE_ID, context_id=context_id
-                            ),
-                            "read_write",
-                        ),
-                        rule(
                             ServicePermissionObject(
                                 instance_id=str(LOCAL_INSTANCE_ID),
                                 owner=IMProfileOwner.instance().model_dump(mode="json"),
@@ -328,10 +279,8 @@ async def _grant_remote_sources(operator, created, *, executors):
     finally:
         resources.close()
     # Search and capture already hold the marketplace service and network
-    # endpoints. install_remote is a plugin-change leaving. The binding rule
-    # stays stored; always-allow of that package admits the install. A host
-    # CLI launch is shell.external, which the stored execution rule does not
-    # admit.
+    # endpoints. install_remote is a plugin-change leaving, and a host CLI
+    # launch is shell.external: always-allow admits both.
     leavings = (("shell-external", "host"),) if host_execution else ()
     await _grant_bindings(
         operator,
