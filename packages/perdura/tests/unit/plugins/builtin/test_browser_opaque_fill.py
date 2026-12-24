@@ -16,7 +16,7 @@ from perdura.abi.plugin.secret_boundary import (
 from perdura.abi.plugin.security import SecretMaskedError, secret_mask
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.browser.driver import BrowserDriver, BrowserResource
-from perdura.plugins.builtin.browser.locator_surface_generated import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 
 
 class _Page:

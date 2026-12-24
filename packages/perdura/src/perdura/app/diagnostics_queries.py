@@ -77,63 +77,6 @@ class InstanceReportPort(Protocol):
     async def resources(self, *, since: float | None) -> ResourceReportView: ...
 
 
-class DiagnosticsApplicationService(Protocol):
-    async def system(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardSystemDiagnosticsView, BoundaryError]: ...
-    async def usage(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId | None,
-        inference_id: InferenceAddress | None,
-    ) -> Result[DashboardUsageView, BoundaryError]: ...
-    async def attention(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId | None,
-        inference_id: InferenceAddress | None,
-        limit: int,
-    ) -> Result[DashboardAttentionListResponse, BoundaryError]: ...
-    async def traces(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId | None,
-        inference_id: InferenceAddress | None,
-        limit: int,
-    ) -> Result[DashboardTraceSummaryListResponse, BoundaryError]: ...
-    async def trace(
-        self, call: BoundaryCallContext, trace_id: str
-    ) -> Result[DashboardTraceSpanListResponse, BoundaryError]: ...
-    async def context(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextObservabilityView, BoundaryError]: ...
-    async def inference(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress,
-    ) -> Result[DashboardInferenceObservabilityView, BoundaryError]: ...
-
-    async def export_inference(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress,
-        output: Path,
-    ) -> Result[None, BoundaryError]: ...
-
-    async def instance_usage(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId | None,
-        since: float | None,
-    ) -> Result[DashboardInstanceUsageView, BoundaryError]: ...
-
-    async def resources(
-        self, call: BoundaryCallContext, since: float | None
-    ) -> Result[DashboardResourceReportView, BoundaryError]: ...
-
-
 class DiagnosticsQueries:
     def __init__(
         self,

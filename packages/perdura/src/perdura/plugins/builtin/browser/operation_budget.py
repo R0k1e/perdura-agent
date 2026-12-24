@@ -31,9 +31,9 @@ from perdura.plugins.builtin.browser.locator_members import (
     LocatorMember,
     LocatorMemberKind,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
-    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
-)
+
+PLAYWRIGHT_DEFAULT_TIMEOUT_MS = 30000
+"""The timeout Playwright gives a call that names none, in milliseconds."""
 
 _IN_STEP_CEILING = SyscallCeiling.SETTLE
 _IN_STEP_CEILING_SECONDS = _IN_STEP_CEILING.seconds

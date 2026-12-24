@@ -1411,7 +1411,7 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    view = (await service.attention(call())).unwrap()
+    view = (await service.read(call(), service.queries.attention)).unwrap()
     assert [source.context_id for source in view.sources] == [
         port.owner,
         ContextId("quarantined"),
@@ -1429,7 +1429,7 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
     assert request.description == "Review the canonical result"
     unauthenticated = call().model_copy(update={"principal_id": None})
     assert (
-        await service.attention(unauthenticated)
+        await service.read(unauthenticated, service.queries.attention)
     ).failure().kind.value == "unauthenticated"
 
 
@@ -1455,7 +1455,7 @@ async def test_unknown_context_is_a_not_found_application_result():
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    result = await service.detail(call(), ContextId("missing"))
+    result = await service.read(call(), service.queries.detail, ContextId("missing"))
     assert result.failure().kind.value == "not_found"
 
 
@@ -1576,7 +1576,11 @@ async def test_attention_describes_an_approval_with_the_reasons_it_gives():
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    (request,) = (await service.attention(call())).unwrap().pending_requests
+    (request,) = (
+        (await service.read(call(), service.queries.attention))
+        .unwrap()
+        .pending_requests
+    )
     assert request.description == "Read the export\nArchive the export"
 
 
@@ -1651,7 +1655,7 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
 
-    attention = (await service.attention(call())).unwrap()
+    attention = (await service.read(call(), service.queries.attention)).unwrap()
 
     assert [
         (request.context_id, request.message_id, request.asked_at)

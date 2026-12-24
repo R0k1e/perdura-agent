@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Protocol
+from typing import Concatenate, Protocol
 
 from perdura.abi.context import (
     ContextControlAction,
@@ -46,36 +46,10 @@ from perdura.contracts.context_metadata import (
     ContextMetadataResult,
 )
 from perdura.contracts.dashboard.contexts import (
-    DashboardApplicationListView,
-    DashboardAttentionView,
-    DashboardContextApplicationListView,
     DashboardContextCreateRequest,
     DashboardContextDetailView,
-    DashboardContextDirectoryView,
-    DashboardContextProgressView,
-    DashboardContextResultDetailView,
-    DashboardContextResultListView,
-    DashboardContextSummaryView,
     DashboardMarkSeenRequest,
-    DashboardPersonalContextView,
     DashboardSeenView,
-    DashboardWorkspaceResultListView,
-)
-from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
-from perdura.contracts.dashboard.inferences import (
-    DashboardInferenceDetailView,
-    DashboardInferenceListView,
-)
-from perdura.contracts.dashboard.receipts import (
-    DashboardItemReceipt,
-    DashboardReceiptPeriod,
-    DashboardWorkspaceDirectoryView,
-    DashboardWorkspaceReceipts,
-)
-from perdura.contracts.dashboard.result_page import DashboardResultPage
-from perdura.contracts.dashboard.work_items import (
-    DashboardContextWorkItemDetailView,
-    DashboardPersonalDelegationView,
 )
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
@@ -93,7 +67,6 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.primitive.identities import (
     ContextId,
-    InferenceAddress,
     MessageId,
     OperationId,
     RuntimeComponentId,
@@ -107,168 +80,6 @@ class ContextResultRuntime(ContextSettingsRuntime, Protocol):
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
 
 
-class ContextApplicationService(Protocol):
-    async def scheduling(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[ContextSchedulingView, BoundaryError]: ...
-    async def control(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        *,
-        action: ContextControlAction,
-        expected_revision: int,
-    ) -> Result[ContextSchedulingView, BoundaryError]: ...
-    @property
-    def rename(self) -> RenameApplicationService: ...
-
-    async def create(
-        self, call: MutationCallContext, request: DashboardContextCreateRequest
-    ) -> Result[DashboardContextDetailView, BoundaryError]: ...
-
-    async def patch_metadata(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        request: ContextMetadataPatch,
-    ) -> Result[ContextMetadataResult, BoundaryError]: ...
-
-    async def mark_seen(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        request: DashboardMarkSeenRequest,
-    ) -> Result[DashboardSeenView, BoundaryError]: ...
-
-    async def personal_delegations(
-        self, call: BoundaryCallContext, request_ids: frozenset[MessageId]
-    ) -> Result[tuple[DashboardPersonalDelegationView, ...], BoundaryError]: ...
-
-    async def cancel_personal_delegation(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        request_id: MessageId,
-        work_id: WorkItemId,
-    ) -> Result[None, BoundaryError]: ...
-
-    async def work_item(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        work_item_id: WorkItemId,
-    ) -> Result[DashboardContextWorkItemDetailView, BoundaryError]: ...
-    async def attention(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardAttentionView, BoundaryError]: ...
-    async def deliveries(
-        self,
-        call: BoundaryCallContext,
-        *,
-        since: float | None,
-        until: float | None,
-        limit: int,
-        cursor: str | None,
-    ) -> Result[DashboardDeliveryPage, BoundaryError]: ...
-    async def result_page(
-        self,
-        call: BoundaryCallContext,
-        *,
-        query: str | None,
-        context_id: ContextId | None,
-        include_archived: bool,
-        limit: int,
-        cursor: str | None,
-    ) -> Result[DashboardResultPage, BoundaryError]: ...
-    async def workspace_applications(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardApplicationListView, BoundaryError]: ...
-    async def progress(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextProgressView, BoundaryError]: ...
-    async def work_item_accounting(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[WorkItemAccounting, BoundaryError]: ...
-
-    async def receipts_period(
-        self,
-        call: BoundaryCallContext,
-        *,
-        since: float,
-        until: float,
-        day_starts: tuple[float, ...] = (),
-    ) -> Result[DashboardReceiptPeriod, BoundaryError]: ...
-
-    async def workspace_receipts(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        since: float | None = None,
-        until: float | None = None,
-        include_open: bool = False,
-    ) -> Result[DashboardWorkspaceReceipts, BoundaryError]: ...
-    async def item_receipt(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        item_id: WorkItemId,
-    ) -> Result[DashboardItemReceipt, BoundaryError]: ...
-
-    async def summary(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextSummaryView, BoundaryError]: ...
-    async def directory(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardContextDirectoryView, BoundaryError]: ...
-    async def workspaces(
-        self, call: BoundaryCallContext, *, include_home: bool = False
-    ) -> Result[DashboardWorkspaceDirectoryView, BoundaryError]: ...
-    async def personal(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardPersonalContextView, BoundaryError]: ...
-    async def detail(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextDetailView, BoundaryError]: ...
-    async def applications(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress | None = None,
-    ) -> Result[DashboardContextApplicationListView, BoundaryError]: ...
-    async def inferences(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardInferenceListView, BoundaryError]: ...
-    async def inference(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress,
-    ) -> Result[DashboardInferenceDetailView, BoundaryError]: ...
-    async def results(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextResultListView, BoundaryError]: ...
-    async def workspace_results(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardWorkspaceResultListView, BoundaryError]: ...
-    async def result(
-        self, call: BoundaryCallContext, context_id: ContextId, result_id: MessageId
-    ) -> Result[DashboardContextResultDetailView, BoundaryError]: ...
-
-
-async def _read[T](
-    call: BoundaryCallContext, operation: Callable[[BoundaryCallContext], Awaitable[T]]
-) -> Result[T, BoundaryError]:
-    principal = call.principal_id
-    if principal is None:
-        return Failure(
-            UnauthenticatedBoundaryError(
-                problem=BoundaryProblem(message="Authentication is required.")
-            )
-        )
-    return await boundary_result(lambda: operation(call))
-
-
 class ContextUseCases:
     def __init__(
         self,
@@ -280,12 +91,35 @@ class ContextUseCases:
         reopen_reclaimed: OperatorWorkspaceSenders | None = None,
         conversations: ContextConversationDispatcher | None = None,
     ) -> None:
-        self._queries = queries
+        self.queries = queries
         self._runtime = runtime
         self._provisioning = provisioning
         self._folders = folders
         self._conversations = conversations
         self._rename = RenameUseCases(runtime, reopen_reclaimed=reopen_reclaimed)
+
+    async def read[**P, T](
+        self,
+        call: BoundaryCallContext,
+        query: Callable[Concatenate[BoundaryCallContext, P], Awaitable[T]],
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> Result[T, BoundaryError]:
+        """Run one of `queries` for an authenticated caller at the boundary."""
+
+        if call.principal_id is None:
+            return Failure(
+                UnauthenticatedBoundaryError(
+                    problem=BoundaryProblem(message="Authentication is required.")
+                )
+            )
+        return await boundary_result(lambda: query(call, *args, **kwargs))
+
+    async def work_item_accounting(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> Result[WorkItemAccounting, BoundaryError]:
+        return await self.read(call, self.queries.work_item_accounting, context_id)
 
     async def scheduling(
         self, call: BoundaryCallContext, context_id: ContextId
@@ -429,7 +263,7 @@ class ContextUseCases:
                         title=request.name,
                     )
                 await self._provisioning.create_held(intent)
-            return Success(await self._queries.detail(call.call, context_id))
+            return Success(await self.queries.detail(call.call, context_id))
 
         return await boundary_result_passthrough(write)
 
@@ -498,24 +332,6 @@ class ContextUseCases:
 
         return await boundary_result(write)
 
-    async def work_item(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        work_item_id: WorkItemId,
-    ) -> Result[DashboardContextWorkItemDetailView, BoundaryError]:
-        return await _read(
-            call,
-            lambda native: self._queries.work_item(native, context_id, work_item_id),
-        )
-
-    async def personal_delegations(
-        self, call: BoundaryCallContext, request_ids: frozenset[MessageId]
-    ) -> Result[tuple[DashboardPersonalDelegationView, ...], BoundaryError]:
-        return await _read(
-            call, lambda native: self._queries.personal_delegations(native, request_ids)
-        )
-
     async def cancel_personal_delegation(
         self,
         call: MutationCallContext,
@@ -536,189 +352,3 @@ class ContextUseCases:
             )
 
         return await boundary_result(write)
-
-    async def attention(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardAttentionView, BoundaryError]:
-        return await _read(call, self._queries.attention)
-
-    async def deliveries(
-        self,
-        call: BoundaryCallContext,
-        *,
-        since: float | None,
-        until: float | None,
-        limit: int,
-        cursor: str | None,
-    ) -> Result[DashboardDeliveryPage, BoundaryError]:
-        return await _read(
-            call,
-            lambda native: self._queries.deliveries(
-                native, since=since, until=until, limit=limit, cursor=cursor
-            ),
-        )
-
-    async def result_page(
-        self,
-        call: BoundaryCallContext,
-        *,
-        query: str | None,
-        context_id: ContextId | None,
-        include_archived: bool,
-        limit: int,
-        cursor: str | None,
-    ) -> Result[DashboardResultPage, BoundaryError]:
-        return await _read(
-            call,
-            lambda native: self._queries.result_page(
-                native,
-                query=query,
-                context_id=context_id,
-                include_archived=include_archived,
-                limit=limit,
-                cursor=cursor,
-            ),
-        )
-
-    async def workspace_applications(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardApplicationListView, BoundaryError]:
-        return await _read(call, self._queries.workspace_applications)
-
-    async def progress(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextProgressView, BoundaryError]:
-        return await _read(
-            call, lambda native: self._queries.progress(native, context_id)
-        )
-
-    async def work_item_accounting(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[WorkItemAccounting, BoundaryError]:
-        return await _read(
-            call, lambda native: self._queries.work_item_accounting(native, context_id)
-        )
-
-    async def receipts_period(
-        self,
-        call: BoundaryCallContext,
-        *,
-        since: float,
-        until: float,
-        day_starts: tuple[float, ...] = (),
-    ) -> Result[DashboardReceiptPeriod, BoundaryError]:
-        return await _read(
-            call,
-            lambda native: self._queries.receipts_period(
-                native, since=since, until=until, day_starts=day_starts
-            ),
-        )
-
-    async def workspace_receipts(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        since: float | None = None,
-        until: float | None = None,
-        include_open: bool = False,
-    ) -> Result[DashboardWorkspaceReceipts, BoundaryError]:
-        return await _read(
-            call,
-            lambda native: self._queries.workspace_receipts(
-                native, context_id, since=since, until=until, include_open=include_open
-            ),
-        )
-
-    async def item_receipt(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        item_id: WorkItemId,
-    ) -> Result[DashboardItemReceipt, BoundaryError]:
-        return await _read(
-            call, lambda native: self._queries.item_receipt(native, context_id, item_id)
-        )
-
-    async def summary(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextSummaryView, BoundaryError]:
-        return await _read(
-            call, lambda native: self._queries.summary(native, context_id)
-        )
-
-    async def directory(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardContextDirectoryView, BoundaryError]:
-        return await _read(call, self._queries.directory)
-
-    async def workspaces(
-        self, call: BoundaryCallContext, *, include_home: bool = False
-    ) -> Result[DashboardWorkspaceDirectoryView, BoundaryError]:
-        return await _read(
-            call,
-            lambda native: self._queries.workspaces(native, include_home=include_home),
-        )
-
-    async def personal(
-        self, call: BoundaryCallContext
-    ) -> Result[DashboardPersonalContextView, BoundaryError]:
-        return await _read(call, self._queries.personal)
-
-    async def detail(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextDetailView, BoundaryError]:
-        return await _read(
-            call, lambda native: self._queries.detail(native, context_id)
-        )
-
-    async def applications(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress | None = None,
-    ) -> Result[DashboardContextApplicationListView, BoundaryError]:
-        return await _read(
-            call,
-            lambda native: self._queries.applications(native, context_id, inference_id),
-        )
-
-    async def inferences(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardInferenceListView, BoundaryError]:
-        return await _read(
-            call, lambda native: self._queries.inferences(native, context_id)
-        )
-
-    async def inference(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        inference_id: InferenceAddress,
-    ) -> Result[DashboardInferenceDetailView, BoundaryError]:
-        return await _read(
-            call,
-            lambda native: self._queries.inference(native, context_id, inference_id),
-        )
-
-    async def results(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextResultListView, BoundaryError]:
-        return await _read(
-            call, lambda native: self._queries.results(native, context_id)
-        )
-
-    async def workspace_results(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardWorkspaceResultListView, BoundaryError]:
-        return await _read(
-            call, lambda native: self._queries.workspace_results(native, context_id)
-        )
-
-    async def result(
-        self, call: BoundaryCallContext, context_id: ContextId, result_id: MessageId
-    ) -> Result[DashboardContextResultDetailView, BoundaryError]:
-        return await _read(
-            call,
-            lambda native: self._queries.result(native, context_id, result_id),
-        )

@@ -136,33 +136,6 @@ class SettingsConfig(Protocol):
     def provider_options_catalog(self) -> ProviderOptionsCatalogView: ...
 
 
-class SettingsApplicationService(Protocol):
-    async def dashboard_options(
-        self, context: BoundaryCallContext
-    ) -> Result[ProviderOptionsCatalogView, BoundaryError]: ...
-    async def dashboard_read_instance(
-        self,
-        context: BoundaryCallContext,
-        runtime: InstanceSettingsRuntime,
-    ) -> Result[DashboardScopedSettingsDocumentView, BoundaryError]: ...
-    async def dashboard_patch_instance(
-        self,
-        context: MutationCallContext,
-        runtime: InstanceSettingsRuntime,
-        patch: ScopedSettingsPatch,
-    ) -> Result[DashboardScopedSettingsDocumentView, BoundaryError]: ...
-    async def dashboard_write_instance_secret(
-        self,
-        context: MutationCallContext,
-        runtime: InstanceSettingsRuntime,
-        name: str,
-        value: str,
-    ) -> Result[SecretLocatorView, BoundaryError]: ...
-    async def dashboard_remove_instance_secret(
-        self, context: MutationCallContext, runtime: InstanceSettingsRuntime, name: str
-    ) -> Result[None, BoundaryError]: ...
-
-
 async def _await_secret_backend[T](
     operation: Callable[..., T], *arguments: object
 ) -> T:

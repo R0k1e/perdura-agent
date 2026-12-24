@@ -125,7 +125,9 @@ async def test_work_item_usage_reconciles_two_items_and_unassigned_steps(
             assert {
                 scope: total.code_run_count for scope, total in buckets.items()
             } == expected_counts
-            summary_result = await server.services.contexts.summary(call, context_id)
+            summary_result = await server.services.contexts.read(
+                call, server.services.contexts.queries.summary, context_id
+            )
             assert isinstance(summary_result, Success), summary_result
             summary = summary_result.unwrap()
             assert accounting.total.code_run_count == summary.code_run_count

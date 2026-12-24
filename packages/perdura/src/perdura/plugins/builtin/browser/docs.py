@@ -43,7 +43,7 @@ def get_module_docs() -> ModuleDocs:
     prompt_summary = (
         "await browser.create() opens a session, await session.new_page() a page "
         "and await page.goto(url) loads it. Names follow Playwright, but returns "
-        "and waits differ: read await man('browser') before first use. "
+        "and waits differ: read await man('PageHandle') before first use. "
         "page.aria_snapshot() reads a page; page.locator('aria-ref=eN') is a "
         "[ref=eN] in it."
     )

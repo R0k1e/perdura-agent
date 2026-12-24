@@ -159,55 +159,6 @@ def context_layer(directory: ContextDirectory, context_id: ContextId) -> AgentRo
     return entry.intent.layer
 
 
-class ContextLifecycleApplicationService(Protocol):
-    async def read(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        wait_for_closed: bool = False,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-    async def read_workspace(
-        self,
-        call: BoundaryCallContext,
-        workspace_id: ContextId,
-        *,
-        wait_for_archived: bool = False,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-    async def list_workspaces(
-        self, call: BoundaryCallContext
-    ) -> Result[WorkspaceListReading, BoundaryError]: ...
-    async def list_contexts(
-        self, call: BoundaryCallContext
-    ) -> Result[ContextListReading, BoundaryError]: ...
-    async def request_close(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        expected_revision: int,
-        *,
-        wait_for_closed: bool = False,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-    async def archive(
-        self,
-        call: MutationCallContext,
-        workspace_id: ContextId,
-        expected_revision: int,
-        *,
-        wait_for_archived: bool = False,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-
-    async def reopen(
-        self, call: MutationCallContext, context_id: ContextId, expected_revision: int
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-    async def restore(
-        self,
-        call: MutationCallContext,
-        workspace_id: ContextId,
-        expected_revision: int,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-
-
 class ContextLifecycleUseCases:
     def __init__(
         self, runtime: ContextLifecycleRuntime, *, wait_timeout_seconds: float

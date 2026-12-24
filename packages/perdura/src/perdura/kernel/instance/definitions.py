@@ -16,8 +16,7 @@ from perdura.kernel.instance.definition_delivery import (
     delivery_message_definitions,
 )
 from perdura.kernel.instance.definition_state import (
-    reduce_plugins,
-    reduce_resources,
+    reduce_instance_observation_only,
     select_plugins,
     select_resources,
 )
@@ -87,10 +86,10 @@ def instance_message_definitions() -> tuple[MessageDefinition, ...]:
         *core_message_definitions(),
         *delivery_message_definitions(),
         *dashboard_seen_message_definitions(),
-        *instance_plugin_message_definitions(reduce_plugins),
+        *instance_plugin_message_definitions(reduce_instance_observation_only),
         *resource_message_definitions(
             ResourceScope.INSTANCE,
-            reduce_resources,
+            reduce_instance_observation_only,
         ),
     )
 

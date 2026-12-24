@@ -39,7 +39,7 @@ from perdura.abi.plugin.security import SecretInjectionError, secret_placeholder
 from perdura.app.plugin_host.secret_resolver import secret_resolver_from_mapping
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.browser.locator_handle import member_contract
-from perdura.plugins.builtin.browser.locator_surface_generated import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 from perdura.plugins.builtin.mcp.handles import MCPHandle
 from perdura.plugins.builtin.shell.driver import (
     ShellExternalTool,

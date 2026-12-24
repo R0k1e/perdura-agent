@@ -12,6 +12,7 @@ from perdura.kernel.instance.definitions import (
     build_instance_command_definitions,
     build_instance_message_definitions,
 )
+from perdura.kernel.instance.transitions import apply_instance_fact
 from perdura.kernel.instance.webhook_delivery_state import (
     WebhookTargetId,
     WebhookTargetOutcome,
@@ -244,7 +245,7 @@ def test_instance_definition_registry_reduces_webhook_slice_only() -> None:
         message_definitions=_effective_message_definitions(),
         resource_integrity_validator=_resource_invalid,
     )
-    messages = build_instance_message_definitions()
+    build_instance_message_definitions()
     initial = build_empty_instance_state()
     registration = RegisterWebhookEndpoint(
         config=_config(),
@@ -259,7 +260,7 @@ def test_instance_definition_registry_reduces_webhook_slice_only() -> None:
         ),
         initial,
     )[0]
-    reduced_base = messages.resolve_current(message.meta.name).reducer(initial, message)
+    reduced_base = apply_instance_fact(initial, message)
     reduced = InstanceState.model_validate(
         reduced_base.model_dump(mode="python", round_trip=True)
     )

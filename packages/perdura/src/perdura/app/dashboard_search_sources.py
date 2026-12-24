@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Protocol
 
 from perdura.app.application_boundary import BoundaryCallContext, BoundaryError
-from perdura.app.file_use_cases import ContextFileSearch, FileApplicationService
+from perdura.app.file_use_cases import ContextFileSearch, FileUseCases
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.app.stored_message_views import stored_messages_source
 from perdura.kernel.communication.stored_messages import StoredMessageReads
@@ -33,7 +33,7 @@ class OperatorSearchContextReads(Protocol):
 
 class DashboardSearchSources:
     def __init__(
-        self, reads: OperatorSearchContextReads, *, files: FileApplicationService
+        self, reads: OperatorSearchContextReads, *, files: FileUseCases
     ) -> None:
         self._reads = reads
         self._files = files

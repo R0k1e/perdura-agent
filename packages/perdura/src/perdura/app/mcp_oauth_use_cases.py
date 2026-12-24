@@ -164,52 +164,6 @@ class PackageMcpOAuthServerPort(Protocol):
     ) -> None: ...
 
 
-class McpOAuthApplicationServicePort(Protocol):
-    """Everything an adapter may reach on the OAuth application service."""
-
-    async def begin(
-        self,
-        runtime: PluginCatalogRuntime,
-        connect_id: str,
-        *,
-        scopes: tuple[str, ...],
-        client: ClientRegistration,
-        operation_key: IdempotencyKey | None = None,
-    ) -> McpOAuthAuthorizationStartView: ...
-
-    async def callback(
-        self,
-        runtime: PluginCatalogRuntime,
-        *,
-        state: str,
-        issuer: str | None,
-        code: str | None,
-        error: str | None = None,
-        error_description: str | None = None,
-    ) -> McpOAuthCallbackView: ...
-
-    async def status(
-        self,
-        runtime: PluginCatalogRuntime,
-        connect_id: str,
-    ) -> McpOAuthCallbackView: ...
-
-    async def refresh(
-        self,
-        runtime: PluginCatalogRuntime,
-        connect_id: str,
-    ) -> McpOAuthCallbackView: ...
-
-    async def begin_step_up(
-        self,
-        runtime: PluginCatalogRuntime,
-        connect_id: str,
-        required_scopes: tuple[str, ...],
-        *,
-        operation_key: IdempotencyKey | None = None,
-    ) -> McpOAuthAuthorizationStartView: ...
-
-
 class McpOAuthPluginConfigWriter(Protocol):
     async def write_instance_config(
         self,
@@ -729,7 +683,6 @@ def _require_same_resource(expected: str, actual: str) -> None:
 __all__ = [
     "CompositeMcpOAuthServerResolver",
     "McpOAuthApplicationService",
-    "McpOAuthApplicationServicePort",
     "McpOAuthAttempt",
     "McpOAuthAuthorizationStartView",
     "McpOAuthCallbackView",

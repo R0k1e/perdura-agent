@@ -35,7 +35,7 @@ from perdura.plugins.builtin.browser.locator_replay import (
     call_member,
     condition_held_at_start,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     LOCATOR_MEMBERS,
     PAGE_MEMBERS,
 )
