@@ -26,8 +26,10 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.app import context_dashboard_queries as dashboard_queries
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import CurrentContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
@@ -175,3 +177,69 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
             runs_after = await _read(host, f"/ui-api/v1/contexts/{outage}/inferences")
             assert runs_after["items"] == runs_before["items"]
             assert runs_after["items"][-1]["phase"] == RunPhase.SUCCEEDED.value
+
+
+_WAKE_ON_A_TIMER = execute_python_turn(
+    "Waiting for a short timer before answering.",
+    "await events.subscribe(source=events.source.timer.after(0.2))\n"
+    + return_expression(),
+)
+
+
+async def test_a_restart_lists_a_workspace_a_timer_woke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The timer's firing is the input of the workspace's second Inference; it
+    # is settled when the Inference ends, and a restart opens the workspace
+    # without its settled inputs.
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        async with open_lane_host(root) as host:
+            personal_id = await permitted_personal_context(host)
+            woken = await _hand_off(
+                host,
+                inference,
+                personal_id,
+                "Answer once the timer fires",
+                (_WAKE_ON_A_TIMER, "The timer fired."),
+            )
+
+        async with open_lane_host(root) as host:
+            runtime = host_server_state(host.app).services.runtime
+            opened = await runtime.current(ContextId(woken))
+            assert isinstance(opened, CurrentContextState)
+            assert not opened.inbox.history_loaded
+            items = (await _read(host, "/ui-api/v1/workspaces"))["items"]
+            assert isinstance(items, list), items
+            (row,) = (item for item in items if str(item["context_id"]) == woken)
+            assert row["availability"] == "available", row
+
+
+_NOTED = execute_python_turn("Noted.", return_expression())
+
+
+async def test_a_row_that_cannot_be_read_leaves_the_others_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        async with open_lane_host(root) as host:
+            personal_id = await permitted_personal_context(host)
+            unreadable, readable = [
+                await _hand_off(host, inference, personal_id, goal, (_NOTED,))
+                for goal in ("Keep the reading list", "Keep the second list")
+            ]
+            waits = dashboard_queries.waits_only_for_reply
+
+            def failing(state: ContextState) -> bool:
+                if str(state.record.context_id) == unreadable:
+                    raise ContextHistoryNotLoaded(state.record.context_id, "probe")
+                return waits(state)
+
+            monkeypatch.setattr(dashboard_queries, "waits_only_for_reply", failing)
+            items = (await _read(host, "/ui-api/v1/workspaces"))["items"]
+    assert isinstance(items, list), items
+    listed = {str(item["context_id"]): item for item in items}
+    assert listed[readable]["availability"] == "available"
+    assert listed[unreadable]["availability"] == "unavailable"
+    assert listed[unreadable]["unavailable_reason"] == "Context row could not be read"
