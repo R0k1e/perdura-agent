@@ -53,6 +53,7 @@ from perdura.abi.execution.expected_failure import (
     expected_syscall_error,
 )
 from perdura.abi.execution.handle_work import (
+    EffectDeparture,
     HandleWork,
     HandleWorkFailed,
     PreparedHandleWork,
@@ -353,11 +354,17 @@ class MCPToolCall:
     """One call in its session's queue, and whether it has left it."""
 
     def __init__(
-        self, tool_name: str, arguments: JsonObject, private_root: Path
+        self,
+        tool_name: str,
+        arguments: JsonObject,
+        private_root: Path,
+        depart: EffectDeparture,
     ) -> None:
         self.tool_name = tool_name
         self.arguments = arguments
         self.private_root = private_root
+        # Commits that the call leaves the queue, right before it is sent.
+        self.depart = depart
         self.sent = False
 
 
@@ -989,6 +996,9 @@ async def _mcp_session_worker(
                         tools = await until_revoked(session.list_tools())
                     request.future.set_result(tools)
                 elif (call := request.call) is not None:
+                    await call.depart()
+                    if request.future.cancelled():
+                        continue
                     call.sent = True
                     async with asyncio.timeout_at(request.deadline.monotonic_at):
                         result = await until_revoked(
@@ -1739,7 +1749,7 @@ class MCPDriver(ResourceDriver):
         )
         return PreparedHandleWork(
             provider_input=call,
-            begin=partial(self._begin_call, call, requirements),
+            queue=partial(self._queue_call, call, requirements),
             timeout_seconds=MCP_CALL_TIMEOUT_SECONDS,
             requirements=requirements,
             ownership=self._ownership(requirements, ctx),
@@ -2256,11 +2266,12 @@ class MCPDriver(ResourceDriver):
             )
         )
 
-    async def _begin_call(
+    async def _queue_call(
         self,
         intent: PreparedMCPCall,
         requirements: tuple[PermissionRequirement, ...],
         ctx: StepKernelCtx,
+        depart: EffectDeparture,
     ) -> HandleWork:
         await self._admitted_or_granted(requirements, ctx)
         filled = filled_arguments()
@@ -2272,6 +2283,7 @@ class MCPDriver(ResourceDriver):
                 filled["arguments"], location="mcp.call filled arguments"
             ),
             private_root=ctx.private_root,
+            depart=depart,
         )
         resource = self._held_prepared_resource(intent.session, ctx)
         mask = secret_mask(

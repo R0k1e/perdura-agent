@@ -13,7 +13,11 @@ import pytest
 from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.granted_objects import granted
 from helpers.handle_work import HandleWorkHost
-from helpers.mcp_sessions import FakeMcpSessionModule, invoke_prepared_mcp
+from helpers.mcp_sessions import (
+    FakeMcpSessionModule,
+    invoke_prepared_mcp,
+    unrecorded_departure,
+)
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.current_context import set_sandbox_ctx
@@ -2077,7 +2081,7 @@ async def _held_session(driver, context, *, session_id=None, error=None):
 
 async def _answer(resource, tool, arguments, *, private_root):
     answered = await resource.start_tool_call(
-        MCPToolCall(tool, arguments, private_root),
+        MCPToolCall(tool, arguments, private_root, unrecorded_departure),
         deadline=LocalDeadline(asyncio.get_running_loop().time() + 30),
     )
     return await answered

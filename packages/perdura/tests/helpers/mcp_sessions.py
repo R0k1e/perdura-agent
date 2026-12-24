@@ -41,6 +41,10 @@ class FakeMcpSessionModule(ModuleType):
         return self
 
 
+async def unrecorded_departure() -> None:
+    """A call made on the session itself leaves its queue without a row."""
+
+
 async def invoke_prepared_mcp(
     registration: KernelOperationRegistration,
     arguments: dict[str, object],

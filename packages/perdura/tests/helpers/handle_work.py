@@ -8,6 +8,7 @@ import inspect
 import json
 import math
 from collections.abc import Callable
+from functools import partial
 from itertools import count
 from typing import Any
 
@@ -69,6 +70,11 @@ class _Row:
 
     def recorded(self) -> OperationRecord:
         return self._host.records[self.operation_id]
+
+    async def queue(self, work: PreparedHandleWork) -> None:
+        """The call is admitted; its row still says that nothing started."""
+
+        del work
 
     async def start(self, work: PreparedHandleWork | None) -> None:
         del work
@@ -156,8 +162,13 @@ class HandleWorkHost(UnexpectedRunOwnedOperations):
 
         async def body(entry: EffectEntry) -> OperationEnd:
             try:
-                await entry.start(prepared)
-                work = await prepared.begin(ctx)
+                if prepared.queue is not None:
+                    await entry.queue(prepared)
+                    work = await prepared.queue(ctx, partial(entry.start, None))
+                else:
+                    await entry.start(prepared)
+                    assert prepared.begin is not None
+                    work = await prepared.begin(ctx)
                 entry.hand_over(work)
                 return await self._ended(prepared, work, entry, operation_id)
             finally:

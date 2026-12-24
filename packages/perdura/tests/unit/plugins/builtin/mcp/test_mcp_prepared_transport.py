@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 from helpers.builtin_plugins import builtin_implementations
 from helpers.mcp_fixture import running_mcp_fixture
+from helpers.mcp_sessions import unrecorded_departure
 from helpers.plugin_acquisition_context import context as acquisition_context
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from mcp.server.fastmcp import FastMCP
@@ -171,7 +172,9 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
             )
             try:
                 first = await resource.start_tool_call(
-                    driver_module.MCPToolCall("hold", {}, ctx.private_root),
+                    driver_module.MCPToolCall(
+                        "hold", {}, ctx.private_root, unrecorded_departure
+                    ),
                     deadline=deadline,
                     authorize=authorize,
                 )
@@ -179,7 +182,9 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
                     started.wait(), RUNTIME_OBSERVATION_BUDGET_SECONDS
                 )
                 second = await resource.start_tool_call(
-                    driver_module.MCPToolCall("blocked", {}, ctx.private_root),
+                    driver_module.MCPToolCall(
+                        "blocked", {}, ctx.private_root, unrecorded_departure
+                    ),
                     deadline=deadline,
                     authorize=authorize,
                 )
