@@ -417,7 +417,7 @@ async def test_a_committed_command_tells_a_change_reader_which_messages_it_appen
 
 
 @pytest.mark.anyio
-async def test_shared_resources_are_read_once_while_their_owner_stays_closed(
+async def test_a_closed_owner_s_stated_facts_are_read_once_until_it_opens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     owner = ContextId("a_shared")
@@ -475,6 +475,9 @@ async def test_shared_resources_are_read_once_while_their_owner_stays_closed(
         assert await restarted.read_resource_grants(owner) == (shared,)
         assert await restarted.read_resource_grants(owner) == (shared,)
         assert len(reads) == 1
+        before = await restarted.read_routing_metadata(owner)
+        assert await restarted.read_routing_metadata(owner) == before
+        assert len(reads) == 2
         with pytest.raises(ContextRuntimeUnavailableError):
             restarted.resident_state(owner)
         record = (await restarted.current(owner)).record
@@ -499,5 +502,7 @@ async def test_shared_resources_are_read_once_while_their_owner_stays_closed(
             deadline=create_local_deadline(5),
         )
         assert await restarted.read_resource_grants(owner) == ()
+        committed = await restarted.read_routing_metadata(owner)
+        assert committed.revision == before.revision + 1
     async with supervisor().running() as again:
         assert await again.read_resource_grants(owner) == ()

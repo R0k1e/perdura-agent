@@ -297,6 +297,10 @@ class ContextSupervisor:
         self._unavailable: dict[ContextId, BaseException] = {}
         self._failures: dict[ContextId, ContextOwnerFailure] = {}
         self._opening_steps: dict[ContextId, _OpeningStep] = {}
+        # What a store without an open owner states. Only its owner and the
+        # Builtin re-pin write it, so it holds until either one runs; every
+        # Inference lists the Workspaces, the closed ones included.
+        self._unopened_metadata: dict[ContextId, ContextMetadata] = {}
         self._stored_grants: dict[ContextId, tuple[ContextResourceGrant, ...]] = {}
         self._quiescing: set[ContextId] = set()
         self._open_locks: dict[ContextId, anyio.Lock] = {}
@@ -447,6 +451,7 @@ class ContextSupervisor:
             self._closures,
             self._unavailable,
             self._failures,
+            self._unopened_metadata,
         ):
             owned.pop(context_id, None)
 
@@ -470,6 +475,7 @@ class ContextSupervisor:
             existing = self._actors.get(context_id)
             if existing is not None:
                 return existing
+            self._unopened_metadata.pop(context_id, None)
             try:
                 return await group.start(self._serve_owner, entry)
             except Exception as error:
@@ -545,6 +551,9 @@ class ContextSupervisor:
             actor = self._actors.get(context_id)
             if actor is not None:
                 return actor.state.record
+            kept = self._unopened_metadata.get(context_id)
+            if kept is not None:
+                return kept
             try:
                 materialization = await to_thread.run_sync(
                     partial(
@@ -559,6 +568,7 @@ class ContextSupervisor:
             except Exception as error:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error
+            self._unopened_metadata[context_id] = metadata
             return metadata
 
     async def read_secret_bindings(
@@ -933,6 +943,7 @@ class ContextSupervisor:
                 raise RuntimeError(
                     f"Builtin re-pin requires an owner that has not opened: {context_id}"
                 )
+            self._unopened_metadata.pop(context_id, None)
             # Host shutdown cannot interrupt the commit halfway.
             with anyio.CancelScope(shield=True):
                 artifacts = await self._artifacts.build()
