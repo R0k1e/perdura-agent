@@ -65,8 +65,10 @@ async def personal_delegations(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.personal_delegations(
-            call, frozenset(MessageId(identity) for identity in request_message_id)
+        application.contexts.read(
+            call,
+            application.contexts.queries.personal_delegations,
+            frozenset(MessageId(identity) for identity in request_message_id),
         ),
     )
 
@@ -110,8 +112,11 @@ async def dashboard_context_work_item(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.work_item(
-            call, ContextId(context_id), WorkItemId(work_item_id)
+        application.contexts.read(
+            call,
+            application.contexts.queries.work_item,
+            ContextId(context_id),
+            WorkItemId(work_item_id),
         ),
     )
 
@@ -131,8 +136,12 @@ async def dashboard_receipts_period(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.receipts_period(
-            call, since=since, until=until, day_starts=tuple(day_starts or ())
+        application.contexts.read(
+            call,
+            application.contexts.queries.receipts_period,
+            since=since,
+            until=until,
+            day_starts=tuple(day_starts or ()),
         ),
     )
 
@@ -153,8 +162,9 @@ async def dashboard_workspace_receipts(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.workspace_receipts(
+        application.contexts.read(
             call,
+            application.contexts.queries.workspace_receipts,
             ContextId(context_id),
             since=since,
             until=until,
@@ -177,8 +187,11 @@ async def dashboard_item_receipt(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.item_receipt(
-            call, ContextId(context_id), WorkItemId(work_item_id)
+        application.contexts.read(
+            call,
+            application.contexts.queries.item_receipt,
+            ContextId(context_id),
+            WorkItemId(work_item_id),
         ),
     )
 
@@ -188,7 +201,9 @@ async def dashboard_attention(
     request: Request, application: ApplicationServicesDep
 ) -> DashboardAttentionView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
-    return await invoke_application(request, application.contexts.attention(call))
+    return await invoke_application(
+        request, application.contexts.read(call, application.contexts.queries.attention)
+    )
 
 
 @router.get(
@@ -207,8 +222,13 @@ async def dashboard_deliveries(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.deliveries(
-            call, since=since, until=until, limit=limit, cursor=cursor
+        application.contexts.read(
+            call,
+            application.contexts.queries.deliveries,
+            since=since,
+            until=until,
+            limit=limit,
+            cursor=cursor,
         ),
     )
 
@@ -230,8 +250,9 @@ async def dashboard_results(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.result_page(
+        application.contexts.read(
             call,
+            application.contexts.queries.result_page,
             query=q,
             context_id=None if context_id is None else ContextId(context_id),
             include_archived=include_archived,
@@ -268,7 +289,10 @@ async def dashboard_workspace_applications(
 ) -> DashboardApplicationListView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.workspace_applications(call)
+        request,
+        application.contexts.read(
+            call, application.contexts.queries.workspace_applications
+        ),
     )
 
 
@@ -282,7 +306,10 @@ async def dashboard_context_summary(
 ) -> DashboardContextSummaryView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.summary(call, ContextId(context_id))
+        request,
+        application.contexts.read(
+            call, application.contexts.queries.summary, ContextId(context_id)
+        ),
     )
 
 
@@ -294,7 +321,10 @@ async def dashboard_context_progress(
 ) -> DashboardContextProgressView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.progress(call, ContextId(context_id))
+        request,
+        application.contexts.read(
+            call, application.contexts.queries.progress, ContextId(context_id)
+        ),
     )
 
 
@@ -317,7 +347,9 @@ async def dashboard_personal_context(
     request: Request, application: ApplicationServicesDep
 ) -> DashboardPersonalContextView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
-    return await invoke_application(request, application.contexts.personal(call))
+    return await invoke_application(
+        request, application.contexts.read(call, application.contexts.queries.personal)
+    )
 
 
 @router.get("/contexts/{context_id}", response_model=DashboardContextDetailView)
@@ -326,7 +358,10 @@ async def dashboard_context(
 ) -> DashboardContextDetailView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.detail(call, ContextId(context_id))
+        request,
+        application.contexts.read(
+            call, application.contexts.queries.detail, ContextId(context_id)
+        ),
     )
 
 
@@ -343,8 +378,9 @@ async def dashboard_context_applications(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.applications(
+        application.contexts.read(
             call,
+            application.contexts.queries.applications,
             ContextId(context_id),
             inference_id,
         ),
@@ -359,7 +395,10 @@ async def dashboard_context_inferences(
 ) -> DashboardInferenceListView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.inferences(call, ContextId(context_id))
+        request,
+        application.contexts.read(
+            call, application.contexts.queries.inferences, ContextId(context_id)
+        ),
     )
 
 
@@ -376,8 +415,11 @@ async def dashboard_context_inference(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.inference(
-            call, ContextId(context_id), InferenceAddress(inference_id)
+        application.contexts.read(
+            call,
+            application.contexts.queries.inference,
+            ContextId(context_id),
+            InferenceAddress(inference_id),
         ),
     )
 
@@ -390,7 +432,10 @@ async def dashboard_context_results(
 ) -> DashboardContextResultListView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.results(call, ContextId(context_id))
+        request,
+        application.contexts.read(
+            call, application.contexts.queries.results, ContextId(context_id)
+        ),
     )
 
 
@@ -403,7 +448,10 @@ async def dashboard_workspace_results(
 ) -> DashboardWorkspaceResultListView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, application.contexts.workspace_results(call, ContextId(context_id))
+        request,
+        application.contexts.read(
+            call, application.contexts.queries.workspace_results, ContextId(context_id)
+        ),
     )
 
 
@@ -420,7 +468,12 @@ async def dashboard_context_result(
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        application.contexts.result(call, ContextId(context_id), MessageId(result_id)),
+        application.contexts.read(
+            call,
+            application.contexts.queries.result,
+            ContextId(context_id),
+            MessageId(result_id),
+        ),
     )
 
 
