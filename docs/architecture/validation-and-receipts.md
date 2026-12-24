@@ -223,6 +223,18 @@ interpreter and synthetic-wheel installations. A recording runner is decision
 evidence only. The required dependency-audit job owns online vulnerability
 queries; neither advisory nor blocking audit queries run in local gates.
 
+That job fails exactly for an advisory that a released version fixes, for the
+Python environment and for high and critical advisories on the npm lock. An
+advisory without a released fix cannot be acted on, so the repository owner
+decided on 2026-12-25 that it does not block. The job prints it as a warning in
+its summary, with the package, the advisory and the files of Perdura's own code
+that import the package. The package index decides whether a fix is released: a
+newer stable release that can be installed and that the advisory does not affect.
+A version that an advisory only announces, a pre-release and a withdrawn release
+are not fixes. Once a fix is released, the next audit fails and names it. An
+index that cannot be asked also fails the job. No list of ignored advisories
+exists.
+
 The manifest's `ci_obligations` table names the required hosted jobs and the
 aggregation job. `check_validation_authority.py` refuses a workflow whose
 aggregation job does not require each of them to succeed. The installation

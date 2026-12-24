@@ -37,7 +37,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    writable_artifact_roots,
+    writable_media_inputs_root,
 )
 from perdura.infra.persistence.instance.protected_storage import private_storage_roots
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
@@ -697,10 +697,8 @@ class ContextRunSandboxProfileResolver:
             capability_roots=roots_with_memory,
             host_read_roots=not publication_only,
         )
-        artifact_roots = writable_artifact_roots(
-            runtime_root / "artifacts",
-            media_inputs_root,
-            is_symlink=facts.is_symlink,
+        media_inputs = writable_media_inputs_root(
+            media_inputs_root, is_symlink=facts.is_symlink
         )
         compiled_profile = profile.model_copy(
             update={
@@ -768,7 +766,7 @@ class ContextRunSandboxProfileResolver:
                                 if runtime_ipc_root is not None
                                 else ()
                             ),
-                            *(str(canonical(root)) for root in artifact_roots),
+                            str(canonical(media_inputs)),
                         )
                     )
                 ),

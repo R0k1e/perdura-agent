@@ -22,7 +22,6 @@ from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLeve
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    step_output_root,
 )
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
 from perdura.infra.runtime.execution.run_sandbox_profile import (
@@ -258,7 +257,7 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
     )
 
 
-def test_step_output_spool_is_writable_inside_protected_run_runtime(
+def test_media_inputs_are_writable_inside_protected_run_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Keep the runtime scratch exception separate from confinement targets.
@@ -344,8 +343,6 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
         media_inputs_root=runtime_root / "artifacts" / "media-inputs",
         constructor_private_tmp=False,
     ).profile
-    spool_root = step_output_root(runtime_root / "artifacts")
-    spool_file = spool_root / "step.txt"
     identity = derive_run_runtime_identity(context_id, run_id, activation.attempt)
     dump = core_dump_path(runtime_root / "artifacts", identity)
     for path in (dump, dump.with_suffix(".json.tmp")):
@@ -390,13 +387,6 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
         op="write",
         selectors={"path": str(foreign_environment / "lib" / "package.py")},
     )
-    assert str(spool_root.resolve()) in profile.runtime_rw_paths
-    assert sandbox_profile_allows(
-        profile,
-        scope=AccessScope.FILE,
-        op="write",
-        selectors={"path": str(spool_file.resolve())},
-    )
     media_file = runtime_root / "artifacts" / "media-inputs" / "digest" / "input"
     assert sandbox_profile_allows(
         profile,
@@ -429,7 +419,7 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
     )
 
 
-@pytest.mark.parametrize("staging_name", ("step-output", "media-inputs", "environment"))
+@pytest.mark.parametrize("staging_name", ("media-inputs", "environment"))
 @pytest.mark.parametrize("target_kind", ("boot", "sibling_run", "shared_native"))
 def test_runtime_staging_symlink_cannot_export_a_protected_write_grant(
     tmp_path: Path, staging_name: str, target_kind: str

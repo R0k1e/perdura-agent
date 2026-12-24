@@ -24,8 +24,8 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.rejected_commits import reject_commits
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -119,12 +119,7 @@ async def test_an_owner_fault_outside_the_loop_closes_its_code_residency(
             (claim,) = running.code_runs.running
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await entered.wait()
-            with sqlite_transaction(context_store_path(root, owner)) as connection:
-                connection.execute(
-                    "CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON "
-                    "actor_state_root BEGIN SELECT RAISE(ABORT, "
-                    "'injected owner commit failure'); END"
-                )
+            reject_commits(context_store_path(root, owner))
             # A command from outside the Context's execution faults its owner.
             with pytest.raises(ActorFaultedError):
                 await runtime.commands.submit(

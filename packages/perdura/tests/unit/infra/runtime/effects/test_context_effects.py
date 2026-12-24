@@ -110,11 +110,17 @@ class _Contexts:
     state: ContextState = field(default_factory=_running_code)
     commands: list[RecordOperation] = field(default_factory=list)
     ends: int = 0
+    history_dropped: bool = False
+
+    async def load_history(self, context_id: ContextId) -> None:
+        assert context_id == _CONTEXT
+        self.history_dropped = False
 
     def resident_state(self, context_id: ContextId) -> ContextState:
         assert context_id == _CONTEXT
         call = unrecorded_call()
-        return self.state if call is None else call.view(self.state)
+        state = self.state.current_view() if self.history_dropped else self.state
+        return state if call is None else call.view(state)
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
@@ -249,6 +255,17 @@ async def test_a_call_is_two_commits_and_a_repeat_runs_nothing() -> None:
     assert call.entered == 1
     assert len(contexts.commands) == 2
     assert contexts.ends == 1
+
+
+async def test_a_repeat_runs_nothing_after_the_history_was_dropped() -> None:
+    contexts, call = _Contexts(), _Call(_answer)
+    effects = _effects(contexts, call)
+
+    first = await effects(_request())
+    contexts.history_dropped = True
+
+    assert await effects(_request()) == first
+    assert call.entered == 1
 
 
 async def test_an_id_answers_only_the_call_it_was_given_to() -> None:

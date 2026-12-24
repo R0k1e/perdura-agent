@@ -2,7 +2,7 @@
 
 import pytest
 from perdura.abi.execution.context import ExecutionContextSettingsPatch
-from perdura.abi.execution.settings_fields import SETTINGS_FIELD_BY_NAME
+from perdura.abi.execution.settings_fields import SETTINGS_FIELDS
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.app.config.scoped_settings import (
     instance_settings_scoped_patch_from_fields,
@@ -59,7 +59,7 @@ def test_context_cannot_declare_instance_capture_configuration() -> None:
     "name", ("trace_enabled", "retention_max_diagnostics", "evaluation_preset")
 )
 def test_capture_controls_are_operator_only_and_restart_required(name: str) -> None:
-    field = SETTINGS_FIELD_BY_NAME[name]
+    [field] = [field for field in SETTINGS_FIELDS if field.name == name]
     assert field.stated_at == (OwnerScopeKind.INSTANCE,)
     assert field.agent_write == {}
     assert field.restart_required is True
