@@ -760,9 +760,9 @@ def _scan(
     """
 
     found: dict[str, tuple[Path, _Fingerprint | None]] = {}
-    pending = [root]
+    pending = [(root, "")]
     while pending:
-        directory = pending.pop()
+        directory, prefix = pending.pop()
         try:
             names = filesystem.list_directory(directory)
         except FileNotFoundError:
@@ -774,11 +774,11 @@ def _scan(
             except FileNotFoundError:
                 continue
             if status.directory:
-                pending.append(path)
+                pending.append((path, f"{prefix}{name}/"))
             elif name.endswith(_MARKDOWN_SUFFIX) and (
                 name == INDEX_FILE_NAME or name not in RESERVED_FILE_NAMES
             ):
-                found[path.relative_to(root).as_posix()] = (
+                found[f"{prefix}{name}"] = (
                     path,
                     _fingerprint(status)
                     if status.regular_file

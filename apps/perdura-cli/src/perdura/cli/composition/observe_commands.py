@@ -6,33 +6,31 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
+from functools import partial
 from time import time
 from typing import TYPE_CHECKING, Annotated, Protocol
-from uuid import uuid4
 
 import anyio
 import typer
 from perdura.abi.json import JsonObject
 from perdura.app.application_boundary import (
-    BoundaryCallContext,
     BoundaryError,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    InternalBoundaryError,
 )
-from perdura.cli.commands.observe_runtime import register_runtime_reports
-from perdura.cli.compositions import (
-    OPEN_RECORDED_DIAGNOSTICS,
-    READ_FROM_RUNNING_HOST,
-    READ_RECORDED_DIAGNOSTIC_RECORDS,
+from perdura.cli.composition.observe import (
+    open_recorded_diagnostics,
+    read_from_running_host,
+    read_recorded_diagnostic_records,
 )
-from perdura.cli.context import CliDependencies
+from perdura.cli.composition.observe_runtime import read_runtime_report
+from perdura.cli.context import CliDependencies, cli_dependencies
+from perdura.cli.local_call import (
+    boundary_error_message,
+    local_call_context,
+)
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
-    PrincipalId,
-    RequestId,
 )
 from pydantic import RootModel
 from returns.result import Failure, Result
@@ -80,35 +78,13 @@ def _since(value: str | None) -> float | None:
         ) from None
 
 
-def _dependencies(context: typer.Context) -> CliDependencies:
-    dependencies = context.find_root().obj
-    if not isinstance(dependencies, CliDependencies):
-        raise RuntimeError("observe CLI dependencies are unavailable")
-    return dependencies
-
-
-def _query_call_context() -> BoundaryCallContext:
-    return BoundaryCallContext(
-        request_id=RequestId(uuid4().hex),
-        principal_id=PrincipalId("local-cli"),
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.LOCAL_CLI,
-        trace_context=BoundaryTraceContext(),
-    )
-
-
 def _print_error(error_code: str, message: str) -> int:
     typer.echo(json.dumps({"error": error_code, "message": message}), err=True)
     return 2
 
 
 def _print_boundary_error(error: BoundaryError) -> int:
-    message = (
-        error.message
-        if isinstance(error, InternalBoundaryError)
-        else error.problem.message
-    )
-    return _print_error(error.kind.value, message)
+    return _print_error(error.kind.value, boundary_error_message(error))
 
 
 async def _dispatch_observability_query(
@@ -116,7 +92,7 @@ async def _dispatch_observability_query(
     request_payload: JsonObject,
     context_id: ContextId,
 ) -> tuple[JsonObject | None, int]:
-    call = _query_call_context()
+    call = local_call_context()
     kind = request_payload.get("kind")
     if kind == "context":
         result = await services.diagnostics.context(call, context_id)
@@ -192,9 +168,7 @@ async def _open_and_dispatch_observability_query(
     request_payload: JsonObject,
     context_id: ContextId,
 ) -> tuple[JsonObject | None, int]:
-    async with dependencies.compositions.resolve(OPEN_RECORDED_DIAGNOSTICS)(
-        dependencies.store_root
-    ) as services:
+    async with open_recorded_diagnostics(dependencies.store_root) as services:
         return await _dispatch_observability_query(
             services, request_payload, context_id
         )
@@ -229,9 +203,7 @@ def _read_observation(
     offline: Callable[[], int],
 ) -> int:
     try:
-        answered = dependencies.compositions.resolve(READ_FROM_RUNNING_HOST)(
-            dependencies.store_root, path, params
-        )
+        answered = read_from_running_host(dependencies.store_root, path, params)
     except ValueError as error:
         return _print_error("host_unavailable", str(error))
     if answered is None:
@@ -245,9 +217,7 @@ def _run_recorded_report[View: RootModel](
     read: Callable[[DiagnosticsQueries], Awaitable[Result[View, BoundaryError]]],
 ) -> int:
     async def run() -> int:
-        async with dependencies.compositions.resolve(OPEN_RECORDED_DIAGNOSTICS)(
-            dependencies.store_root
-        ) as services:
+        async with open_recorded_diagnostics(dependencies.store_root) as services:
             result = await read(services.diagnostics)
         if isinstance(result, Failure):
             return _print_boundary_error(result.failure())
@@ -267,7 +237,7 @@ def context_command(
 ) -> int:
     """Print one Context's usage, Operation and failure totals."""
     return _run_observability_query(
-        _dependencies(context),
+        cli_dependencies(context),
         {
             "kind": "context",
             "context_id": context_id,
@@ -288,7 +258,7 @@ def usage_command(
     The Instance report and a time window come from a running Host, with what
     it has not written yet, and otherwise from the recorded stores and files.
     """
-    dependencies = _dependencies(context)
+    dependencies = cli_dependencies(context)
     started = _since(since)
     if context_id is not None and started is None:
         return _run_observability_query(
@@ -310,7 +280,7 @@ def usage_command(
         offline=lambda: _run_recorded_report(
             dependencies,
             lambda diagnostics: diagnostics.instance_usage(
-                _query_call_context(), selected, started
+                local_call_context(), selected, started
             ),
         ),
     )
@@ -322,7 +292,7 @@ def resources_command(
     since: Annotated[str | None, SINCE_OPTION] = None,
 ) -> int:
     """Print the first value, last value and slope of each sampled resource."""
-    dependencies = _dependencies(context)
+    dependencies = cli_dependencies(context)
     started = _since(since)
     return _read_observation(
         dependencies,
@@ -330,7 +300,7 @@ def resources_command(
         {} if started is None else {"since": started},
         offline=lambda: _run_recorded_report(
             dependencies,
-            lambda diagnostics: diagnostics.resources(_query_call_context(), started),
+            lambda diagnostics: diagnostics.resources(local_call_context(), started),
         ),
     )
 
@@ -347,10 +317,10 @@ def diagnostics_command(
     limit: int = typer.Option(100, "--limit", min=1, max=10_000),
 ) -> int:
     """Print recorded diagnostics, newest first, whether or not a Host runs."""
-    dependencies = _dependencies(context)
+    dependencies = cli_dependencies(context)
     if inference_id is not None and context_id is None:
         raise typer.BadParameter("--inference-id needs --context-id.")
-    records = dependencies.compositions.resolve(READ_RECORDED_DIAGNOSTIC_RECORDS)(
+    records = read_recorded_diagnostic_records(
         dependencies.store_root,
         context_id=None if context_id is None else ContextId(context_id),
         inference_id=None if inference_id is None else InferenceAddress(inference_id),
@@ -375,7 +345,7 @@ def trace_command(
 ) -> int:
     """Print one trace's ordered span list."""
     return _run_observability_query(
-        _dependencies(context),
+        cli_dependencies(context),
         {
             "kind": "trace_detail",
             "trace_id": trace_id,
@@ -385,12 +355,52 @@ def trace_command(
     )
 
 
-register_runtime_reports(
-    observe_app,
-    dependencies=_dependencies,
-    start_time=_since,
-    since_option=SINCE_OPTION,
-)
+def _print_runtime_report(
+    context: typer.Context,
+    report: str,
+    context_id: str | None,
+    since: str | None,
+    limit: int,
+) -> int:
+    read = partial(
+        read_runtime_report,
+        cli_dependencies(context).store_root,
+        report,
+        context_id=None if context_id is None else ContextId(context_id),
+        since=_since(since),
+        limit=limit,
+    )
+    try:
+        answered = anyio.run(read)
+    except ValueError as error:
+        return _print_error("report_unavailable", str(error))
+    typer.echo(json.dumps(answered, ensure_ascii=False), file=protocol_stdout())
+    return 0
+
+
+@observe_app.command("wakes")
+def wakes_command(
+    context: typer.Context,
+    context_id: str | None = OPTIONAL_CONTEXT_ID_OPTION,
+    since: Annotated[str | None, SINCE_OPTION] = None,
+    limit: int = typer.Option(100, "--limit", min=1, max=10_000),
+) -> int:
+    """Print why each inference was admitted and what it did.
+
+    The totals cover the window; the rows are its newest inferences.
+    """
+    return _print_runtime_report(context, "wakes", context_id, since, limit)
+
+
+@observe_app.command("maintenance")
+def maintenance_command(
+    context: typer.Context,
+    context_id: str | None = OPTIONAL_CONTEXT_ID_OPTION,
+    since: Annotated[str | None, SINCE_OPTION] = None,
+    limit: int = typer.Option(100, "--limit", min=1, max=10_000),
+) -> int:
+    """Print the context size around each Maintenance and what was read back."""
+    return _print_runtime_report(context, "maintenance", context_id, since, limit)
 
 
 __all__ = ["observe_app"]

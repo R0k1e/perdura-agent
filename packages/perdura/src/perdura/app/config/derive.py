@@ -35,22 +35,12 @@ def project_model_settings_view(
     return ModelSettingsView(
         default_model_id=ModelId(settings.default_model_id),
         models=tuple(
-            ModelEntryView(
-                model_id=ModelId(model.model_id),
-                model_name=model.model_name,
-                protocol=model.protocol,
-                api_base=model.api_base or "",
-                api_key_ref="" if model.api_key_ref is None else str(model.api_key_ref),
-                stream=model.stream,
-                context_window=model.context_window,
-                input_price_per_1m=model.input_price_per_1m,
-                output_price_per_1m=model.output_price_per_1m,
-                args=_model_args(model.args),
-                reasoning_effort=model.reasoning_effort,
-                supports_image_input=model.supports_image_input,
-                supports_pdf_input=model.supports_pdf_input,
-                supports_audio_input=model.supports_audio_input,
-                supports_video_input=model.supports_video_input,
+            ModelEntryView.model_validate(
+                {
+                    **model.model_dump(mode="python"),
+                    "api_base": model.api_base or "",
+                    "api_key_ref": model.api_key_ref or "",
+                }
             )
             for model in settings.models
         ),
@@ -106,25 +96,27 @@ def project_inference_config(
 
 def project_instance_model(model: InstanceModelSettings) -> ModelConfig:
     """Project one committed instance model into the runtime model contract."""
-    return ModelConfig(
-        model_name=model.model_name,
-        provider=model.protocol,
-        input_price_per_1m=model.input_price_per_1m,
-        output_price_per_1m=model.output_price_per_1m,
-        context_window=model.context_window,
-        api_base=model.api_base,
-        api_key=(
-            None
+    return ModelConfig.model_validate(
+        {
+            **model.model_dump(mode="python"),
+            "provider": model.protocol,
+            "api_key": None
             if model.api_key_ref is None
-            else EnvRef(env_name=SecretName(str(model.api_key_ref)))
-        ),
-        args=_model_args(model.args),
-        stream=model.stream,
-        reasoning_effort=model.reasoning_effort,
-        supports_image_input=model.supports_image_input,
-        supports_pdf_input=model.supports_pdf_input,
-        supports_audio_input=model.supports_audio_input,
-        supports_video_input=model.supports_video_input,
+            else EnvRef(env_name=SecretName(str(model.api_key_ref))),
+        }
+    )
+
+
+def instance_model_settings(
+    model: ModelEntryPatch, *, api_key_ref: str | None
+) -> InstanceModelSettings:
+    """The stored definition a submitted model entry states."""
+    return InstanceModelSettings.model_validate(
+        {
+            **model.model_dump(mode="python"),
+            "api_base": model.api_base or None,
+            "api_key_ref": api_key_ref,
+        }
     )
 
 
@@ -134,33 +126,8 @@ def project_model_entry(
     api_key_ref: str | None = None,
 ) -> ModelConfig:
     """Project a model draft through the same runtime model-field authority."""
-    instance_model = InstanceModelSettings.model_validate(
-        {
-            "model_id": model.model_id,
-            "model_name": model.model_name,
-            "protocol": model.protocol,
-            "api_base": model.api_base or None,
-            "api_key_ref": api_key_ref or model.api_key_ref or None,
-            "stream": model.stream,
-            "context_window": model.context_window,
-            "input_price_per_1m": model.input_price_per_1m,
-            "output_price_per_1m": model.output_price_per_1m,
-            "args": model.args,
-            "reasoning_effort": model.reasoning_effort,
-            "supports_image_input": model.supports_image_input,
-            "supports_pdf_input": model.supports_pdf_input,
-            "supports_audio_input": model.supports_audio_input,
-            "supports_video_input": model.supports_video_input,
-        }
-    )
-    return project_instance_model(instance_model)
-
-
-def _model_args(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise TypeError(
-            "perdura.app.config.derive:_model_args: validated model args must be an "
-            "object; "
-            f"actual_type={type(value).__name__}"
+    return project_instance_model(
+        instance_model_settings(
+            model, api_key_ref=api_key_ref or model.api_key_ref or None
         )
-    return {str(key): item for key, item in value.items()}
+    )

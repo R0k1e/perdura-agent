@@ -9,6 +9,7 @@ from functools import partial
 import typer
 from loguru import logger
 from perdura.bootstrap.http_server import (
+    installed_dashboard_issue,
     listener_hosts,
     log_bind_selection,
     run_server_on_hosts,
@@ -16,6 +17,7 @@ from perdura.bootstrap.http_server import (
 from perdura.cli.browser_launch import launch_dashboard_when_ready
 from perdura.cli.composition.startup import dashboard_sign_in_url, require_uv_on_path
 from perdura.cli.host_supervisor import HostLaunch
+from perdura.cli.process_logging import configure_process_logging
 from perdura.infra.config.paths import current_instance_selection
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.diagnostics.loop_watchdog import install_faulthandler
@@ -60,14 +62,20 @@ def run_application_host(
     byte once the Host is ready.
     """
 
+    issue = installed_dashboard_issue()
+    if issue is not None:
+        typer.echo(f"{issue} Reinstall Perdura with its Dashboard build.", err=True)
+        if check_and_stop:
+            return 1
+    instance_selection = current_instance_selection()
+    if instance_selection is None:
+        raise RuntimeError("CLI Instance selection is unavailable")
+    configure_process_logging(instance_dir=instance_selection.paths.instance_dir)
     configure_host_sdk_environment()
     require_uv_on_path()
     if port is None:
         port = dashboard_port_from_environment()
     selection = select_bind_host(port=port)
-    instance_selection = current_instance_selection()
-    if instance_selection is None:
-        raise RuntimeError("CLI Instance selection is unavailable")
     install_faulthandler()
     if launch is not None:
         process = capture_process_identity(os.getpid())
