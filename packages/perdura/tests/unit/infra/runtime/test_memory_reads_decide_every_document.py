@@ -1,4 +1,4 @@
-"""A cheap memory read still decides and observes every document it returns."""
+"""A cheap memory read still decides every document that needs its own answer."""
 
 from __future__ import annotations
 
@@ -17,6 +17,12 @@ from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
     PermissionRequirement,
 )
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.primitive.identities import ContextId
 
 
 class _Decisions:
@@ -36,6 +42,9 @@ class _Decisions:
         self.asked.append(path)
         if self.refused in {path, *(Path(alias.path) for alias in aliases)}:
             raise PermissionError(f"refused {path}")
+
+    def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
+        return self.refused is None or not self.refused.is_relative_to(directory.path)
 
 
 @pytest.fixture
@@ -61,13 +70,42 @@ def _operation(root: Path, decisions: _Decisions) -> Iterator[MemoryFilesystemPo
             filesystem.close()
 
 
-def test_every_entry_is_decided_once(root: Path) -> None:
-    decisions = _Decisions()
+@pytest.mark.parametrize("alone", (True, False))
+def test_a_document_is_decided_alone_only_beside_a_protected_path(
+    root: Path, alone: bool
+) -> None:
+    decisions = _Decisions(root / "area/absent.md" if alone else None)
 
     with _operation(root, decisions) as filesystem:
         assert filesystem.read_text(root / "area/deep/three.md") == "area/deep/three.md"
 
-    assert Counter(decisions.asked) == Counter((root, *root.rglob("*")))
+    documents = (root / "top.md", root / "area/one.md", root / "area/two.md")
+    assert Counter(decisions.asked) == Counter(
+        (root, root / "area", root / "area/deep", *(documents if alone else ()))
+    )
+
+
+def test_a_policy_answers_for_a_directory_without_protected_paths(
+    tmp_path: Path,
+) -> None:
+    record = ContextRecord(
+        context_id=ContextId("reader"),
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        instructions="Read memory",
+    )
+    blocked = tmp_path / "memory/area/blocked.md"
+    policy = CurrentFilePolicy(
+        instance_id=LOCAL_INSTANCE_ID,
+        context_id=record.context_id,
+        goal_epoch=record.permission_goal_epoch,
+        lineage=ContextLineage(nodes=(record,), protected_read_roots=(str(blocked),)),
+        home=tmp_path / "home",
+    )
+
+    assert policy.protects_nothing_in(tmp_path / "memory/other")
+    for directory in (blocked, blocked.parent, tmp_path, tmp_path / "home/.ssh/keys"):
+        assert not policy.protects_nothing_in(directory)
 
 
 @pytest.mark.parametrize("name", ("area/one.md", "area/deep"))

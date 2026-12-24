@@ -81,6 +81,9 @@ class _Authority:
         if decision.missing:
             raise PermissionUnavailableError(decision.missing)
 
+    def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
+        return self.policy.protects_nothing_in(Path(directory.path))
+
 
 class _ObservedFilesystem:
     def __init__(self, filesystem: MemoryFilesystemPort) -> None:

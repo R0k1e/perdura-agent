@@ -345,6 +345,10 @@ class _OperatorMemoryAuthority:
                 "Operator memory observation cannot mutate its filesystem"
             )
 
+    def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
+        del directory
+        return True
+
 
 @dataclass(frozen=True)
 class OperatorMemoryRuntime:

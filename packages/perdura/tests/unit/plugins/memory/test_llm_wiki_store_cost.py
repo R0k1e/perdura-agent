@@ -1,8 +1,9 @@
 """What one memory operation costs, counted rather than timed.
 
-A read of a store that has not changed lists no directory on disk and parses no document; a write renders the rows it changed; a snapshot of a store
-that has not changed is not rendered again. Each is checked at two store sizes,
-so the count it asserts is one that does not grow with the store. Every
+A read of a store that has not changed lists each directory once and parses no
+document; a write renders the rows it changed; a snapshot of a store that has not
+changed is not rendered again. Each is checked at two store sizes, so the count
+it asserts is one that does not grow with the documents. Every
 external edit must still reach the next read.
 """
 

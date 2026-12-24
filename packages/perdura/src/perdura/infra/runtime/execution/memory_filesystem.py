@@ -49,18 +49,27 @@ def _sync_directory(held: int) -> None:
         os.close(readable)
 
 
-def _names(held: int) -> tuple[str, ...]:
+def _entries(held: int) -> dict[str, os.stat_result]:
+    """What a held directory contains, in the order of the names."""
+
     readable = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=held)
     try:
-        return tuple(sorted(os.listdir(readable)))
+        with os.scandir(readable) as entries:
+            return {
+                entry.name: entry.stat(follow_symlinks=False)
+                for entry in sorted(entries, key=lambda entry: entry.name)
+            }
     finally:
         os.close(readable)
 
 
-def _entry_identity(target: HeldPath) -> tuple[int, int, int]:
-    with target.borrow_descriptor() as descriptor:
-        observed = os.fstat(descriptor)
+def _identity(observed: os.stat_result) -> tuple[int, int, int]:
     return observed.st_dev, observed.st_ino, stat.S_IFMT(observed.st_mode)
+
+
+def _held_status(target: HeldPath) -> os.stat_result:
+    with target.borrow_descriptor() as descriptor:
+        return os.fstat(descriptor)
 
 
 def _named(
@@ -281,10 +290,12 @@ class HostMemoryResource:
 class _HostMemoryFilesystem:
     """An operation owns its metadata-selected routes until the capability closes.
 
-    A plain entry is observed inside its held directory, so a read costs one
-    step for each document and not a walk from the root of the Host. Links and
-    written files keep a full route of their own in `_targets`. Whoever ends
-    the operation checks the store's root before it uses the result.
+    A directory is held and decided once, and its plain entries are observed
+    together, so an unchanged document costs no walk and no decision of its
+    own. A document is decided alone where a protected path lies in its
+    directory, and compared with what was observed before its text is used.
+    Links and written files keep a full route in `_targets`. Whoever ends the
+    operation checks the store's root before it uses the result.
     """
 
     def __init__(
@@ -294,7 +305,7 @@ class _HostMemoryFilesystem:
         self.authority = authority
         self._targets: dict[tuple[Path, bool], HeldPath] = {}
         self._held: dict[Path, HeldDirectoryAnchor] = {}
-        self._entries: dict[Path, tuple[int, int, int]] = {}
+        self._entries: dict[Path, os.stat_result] = {}
         self._directories: dict[Path, tuple[str, ...]] = {}
         self._planned: dict[Path, PermissionRequirement] = {}
         self._closed = False
@@ -313,6 +324,7 @@ class _HostMemoryFilesystem:
             for directory in self._held.values():
                 directory.close()
             self._held.clear()
+            self._entries.clear()
 
     def _capture(self, path: Path, *, follow: bool = True) -> HeldPath:
         self.resource._inside(path)
@@ -345,7 +357,7 @@ class _HostMemoryFilesystem:
         if target is None and path in self._entries:
             entry = self._entry(path)
             try:
-                if _entry_identity(entry) != self._entries[path]:
+                if _identity(_held_status(entry)) != _identity(self._entries[path]):
                     raise PermissionError("Memory entry was replaced after preparation")
                 yield entry
             finally:
@@ -367,6 +379,22 @@ class _HostMemoryFilesystem:
             self._held[path.parent], f"/{path.name}", follow_final_symlink=False
         )
 
+    def _decide(
+        self, target: FilesystemPermissionObject, spelled: FilesystemPermissionObject
+    ) -> None:
+        self.authority.authorize(
+            PermissionRequirement(object=target, level=PermissionLevel.READ),
+            () if spelled == target else (spelled,),
+        )
+
+    def _hold_directory(self, path: Path, canonical: Path) -> None:
+        self._decide(
+            self.resource._object(canonical, FilesystemObjectExtent.EXACT),
+            self.resource._object(path, FilesystemObjectExtent.EXACT),
+        )
+        with self._target(path) as entry, entry.borrow_descriptor() as descriptor:
+            self._held[path] = HeldDirectoryAnchor(descriptor)
+
     def _prepare_reads(self) -> None:
         root = self.resource.root
         try:
@@ -380,43 +408,25 @@ class _HostMemoryFilesystem:
         while pending:
             directory, canonical = pending.pop()
             with self._held[directory].borrow_descriptor() as descriptor:
-                self._directories[directory] = _names(descriptor)
-            # A file has the source of its directory; only a directory can be
-            # the root of another source.
+                entries = _entries(descriptor)
+            self._directories[directory] = tuple(entries)
             source = self.resource._object(canonical, FilesystemObjectExtent.EXACT)
             spelled = self.resource._object(directory, FilesystemObjectExtent.EXACT)
-            for name in self._directories[directory]:
+            together = all(map(self.authority.answers_for_entries, (source, spelled)))
+            for name, observed in entries.items():
                 path = directory / name
-                entry = self._entry(path)
-                try:
-                    identity = _entry_identity(entry)
-                    if identity[2] == stat.S_IFLNK:
-                        self._capture(path, follow=False)
-                        if name.endswith(".md"):
-                            self._capture(path)
-                        continue
-                    inner = identity[2] == stat.S_IFDIR
-                    self.authority.authorize(
-                        PermissionRequirement(
-                            object=self.resource._object(
-                                canonical / name, FilesystemObjectExtent.EXACT
-                            )
-                            if inner
-                            else _named(source, name),
-                            level=PermissionLevel.READ,
-                        ),
-                        () if directory == canonical else (_named(spelled, name),),
-                    )
-                    self._entries[path] = identity
-                    if inner:
-                        with entry.borrow_descriptor() as descriptor:
-                            self._held[path] = HeldDirectoryAnchor(
-                                descriptor, route=entry
-                            )
-                        pending.append((path, canonical / name))
-                finally:
-                    if path not in self._held:
-                        entry.close()
+                if stat.S_ISLNK(observed.st_mode):
+                    self._capture(path, follow=False)
+                    if name.endswith(".md"):
+                        self._capture(path)
+                    continue
+                self._entries[path] = observed
+                if stat.S_ISDIR(observed.st_mode):
+                    self._hold_directory(path, canonical / name)
+                    pending.append((path, canonical / name))
+                elif not together:
+                    # A file has the source of its directory.
+                    self._decide(_named(source, name), _named(spelled, name))
         self.resource.require_current()
 
     def read_text(self, path: Path) -> str:
@@ -424,25 +434,27 @@ class _HostMemoryFilesystem:
             text = target.read_bytes(limit=sys.maxsize).decode("utf-8")
             target.require_current()
         for directory in path.parents:
-            if directory in self._held:
-                self._held[directory].require_current()
+            if directory in self._entries:
+                with self._target(directory):
+                    pass
         self.resource.require_current()
         return text
 
     def status(self, path: Path, *, follow_symlinks: bool = True) -> MemoryFileStatus:
-        with self._target(path, follow=follow_symlinks) as target:
-            with target.borrow_descriptor() as descriptor:
-                observed = os.fstat(descriptor)
-                return MemoryFileStatus(
-                    directory=stat.S_ISDIR(observed.st_mode),
-                    regular_file=stat.S_ISREG(observed.st_mode),
-                    device=observed.st_dev,
-                    inode=observed.st_ino,
-                    mtime_ns=observed.st_mtime_ns,
-                    ctime_ns=observed.st_ctime_ns,
-                    size=observed.st_size,
-                    permissions=stat.S_IMODE(observed.st_mode),
-                )
+        observed = self._entries.get(path)
+        if observed is None or (path, follow_symlinks) in self._targets:
+            with self._target(path, follow=follow_symlinks) as target:
+                observed = _held_status(target)
+        return MemoryFileStatus(
+            directory=stat.S_ISDIR(observed.st_mode),
+            regular_file=stat.S_ISREG(observed.st_mode),
+            device=observed.st_dev,
+            inode=observed.st_ino,
+            mtime_ns=observed.st_mtime_ns,
+            ctime_ns=observed.st_ctime_ns,
+            size=observed.st_size,
+            permissions=stat.S_IMODE(observed.st_mode),
+        )
 
     def list_directory(self, path: Path) -> tuple[str, ...]:
         with self._target(path):
@@ -499,7 +511,7 @@ class _HostMemoryFilesystem:
 
     def _published(self, path: Path, identity: tuple[int, int]) -> None:
         published = self._capture(path, follow=False)
-        if _entry_identity(published)[:2] != identity:
+        if _identity(_held_status(published))[:2] != identity:
             raise PermissionError("Memory publication was replaced")
         self._capture(path)
         if path.parent in self._directories:
