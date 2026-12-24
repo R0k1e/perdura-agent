@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "outside-commands-have-an-end"
+
+[change.source]
+kind = "human_direction"
+summary = "An update waits without end for a Git server that does not answer, and says nothing. The setup of remote access waits without end for a system command, also after it asked the command to stop. One button of the desktop app holds the whole window while it waits."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized limits for the Git reads of an update, for the setup commands of remote access and for the desktop button, with an ending that a process cannot ignore."
+
+[change.contract]
+version = 1
+approved_base = "dde15639127fc6d1c67ad7bfd2924dc7c095db9c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An update whose Git read gets no answer ends, names what did not answer and says that nothing was changed."
+acceptance = ["A test with a Git command that never answers ends the update with that message and leaves the checkout, the stores and the snapshot area as they were.", "A read that uses the network may take longer than a local one.", "The pull and the installer, which show their progress, keep running as long as they need."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A command of the remote access setup that ignores the request to stop is killed after a grace time."
+acceptance = ["A test runs a command that ignores the request to stop and the call returns.", "A command that asks for a password leaves time to type it.", "A command that may not be killed because it belongs to root is named as still running."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The desktop button that allows opening the app does not hold the window, and its command has an end."
+acceptance = ["A test runs a command that ignores the request to stop and the call returns with an error."]
+
+[change.contract.autonomy]
+allowed = ["Choose the limits", "Share one ending between the remote access commands"]
+requires_confirmation = ["Any limit on the pull or the installer", "Any limit on commit hooks", "Any new text in the desktop window"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Limit the Git reads of the update and report an unanswered one."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Give the remote access commands one ending: stop, grace time, kill."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "Run the desktop button's commands off the window's thread with a limit."
