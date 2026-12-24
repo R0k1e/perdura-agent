@@ -28,9 +28,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.inbox.entries import inbox_entry
 from perdura.kernel.inbox.inputs import inbox_id
-from perdura.kernel.legacy import runs as legacy_runs
-from perdura.kernel.legacy.runs import recorded_name, run_position
-from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import MessageId
 
@@ -50,14 +47,6 @@ class RunDisplay:
     name: str
     excerpt: str | None
     recorded: RunNameRecord | None
-
-
-def _own_text(state: ContextState, run: RunRecord) -> str | None:
-    """The Message a Run answers, or the action text that woke it."""
-
-    return _input_text(
-        state, run.invocation.wake_message_id, run.invocation.communication_origin
-    )
 
 
 def _input_text(
@@ -107,30 +96,6 @@ def _answered_code_run_title(
     return None if record is None else record.title
 
 
-def _request(
-    state: ContextState, run: RunRecord
-) -> tuple[str | None, RunRecord | None]:
-    own = _own_text(state, run)
-    if own is not None or run.invocation.communication_origin is not None:
-        return own, None
-    if state.record.layer is not AgentRole.PERSONAL:
-        return state.record.instructions or None, None
-    run_id = run.invocation.run_id
-    position = (
-        len(legacy_runs.retained_runs(state)) - 1
-        if legacy_runs.retained_runs(state)
-        and legacy_runs.retained_runs(state)[-1].invocation.run_id == run_id
-        else run_position(state, run_id)
-    )
-    if position is None:
-        raise ValueError(f"Run is absent: {run_id}")
-    for index in range(position - 1, -1, -1):
-        candidate = legacy_runs.run_at(state, index)
-        if (text := _own_text(state, candidate)) is not None:
-            return text, candidate
-    return None, None
-
-
 def _display(
     instructions: str,
     recorded: RunNameRecord | None,
@@ -160,11 +125,7 @@ def inference_displays(
         own = _input_text(
             state, inbox_id(state, admission.origin.input_message_id), origin
         )
-        recorded = (
-            None
-            if admission.origin.run_id is None
-            else recorded_name(state, admission.origin.run_id)
-        )
+        recorded = admission.name
         follows = (
             own is None and origin is None and state.record.layer is AgentRole.PERSONAL
         )
