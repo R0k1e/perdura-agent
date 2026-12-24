@@ -98,7 +98,6 @@ reason = "Called from a module excluded from vulture in [tool.vulture] exclude (
 names = [
   "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:flush_memory_accounting",
   "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway.py:task_local_socket_path",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:begin_step_identity",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:capture_write_before",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:configure_write_capture",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:record_pending_write",
