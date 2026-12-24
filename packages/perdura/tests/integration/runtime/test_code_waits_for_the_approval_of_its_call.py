@@ -629,6 +629,58 @@ async def test_an_approval_does_not_restore_a_withdrawn_account(
         assert chat.sent() == 0
 
 
+async def _refused_for_the_account(chat: _Chat, cards: int, code_runs: int) -> None:
+    """The next send is blocked: a card may name the account, and nothing leaves."""
+
+    state = await chat.wait(
+        lambda current: (
+            len(_cards(current)) > cards
+            or len(current.code_runs.settled) >= _ATTACHING + code_runs
+        ),
+        "the send to meet the blocked account",
+    )
+    if len(_cards(state)) > cards:
+        card = _cards(state)[-1]
+        assert isinstance(card.content, InteractionRequestContent)
+        assert isinstance(card.content.request, ApprovalRequest)
+        assert {block.object for block in card.content.request.blocks} == {
+            chat.chat.account
+        }
+        await chat.decide(card, "deny")
+    ended = await chat.settled(code_runs)
+    assert ended.value_excerpt == "'refused'", ended.traceback
+
+
+async def test_a_blocked_account_refuses_running_code_and_after_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _store(tmp_path, monkeypatch) as store:
+        async with store.opened() as chat:
+            send = _send(chat.chat.channel_id)
+            await chat.ask(
+                "send-twice",
+                f"go_on = []\n{send}\nassert ended == 'sent'\n"
+                "while not go_on:\n    await asyncio.sleep(0.05)\n" + send,
+            )
+            await chat.decide(await chat.asked(), "always")
+            await chat.arrived(1)
+            await set_rules(
+                chat.host,
+                chat.chat.context_id,
+                {chat.chat.account: "none", chat.chat.counterpart: "read_write"},
+                key="block-the-account",
+            )
+            await chat.ask("go-on", "go_on.append(True)")
+            await _refused_for_the_account(chat, cards=1, code_runs=2)
+            assert chat.sent() == 1
+        async with store.opened(first=False) as reopened:
+            await reopened.opens()
+            seen = len(_cards(await reopened.wait(lambda _: True, "the cards")))
+            await reopened.ask("send-after-restart", send)
+            await _refused_for_the_account(reopened, cards=seen, code_runs=3)
+            assert reopened.sent() == 0
+
+
 async def test_a_new_goal_ends_the_wait_for_the_person(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

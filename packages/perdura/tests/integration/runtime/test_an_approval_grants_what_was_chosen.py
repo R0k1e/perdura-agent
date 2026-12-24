@@ -14,6 +14,8 @@ from helpers.host_context_observation import (
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
+    QueuedInferenceServer,
+    configure_local_provider,
     execute_python_turn,
     return_expression,
     scripted_inference,
@@ -21,6 +23,7 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
+    EscalationKind,
     GrantExtent,
     stdin_digest,
 )
@@ -294,6 +297,126 @@ assert gamma == "object_permission_denied", gamma
             assert [
                 AlwaysAllowEntry.model_validate(entry) for entry in always_allow
             ] == [prefix]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent runs one /bin/echo command outside the sandbox; nothing is installed.",
+)
+@pytest.mark.anyio
+async def test_a_revoked_permission_asks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
+) -> None:
+    echo = f"""async def say():
+    try:
+        ran = await shell.external(["/bin/echo", "one"], justification="Print the word.", cwd={str(host_files)!r})
+        return ran["stdout"].strip()
+    except OperationFailed as error:
+        return error.error.code
+"""
+    while_running = f"""{echo}
+first = await say()
+second = await say()
+question = await me.dashboard.send(f"{{first}} {{second}}: remove it?")
+await question.response()
+await me.dashboard.send(f"Then: {{await say()}}")
+"""
+
+    @local_launch_effect(
+        LaunchEffect.DATA_ONLY,
+        reason="One fixed word is quoted into the same /bin/echo program.",
+    )
+    def later(start: str) -> str:
+        return f"{echo}\nawait me.dashboard.send(f'{start} {{await say()}}')\n"
+
+    def said(state: ContextState, start: str) -> PostedCommunicationMessage | None:
+        return next(
+            (
+                message
+                for message in state.communication.all_messages()
+                if getattr(message.content, "text", "").startswith(start)
+            ),
+            None,
+        )
+
+    async def denied(host, context_id: str, cards: int, start: str) -> None:
+        """The call asks, waits for this answer and does not run."""
+
+        asked = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context_id,
+            predicate=lambda state: len(_cards(state)) >= cards
+            or said(state, start) is not None,
+            what="the command to ask again",
+        )
+        assert len(_cards(asked)) == cards, describe_context_progress(asked)
+        await _respond(host, context_id, _cards(asked)[-1], "deny")
+        ended = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context_id,
+            predicate=lambda state: said(state, start) is not None,
+            what="the refused command",
+        )
+        message = said(ended, start)
+        assert message is not None
+        assert message.content.text == f"{start} object_permission_denied"
+
+    with QueuedInferenceServer(["Noted."] * 8) as inference:
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        inference.answer_when("run-it", execute_python_turn("Run it.", while_running))
+        for marker, start in (
+            ("run-beside", "Beside:"),
+            ("run-later", "Later:"),
+            ("run-restarted", "Restarted:"),
+        ):
+            inference.answer_when(marker, execute_python_turn("Run it.", later(start)))
+        async with open_lane_host(tmp_path) as host:
+            context_id = await personal_context_id(host)
+            await post_directed_message(host, context_id, "run-it")
+            asked = await _cards_or_settled(host, context_id, 1, "the first command")
+            [first] = _cards(asked)
+            await _respond(host, context_id, first, "always")
+            waiting = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: said(state, "one one:") is not None,
+                what="both commands to run after one answer",
+            )
+            question = said(waiting, "one one:")
+            assert question is not None
+            await post_directed_message(host, context_id, "run-beside")
+            beside = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: said(state, "Beside:") is not None,
+                what="the command in other code to run after one answer",
+            )
+            assert len(_cards(beside)) == 1
+            settings = host_server_state(host.app).services.runtime.state
+            [held] = settings.settings.always_allow
+            assert held.kind is EscalationKind.SHELL_EXTERNAL
+            removed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"always_allow": []}},
+                headers=headers("remove-the-grant", "remove-the-grant"),
+            )
+            assert removed.status_code == 200, removed.text
+            assert settings.settings.always_allow == ()
+            answered = await host.http.post(
+                f"/api/v1/contexts/{context_id}/channels/{question.channel_id}/messages",
+                json={
+                    "message": "Removed.",
+                    "reply_to_message_id": str(question.message_id),
+                },
+                headers=headers("removed", "removed"),
+            )
+            assert answered.status_code == 200, answered.text
+            await denied(host, context_id, 2, "Then:")
+            await post_directed_message(host, context_id, "run-later")
+            await denied(host, context_id, 3, "Later:")
+        async with open_lane_host(tmp_path) as host:
+            await post_directed_message(host, context_id, "run-restarted")
+            await denied(host, context_id, 4, "Restarted:")
 
 
 @local_launch_effect(
