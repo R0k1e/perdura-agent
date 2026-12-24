@@ -22,7 +22,10 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.observation import context_read_observation
+from perdura.kernel.context.observation_rows import (
+    context_read_observation,
+    with_recorded_result,
+)
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -96,8 +99,10 @@ async def _run_scripted_task(
                     for step in snapshot.steps
                 ), tuple(step.terminal for step in snapshot.steps)
             if expected_contents is not None:
-                observed = await context_read_observation(
-                    snapshot, host_server_state(host.app).services.runtime
+                runtime = host_server_state(host.app).services.runtime
+                observed = await with_recorded_result(
+                    await runtime.read(ContextId(context_id), context_read_observation),
+                    runtime,
                 )
                 assert (observed.latest_result is None) == (not expected_contents)
                 if observed.latest_result is not None:
