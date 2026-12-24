@@ -8,6 +8,12 @@ import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.context_resources import (
+    ContextResourceGrant,
+    ResourceAudience,
+    SharedContextResource,
+)
+from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -15,11 +21,13 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import (
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
 )
+from perdura.app.context_builtin_upgrade import UPGRADE_CONTEXT_BUILTIN_PLUGINS
 from perdura.app.dashboard_projection_families import families_for_message_names
 from perdura.infra.runtime import context_supervisor
 from perdura.infra.runtime.context_supervisor import (
@@ -43,7 +51,9 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.plugin_commands import (
     ConfigureContextPlugin,
+    UpgradeContextBuiltinPlugins,
 )
+from perdura.kernel.context.security_commands import ChangeContextResourceGrants
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -77,6 +87,7 @@ from perdura.primitive.identities import (
     OperationId,
     PluginContentDigest,
     PluginName,
+    PluginVersion,
     RuntimeComponentId,
 )
 from pydantic import BaseModel
@@ -407,3 +418,201 @@ async def test_a_committed_command_tells_a_change_reader_which_messages_it_appen
                 names = observed.message_names.get(owner, frozenset())
         assert families_for_message_names(names) != families_for_message_names([])
         await changes.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_closed_owner_s_stated_facts_are_read_once_until_it_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    owner = ContextId("a_shared")
+    shared = ContextResourceGrant(
+        resource=SharedContextResource.MEMORY,
+        audience=ResourceAudience.ALL_CONTEXTS,
+        grantee_context_id=None,
+        export_id=None,
+        access=FileAccess.READ_ONLY,
+    )
+    directory = admit_context_intent(
+        ContextDirectory(),
+        ContextProvisioningIntent(
+            initial_responsible=responsible_descriptor(owner),
+            initial_declarations=ContextDeclarations(resource_grants=(shared,)),
+            parent_endpoint=None,
+            context_id=owner,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            operation_id=OperationId("create"),
+            title="Personal",
+            instructions="Work",
+        ),
+        MessageId("provisioned"),
+    )
+
+    def supervisor():
+        return ContextSupervisor(
+            diagnostics=BindableRuntimeDiagnosticSink(),
+            activity=LogAdvanceHub(location="Context integration activity"),
+            instance_root=tmp_path,
+            directory=lambda: directory,
+            artifacts=Artifacts(),
+            clock=lambda: OccurredAt(1),
+            mailbox_capacity=4,
+            command_timeout_seconds=5,
+            shutdown_timeout_seconds=5,
+        )
+
+    async with supervisor().running() as first:
+        opened = await first.ensure_context(directory.entries[0])
+        directory = acknowledge_context_ready(
+            directory, owner, MessageId("provisioned"), opened
+        )
+
+    reads: list[Path] = []
+    read = context_supervisor.read_current_state_partitions
+
+    def counted(path: Path, **options):
+        reads.append(path)
+        return read(path, **options)
+
+    monkeypatch.setattr(context_supervisor, "read_current_state_partitions", counted)
+    async with supervisor().running() as restarted:
+        assert await restarted.read_resource_grants(owner) == (shared,)
+        assert await restarted.read_resource_grants(owner) == (shared,)
+        assert len(reads) == 1
+        before = await restarted.read_routing_metadata(owner)
+        assert await restarted.read_routing_metadata(owner) == before
+        assert len(reads) == 2
+        with pytest.raises(ContextRuntimeUnavailableError):
+            restarted.resident_state(owner)
+        record = (await restarted.current(owner)).record
+        await restarted.submit(
+            owner,
+            Command(
+                command_id=CommandId("stop-sharing"),
+                name=CommandName("context.change_resource_grants"),
+                data=ChangeContextResourceGrants(
+                    context_id=owner,
+                    expected_revision=record.revision,
+                    resource_grants=(),
+                    message_id=MessageId("stopped-sharing"),
+                    occurred_at=OccurredAt(2),
+                    source=RuntimeMessageSource(
+                        kind=MessageSourceKind.RUNTIME,
+                        content_authority=MessageAuthority.RUNTIME,
+                        component_id=RuntimeComponentId("operator"),
+                    ),
+                ),
+            ),
+            deadline=create_local_deadline(5),
+        )
+        assert await restarted.read_resource_grants(owner) == ()
+        committed = await restarted.read_routing_metadata(owner)
+        assert committed.revision == before.revision + 1
+    async with supervisor().running() as again:
+        assert await again.read_resource_grants(owner) == ()
+        assert (await again.read_routing_metadata(owner)).revision == committed.revision
+
+
+async def test_a_metadata_read_begun_before_a_re_pin_is_not_kept_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    owner = ContextId("a_repinned")
+    binding = PluginBinding(
+        name=PluginName("retired"),
+        version=PluginVersion("1.0.0"),
+        content_digest=PluginContentDigest("a" * 64),
+        binding_message_id=MessageId("provisioned"),
+    )
+    directory = admit_context_intent(
+        ContextDirectory(),
+        ContextProvisioningIntent(
+            initial_responsible=responsible_descriptor(owner),
+            initial_declarations=ContextDeclarations(plugin_bindings=(binding,)),
+            parent_endpoint=None,
+            context_id=owner,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            operation_id=OperationId("create"),
+            title="Personal",
+            instructions="Work",
+        ),
+        MessageId("provisioned"),
+    )
+
+    def supervisor():
+        return ContextSupervisor(
+            diagnostics=BindableRuntimeDiagnosticSink(),
+            activity=LogAdvanceHub(location="Context integration activity"),
+            instance_root=tmp_path,
+            directory=lambda: directory,
+            artifacts=Artifacts(),
+            clock=lambda: OccurredAt(1),
+            mailbox_capacity=4,
+            command_timeout_seconds=5,
+            shutdown_timeout_seconds=5,
+        )
+
+    async with supervisor().running() as first:
+        opened = await first.ensure_context(directory.entries[0])
+        directory = acknowledge_context_ready(
+            directory, owner, MessageId("provisioned"), opened
+        )
+        created = await first.current(owner)
+
+    entered = anyio.Event()
+    release = Event()
+    read = context_supervisor.read_current_state_partitions
+
+    def held(path: Path, **options):
+        materialization = read(path, **options)
+        anyio.from_thread.run_sync(entered.set)
+        if not release.wait(timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            raise TimeoutError("The metadata read was not released")
+        return materialization
+
+    monkeypatch.setattr(context_supervisor, "read_current_state_partitions", held)
+    revisions: list[int] = []
+    order: list[str] = []
+    async with supervisor().running() as restarted:
+
+        async def read_metadata() -> None:
+            revisions.append((await restarted.read_routing_metadata(owner)).revision)
+            order.append("read")
+
+        async def re_pin() -> None:
+            await restarted.repin_builtins(
+                owner,
+                Command(
+                    command_id=CommandId("re-pin"),
+                    name=UPGRADE_CONTEXT_BUILTIN_PLUGINS,
+                    data=UpgradeContextBuiltinPlugins(
+                        context_id=owner,
+                        expected_revision=created.record.revision,
+                        expected_log_position=int(created.log_position),
+                        releases=(binding,),
+                        message_id=MessageId("re-pinned"),
+                        occurred_at=OccurredAt(2),
+                        source=RuntimeMessageSource(
+                            kind=MessageSourceKind.RUNTIME,
+                            content_authority=MessageAuthority.RUNTIME,
+                            component_id=RuntimeComponentId("operator"),
+                        ),
+                    ),
+                ),
+            )
+            order.append("re-pin")
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(read_metadata)
+            try:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await entered.wait()
+                tasks.start_soon(re_pin)
+                await anyio.wait_all_tasks_blocked()
+            finally:
+                release.set()
+        assert order == ["read", "re-pin"]
+        with pytest.raises(ContextRuntimeUnavailableError):
+            restarted.resident_state(owner)
+        await read_metadata()
+        assert revisions[1] == revisions[0] + 1

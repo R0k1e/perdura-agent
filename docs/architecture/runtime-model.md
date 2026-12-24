@@ -71,7 +71,16 @@ supervisor refuses to open it with the typed deleted fact, and
 `ContextSupervisor.retire` stops a deleting Context's owner and waits until its
 log is closed before its root is removed. Host start completes every
 interrupted deletion and closes any open Context it finds under a CLOSED one
-before residency reconciliation begins. Releasing a closing Context's residency
+before residency reconciliation begins. Reconciliation visits every Context at
+Host start and whenever an advance names no Context, which means the Instance
+or the Host changed. An advance of one Context visits that Context, the
+Contexts whose last visit failed or that are still closing, every open child
+Agent, and, when the Context's own record changed, its descendants, which read
+its lifecycle and settings. No ancestor needs a visit: residency opens nothing
+in an ancestor from a descendant's state, a closing ancestor that waits for its
+descendants is still closing, and a delegation's result is committed into the
+delegator by the receiver's own observers, or by the completion of the
+receiver's close. Releasing a closing Context's residency
 also releases its materialized Plugin views and runs the Instance cache's
 reclaim pass once observer stop has joined and every driver release has settled.
 Driver release runs before transport release, so close can stop and join an

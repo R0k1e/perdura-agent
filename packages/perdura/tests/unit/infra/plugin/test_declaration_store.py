@@ -446,3 +446,79 @@ def test_a_shared_document_of_another_revision_is_not_used_and_is_replaced(
         ).content_digest
         == digest
     )
+
+
+def _plugin_with_an_optional_package(root: Path) -> Path:
+    plugin = root / "plugin"
+    (plugin / "dev.perdura").mkdir(parents=True)
+    (plugin / "dev.perdura" / "plugin.py").write_text(
+        "def register(ctx):\n    return None\n", encoding="utf-8"
+    )
+    (plugin / "plugin.json").write_text(
+        json.dumps(
+            {
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": "optional-package",
+                "version": "0.1.0",
+                "description": "Reads signatures from a package it declares.",
+                "extensions": {
+                    "dev.perdura": {
+                        "abi": 1,
+                        "entrypoint": "dev.perdura/plugin.py:register",
+                        "python_dependencies": [
+                            {
+                                "package": "perdura-optional-probe",
+                                "import": "perdura_optional_probe",
+                                "version": "==1.0",
+                                "optional": True,
+                            }
+                        ],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return plugin
+
+
+def _install_the_optional_package(site: Path) -> None:
+    metadata = site / "perdura_optional_probe-1.0.dist-info"
+    metadata.mkdir(parents=True)
+    (metadata / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: perdura-optional-probe\nVersion: 1.0\n",
+        encoding="utf-8",
+    )
+    (site / "perdura_optional_probe.py").write_text("", encoding="utf-8")
+
+
+def test_a_document_written_without_a_declared_package_ends_when_it_is_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest = PluginContentDigest("7c" * 32)
+    target = ValidationTarget(plugin_dir=_plugin_with_an_optional_package(tmp_path))
+    calls: list[PluginContentDigest] = []
+
+    def declarations(instance: str) -> None:
+        with InstanceCache.open(tmp_path / instance) as cache:
+            store = PluginDeclarationStore(
+                cache,
+                validator=_admitting(calls),
+                user_cache_root=tmp_path / "user-cache",
+            )
+            assert store.validate_declarations(
+                target, content_digest=digest
+            ).declarations
+
+    declarations("first")
+    declarations("second")
+    assert len(calls) == 1
+    site = tmp_path / "site"
+    _install_the_optional_package(site)
+    with monkeypatch.context() as installed:
+        installed.syspath_prepend(str(site))
+        declarations("third")
+        assert len(calls) == 2
+    # The complete document also serves where the package is missing.
+    declarations("fourth")
+    assert len(calls) == 2

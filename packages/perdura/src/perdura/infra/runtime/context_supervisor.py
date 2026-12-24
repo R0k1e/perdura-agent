@@ -16,6 +16,7 @@ from anyio import to_thread
 from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -106,6 +107,7 @@ from perdura.kernel.context.partitions.declaration import (
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
     CONTEXT_PLUGIN_DISABLEMENT,
+    CONTEXT_RESOURCE_GRANT,
     CONTEXT_SECRET_BINDING,
 )
 from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
@@ -116,6 +118,7 @@ from perdura.kernel.context.partitions.legacy_execution import (
 )
 from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
+from perdura.kernel.context.partitions.work import CONTEXT_WORK_ITEM
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ResolvedContext
@@ -294,6 +297,11 @@ class ContextSupervisor:
         self._unavailable: dict[ContextId, BaseException] = {}
         self._failures: dict[ContextId, ContextOwnerFailure] = {}
         self._opening_steps: dict[ContextId, _OpeningStep] = {}
+        # What a store without an open owner states. Only its owner and the
+        # Builtin re-pin write it, so it holds until either one runs; every
+        # Inference lists the Workspaces, the closed ones included.
+        self._unopened_metadata: dict[ContextId, ContextMetadata] = {}
+        self._stored_grants: dict[ContextId, tuple[ContextResourceGrant, ...]] = {}
         self._quiescing: set[ContextId] = set()
         self._open_locks: dict[ContextId, anyio.Lock] = {}
         self._task_group: TaskGroup | None = None
@@ -443,6 +451,7 @@ class ContextSupervisor:
             self._closures,
             self._unavailable,
             self._failures,
+            self._unopened_metadata,
         ):
             owned.pop(context_id, None)
 
@@ -466,6 +475,7 @@ class ContextSupervisor:
             existing = self._actors.get(context_id)
             if existing is not None:
                 return existing
+            self._unopened_metadata.pop(context_id, None)
             try:
                 return await group.start(self._serve_owner, entry)
             except Exception as error:
@@ -545,6 +555,9 @@ class ContextSupervisor:
             actor = self._actors.get(context_id)
             if actor is not None:
                 return actor.state.record
+            kept = self._unopened_metadata.get(context_id)
+            if kept is not None:
+                return kept
             try:
                 materialization = await to_thread.run_sync(
                     partial(
@@ -559,6 +572,7 @@ class ContextSupervisor:
             except Exception as error:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error
+            self._unopened_metadata[context_id] = metadata
             return metadata
 
     async def read_secret_bindings(
@@ -582,6 +596,88 @@ class ContextSupervisor:
         )
         require_context_metadata_owner(read_context_metadata(materialization), entry)
         return CONTEXT_SECRET_BINDING.payloads(materialization)
+
+    async def read_resource_grants(
+        self, context_id: ContextId
+    ) -> tuple[ContextResourceGrant, ...]:
+        """Read whom the Context shares its resources with, without opening its owner.
+
+        Every inference asks this of every Context. Only an owner changes the
+        records, so one read serves until the owner opens. A failure is the
+        caller's alone: it leaves the Context available.
+        """
+        entry = self._entry(context_id)
+        opening = self._open_locks.setdefault(context_id, anyio.Lock())
+        async with opening:
+            if context_id in self._quiescing:
+                raise ContextRuntimeUnavailableError(context_id)
+            if context_id in self._unavailable:
+                raise self._unavailable_error(context_id) from self._unavailable[
+                    context_id
+                ]
+            actor = self._actors.get(context_id)
+            if actor is not None:
+                return actor.state.record.declarations.resource_grants
+            stored = self._stored_grants.get(context_id)
+            if stored is None:
+                try:
+                    materialization = await to_thread.run_sync(
+                        partial(
+                            read_current_state_partitions,
+                            context_store_path(self._instance_root, context_id),
+                            scope=MessageScope.CONTEXT,
+                            partitions=(
+                                CONTEXT_METADATA.partition,
+                                CONTEXT_RESOURCE_GRANT.partition,
+                            ),
+                        )
+                    )
+                    require_context_metadata_owner(
+                        read_context_metadata(materialization), entry
+                    )
+                    stored = CONTEXT_RESOURCE_GRANT.payloads(materialization)
+                except Exception as error:
+                    raise ContextRuntimeUnavailableError(context_id) from error
+                self._stored_grants[context_id] = stored
+            return stored
+
+    async def read_work_end(
+        self, context_id: ContextId, work_item_id: WorkItemId
+    ) -> MessageId | None:
+        """Read the fact that last ended a WorkItem, without opening its owner.
+
+        None when the item has not ended or its record does not name the fact.
+        """
+        entry = self._entry(context_id)
+        actor = self._actors.get(context_id)
+        if actor is not None:
+            item = actor.state.work.get(work_item_id)
+            return None if item is None else item.terminal_message_id
+        try:
+            materialization = await to_thread.run_sync(
+                partial(
+                    read_current_state_partitions,
+                    context_store_path(self._instance_root, context_id),
+                    scope=MessageScope.CONTEXT,
+                    partitions=(
+                        CONTEXT_METADATA.partition,
+                        CONTEXT_WORK_ITEM.partition,
+                    ),
+                )
+            )
+            require_context_metadata_owner(
+                read_context_metadata(materialization), entry
+            )
+        except Exception as error:
+            raise ContextRuntimeUnavailableError(context_id) from error
+        return next(
+            (
+                item.terminal_message_id
+                for item in CONTEXT_WORK_ITEM.payloads(materialization)
+                if item.work_item_id == work_item_id
+            ),
+            None,
+        )
 
     async def read_current_operation(
         self, context_id: ContextId, operation_id: OperationId
@@ -851,6 +947,7 @@ class ContextSupervisor:
                 raise RuntimeError(
                     f"Builtin re-pin requires an owner that has not opened: {context_id}"
                 )
+            self._unopened_metadata.pop(context_id, None)
             # Host shutdown cannot interrupt the commit halfway.
             with anyio.CancelScope(shield=True):
                 artifacts = await self._artifacts.build()
@@ -1276,6 +1373,7 @@ class ContextSupervisor:
                     command_timeout_seconds=self._command_timeout_seconds,
                 )
                 self._actors[context_id] = actor
+                self._stored_grants.pop(context_id, None)
                 self._owner_artifacts[context_id] = artifacts
                 self._logs[context_id] = log
                 self._hubs[context_id] = hub

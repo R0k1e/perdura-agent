@@ -4,9 +4,10 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.context_resources import SharedContextResource
+from perdura.abi.context_resources import ContextResourceGrant, SharedContextResource
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.workdir import FileAccess
@@ -51,7 +52,10 @@ from perdura.kernel.context.filesystem_sources import (
 )
 from perdura.kernel.context.operation_source import calling_code
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.resource_access import context_resource_access
+from perdura.kernel.context.resource_access import (
+    context_resource_access,
+    granted_access,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import configuration_digest
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
@@ -99,9 +103,15 @@ class _MemoryAuthority:
             raise PermissionUnavailableError(decision.missing)
 
 
+class MemorySharingContexts(ContextRuntimeSnapshotPort, Protocol):
+    async def read_resource_grants(
+        self, context_id: ContextId
+    ) -> tuple[ContextResourceGrant, ...]: ...
+
+
 @dataclass(frozen=True)
 class LocalContextMemoryAccess:
-    contexts: ContextRuntimeSnapshotPort
+    contexts: MemorySharingContexts
     instance_state: Callable[[], InstanceState]
     configurations: ContextRuntimeQueries
     coordinator: ContextAdmissionCoordinator
@@ -182,18 +192,16 @@ class LocalContextMemoryAccess:
                     or entry.phase is not ContextProvisioningPhase.READY
                 ):
                     continue
-                # Sharing is the Context's current record: listing who
-                # shares memory loads no other Context's history.
+                # Sharing is a committed record: listing who shares memory
+                # opens no other Context.
                 try:
-                    source = await self.contexts.current(target)
+                    grants = await self.contexts.read_resource_grants(target)
                 except ContextRuntimeUnavailableError:
-                    # An owner that cannot open shares no memory this Run
+                    # A store that cannot be read shares no memory this Run
                     # could read; every other Context's Run goes on.
                     continue
                 if (
-                    context_resource_access(
-                        source.record, caller, SharedContextResource.MEMORY
-                    )
+                    granted_access(grants, caller, SharedContextResource.MEMORY)
                     is not None
                 ):
                     targets.append(target)
