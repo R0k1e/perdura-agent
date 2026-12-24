@@ -8,7 +8,7 @@ imports litellm -- is resolved only when a completion first needs it.
 from __future__ import annotations
 
 from perdura.abi.plugin.media import MediaPresentationKind, ProviderMediaCapability
-from perdura.abi.plugin.provider import WireProtocol
+from perdura.abi.plugin.provider import ProviderModelMetadata, WireProtocol
 
 LITELLM_TOKENIZER_LABEL = "litellm.token_counter"
 
@@ -71,6 +71,27 @@ LITELLM_WIRE_PROTOCOL_BY_PROVIDER: dict[str, WireProtocol] = {
 }
 
 
+_DEFAULT_API_BASE: dict[str, str] = {
+    "anthropic": "https://api.anthropic.com",
+    "openai": "https://api.openai.com/v1",
+    "responses": "https://api.openai.com/v1",
+}
+
+
+def configured_api_base(configuration: ProviderModelMetadata) -> str:
+    """Where this model's requests go, for inference and search alike.
+
+    The API base of the model, else the one its request parameters state, else
+    the provider's own API. The process environment is not configuration.
+    """
+
+    stated = (configuration.api_base, configuration.args.get("base_url"))
+    for base in stated:
+        if isinstance(base, str) and base.strip():
+            return base.strip()
+    return _DEFAULT_API_BASE.get(configuration.provider.strip().casefold(), "")
+
+
 def litellm_model_name(litellm_provider: str, model_name: str) -> str:
     """Keep the provider's declared protocol when naming a configured model."""
     if litellm_provider and not model_name.startswith(f"{litellm_provider}/"):
@@ -99,6 +120,7 @@ __all__ = [
     "LITELLM_PROTOCOL_DEFAULT_MEDIA_CAPABILITIES",
     "LITELLM_TOKENIZER_LABEL",
     "LITELLM_WIRE_PROTOCOL_BY_PROVIDER",
+    "configured_api_base",
     "litellm_model_name",
     "protocol_default_media_capabilities",
 ]

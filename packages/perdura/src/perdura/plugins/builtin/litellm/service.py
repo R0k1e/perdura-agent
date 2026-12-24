@@ -5,14 +5,13 @@ LiteLLMService — concrete implementation backed by LiteLLM
 
 Every completion on this path is opened by ``litellm`` itself and does not
 reach the Host egress owner. ``litellm.acompletion`` and
-``litellm.aresponses`` dispatch to per-provider handlers that build their own
-client in ``AsyncHTTPHandler.create_client``, which constructs its transport
-inline and accepts no caller-supplied transport or client; the one
-process-global seam, ``litellm.aclient_session``, carries a single client for
-every provider, so it cannot represent one owner per configured endpoint.
-Moving this path means replacing the library's dispatch for the providers Perdura
-supports, which is a larger change than the stage that introduced the two
-owners.
+``litellm.aresponses`` dispatch to per-provider handlers, and some of them
+ignore a client the caller passes; the one process-global seam,
+``litellm.aclient_session``, carries a single client for every provider, so it
+cannot represent one owner per configured endpoint. ``endpoint`` holds each
+request to the configured endpoint instead. Moving this path means replacing
+the library's dispatch for the providers Perdura supports, which is a larger
+change than the stage that introduced the two owners.
 """
 
 import json
@@ -109,6 +108,7 @@ from perdura.plugins.builtin.litellm.capabilities import (
     DIRECT_IMAGE_MEDIA_CAPABILITY,
     DIRECT_VIDEO_MEDIA_CAPABILITY,
     LITELLM_WIRE_PROTOCOL_BY_PROVIDER,
+    configured_api_base,
     litellm_model_name,
     protocol_default_media_capabilities,
 )
@@ -117,6 +117,11 @@ from perdura.plugins.builtin.litellm.credentials import (
     redact_litellm_debug_arguments,
 )
 from perdura.plugins.builtin.litellm.discovery import resolve_litellm_provider_runtime
+from perdura.plugins.builtin.litellm.endpoint import (
+    ConfiguredEndpoint,
+    RequestLeavesEndpoint,
+    require_a_checked_route,
+)
 from perdura.plugins.builtin.litellm.response_shape import (
     LiteLLMInvalidResponse,
     provider_error_from_exception,
@@ -1946,6 +1951,8 @@ class LiteLLMService:
         so every item of the kind is demoted for this one request and nothing
         is reported.
         """
+        if isinstance(error, RequestLeavesEndpoint):
+            return None
         # The one classification of a deterministic rejection is
         # `provider_error_from_exception`: INVALID_CONFIGURATION is a client
         # refusal of this request; a credential rejection, a context overflow,
@@ -2069,6 +2076,14 @@ class LiteLLMService:
                 timeout,
             )
 
+        # An unusable API base fails here, before anything is sent.
+        ConfiguredEndpoint(configured_api_base(self.model_config))
+        require_a_checked_route(self.inference_args)
+        if not litellm_request_credentials(self.api_key, self.inference_args):
+            raise ValueError(
+                "This model has no API key. Set its API key. A key found in the "
+                "environment is not used, because it may belong to another provider."
+            )
         if completion_kwargs.get("tools"):
             _require_a_route_that_carries_tools(completion_kwargs)
             completion_kwargs["allowed_openai_params"] = _allowing_tools(
@@ -2484,23 +2499,24 @@ class LiteLLMService:
         """One provider request on this service's protocol and streaming mode."""
         measured = _AttemptUsage()
         try:
-            if self.use_responses_api:
-                return await self._run_responses_attempt(
-                    completion_kwargs,
-                    measured,
-                    deadline=deadline,
-                    stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+            with ConfiguredEndpoint(configured_api_base(self.model_config)).held():
+                if self.use_responses_api:
+                    return await self._run_responses_attempt(
+                        completion_kwargs,
+                        measured,
+                        deadline=deadline,
+                        stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                    )
+                if self.stream:
+                    return await self._run_chat_streaming_attempt(
+                        completion_kwargs,
+                        measured,
+                        deadline=deadline,
+                        stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                    )
+                return await self._run_chat_non_streaming_attempt(
+                    completion_kwargs, measured
                 )
-            if self.stream:
-                return await self._run_chat_streaming_attempt(
-                    completion_kwargs,
-                    measured,
-                    deadline=deadline,
-                    stream_idle_timeout_seconds=stream_idle_timeout_seconds,
-                )
-            return await self._run_chat_non_streaming_attempt(
-                completion_kwargs, measured
-            )
         except Exception as exc:
             usage = self._build_usage_metrics(
                 last_chunk=measured.response, completion_kwargs=completion_kwargs

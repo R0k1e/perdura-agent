@@ -25,6 +25,7 @@ from perdura.abi.plugin.upstream_error import (
     error_body,
     upstream_error_text,
 )
+from perdura.plugins.builtin.litellm.endpoint import RequestLeavesEndpoint
 from perdura.plugins.provider_http import retry_after_seconds
 from perdura.plugins.provider_inference import PROVIDER_ERROR_CATEGORY
 
@@ -266,7 +267,9 @@ def provider_error_from_exception(
     error_name = type(error).__name__
     normalized_name = error_name.casefold()
     unanswered: httpx.ConnectError | None = None
-    if _is_instant_inference_quota_error(error):
+    if isinstance(error, RequestLeavesEndpoint):
+        code = ProviderErrorCode.INVALID_CONFIGURATION
+    elif _is_instant_inference_quota_error(error):
         code = ProviderErrorCode.UNAVAILABLE
     elif isinstance(error, LiteLLMInvalidResponse):
         code = ProviderErrorCode.INVALID_RESPONSE
@@ -335,6 +338,8 @@ def provider_error_from_exception(
         summary=str(error) or error_name,
         location=location,
         context=context,
+        provider_called=not isinstance(error, RequestLeavesEndpoint)
+        or error.redirected,
     )
 
 
