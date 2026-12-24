@@ -76,5 +76,5 @@ async def test_a_replayed_wait_reports_its_interrupted_code(
             assert settled.claimed_inline and not settled.wakes
             (result,) = _code_results(inference.received_payloads[0])
             assert result["code_run_id"] == str(settled.claim.code_run_id)
-            assert result["status"] == "ended: interrupted"
+            assert result["outcome"] == "interrupted"
             assert result["detail"] == "The Host stopped while this CodeRun ran"
