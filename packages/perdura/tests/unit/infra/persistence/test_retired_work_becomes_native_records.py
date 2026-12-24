@@ -247,7 +247,7 @@ async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
 ) -> None:
     sources = await _unconverted(tmp_path / "source", scenario, monkeypatch)
     stores = await _upgraded(tmp_path / "upgraded", scenario)
-    ended: set[InferencePhase] = set()
+    ended: set[InferencePhase | None] = set()
     for source, store in zip(sources, stores, strict=True):
         state = _state(store)
         appended = {message.meta.id: message for message in _appended(store, source)}
@@ -259,7 +259,11 @@ async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
         }
         for admission in state.code_runs.admissions:
             lifecycle = admission.lifecycle
-            assert lifecycle is not None
+            if lifecycle is None:
+                # A Run with a restart left goes on, as after a native stop.
+                assert str(admission.origin.run_id) in open_runs
+                ended.add(None)
+                continue
             ended.add(lifecycle.phase)
             terminal = lifecycle.terminal_message_id
             if str(admission.origin.run_id) in open_runs:
