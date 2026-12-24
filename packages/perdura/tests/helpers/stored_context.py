@@ -7,6 +7,7 @@ from typing import cast
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_name import MessageName
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.messaging.command import Command
@@ -54,6 +55,10 @@ class StoredContext:
         *who, question = asked
         self._require(who)
         return await self.store.read(cast("Callable[[ContextRows], AnswerT]", question))
+
+    async def now(self, *asked: object) -> ContextNow:
+        self._require(asked)
+        return await self.store.read(context_now)
 
     async def read_by_name(
         self, *asked: object, after: LogPosition, limit: int

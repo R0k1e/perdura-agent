@@ -20,7 +20,6 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import OperationPhase
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
 from perdura.abi.plugin.provider import ModelCompletion
@@ -28,7 +27,6 @@ from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.channel_rows import (
     CHANNEL_COMMANDS,
-    open_own_channels,
 )
 from perdura.kernel.communication.interaction_rows import INTERACTION_COMMANDS
 from perdura.kernel.communication.message_commands import POST_MESSAGE
@@ -61,6 +59,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.commands import (
     ADMIT_CONVERSATION_INFERENCE,
     ADMIT_INFERENCE,
+    OPEN_CONTEXT,
     AdmitConversationInference,
     AdmitInference,
     OpenContext,
@@ -71,6 +70,7 @@ from perdura.kernel.context.conversation import (
     InferenceInvocation,
     RunCommunicationOrigin,
 )
+from perdura.kernel.context.creation_rows import CREATION_COMMANDS
 from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
 from perdura.kernel.context.events.firing_rows import FIRING_COMMANDS
 from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
@@ -86,6 +86,8 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.received_rows import RECEIVED_COMMANDS
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.result_delivered_rows import RESULT_DELIVERED_COMMANDS
+from perdura.kernel.context.routing_rows import ROUTING_COMMANDS
 from perdura.kernel.context.rows import (
     INFERENCE,
     ContextTransaction,
@@ -122,6 +124,9 @@ from helpers.stored_context import StoredContext
 
 CONTEXT_COMMANDS: Mapping[CommandName, RowCommand[ContextTransaction]] = {
     **CHANNEL_COMMANDS,
+    **CREATION_COMMANDS,
+    **ROUTING_COMMANDS,
+    **RESULT_DELIVERED_COMMANDS,
     **MESSAGE_COMMANDS,
     **INTERACTION_COMMANDS,
     **RECEIVED_COMMANDS,
@@ -493,38 +498,40 @@ async def open_lived_context(
     """A Context that was just opened: it can talk, and nothing was said."""
 
     store = await open_context_store(path, *declared, context_id=context_id)
-    await store.step(lambda tx: _open(tx, parent, layer, provisioned_by))
-    return LivedContext(store)
+    await store.step(lambda tx: _provision(tx, parent, layer, provisioned_by))
+    context = LivedContext(store)
+    await context.happens(
+        OPEN_CONTEXT,
+        OpenContext(
+            context_id=context_id,
+            provisioning_message_id=provisioned_by,
+            initial_responsible=responsible_descriptor(context_id),
+            parent_endpoint=None if parent is None else responsible_descriptor(parent),
+            message_id=MessageId("opened"),
+            occurred_at=OccurredAt(0.5),
+            source=SOURCE,
+        ),
+    )
+    return context
 
 
-def _open(
+def _provision(
     tx: ContextTransaction,
     parent: ContextId | None,
     layer: AgentRole,
     provisioned_by: MessageId,
 ) -> None:
-    context = tx.context
+    """The row a new store begins with, before its Context is opened."""
+
     tx.put(
-        context.model_copy(
+        tx.context.model_copy(
             update={
                 "layer": layer,
                 "provisioning_message_id": provisioned_by,
                 "parent_context_id": parent,
-                "responsible_endpoint_id": context_endpoint_id(context.context_id),
+                "opened_message_id": None,
             }
         )
-    )
-    open_own_channels(
-        tx,
-        OpenContext(
-            context_id=context.context_id,
-            provisioning_message_id=provisioned_by,
-            initial_responsible=responsible_descriptor(context.context_id),
-            parent_endpoint=None if parent is None else responsible_descriptor(parent),
-            message_id=MessageId("opening"),
-            occurred_at=OccurredAt(0.5),
-            source=SOURCE,
-        ),
     )
 
 
