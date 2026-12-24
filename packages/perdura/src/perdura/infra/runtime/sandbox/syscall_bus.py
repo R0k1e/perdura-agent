@@ -83,6 +83,7 @@ from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import strip_implementation_traceback
 from perdura.infra.runtime.sandbox.sandbox_channel import (
     MESSAGE_TEXT_LIMIT_BYTES,
+    ChannelMessage,
     SandboxMessageTooLarge,
     encode_message,
 )
@@ -153,13 +154,13 @@ def write_msg(
     writer.put(parts)
 
 
-def _encode(msg: dict[str, Any]) -> list[bytes | memoryview]:
+def _encode(msg: ChannelMessage) -> list[bytes | memoryview]:
     return encode_message(
         msg, default=_json_default, text_limit=MESSAGE_TEXT_LIMIT_BYTES
     )
 
 
-def _without_file_texts(msg: dict[str, Any]) -> dict[str, Any]:
+def _without_file_texts(msg: ChannelMessage) -> ChannelMessage:
     """The message with every recorded write, but not the text of its files.
 
     The writes of one CodeRun can hold more text than one message may. Each

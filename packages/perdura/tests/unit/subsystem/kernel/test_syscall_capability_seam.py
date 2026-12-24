@@ -8,7 +8,7 @@ that refusal is the policy failure the sandbox process sees.
 from queue import SimpleQueue
 
 import pytest
-from anyio import create_task_group, to_thread
+from anyio import Lock, create_task_group, to_thread
 from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
@@ -159,6 +159,7 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
             self._run_id = boundary.template.run_id
             self._abandoned_waits = {}
             self._code_run_ends = {}
+            self._value_reply = Lock()
             step = boundary.template.step_id
             self._code_run_submissions = {
                 str(step): SandboxSubmission(
@@ -181,7 +182,7 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
     queue: SimpleQueue[list[bytes | memoryview]] = SimpleQueue()
     sandbox.channel_writer = queue
 
-    def receive_reply(_process: object, message: dict[str, object]) -> None:
+    async def receive_reply(_process: object, message: dict[str, object]) -> None:
         reply = SandboxSyscallReply.model_validate(
             {"operation_id": message["operation_id"], "outcome": message["outcome"]}
         )

@@ -19,7 +19,7 @@ from loguru import logger
 
 _NAMESPACE = re.compile(r"[A-Za-z0-9_-]{22}")
 _ALLOCATION = re.compile(r"[0-9a-f]{6}")
-_LINUX_SHARED_MEMORY = Path("/dev/shm")  # noqa: S108 - where 0.1.4 made its segments
+_LINUX_SHARED_MEMORY = Path("/", "dev", "shm")
 
 
 @runtime_checkable

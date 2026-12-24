@@ -460,6 +460,7 @@ __all__ = [
     "SANDBOX_CONNECTED",
     "SANDBOX_READY",
     "AttachmentLimit",
+    "ChannelMessage",
     "SandboxChannel",
     "SandboxChannelClosed",
     "SandboxChannelProtocolError",

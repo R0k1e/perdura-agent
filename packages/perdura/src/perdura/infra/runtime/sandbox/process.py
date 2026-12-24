@@ -185,6 +185,7 @@ from perdura.infra.runtime.sandbox.process_launch import (
 from perdura.infra.runtime.sandbox.sandbox_channel import (
     LARGE_ATTACHMENT_BYTES,
     AttachmentLimit,
+    ChannelMessage,
     SandboxChannel,
     SandboxChannelClosed,
 )
@@ -2642,7 +2643,7 @@ class SandboxProcess:
                 )
             ) from closed
 
-    async def _send_while_reachable(self, msg: dict[str, Any]) -> None:
+    async def _send_while_reachable(self, msg: ChannelMessage) -> None:
         """Queue one command, asking about a sandbox that leaves the queue full."""
 
         sending = asyncio.ensure_future(send(self, msg))
