@@ -1,7 +1,6 @@
 """One press of an App button is one Operation, whichever way it ends."""
 
 import asyncio
-import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing.connection import Connection
@@ -181,13 +180,12 @@ async def test_a_press_left_by_a_killed_host_is_unknown_and_not_repeated(
                 stopped = await pressed
                 assert stopped.is_client_error, stopped.text
                 problem = stopped.json()["detail"]["detail"]["app_port_problem"]
-                assert problem["code"] in {"cancelled", "outcome_unknown"}, json.dumps(
-                    problem
-                )
+                assert problem["code"] == "command_outcome_unknown", problem
                 rows = await _presses(app, context, 3)
-                assert [row.outcome for row in rows[:2]] == [
+                assert [row.outcome for row in rows] == [
                     OperationOutcome.OUTCOME_UNKNOWN,
                     OperationOutcome.SUCCEEDED,
+                    OperationOutcome.OUTCOME_UNKNOWN,
                 ]
     finally:
         (data / "hold").unlink(missing_ok=True)
