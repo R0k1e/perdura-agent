@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -19,11 +19,14 @@ from perdura.infra.persistence.message_log.current_state_record import (
     HIGH_WATER_QUERY,
     read_current_state_on,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.schema import (
     readonly_uri,
     validate_existing_store,
 )
 from perdura.kernel.context.current_state import assemble_context_state
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import context_of
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateOwnerId,
@@ -61,6 +64,34 @@ class SqliteDiagnosticsMessageLogReader:
             ),
         )
 
+    def read[AnswerT](self, question: Callable[[ContextRows], AnswerT]) -> AnswerT:
+        """Put one question to a stored Context, whether or not a Host runs it."""
+
+        validate_existing_store(self._path)
+        with closing(sqlite3.connect(readonly_uri(self._path), uri=True)) as connection:
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("BEGIN")
+            position = LogPosition(connection.execute(HIGH_WATER_QUERY).fetchone()[0])
+            return question(ContextRows(SQLiteRows(connection, position), position))
+
+    def read_beside_messages[AnswerT](
+        self,
+        named: Callable[[ContextRows], Sequence[MessageId]],
+        question: Callable[
+            [ContextRows, dict[MessageId, DiagnosticsMessageRecord]], AnswerT
+        ],
+    ) -> AnswerT:
+        """Put a question that also needs logged Messages, all at one position."""
+
+        validate_existing_store(self._path)
+        with closing(sqlite3.connect(readonly_uri(self._path), uri=True)) as connection:
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("BEGIN")
+            position = LogPosition(connection.execute(HIGH_WATER_QUERY).fetchone()[0])
+            rows = ContextRows(SQLiteRows(connection, position), position)
+            owner = ActorStateOwnerId(str(context_of(rows).context_id))
+            return question(rows, self._records_on(connection, named(rows), owner))
+
     def read_state(self) -> ContextState:
         validate_existing_store(self._path)
         with closing(sqlite3.connect(readonly_uri(self._path), uri=True)) as connection:
@@ -86,7 +117,6 @@ class SqliteDiagnosticsMessageLogReader:
         """The committed Messages with these ids, those the log holds."""
 
         validate_existing_store(self._path)
-        found: dict[MessageId, DiagnosticsMessageRecord] = {}
         with closing(sqlite3.connect(readonly_uri(self._path), uri=True)) as connection:
             connection.execute("PRAGMA query_only = ON")
             connection.execute("BEGIN")
@@ -96,18 +126,28 @@ class SqliteDiagnosticsMessageLogReader:
                 or MessageScope(identity[0]) is not MessageScope.CONTEXT
             ):
                 raise ValueError("Diagnostics requires a native Context store")
-            owner = ActorStateOwnerId(identity[1])
-            for row in connection.execute(
-                "SELECT * FROM message_log WHERE message_id IN "
-                "(SELECT value FROM json_each(?))",
-                (json.dumps(list(message_ids)),),
-            ):
-                record = decode_history_record(
-                    stored_row(row, path=self._path, scope=MessageScope.CONTEXT),
-                    scope=MessageScope.CONTEXT,
-                    owner_id=owner,
-                )
-                found[record.message_id] = record
+            return self._records_on(
+                connection, message_ids, ActorStateOwnerId(identity[1])
+            )
+
+    def _records_on(
+        self,
+        connection: sqlite3.Connection,
+        message_ids: Sequence[MessageId],
+        owner: ActorStateOwnerId,
+    ) -> dict[MessageId, DiagnosticsMessageRecord]:
+        found: dict[MessageId, DiagnosticsMessageRecord] = {}
+        for row in connection.execute(
+            "SELECT * FROM message_log WHERE message_id IN "
+            "(SELECT value FROM json_each(?))",
+            (json.dumps(list(message_ids)),),
+        ):
+            record = decode_history_record(
+                stored_row(row, path=self._path, scope=MessageScope.CONTEXT),
+                scope=MessageScope.CONTEXT,
+                owner_id=owner,
+            )
+            found[record.message_id] = record
         return found
 
     def iter_records(
@@ -173,7 +213,24 @@ def inference_ids(records: tuple[DiagnosticsMessageRecord, ...]) -> tuple[str, .
     found: set[str] = set()
     for record in records:
         _collect_ids(record.data, "inference_id", found)
+        # An admission and submitted code name their Inference by its origin.
+        for origin in ("origin", "inference_origin"):
+            _collect_origins(record.data, origin, found)
     return tuple(sorted(found))
+
+
+def _collect_origins(value: JsonValue, key: str, found: set[str]) -> None:
+    if isinstance(value, dict):
+        origin = value.get(key)
+        if isinstance(origin, dict) and isinstance(
+            identity := origin.get("operation_id"), str
+        ):
+            found.add(identity)
+        for item in value.values():
+            _collect_origins(item, key, found)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_origins(item, key, found)
 
 
 def _collect_ids(value: JsonValue, key: str, found: set[str]) -> None:
