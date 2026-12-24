@@ -297,6 +297,7 @@ class ContextSupervisor:
         self._unavailable: dict[ContextId, BaseException] = {}
         self._failures: dict[ContextId, ContextOwnerFailure] = {}
         self._opening_steps: dict[ContextId, _OpeningStep] = {}
+        self._stored_grants: dict[ContextId, tuple[ContextResourceGrant, ...]] = {}
         self._quiescing: set[ContextId] = set()
         self._open_locks: dict[ContextId, anyio.Lock] = {}
         self._task_group: TaskGroup | None = None
@@ -587,34 +588,44 @@ class ContextSupervisor:
     ) -> tuple[ContextResourceGrant, ...]:
         """Read whom the Context shares its resources with, without opening its owner.
 
-        A failure is the caller's alone: it leaves the Context available.
+        Every inference asks this of every Context. Only an owner changes the
+        records, so one read serves until the owner opens. A failure is the
+        caller's alone: it leaves the Context available.
         """
         entry = self._entry(context_id)
-        if context_id in self._quiescing:
-            raise ContextRuntimeUnavailableError(context_id)
-        if context_id in self._unavailable:
-            raise self._unavailable_error(context_id) from self._unavailable[context_id]
-        actor = self._actors.get(context_id)
-        if actor is not None:
-            return actor.state.record.declarations.resource_grants
-        try:
-            materialization = await to_thread.run_sync(
-                partial(
-                    read_current_state_partitions,
-                    context_store_path(self._instance_root, context_id),
-                    scope=MessageScope.CONTEXT,
-                    partitions=(
-                        CONTEXT_METADATA.partition,
-                        CONTEXT_RESOURCE_GRANT.partition,
-                    ),
-                )
-            )
-            require_context_metadata_owner(
-                read_context_metadata(materialization), entry
-            )
-        except Exception as error:
-            raise ContextRuntimeUnavailableError(context_id) from error
-        return CONTEXT_RESOURCE_GRANT.payloads(materialization)
+        opening = self._open_locks.setdefault(context_id, anyio.Lock())
+        async with opening:
+            if context_id in self._quiescing:
+                raise ContextRuntimeUnavailableError(context_id)
+            if context_id in self._unavailable:
+                raise self._unavailable_error(context_id) from self._unavailable[
+                    context_id
+                ]
+            actor = self._actors.get(context_id)
+            if actor is not None:
+                return actor.state.record.declarations.resource_grants
+            stored = self._stored_grants.get(context_id)
+            if stored is None:
+                try:
+                    materialization = await to_thread.run_sync(
+                        partial(
+                            read_current_state_partitions,
+                            context_store_path(self._instance_root, context_id),
+                            scope=MessageScope.CONTEXT,
+                            partitions=(
+                                CONTEXT_METADATA.partition,
+                                CONTEXT_RESOURCE_GRANT.partition,
+                            ),
+                        )
+                    )
+                    require_context_metadata_owner(
+                        read_context_metadata(materialization), entry
+                    )
+                    stored = CONTEXT_RESOURCE_GRANT.payloads(materialization)
+                except Exception as error:
+                    raise ContextRuntimeUnavailableError(context_id) from error
+                self._stored_grants[context_id] = stored
+            return stored
 
     async def read_work_end(
         self, context_id: ContextId, work_item_id: WorkItemId
@@ -1347,6 +1358,7 @@ class ContextSupervisor:
                     command_timeout_seconds=self._command_timeout_seconds,
                 )
                 self._actors[context_id] = actor
+                self._stored_grants.pop(context_id, None)
                 self._owner_artifacts[context_id] = artifacts
                 self._logs[context_id] = log
                 self._hubs[context_id] = hub

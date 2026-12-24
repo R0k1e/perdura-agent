@@ -8,6 +8,12 @@ import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.context_resources import (
+    ContextResourceGrant,
+    ResourceAudience,
+    SharedContextResource,
+)
+from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -44,6 +50,7 @@ from perdura.kernel.context.models import (
 from perdura.kernel.context.plugin_commands import (
     ConfigureContextPlugin,
 )
+from perdura.kernel.context.security_commands import ChangeContextResourceGrants
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -407,3 +414,90 @@ async def test_a_committed_command_tells_a_change_reader_which_messages_it_appen
                 names = observed.message_names.get(owner, frozenset())
         assert families_for_message_names(names) != families_for_message_names([])
         await changes.aclose()
+
+
+@pytest.mark.anyio
+async def test_shared_resources_are_read_once_while_their_owner_stays_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    owner = ContextId("a_shared")
+    shared = ContextResourceGrant(
+        resource=SharedContextResource.MEMORY,
+        audience=ResourceAudience.ALL_CONTEXTS,
+        grantee_context_id=None,
+        export_id=None,
+        access=FileAccess.READ_ONLY,
+    )
+    directory = admit_context_intent(
+        ContextDirectory(),
+        ContextProvisioningIntent(
+            initial_responsible=responsible_descriptor(owner),
+            initial_declarations=ContextDeclarations(resource_grants=(shared,)),
+            parent_endpoint=None,
+            context_id=owner,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            operation_id=OperationId("create"),
+            title="Personal",
+            instructions="Work",
+        ),
+        MessageId("provisioned"),
+    )
+
+    def supervisor():
+        return ContextSupervisor(
+            diagnostics=BindableRuntimeDiagnosticSink(),
+            activity=LogAdvanceHub(location="Context integration activity"),
+            instance_root=tmp_path,
+            directory=lambda: directory,
+            artifacts=Artifacts(),
+            clock=lambda: OccurredAt(1),
+            mailbox_capacity=4,
+            command_timeout_seconds=5,
+            shutdown_timeout_seconds=5,
+        )
+
+    async with supervisor().running() as first:
+        opened = await first.ensure_context(directory.entries[0])
+        directory = acknowledge_context_ready(
+            directory, owner, MessageId("provisioned"), opened
+        )
+
+    reads: list[Path] = []
+    read = context_supervisor.read_current_state_partitions
+
+    def counted(path: Path, **options):
+        reads.append(path)
+        return read(path, **options)
+
+    monkeypatch.setattr(context_supervisor, "read_current_state_partitions", counted)
+    async with supervisor().running() as restarted:
+        assert await restarted.read_resource_grants(owner) == (shared,)
+        assert await restarted.read_resource_grants(owner) == (shared,)
+        assert len(reads) == 1
+        with pytest.raises(ContextRuntimeUnavailableError):
+            restarted.resident_state(owner)
+        record = (await restarted.current(owner)).record
+        await restarted.submit(
+            owner,
+            Command(
+                command_id=CommandId("stop-sharing"),
+                name=CommandName("context.change_resource_grants"),
+                data=ChangeContextResourceGrants(
+                    context_id=owner,
+                    expected_revision=record.revision,
+                    resource_grants=(),
+                    message_id=MessageId("stopped-sharing"),
+                    occurred_at=OccurredAt(2),
+                    source=RuntimeMessageSource(
+                        kind=MessageSourceKind.RUNTIME,
+                        content_authority=MessageAuthority.RUNTIME,
+                        component_id=RuntimeComponentId("operator"),
+                    ),
+                ),
+            ),
+            deadline=create_local_deadline(5),
+        )
+        assert await restarted.read_resource_grants(owner) == ()
+    async with supervisor().running() as again:
+        assert await again.read_resource_grants(owner) == ()
