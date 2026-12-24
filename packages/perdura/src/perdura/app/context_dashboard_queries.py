@@ -10,6 +10,7 @@ from typing import Protocol
 
 from anyio import Lock, to_thread
 from anyio.lowlevel import checkpoint
+from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
@@ -201,6 +202,7 @@ from perdura.kernel.context.events.projections import (
     next_agent_timer_fire_at,
     next_fire_at_for_subscription,
 )
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
 from perdura.kernel.context.reply_wait import waits_only_for_reply
@@ -1172,6 +1174,36 @@ class ContextDashboardQueries:
                     )
                 )
                 continue
+            except ContextHistoryNotLoaded as error:
+                # A row that reads history its Context has not loaded is a
+                # defect of that row's read: it is logged and the row says it
+                # cannot be read, and every other row is still listed.
+                logger.exception(
+                    "A directory row read history its Context has not loaded; "
+                    "context_id={} subject={}",
+                    owner,
+                    error.subject,
+                )
+                self._rows.pop(owner, None)
+                self._home_records.pop(owner, None)
+                items.append(
+                    _DirectoryRow(
+                        item=DashboardContextDirectoryItemView(
+                            context_id=owner,
+                            parent_context_id=entry.intent.parent_context_id,
+                            layer=entry.intent.layer,
+                            title=await self._port.stored_title(call, owner),
+                            instructions=None,
+                            lifecycle=None,
+                            revision=None,
+                            availability=DashboardContextAvailability.UNAVAILABLE,
+                            unavailable_reason="Context row could not be read",
+                            unavailable_context_id=owner,
+                        ),
+                        state=None,
+                    )
+                )
+                continue
             items.append(
                 self._stating_provider_retry(self._stating_stopped_observers(row))
             )
@@ -1256,9 +1288,13 @@ class ContextDashboardQueries:
     async def _message_reads(
         self, call: BoundaryCallContext, state: ContextState
     ) -> StoredMessageReads | None:
-        """Paged reads of the Messages a current view lacks; None for a complete one."""
+        """Paged reads of what a current view lacks; None for a complete one.
 
-        if state.communication.is_complete:
+        A view lacks the Messages it did not load, and the settled inputs that
+        name an Inference when it opened without the Inbox history.
+        """
+
+        if state.communication.is_complete and state.inbox.history_loaded:
             return None
         source = stored_messages_source(self._port)
         return None if source is None else await source.stored_messages(call, state)
