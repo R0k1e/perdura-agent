@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "history-reads-load-what-they-read"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: readers that start from a Context's current state assumed its Message and Inbox history was loaded."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized fixing the reads that fail or lose Messages when a Context's history is not loaded, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "daf98d3efe75fd29ee3cc83abf9fb033036b7135" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A read of older Messages gives the same answer whether or not the Context's history is loaded."
+acceptance = ["Each fixed read has a test that fails without its fix.", "One property of the state says whether it can show every Message, and the readers that choose between state and store use it."]
+
+[change.contract.autonomy]
+allowed = ["Choose between a shared accessor and a fix at each reader", "Extend shared test helpers"]
+requires_confirmation = ["A storage format change", "A change of Agent-visible behaviour beyond the stated outcome"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce each failing read on a real Host, then read the lacking Messages from the store."
