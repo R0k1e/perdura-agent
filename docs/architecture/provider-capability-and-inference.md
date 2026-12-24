@@ -164,9 +164,17 @@ The layering is:
   is published.
 - Each provider adapter owns its wire shape and realizes a plan into the
   artifact that provider sends. The PDF renderer is shared:
-  `perdura.plugins.media_renderer` extracts text and rasterizes pages for both
-  the Codex and the litellm adapters, and only an implementation module imports
-  it, so plugin registration never loads `pypdfium2`.
+  `perdura.plugins.media_renderer` extracts text and pages and rasterizes pages
+  for every built-in adapter, and only an implementation module imports
+  it, so plugin registration never loads `pypdfium2`. Claude Code sends the
+  shown PDF page as a Messages `document` block, and a text note in its place
+  when the page cannot be prepared.
+- The Codex, Claude Code and LiteLLM Responses projections refuse content their
+  protocol cannot carry before any upstream
+  call; none leaves the content out. The Kernel writes only text and
+  `media_ref` blocks, and `media_ref` only in user and tool messages. Codex and
+  the LiteLLM Responses route share one projection of the conversation,
+  `perdura.plugins.provider_responses.project_responses_input`.
 
 Request media preparation runs in bounded workers. The shared renderer reuses
 immutable source bytes, digests and base64 through a process-owned cache bounded
@@ -299,6 +307,9 @@ On HTTP 401 or 403, both subscription providers reread the selected sign-in
 and resend the same request once if the stored access token differs. They
 only read the sign-in. Native search rechecks its admitted model source
 before rereading the sign-in. Inference and search retain their original deadlines.
+A stream event that is not valid JSON ends the attempt as a transport failure
+that keeps the usage already reported, because the lost part may be text or
+arguments of the reply.
 The transports check the HTTP status before consuming SSE, so an open stream
 cannot trigger a credential resend. A refused inference call counts as a
 provider attempt with no measured usage. The generic inference retry treats

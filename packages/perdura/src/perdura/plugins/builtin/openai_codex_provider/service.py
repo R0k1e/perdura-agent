@@ -18,7 +18,6 @@ from perdura.abi.json import JsonValue
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.native_calls import (
     NO_NATIVE_CALLS,
-    NativeCallPart,
     NativeCalls,
     NativeCallShapeError,
     native_calls,
@@ -61,7 +60,7 @@ from perdura.plugins.builtin.openai_codex_provider.credentials import (
 )
 from perdura.plugins.builtin.openai_codex_provider.identity import OPENAI_CODEX_PROVIDER
 from perdura.plugins.builtin.openai_codex_provider.input_protocol import (
-    chat_messages_to_responses_input,
+    codex_request_input,
 )
 from perdura.plugins.network_httpx import host_configured_client
 from perdura.plugins.provider_http import retry_after_seconds
@@ -69,18 +68,20 @@ from perdura.plugins.provider_inference import (
     PROVIDER_ERROR_CATEGORY,
     cause_type,
     close_stream,
-    largest_reported,
     provider_error,
+    read_stream_event,
     refused_request_text,
     refused_status_code,
-    reported_count,
     require_bound_model,
-    require_cache_within_input,
     reread_login,
     stop_sequence_list,
     stream_timeout_context,
     take_tool_choice_policy,
     truncate_at_first_stop,
+)
+from perdura.plugins.provider_responses import (
+    function_call_parts,
+    read_openai_usage,
 )
 from perdura.primitive.identities import ContextId, RunId, StepId
 from returns.result import Failure, Result, Success
@@ -722,20 +723,16 @@ def _build_codex_responses_payload(
     if not model:
         raise ValueError("Codex Responses request 'model' must be a non-empty string.")
     args = model_config.args
+    instructions, input_items = codex_request_input(
+        messages, model=model_config.model_name
+    )
     payload: dict[str, object] = {
         "model": model,
-        "input": chat_messages_to_responses_input(
-            messages, model=model_config.model_name
-        ),
+        "input": input_items,
         "store": False,
     }
-    instructions = "\n\n".join(
-        _format_message_content(message["content"])
-        for message in messages
-        if message["role"] == "system"
-    ).strip()
-    if instructions:
-        payload["instructions"] = instructions
+    if instructions.strip():
+        payload["instructions"] = instructions.strip()
     if request_options.get("tools") is not None:
         payload["tools"] = _codex_request_tools(request_options["tools"])
     configured_reasoning = args.get("reasoning")
@@ -998,21 +995,6 @@ def _codex_upstream_error_code(upstream_code: str) -> ProviderErrorCode:
     return ProviderErrorCode.INVALID_RESPONSE
 
 
-def _format_message_content(content: str | list[dict[str, object]]) -> str:
-    if isinstance(content, str):
-        return content
-    parts: list[str] = []
-    for item in content:
-        block_type = item.get("type")
-        if block_type == "text":
-            text = item.get("text")
-            if isinstance(text, str):
-                parts.append(text)
-                continue
-        parts.append(json.dumps(item, ensure_ascii=False, default=str))
-    return "\n".join(parts)
-
-
 def _responses_url(model_config: ProviderModelConfig) -> str:
     base_url = _resolve_api_base(model_config)
     return f"{base_url.rstrip('/')}/responses"
@@ -1046,16 +1028,11 @@ def _remaining_transport_timeout(deadline: LocalDeadline) -> float | None:
 
 
 def _parse_sse_line(line: str) -> CodexResponsesEvent | None:
-    if not line.startswith("data:"):
+    data = read_stream_event(line)
+    if data is None:
         return None
-    raw_data = line.removeprefix("data:").strip()
-    if not raw_data or raw_data == "[DONE]":
-        return None
-    parsed = json.loads(raw_data)
-    if not isinstance(parsed, dict):
-        return None
-    event = parsed.get("type") or parsed.get("event") or ""
-    return CodexResponsesEvent(event=str(event), data=parsed)
+    event = data.get("type") or data.get("event") or ""
+    return CodexResponsesEvent(event=str(event), data=data)
 
 
 def _extract_text_delta(event: CodexResponsesEvent) -> str:
@@ -1129,20 +1106,6 @@ def _extract_terminal_reasoning_content(event: CodexResponsesEvent) -> str:
     )
 
 
-def _call_parts_from_output_items(items: Sequence[object]) -> list[NativeCallPart]:
-    """The ``function_call`` items of a Responses ``output``, in order."""
-
-    return [
-        NativeCallPart(
-            call_id=_string_field(item, "call_id") or _string_field(item, "id"),
-            name=_string_field(item, "name"),
-            arguments=item.get("arguments"),
-        )
-        for item in items
-        if _is_object_map(item) and item.get("type") == "function_call"
-    ]
-
-
 def _extract_terminal_tool_calls(
     event: CodexResponsesEvent,
     streamed_output_items: Mapping[int, dict[str, object]],
@@ -1169,13 +1132,11 @@ def _extract_terminal_tool_calls(
     )
     if terminal_event is CodexResponsesTerminalEvent.INCOMPLETE:
         return output_limit_calls(
-            _call_parts_from_output_items(items),
+            function_call_parts(items),
             assistant_text,
             location=_TOOL_CALLS_LOCATION,
         )
-    return None, native_calls(
-        _call_parts_from_output_items(items), location=_TOOL_CALLS_LOCATION
-    )
+    return None, native_calls(function_call_parts(items), location=_TOOL_CALLS_LOCATION)
 
 
 def _record_streamed_output_item(
@@ -1214,42 +1175,8 @@ def _extract_usage(
         usage = event.data.get("usage")
     if not _is_object_map(usage):
         return None
-    input_tokens = largest_reported(
-        reported_count(usage, "input_tokens"),
-        reported_count(usage, "prompt_tokens"),
-    )
-    output_tokens = largest_reported(
-        reported_count(usage, "output_tokens"),
-        reported_count(usage, "completion_tokens"),
-    )
-    total_tokens = reported_count(usage, "total_tokens")
-    input_details = usage.get("input_tokens_details")
-    prompt_details = usage.get("prompt_tokens_details")
-    cached_tokens = largest_reported(
-        reported_count(input_details, "cached_tokens"),
-        reported_count(prompt_details, "cached_tokens"),
-    )
-    cache_write_tokens = largest_reported(
-        reported_count(input_details, "cache_write_tokens"),
-        reported_count(prompt_details, "cache_write_tokens"),
-    )
-    require_cache_within_input(
-        provider="Codex",
-        model=model_config.model_name,
-        input_tokens=input_tokens,
-        cached=cached_tokens,
-        writes=cache_write_tokens,
-        output_tokens=output_tokens,
-    )
-    usage_metrics = UsageMetrics(
-        input_tokens=input_tokens,
-        cached_input_tokens=cached_tokens,
-        cache_write_input_tokens=cache_write_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        reasoning_tokens=reported_count(
-            usage.get("output_tokens_details"), "reasoning_tokens"
-        ),
+    usage_metrics = read_openai_usage(
+        usage, provider="Codex", model=model_config.model_name
     )
     # A subscription call is not itemised by the provider, so the cost is what
     # these tokens would have cost at the configured prices.
