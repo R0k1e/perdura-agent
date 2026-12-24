@@ -453,7 +453,7 @@ def test_an_account_approval_stores_a_task_rule_on_the_requesting_context():
     account = _account()
     stronger = _account(PermissionLevel.READ_WRITE)
     result = resolve_native_approval(
-        ApprovalDecision.APPROVE, (_account_request(account, _FILE),)
+        ApprovalDecision.TASK, (_account_request(account, _FILE),)
     )
     rules = result.after.record.declarations.permissions.rules
     assert len(rules) == 1
@@ -483,6 +483,13 @@ def test_an_account_approval_stores_a_task_rule_on_the_requesting_context():
     expired = _decide(ContextLineage(nodes=(later,)), (account,))
     assert expired.missing == (account,)
     assert expired.allowed == ()
+
+
+def test_an_account_approved_once_leaves_no_rule():
+    result = resolve_native_approval(
+        ApprovalDecision.APPROVE, (_account_request(_account()),)
+    )
+    assert result.after.record.declarations == result.before.record.declarations
 
 
 def test_an_always_account_approval_is_a_continuing_rule():

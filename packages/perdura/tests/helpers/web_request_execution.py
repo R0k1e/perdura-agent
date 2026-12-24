@@ -6,15 +6,25 @@ filesystem capabilities and every permission decision use production authorities
 
 import asyncio
 import json
+import math
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import anyio
 import httpx
-from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.context import ExecutionSettings, StepKernelCtx
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
+from perdura.abi.execution.handle_work import (
+    EffectEntry,
+    HandleWork,
+    HandleWorkResult,
+    HandleWorkTimedOut,
+    PreparedHandleWork,
+)
 from perdura.abi.execution.network import (
     NetworkDestinationRequirement,
     NetworkEgressPort,
@@ -24,11 +34,14 @@ from perdura.abi.execution.network import (
 )
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationOutcome,
     OperationPhase,
+    RecordedSyscallSuccess,
     SyscallName,
     SyscallRequest,
     SyscallResult,
     operation_failure,
+    recorded_outcome_kind,
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import (
@@ -55,6 +68,13 @@ from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKi
 from perdura.infra.plugin.context_package_materialization import (
     ContextPluginRuntimeView,
 )
+from perdura.infra.runtime.effects.driver_call import DriverCall
+from perdura.infra.runtime.effects.running import (
+    EffectCall,
+    EffectRow,
+    HandedOver,
+    RunningEffects,
+)
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
@@ -73,11 +93,16 @@ from perdura.kernel.instance.settings_models import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
-from perdura.kernel.messaging.message_log import CommandCommitReceipt, PositionedMessage
+from perdura.kernel.messaging.message_log import (
+    AppendReceipt,
+    CommandCommitReceipt,
+    PositionedMessage,
+)
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_REQUEST,
     RECORD_SYSCALL_SUCCESS,
+    OperationEnd,
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
     RecordSyscallSuccess,
@@ -225,6 +250,49 @@ class AuthorizedTransportEgress(NetworkEgressPort):
         return self.authority.open_tcp(destination)
 
 
+@dataclass(frozen=True)
+class _EffectContexts:
+    """The one Context of the fixture, as the running effects write to it."""
+
+    boundary: NativeRunOperationBoundary
+
+    def resident_state(self, context_id: ContextId) -> ContextState:
+        return self.boundary.resident_state(context_id)
+
+    async def submit(
+        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+    ) -> AppendReceipt:
+        del deadline
+        self.resident_state(context_id)
+        return await self.boundary.family.submit(command)
+
+
+@dataclass(frozen=True)
+class _BegunWork(VFSDispatcher):
+    """Finishes work the fixture has begun, as the dispatcher finishes its own."""
+
+    work: HandleWork
+    seconds: float | None
+
+    async def dispatch(
+        self,
+        request: SyscallRequest,
+        ctx: StepKernelCtx,
+        entry: EffectEntry | None = None,
+    ) -> SyscallResult:
+        with anyio.move_on_after(math.inf if self.seconds is None else self.seconds):
+            value = await self.work.run()
+            if isinstance(value, HandleWorkResult):
+                value = value.value
+            return SyscallResult(value=value)
+        raise HandleWorkTimedOut(
+            self.seconds or 0.0,
+            None
+            if self.work.stopped is None
+            else self.work.stopped(OperationOutcome.TIMED_OUT),
+        )
+
+
 @dataclass
 class WebRequestExecution:
     boundary: NativeRunOperationBoundary
@@ -237,6 +305,7 @@ class WebRequestExecution:
     """What the boundary derives for the fixture's stored secrets."""
     operation_id: OperationId | None = None
     rule_sequence: int = 0
+    effects: RunningEffects = field(default_factory=RunningEffects)
 
     def grant(
         self, *requirements: PermissionRequirement, level: PermissionLevel | None = None
@@ -344,10 +413,23 @@ class WebRequestExecution:
         return self.ctx
 
     async def start(self):
+        if isinstance(self.prepared, PreparedHandleWork):
+            return await self._start_handle_work(self.prepared)
         await self.ctx.require_permissions(
             self.prepared.requirements,
             ownership=self.prepared.ownership,
             refusal_aliases=self.prepared.refusal_aliases,
+        )
+        await self.boundary.family.submit(
+            Command(
+                command_id=CommandId("web-fixture-source-started"),
+                name=RECORD_SYSCALL_EXECUTION_STARTED,
+                data=RecordSyscallExecutionStarted(
+                    operation_id=self.ctx.operation_id,
+                    message_id=MessageId("web-fixture-source-executing"),
+                    occurred_at=OccurredAt(10),
+                ),
+            )
         )
         # The dispatcher resolves declared secret inputs once, before the
         # provider runs; this fixture drives the same production port.
@@ -380,6 +462,60 @@ class WebRequestExecution:
             )
         )
         return receipt
+
+    async def _start_handle_work(self, prepared: PreparedHandleWork) -> JsonObject:
+        """Run the call as the runtime does: its Operation becomes its Handle.
+
+        A refusal before the Handle is raised here; the work's own end is
+        recorded on the Operation and read with `result`.
+        """
+
+        begin = prepared.begin
+        if begin is None:
+            raise TypeError("A web request begins at once")
+        operation_id, request = self.ctx.operation_id, self.ctx.request
+
+        async def body(entry: EffectEntry) -> OperationEnd:
+            await self.ctx.require_permissions(
+                prepared.requirements,
+                ownership=prepared.ownership,
+                refusal_aliases=prepared.refusal_aliases,
+            )
+            resolved = (
+                None
+                if self.arguments is None
+                else await self.ctx.run_owned_operations.resolve_secret_inputs(
+                    self.tool_name, self.arguments
+                )
+            )
+            await entry.start(prepared)
+            with bound_secret_arguments(resolved):
+                work = await begin(self.ctx)
+                entry.hand_over(work)
+                outcome = await DriverCall(
+                    _BegunWork(work, prepared.timeout_seconds), self.ctx
+                ).run(request, operation_id=operation_id, entry=entry)
+            if isinstance(outcome, RecordedSyscallSuccess):
+                return OperationEnd(
+                    outcome=OperationOutcome.SUCCEEDED, result=outcome.result
+                )
+            return OperationEnd(
+                outcome=recorded_outcome_kind(outcome), error=outcome.error
+            )
+
+        row = EffectRow(
+            _EffectContexts(self.boundary),
+            self.ctx.context_id,
+            operation_id,
+            request=None,
+            clock=lambda: OccurredAt(10),
+            admit=lambda _state, _operation: None,
+        )
+        answer = await self.effects.run(EffectCall(row, body))
+        self.operation_id = operation_id
+        if not isinstance(answer, HandedOver):
+            raise TypeError("A web request ended without its Handle")
+        return answer.handle
 
     async def result(self):
         if self.operation_id is None:
@@ -427,7 +563,7 @@ async def web_request_execution(
         operation,
         recorded_arguments,
         operation_id=OperationId("web-request-source"),
-        phase=OperationPhase.EXECUTING,
+        phase=OperationPhase.REQUEST_COMMITTED,
     )
     projection = executor.services.filesystem_projection.model_copy(
         update={"shared_root": private}
@@ -552,6 +688,7 @@ async def web_request_execution(
         if isinstance(driver, WebDownloadDriver):
             await driver.open_context(ctx.context_id)
         prepared = None
+        effects = RunningEffects()
         try:
             registration = next(item for item in driver.ops() if item.name == operation)
             if registration.prepare is None:
@@ -564,6 +701,7 @@ async def web_request_execution(
                 prepared,
                 tool_name=operation,
                 arguments=arguments,
+                effects=effects,
             )
             if grant_prepared:
                 peer.grant(*prepared.requirements)
@@ -572,6 +710,7 @@ async def web_request_execution(
             yield peer
         finally:
             try:
+                await effects.release_context(ctx.context_id)
                 if prepared is not None:
                     prepared.close()
             finally:

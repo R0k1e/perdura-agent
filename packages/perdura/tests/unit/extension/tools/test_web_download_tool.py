@@ -1536,7 +1536,7 @@ async def _request_materialization_echo(
         assert request.headers["authorization"] == basic
         assert request.headers["x-token"] == value
         assert request.url.params["token"] == value
-        assert set(metadata) == {"operation_id", "request_id", "method", "url"}
+        assert set(metadata) == {"operation_id", "request_id"}
         assert peer.operation_id is not None
         completion = peer.boundary.state.operations.require(peer.operation_id)
         assert str(completion.operation_id) == metadata["operation_id"]
