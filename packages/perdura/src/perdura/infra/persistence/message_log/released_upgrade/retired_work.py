@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
+from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS
 from perdura.abi.execution.syscall import (
@@ -314,6 +315,8 @@ class RetiredWork:
     # The commands that settled what a stopped Host left open, each with the
     # Messages it committed, for the log to append in this order.
     settlements: tuple[tuple[Command, tuple[Message, ...]], ...] = ()
+    # Every Run the store recorded; the conversion removes them all.
+    run_ids: frozenset[RunId] = frozenset()
 
 
 def _payloads(
@@ -689,12 +692,32 @@ def _completion(operation: NativeOperationRecord) -> _Completion | None:
     return _Completion.model_validate(value) if isinstance(value, dict) else None
 
 
+# The Handles whose work another Context does: it records their end itself,
+# however the code that asked ended, as it does for a current build.
+_CONTEXT_HANDLES = frozenset(
+    (
+        ContextHostOperation.OPEN.value,
+        ContextHostOperation.CREATE.value,
+        ContextHostOperation.DELEGATE.value,
+    )
+)
+
+
+def _goes_on(operation: NativeOperationRecord) -> bool:
+    """Whether the Operation is a Handle another Context still works on."""
+
+    return (
+        operation.phase is OperationPhase.EXECUTING
+        and operation.request.name in _CONTEXT_HANDLES
+    )
+
+
 def _settle(
     operation: NativeOperationRecord, *, at: float
 ) -> tuple[NativeOperationRecord, tuple[Command, tuple[Message, ...]] | None]:
     """An Operation a stopped Host left open, settled as the Host would."""
 
-    if operation.phase is OperationPhase.SETTLED:
+    if operation.phase is OperationPhase.SETTLED or _goes_on(operation):
         return operation, None
     command = settle_interrupted_operation(
         operation.model_copy(update={"authorization": None}),
@@ -895,6 +918,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         operations=operations,
         removed_operations=frozenset(models),
         settlements=tuple(settlements),
+        run_ids=frozenset(RunId(run_id) for run_id in runs),
     )
 
 
@@ -1007,7 +1031,7 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
     _rewrite_typed(
         connection,
         CONTEXT_EVENT_SUBSCRIPTION,
-        lambda record: _subscribed_by_context(record, inference_of),
+        lambda record: _subscribed_by_context(record, work.run_ids),
         position=position,
     )
     _rewrite_typed(
@@ -1032,16 +1056,16 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
 
 
 def _subscribed_by_context(
-    record: EventSubscriptionRecord, inference_of: Mapping[RunId, OperationId]
+    record: EventSubscriptionRecord, runs: frozenset[RunId]
 ) -> EventSubscriptionRecord:
     """A subscription a released Run registered, as the Context's own.
 
-    The Run is an ended Inference now; the subscription goes on observing the
-    Context's folders, as one code registers does.
+    The Run is an ended Inference now, or gone; the subscription goes on
+    observing the Context's folders, as one code registers does.
     """
 
     subscription = record.subscription
-    if subscription.registered_by_run_id not in inference_of:
+    if subscription.registered_by_run_id not in runs:
         return record
     return record.model_copy(
         update={

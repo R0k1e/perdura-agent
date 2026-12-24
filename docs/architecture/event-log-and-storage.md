@@ -402,6 +402,8 @@ row. They are current Messages the current reader decodes, and they wake no
 Agent and send nothing: the input such a Run answered stays for the Context.
 Work whose end a stored Message states, such as a Run that waited for input,
 points to that Message, and a store with no open work gains no row.
+A workspace or Agent a Step opened and that still works is not settled: it
+records its own end, as it does for a current build.
 What named a Run in current state names its Inference: an input the Run
 read or held for its prompt is claimed by that Inference, a pause or cancel
 asked of the Run controls it, and a subscription the Run registered is the

@@ -21,6 +21,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
+    OperationPhase,
     SyscallError,
 )
 from perdura.abi.notice.message import Message
@@ -256,7 +257,13 @@ async def test_what_a_stopped_host_left_open_is_settled_as_it_would_be(
         assert all(
             message.meta.name in _SETTLEMENT_NAMES for message in appended.values()
         )
-        if not open_runs:
+        open_operations = [
+            operation
+            for operation in _state(source).current_operations.operations
+            if operation.phase is not OperationPhase.SETTLED
+        ]
+        # A store whose work had all ended gains no row.
+        if not open_runs and not open_operations:
             assert not appended
         for record, archived in zip(
             state.code_runs.records, state.archived_code_runs, strict=True
