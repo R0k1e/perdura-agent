@@ -86,7 +86,7 @@ from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailOperationPort,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.plugins.builtin.email.adapter import StandardEmailAdapter
 from perdura.plugins.gateway.common.attachments import MAX_INGRESS_BYTES

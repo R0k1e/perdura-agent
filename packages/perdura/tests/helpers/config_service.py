@@ -13,8 +13,8 @@ from perdura.infra.persistence.security.secrets.factory import build_secret_back
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ExecutionConfig, RuntimeConfig
+from perdura.kernel.instance.rows import InstanceRows
 
 from helpers.instance_state import build_empty_instance_state
 
@@ -59,7 +59,7 @@ def build_test_config_service(
     plugin_registry: ProviderCatalog | None = None,
     storage: ConfigStore | None = None,
     secret_backend: SecretOperationPort | None = None,
-    instance_state: Callable[[], InstanceState] | None = None,
+    instance_state: Callable[[], InstanceRows] | None = None,
 ) -> ConfigService:
     paths = (
         resolve_perdura_paths()

@@ -65,7 +65,6 @@ from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.history_import_commands import (
     IMPORT_CHANNEL_HISTORY,
@@ -100,6 +99,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,

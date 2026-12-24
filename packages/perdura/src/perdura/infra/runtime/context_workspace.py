@@ -15,10 +15,8 @@ from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.sandbox_errors import WorkspaceFolderMissing
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.durable_io import make_directories
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 
 
 class CurrentRunFilesystem:
@@ -38,7 +36,6 @@ class CurrentRunFilesystem:
     def _projection(
         self,
         context_id: ContextId,
-        run_id: RunId | None,
         personal: ContextId,
         workspace_id: ContextId | None,
     ) -> ContextFilesystemProjection:
@@ -47,7 +44,7 @@ class CurrentRunFilesystem:
         user = self._directories.roots(personal)
         return ContextFilesystemProjection(
             context_id=context_id,
-            run_id=run_id,
+            run_id=None,
             workdir=workspace.workspace.resolve(),
             shared_root=context_shared_root(
                 self._directories.instance_root, context_id
@@ -59,39 +56,12 @@ class CurrentRunFilesystem:
             user_owner_context_id=user.workspace_owner_context_id,
         )
 
-    async def projection_held(self, run: RunRecord) -> ContextFilesystemProjection:
-        self._coordinator.require_held()
-        state = await self._contexts.current(run.invocation.context_id)
-        actual = run_by_id(state, run.invocation.run_id)
-        if (
-            actual.invocation != run.invocation
-            or actual.configuration != run.configuration
-        ):
-            raise ValueError("Run filesystem requires its actual frozen invocation")
-        await self._configurations.require_context_access_held(state.record.context_id)
-        lineage = await self._configurations.lineage_for_held(state)
-        return self._projection(
-            run.invocation.context_id,
-            run.invocation.run_id,
-            lineage.nodes[0].context_id,
-            workspace_of((node.context_id, node.layer) for node in lineage.nodes),
-        )
-
-    async def frozen_projection(self, run: RunRecord) -> ContextFilesystemProjection:
-        return self._projection(
-            run.invocation.context_id,
-            run.invocation.run_id,
-            run.configuration.lineage[0].context_id,
-            run.configuration.workspace_id,
-        )
-
     def context_projection_held(
         self, configuration: ResolvedContext
     ) -> ContextFilesystemProjection:
         self._coordinator.require_held()
         return self._projection(
             configuration.lineage[-1].context_id,
-            None,
             configuration.lineage[0].context_id,
             configuration.workspace_id,
         )
@@ -106,22 +76,12 @@ class CurrentRunFilesystem:
         lineage = await self._configurations.lineage_for_held(state)
         current = self._projection(
             context_id,
-            None,
             lineage.nodes[0].context_id,
             workspace_of((node.context_id, node.layer) for node in lineage.nodes),
         )
         admitted = self.context_projection_held(configuration)
         if current != admitted:
             raise PermissionError("Context directory ownership changed")
-        return admitted
-
-    async def authorized_projection_held(
-        self, run: RunRecord
-    ) -> ContextFilesystemProjection:
-        current = await self.projection_held(run)
-        admitted = await self.frozen_projection(run)
-        if current != admitted:
-            raise PermissionError("Run directory ownership changed")
         return admitted
 
     def provision_context_directories_held(

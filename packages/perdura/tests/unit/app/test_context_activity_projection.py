@@ -469,7 +469,6 @@ def _recorded_step(
         work_item_ids=(),
         error=None,
         execution_ms=None,
-        step=step,
     )
     return code_run, started, terminal
 

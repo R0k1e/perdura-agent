@@ -45,7 +45,7 @@ def test_builtin_package_registers_native_context_tools_and_handles() -> None:
     assert status.status is PluginLoadStatus.LOADED, status.error
 
     assert {
-        tool.contract.name for tool in registry.discover_modules()["workspace"]
+        tool.name for tool in registry.iter_tool_specs() if tool.module == "workspace"
     } == {
         "list",
         "open",
@@ -56,9 +56,9 @@ def test_builtin_package_registers_native_context_tools_and_handles() -> None:
         "AgentHandle",
         "CommunicationMessageHandle",
     }
-    assert {tool.contract.name for tool in registry.discover_modules()["agents"]} == {
-        "create"
-    }
+    assert {
+        tool.name for tool in registry.iter_tool_specs() if tool.module == "agents"
+    } == {"create"}
     snapshot = registry.build_tool_docs_snapshot()
     capabilities = snapshot.shape_docs["ContextCapabilitiesDict"]
     assert tuple(field.name for field in capabilities.fields) == tuple(

@@ -16,14 +16,12 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
 from perdura.kernel.context.rows import (
-    CONTEXT as CONTEXT_KIND,
-)
-from perdura.kernel.context.rows import (
     SECRET_BINDING,
     SECRET_DISABLED,
     SETTINGS,
     VALUE,
     ContextTransaction,
+    context_of,
 )
 from perdura.kernel.context.security_commands import (
     CHANGE_CONTEXT_SECRET,
@@ -99,7 +97,7 @@ async def test_a_command_answers_a_retry_as_before_and_acts_once(tmp_path) -> No
 
     assert again.receipt == first.receipt
     assert again.transaction is None
-    context = await store.read(lambda rows: rows.get(CONTEXT_KIND, "singleton"))
+    context = await store.read(context_of)
     settings = await store.read(lambda rows: rows.get(SETTINGS, "singleton"))
     assert context is not None and context.revision == 1
     assert settings is not None and settings.sandbox is SandboxMode.READ_ONLY

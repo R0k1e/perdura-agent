@@ -100,6 +100,10 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, JsonValue
 
+# How many of a chain's newest verdicts say whether an observation is a repeat.
+# A chain that never changes state is unbounded; a repeat is looked for here.
+PROGRESS_WINDOW = 64
+
 CODE_RUN_CLAIMED = parse_message_name("code_run.claimed")
 CODE_RUN_CANCEL_REQUESTED = parse_message_name("code_run.cancel_requested")
 
@@ -164,7 +168,9 @@ def end_inference(tx: ContextTransaction, data: EndInference) -> None:
             "Inference result requires its exact queued execution and input"
         )
     if ended.goal_revision != goal_revision(tx):
-        raise ContextCommandRefused("Inference end requires its current goal")
+        raise ContextCommandRefused(
+            "Inference end requires its current open Context and goal"
+        )
     admission = require_open_inference(tx, origin)
     staged = sections_head(tx).maintenance
     if staged is not None and staged.inference_id == origin.operation_id:
@@ -318,7 +324,7 @@ def record_request(tx: ContextTransaction, data: RecordInferenceRequest) -> None
         )
     if request.problem is not None:
         chain = inference_chain(tx, origin)
-        previous = latest_progress(tx, chain)
+        previous = next(iter(chain_progress(tx, chain, limit=1)), None)
         streak = 1 if previous is None else previous.streak + 1
         request = request.model_copy(
             update={
@@ -467,22 +473,24 @@ def put_turn(
     )
 
 
-def latest_progress(tx: ContextTransaction, chain: str) -> StepProgress | None:
-    """The newest verdict of one chain's CodeRuns and rejected answers."""
+def chain_progress(
+    tx: ContextTransaction, chain: str, *, limit: int = PROGRESS_WINDOW
+) -> tuple[StepProgress | None, ...]:
+    """The verdicts of one chain's CodeRuns and rejected answers, newest first."""
 
-    page = RowPage(lookup=("chain", chain), limit=1, newest_first=True)
-    rejected = next((turn for _number, turn in tx.page(TURN, page)), None)
-    settled = next((item for _number, item in tx.page(CODE_RUN_SETTLEMENT, page)), None)
-    if settled is None or rejected is None:
-        latest = rejected if settled is None else settled
-        return None if latest is None else latest.progress
-    record = tx.get(CODE_RUN_RECORD, str(settled.claim.code_run_id))
-    ended = None if record is None else record.settled_at
-    return (
-        settled.progress
-        if ended is not None and ended >= rejected.completed_at
-        else rejected.progress
-    )
+    page = RowPage(lookup=("chain", chain), limit=limit, newest_first=True)
+    settled = [item for _number, item in tx.page(CODE_RUN_SETTLEMENT, page)]
+    rejected = [turn for _number, turn in tx.page(TURN, page)]
+    if not rejected:
+        return tuple(item.progress for item in settled)
+    verdicts = [
+        (record.settled_at or 0.0, item.progress)
+        for item in settled
+        if (record := tx.get(CODE_RUN_RECORD, str(item.claim.code_run_id))) is not None
+    ]
+    verdicts.extend((turn.completed_at, turn.progress) for turn in rejected)
+    verdicts.sort(key=lambda verdict: verdict[0], reverse=True)
+    return tuple(progress for _at, progress in verdicts[:limit])
 
 
 def continued_inference(
@@ -730,10 +738,10 @@ __all__ = [
     "INFERENCE_COMMANDS",
     "active_inference",
     "answered_work",
+    "chain_progress",
     "continued_inference",
     "end_lifecycle",
     "inference_chain",
-    "latest_progress",
     "next_number",
     "put_turn",
     "record_open_request",

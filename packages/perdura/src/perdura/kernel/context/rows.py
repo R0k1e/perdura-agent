@@ -95,6 +95,7 @@ from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.actor_current_state import parse_actor_state_record_key
 from perdura.kernel.messaging.json_codec import canonical_json, canonical_model_json
 from perdura.kernel.messaging.rows import (
+    CONTEXT_ROW_KIND,
     KindTable,
     RowKind,
     RowPage,
@@ -170,7 +171,9 @@ def _sent_message(row: NativeOperationRecord) -> str | None:
 # The call that saves a page's bytes: its file rests on that page.
 WEB_DOWNLOAD = "web.download"
 
-CONTEXT = RowKind("context", (ContextMetadata,), _only)
+CONTEXT = RowKind(
+    CONTEXT_ROW_KIND, (ContextMetadata,), lambda row: (str(row.context_id),)
+)
 RECLAIM_ARCHIVE = RowKind("reclaim_archive", (ContextReclaimArchive,), _only)
 GOAL_REVISION = RowKind("goal_revision", (CodeGoalRevision,), _only)
 
@@ -523,9 +526,10 @@ CONTEXT_KINDS = KindTable(
 def context_of(rows: RowReader) -> ContextMetadata:
     """The Context itself, which every Command but its creation needs."""
 
-    context = rows.get(CONTEXT, "singleton")
-    if context is None:
+    held = rows.all(CONTEXT)
+    if not held:
         raise LookupError("The Context does not exist")
+    (context,) = held
     return context
 
 

@@ -12,16 +12,14 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.interrupted_request import OpenModelRequest
-from perdura.kernel.context.models import ContextMetadata, ContextRecord
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
 from perdura.kernel.context.settings_commands import (
     CONTEXT_SETTINGS_CHANGED,
     ContextSettingsChanged,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.row_commands import (
@@ -34,6 +32,7 @@ from perdura.primitive.identities import (
     CommandId,
     CommandName,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
@@ -139,10 +138,8 @@ async def open_context_store(path: Path, *rows: BaseModel) -> ContextStore:
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
         owner_id=ActorStateOwnerId(str(CONTEXT)),
-        initial_plan=plan_initial_context_state(
-            ContextState(record=ContextRecord.model_validate(context.model_dump()))
-        ),
+        first_rows=lambda rows: ContextTransaction(rows, LogPosition(0)).put(context),
     )
     store = ContextStore(log)
-    await store.step(lambda tx: tx.put(context, *rows))
+    await store.step(lambda tx: tx.put(*rows))
     return store

@@ -13,7 +13,6 @@ from perdura.kernel.context.visibility_catalog import (
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import PluginName
@@ -32,7 +31,7 @@ def context_message_registry() -> EffectiveMessageDefinitionRegistry:
         additional_registrations=(),
     )
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     return definitions
 
 

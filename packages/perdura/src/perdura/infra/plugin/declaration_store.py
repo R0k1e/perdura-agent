@@ -1,19 +1,14 @@
-"""Persist completed admission declarations once for each package digest."""
+"""One declaration document per package digest: shipped, or admitted once."""
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping
-from concurrent.futures import Future
-from dataclasses import dataclass
-from enum import StrEnum
+from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
-from threading import Lock
 
 import perdura.abi
 import perdura.app.plugin_host
-import portalocker
 from perdura.abi.plugin.declaration_document import (
     PLUGIN_DECLARATION_FORMAT_REVISION,
     PluginDeclarationDocument,
@@ -25,10 +20,6 @@ from perdura.app.plugin_host.validation.model import (
     ValidationTarget,
 )
 from perdura.infra.plugin.package_archive import PluginDeclarationValidator
-from perdura.infra.plugin.user_declaration_cache import (
-    UserDeclarationCache,
-    user_declaration_cache_root,
-)
 from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.infra.runtime.instance_cache import CacheArea, InstanceCache
 from perdura.primitive.durable_io import make_directories
@@ -109,95 +100,19 @@ def declaration_key(
     return hashlib.sha256(f"{digest}:{sources}:{format_revision}".encode()).hexdigest()
 
 
-class DeclarationSource(StrEnum):
-    """Where one digest's document came from when this store obtained it."""
-
-    CACHED = "cached"
-    SHIPPED = "shipped"
-    SHARED = "shared"
-    ADMITTED = "admitted"
-
-
-@dataclass(frozen=True, slots=True)
-class DeclarationReport:
-    """Where a set of digests obtained their documents, and what shipped."""
-
-    shipped_documents_present: bool
-    sources: Mapping[PluginContentDigest, DeclarationSource]
-
-    def count(self, source: DeclarationSource) -> int:
-        return sum(1 for found in self.sources.values() if found is source)
-
-    @property
-    def shipped_stale(self) -> bool:
-        """Shipped documents exist, yet some digest did not use one."""
-
-        return self.shipped_documents_present and any(
-            found in (DeclarationSource.SHARED, DeclarationSource.ADMITTED)
-            for found in self.sources.values()
-        )
-
-
 class _RejectedDeclaration(Exception):
     def __init__(self, result: PluginValidationResult) -> None:
         self.result = result
         super().__init__("Plugin admission did not produce valid declarations")
 
 
-class _DeclarationProducer:
-    """Process owner of root-independent, immutable admission documents."""
-
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._attempts: dict[PluginContentDigest, Future[PluginValidationResult]] = {}
-
-    def produce(
-        self,
-        validator: PluginDeclarationValidator,
-        target: ValidationTarget,
-        digest: PluginContentDigest,
-    ) -> PluginValidationResult:
-        with self._lock:
-            attempt = self._attempts.get(digest)
-            producer = attempt is None
-            if attempt is None:
-                attempt = Future()
-                self._attempts[digest] = attempt
-        if not producer:
-            return attempt.result()
-        try:
-            result = validator(target, content_digest=digest)
-            if (
-                result.declarations is not None
-                and result.declarations.content_digest != digest
-            ):
-                raise ValueError("Admission produced a declaration for another digest")
-        except BaseException as error:
-            attempt.set_exception(error)
-            with self._lock:
-                self._attempts.pop(digest)
-            raise
-        attempt.set_result(result)
-        if result.declarations is None or any(
-            item.severity is RuleSeverity.ERROR for item in result.violations
-        ):
-            with self._lock:
-                self._attempts.pop(digest)
-        return result
-
-
-_DECLARATION_PRODUCER = _DeclarationProducer()
-
-
 class PluginDeclarationStore:
-    """An Instance owns immutable declaration artifacts and admission attempts.
+    """Read a package's shipped document, or admit it into the Instance cache.
 
-    The in-flight owner joins threads, while the cache-area build lock joins
-    processes. A rejected or interrupted validation publishes no artifact and
-    can be retried. Warm readers share the already decoded immutable document.
-    A digest-keyed shipped document is a production source for the same store,
-    and the user-level cache is the next one: a document any Instance of this
-    user admitted under the same key is reused without a validation child.
+    The cache area owns the build of one key, so threads of one Host admit a
+    package once and a rejected or interrupted admission publishes nothing.
+    Admission is a pure function of the key, so two processes that both miss
+    it publish the same document and either may win.
     """
 
     def __init__(
@@ -205,49 +120,23 @@ class PluginDeclarationStore:
         cache: InstanceCache,
         *,
         validator: PluginDeclarationValidator = validate_plugin_declaration_shape,
-        shared_root: Path | None = None,
-        user_cache_root: Path | None = None,
-        source_digest: str | None = None,
+        shipped_root: Path | None = None,
     ) -> None:
         self._area: CacheArea = cache.area(PLUGIN_DECLARATIONS_AREA)
         self._validator = validator
-        self._shared_root = shared_root
-        self._user = (
-            None if user_cache_root is None else UserDeclarationCache(user_cache_root)
-        )
-        self._sources: dict[PluginContentDigest, DeclarationSource] = {}
-        self._source_digest = source_digest
-        self._lock = Lock()
+        self._shipped_root = shipped_root
         self._results: dict[PluginContentDigest, PluginValidationResult] = {}
-        self._attempts: dict[PluginContentDigest, Future[PluginValidationResult]] = {}
+        self._admitted: set[PluginContentDigest] = set()
 
     @property
     def root(self) -> Path:
         return self._area.root
 
-    @classmethod
-    def for_user(cls, cache: InstanceCache) -> PluginDeclarationStore:
-        """The production store: shipped documents, then the user's shared cache."""
+    def admitted_beside_shipped(self, digests: Iterable[PluginContentDigest]) -> int:
+        """How many of `digests` this store admitted although documents shipped."""
 
-        return cls(
-            cache,
-            shared_root=shipped_declaration_documents_root(),
-            user_cache_root=user_declaration_cache_root(),
-        )
-
-    def report(self, digests: Iterable[PluginContentDigest]) -> DeclarationReport:
-        """Where each of `digests` obtained its document in this store."""
-
-        with self._lock:
-            sources = {
-                digest: self._sources[digest]
-                for digest in digests
-                if digest in self._sources
-            }
-        return DeclarationReport(
-            shipped_documents_present=_has_shipped_documents(self._shared_root),
-            sources=sources,
-        )
+        admitted = sum(1 for digest in digests if digest in self._admitted)
+        return admitted if _has_shipped_documents(self._shipped_root) else 0
 
     def shipped_declarations(
         self, digest: PluginContentDigest
@@ -258,23 +147,13 @@ class PluginDeclarationStore:
         missing document means the code was not built.
         """
 
-        with self._lock:
-            completed = self._results.get(digest)
-        if completed is not None and completed.declarations is not None:
-            return completed.declarations
-        encoded = _read_shipped_document(
-            self._shared_root, digest, declaration_key(digest, self._source_digest)
-        )
-        if encoded is None:
+        document = self._shipped(digest)
+        if document is None:
             raise ValueError(
                 "A core plugin's shipped declaration document is missing; "
-                f"digest={digest} root={self._shared_root}; regenerate it with "
+                f"digest={digest} root={self._shipped_root}; regenerate it with "
                 "the checkout's prepare step or reinstall"
             )
-        document = decode_plugin_declaration_document(encoded)
-        with self._lock:
-            self._results[digest] = PluginValidationResult(declarations=document)
-            self._sources[digest] = DeclarationSource.SHIPPED
         return document
 
     def validate_declarations(
@@ -283,146 +162,76 @@ class PluginDeclarationStore:
         *,
         content_digest: PluginContentDigest,
     ) -> PluginValidationResult:
-        with self._lock:
-            completed = self._results.get(content_digest)
-            if completed is not None:
-                return completed
-            attempt = self._attempts.get(content_digest)
-            producer = attempt is None
-            if attempt is None:
-                attempt = Future()
-                self._attempts[content_digest] = attempt
-        if not producer:
-            return attempt.result()
-        try:
-            result = self._validate_persisted(target, content_digest)
-        except BaseException as error:
-            attempt.set_exception(error)
-            with self._lock:
-                self._attempts.pop(content_digest)
-            raise
-        with self._lock:
-            if result.declarations is not None:
-                self._results[content_digest] = result
-            attempt.set_result(result)
-            self._attempts.pop(content_digest)
-        return result
-
-    def _validate_persisted(
-        self, target: ValidationTarget, digest: PluginContentDigest
-    ) -> PluginValidationResult:
-        produced: PluginValidationResult | None = None
-        source = DeclarationSource.CACHED
-        key = declaration_key(digest, self._source_digest)
+        shipped = self._shipped(content_digest)
+        if shipped is not None:
+            return self._results[content_digest]
 
         def build(staging: Path) -> None:
-            nonlocal produced, source
-            encoded = _read_shipped_document(self._shared_root, digest, key)
-            if encoded is not None:
-                source = DeclarationSource.SHIPPED
-                produced = PluginValidationResult(
-                    declarations=decode_plugin_declaration_document(encoded)
-                )
-            else:
-                encoded, produced, source = self._shared_or_admitted(
-                    target, digest, key
-                )
-            make_directories(staging.parent)
-            staging.mkdir()
-            (staging / _DOCUMENT_NAME).write_bytes(encoded)
+            admitted = self._validator(target, content_digest=content_digest)
+            document = admitted.declarations
+            if document is not None and document.content_digest != content_digest:
+                raise ValueError("Admission produced a declaration for another digest")
+            if document is None or any(
+                item.severity is RuleSeverity.ERROR for item in admitted.violations
+            ):
+                raise _RejectedDeclaration(admitted)
+            make_directories(staging)
+            (staging / _DOCUMENT_NAME).write_text(
+                document.model_dump_json(), encoding="utf-8"
+            )
+            self._results[content_digest] = admitted
+            self._admitted.add(content_digest)
 
         def verify(entry: Path) -> bool:
-            try:
-                document = decode_plugin_declaration_document(
-                    (entry / _DOCUMENT_NAME).read_bytes()
-                )
-            except (OSError, ValueError):
-                return False
-            return document.content_digest == digest
+            return _read_document(entry, content_digest) is not None
 
-        # This is a cache entry lock too: the ordinary cache reclaimer cannot
-        # unlink a build identity while its validation owns the lock.
-        lock_path = self.root / f"admission-{key}.lock"
-        self._area.require_available()
-        make_directories(self.root)
-        with portalocker.Lock(lock_path, mode="a+b", timeout=180):
-            try:
-                entry = self._area.hold_for_lifetime(key, build=build, verify=verify)
-            except _RejectedDeclaration as rejected:
-                return rejected.result
-            with self._lock:
-                self._sources[digest] = source
-            if produced is not None:
-                return produced
-            return PluginValidationResult(
-                declarations=decode_plugin_declaration_document(
-                    (entry / _DOCUMENT_NAME).read_bytes()
-                )
+        try:
+            entry = self._area.hold_for_lifetime(
+                declaration_key(content_digest), build=build, verify=verify
             )
+        except _RejectedDeclaration as rejected:
+            return rejected.result
+        if content_digest not in self._results:
+            self._results[content_digest] = PluginValidationResult(
+                declarations=_read_document(entry, content_digest)
+            )
+        return self._results[content_digest]
 
-    def _shared_or_admitted(
-        self, target: ValidationTarget, digest: PluginContentDigest, key: str
-    ) -> tuple[bytes, PluginValidationResult, DeclarationSource]:
-        """Take the user's shared document, or admit and share a new one."""
+    def _shipped(self, digest: PluginContentDigest) -> PluginDeclarationDocument | None:
+        """The shipped or already read document of `digest`, decoded once."""
 
-        user = self._user
-        if user is None:
-            encoded, produced = self._admit(target, digest)
-            return encoded, produced, DeclarationSource.ADMITTED
-        found = user.read(key, digest)
-        if found is not None:
-            return found, _decoded(found), DeclarationSource.SHARED
-        with user.admitting(key) as available:
-            if available:
-                found = user.read(key, digest)
-                if found is not None:
-                    return found, _decoded(found), DeclarationSource.SHARED
-            encoded, produced = self._admit(target, digest)
-            if available:
-                user.publish(key, digest, encoded)
-            return encoded, produced, DeclarationSource.ADMITTED
-
-    def _admit(
-        self, target: ValidationTarget, digest: PluginContentDigest
-    ) -> tuple[bytes, PluginValidationResult]:
-        produced = _DECLARATION_PRODUCER.produce(self._validator, target, digest)
-        document = produced.declarations
-        if document is None or any(
-            item.severity is RuleSeverity.ERROR for item in produced.violations
-        ):
-            raise _RejectedDeclaration(produced)
-        return document.model_dump_json().encode("utf-8"), produced
+        completed = self._results.get(digest)
+        if completed is None and self._shipped_root is not None:
+            document = _read_document(
+                self._shipped_root / declaration_key(digest), digest
+            )
+            if document is not None:
+                completed = PluginValidationResult(declarations=document)
+                self._results[digest] = completed
+        return None if completed is None else completed.declarations
 
 
-def _decoded(encoded: bytes) -> PluginValidationResult:
-    return PluginValidationResult(
-        declarations=decode_plugin_declaration_document(encoded)
-    )
-
-
-def _has_shipped_documents(shared_root: Path | None) -> bool:
-    if shared_root is None:
+def _has_shipped_documents(shipped_root: Path | None) -> bool:
+    if shipped_root is None:
         return False
     try:
-        return any(child.is_dir() for child in shared_root.iterdir())
+        return any(child.is_dir() for child in shipped_root.iterdir())
     except OSError:
         return False
 
 
-def _read_shipped_document(
-    shared_root: Path | None, digest: PluginContentDigest, key: str
-) -> bytes | None:
-    if shared_root is None:
-        return None
-    path = shared_root / key / _DOCUMENT_NAME
+def _read_document(
+    entry: Path, digest: PluginContentDigest
+) -> PluginDeclarationDocument | None:
+    """The document in `entry`, or None unless it decodes and names `digest`."""
+
     try:
-        raw = path.read_bytes()
-        document = decode_plugin_declaration_document(raw)
+        document = decode_plugin_declaration_document(
+            (entry / _DOCUMENT_NAME).read_bytes()
+        )
     except (OSError, ValueError):
         return None
-    if document.content_digest != digest:
-        return None
-    return raw
+    return document if document.content_digest == digest else None
 
 
 def retained_declaration_keys(cache_root: Path) -> frozenset[str]:

@@ -34,9 +34,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
 )
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-)
+from perdura.infra.runtime import context_artifacts
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.context import actor
 from perdura.kernel.context.code_run_state import CodeRunOutcome
@@ -170,18 +168,14 @@ async def _delete(host: LaneHost, workspace: str) -> None:
 
 
 def _quarantine(monkeypatch: pytest.MonkeyPatch, workspace: str) -> None:
-    original = PinnedPluginMessageDefinitionPublicationLoader.load_current
+    original = context_artifacts.require_context_packages
 
-    async def load_current(loader, state):
-        if isinstance(state, ContextState) and str(state.record.context_id) == (
-            workspace
-        ):
-            raise RuntimeError("injected Plugin definition loading failure")
-        return await original(loader, state)
+    def require(state, catalog, *, builtin_names):
+        if str(state.record.context_id) == workspace:
+            raise RuntimeError("injected opening failure")
+        original(state, catalog, builtin_names=builtin_names)
 
-    monkeypatch.setattr(
-        PinnedPluginMessageDefinitionPublicationLoader, "load_current", load_current
-    )
+    monkeypatch.setattr(context_artifacts, "require_context_packages", require)
 
 
 def _notices(state: ContextState) -> list[JsonObject]:

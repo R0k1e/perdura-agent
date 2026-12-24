@@ -15,7 +15,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from helpers.host_environment import TEST_HOST_DEFAULTS
+from helpers.instance_actor import committed_rows, open_instance_log
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
@@ -27,13 +27,9 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
     CURRENT_MESSAGE_LOG_GENERATION,
 )
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
-from perdura.kernel.actor.instance_current_state import assemble_instance_state
 from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.messaging.actor_state_partitions import (
-    CONTEXT_STATE_PARTITIONS,
-    INSTANCE_STATE_PARTITIONS,
-)
+from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 
 pytestmark = [
     pytest.mark.anyio,
@@ -74,14 +70,11 @@ async def test_a_released_instance_upgrades_and_every_record_decodes(
     assert sorted(
         (item.from_generation, item.to_generation) for item in report.upgrades
     ) == [(1, CURRENT_MESSAGE_LOG_GENERATION)] * len(stores)
-    instance = assemble_instance_state(
-        read_current_state_partitions(
-            instance_store,
-            scope=MessageScope.INSTANCE,
-            partitions=INSTANCE_STATE_PARTITIONS,
-        ),
-        host_defaults=TEST_HOST_DEFAULTS,
-    )
+    log = await open_instance_log(instance_store)
+    try:
+        instance = await committed_rows(log)
+    finally:
+        await log.close()
     assert len(instance.contexts.entries) == len(context_stores)
     delivered = False
     for store in stores:

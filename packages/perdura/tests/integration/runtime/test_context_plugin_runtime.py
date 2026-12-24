@@ -51,7 +51,6 @@ from perdura.infra.plugin.package_archive import (
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import (
@@ -62,6 +61,7 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
@@ -110,8 +110,13 @@ class VersionedCallable(Protocol):
     def __call__(self) -> str: ...
 
 
+def _versioned_tool_class(registry: PluginRegistry) -> type:
+    (module, _) = registry.sandbox_modules(registry.iter_tool_specs())
+    return resolve_tool_class(module.tools[0])
+
+
 def _invoke_versioned_tool(registry: PluginRegistry) -> str:
-    tool = resolve_tool_class(registry.discover_modules()["versioned"][0])()
+    tool = _versioned_tool_class(registry)()
     if not isinstance(tool, VersionedCallable):
         raise TypeError("Package did not provide its callable Tool")
     return tool()
@@ -365,10 +370,7 @@ def register(ctx):
             configuration = resolve_context(ContextLineage(nodes=(record,)))
             await runtime.ensure(configuration)
             views.append(runtime.runtime_for(configuration))
-        tool_classes = [
-            resolve_tool_class(view.registry.discover_modules()["versioned"][0])
-            for view in views
-        ]
+        tool_classes = [_versioned_tool_class(view.registry) for view in views]
         assert tool_classes[0] is tool_classes[1]
 
         async def count(registry: PluginRegistry, context_id: str) -> int:
@@ -399,15 +401,12 @@ def register(ctx):
         changed_configuration = resolve_context(ContextLineage(nodes=(changed_record,)))
         await runtime.ensure(changed_configuration)
         replacement = runtime.runtime_for(changed_configuration)
-        assert (
-            resolve_tool_class(replacement.registry.discover_modules()["versioned"][0])
-            is tool_classes[0]
-        )
+        assert _versioned_tool_class(replacement.registry) is tool_classes[0]
         assert replacement.driver_registry is views[-1].driver_registry
         assert await count(replacement.registry, "second") == 3
         assert await count(views[1].registry, "second") == 4
         assert await count(views[0].registry, "first") == 3
-        roots = {view.package_roots[0][1] for view in (*views, replacement)}
+        roots = {view.packages[0][1].root for view in (*views, replacement)}
         # One verified Instance cache entry serves every view of the digest;
         # each view owns its factory instances while sharing imported code.
         assert roots == {
@@ -539,10 +538,10 @@ def register(ctx):
             "1.0.0",
             "2.0.0",
         ]
-        assert [
-            view.registry.contract_registry.get_tool("versioned.inspect").description
-            for view in views
-        ] == ["Version 1.0.0", "Version 2.0.0"]
+        assert [view.registry.iter_tool_specs()[0].description for view in views] == [
+            "Version 1.0.0",
+            "Version 2.0.0",
+        ]
         assert [
             view.registry.handle_classes.resolve("VersionHandle").contract.description
             for view in views
@@ -720,13 +719,21 @@ def register(ctx):
             )
         )
     package = build_canonical_source_package(tmp_path)
+    store = plugin_package_root_store_for_tests()
+    if ui_source == "runtime-root":
+        with pytest.raises(ValueError, match="runtime package roots"):
+            store.open(package, holds=None, trusted_builtin=True)
+        return
+    shipped = store.open(package, holds=None, trusted_builtin=True)
     registry = PluginRegistry()
     registry.record_plugin_package(
         PluginPackageRegistration(
-            manifest=manifest,
-            root=tmp_path,
-            content=package.content,
-            content_digest=package.content_digest,
+            manifest=shipped.manifest,
+            root=shipped.root,
+            content=shipped.content,
+            content_digest=shipped.content_digest,
+            declarations=shipped.declarations,
+            lease_lock=shipped.lease_lock,
             provided_surfaces=frozenset(),
         )
     )
@@ -750,7 +757,7 @@ def register(ctx):
         )
 
     runtime = ContextPluginRuntime(
-        package_roots=plugin_package_root_store_for_tests(),
+        package_roots=store,
         dispatcher_factory=VFSDispatcher,
         cleanup_timeout_seconds=5,
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
@@ -799,12 +806,6 @@ def register(ctx):
     (tmp_path / "dev.perdura" / "plugin.py").write_text(
         "raise RuntimeError('uncommitted edit')"
     )
-    if ui_source == "runtime-root":
-        async with runtime:
-            with pytest.raises(ValueError, match="runtime package roots"):
-                await runtime.ensure(configuration)
-            assert registry.list_plugin_ui_contributions() == ()
-        return
     async with runtime:
         async with anyio.create_task_group() as concurrent:
             for _ in range(8):
@@ -948,7 +949,7 @@ def register(ctx):
         assert registrations[0].plugin_root is not None
         assert registrations[0].plugin_root != tmp_path
         materialized = registrations[0].plugin_root
-        assert runtime.runtime_for(configuration).package_root(binding) == materialized
+        assert runtime.runtime_for(configuration).package(binding).root == materialized
         registered = selected_registry.plugin_package(binding.name, binding.version)
         assert registered is not None
         assert registered.root == materialized
@@ -1169,4 +1170,4 @@ async def test_a_closed_context_releases_the_package_roots_only_it_held(
             assert not entries["closing-only"].exists()
             assert entries["shared"].is_dir()
             open_view = runtime.runtime_for(configuration("open", ("shared",)))
-            assert open_view.package_roots[0][1] == entries["shared"]
+            assert open_view.packages[0][1].root == entries["shared"]

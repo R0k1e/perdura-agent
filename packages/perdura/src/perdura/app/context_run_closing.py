@@ -13,7 +13,6 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.agent_failure import CallOutcome, call_outcome_sentence
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     SyscallError,
     SyscallErrorCategory,
@@ -33,28 +32,18 @@ from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
     TerminateInference,
 )
-from perdura.kernel.context.inference_reading import historical_runs
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
 from perdura.kernel.context.operation_source import calls_left_by_code
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    CancellationMode,
-    CancellationModeOrigin,
-    CancellationReason,
-)
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
-from perdura.kernel.run.commands import CancelRun
-from perdura.kernel.run.definitions import CANCEL_RUN
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_CANCELLED,
     RecordSyscallCancelled,
@@ -119,50 +108,6 @@ class ContextRunClosing:
                 raise ValueError(
                     "Run close settlement requires its own closing Context"
                 )
-            for run in historical_runs(state):
-                if run.phase in SETTLED_RUN_PHASES or run.phase is RunPhase.CANCELLING:
-                    continue
-                command_id = CommandId(
-                    derive_intent_digest(
-                        "context.close.cancel_run",
-                        str(context_id),
-                        str(state.record.revision),
-                        str(run.invocation.run_id),
-                    )
-                )
-                try:
-                    await self._commands.submit_held(
-                        context_id,
-                        Command(
-                            command_id=command_id,
-                            name=CANCEL_RUN,
-                            data=CancelRun(
-                                context_id=context_id,
-                                run_id=run.invocation.run_id,
-                                reason=CancellationReason.USER_REQUESTED,
-                                mode=CancellationMode.GRACEFUL,
-                                mode_origin=CancellationModeOrigin.REQUESTED,
-                                message_id=derive_message_id(command_id, 0),
-                                occurred_at=self._clock(),
-                                source=RuntimeMessageSource(
-                                    kind=MessageSourceKind.RUNTIME,
-                                    content_authority=MessageAuthority.RUNTIME,
-                                    component_id=RuntimeComponentId(
-                                        "context.close.cancel_run"
-                                    ),
-                                ),
-                            ),
-                        ),
-                        deadline=self._deadline(),
-                    )
-                except ContextCommandRefused:
-                    # Native Step settlement does not hold admission.
-                    current = await self._contexts.snapshot(context_id)
-                    if (
-                        run_by_id(current, run.invocation.run_id).phase
-                        not in SETTLED_RUN_PHASES
-                    ):
-                        raise
             active = state.code_runs.active_inference()
             if active is not None:
                 command_id = CommandId(

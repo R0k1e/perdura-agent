@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from perdura.abi.plugin.security import OpaqueSecretRef
+from perdura.abi.plugin.security import OpaqueSecretRef, SecretNotBoundError
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin_host.context_secrets import (
     ConfiguredContextSecretResolvers,
@@ -14,10 +14,10 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import CommandId, ContextId, SecretName
@@ -112,3 +112,47 @@ def test_context_consumer_never_uses_instance_binding_for_missing_context_secret
         resolver.resolve_allowed(
             OpaqueSecretRef(name="credential"), sink="im.credential"
         )
+
+
+def test_a_binding_rotates_in_place_and_a_recreated_one_is_not_substituted(
+    tmp_path: Path,
+) -> None:
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
+    name = SecretName("credential")
+    key = SecretBindingKey(
+        owner_kind=SecretBindingOwnerKind.CONTEXT, owner_id="root", name=str(name)
+    )
+    created = CommandId("bind")
+
+    def bound(value: str, *, written_by: CommandId, lifetime: CommandId):
+        return ContextRecord(
+            context_id=ContextId("root"),
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title="Root",
+            instructions="",
+            declarations=ContextDeclarations(
+                secret_bindings=(
+                    InstanceSecretBinding(
+                        binding_identity=derive_secret_binding_id(lifetime, name),
+                        name=name,
+                        revision=backend.set(written_by, key, value),
+                    ),
+                )
+            ),
+        )
+
+    admitted = bound("first", written_by=created, lifetime=created)
+    current = [admitted]
+    resolver = ConfiguredContextSecretResolvers(
+        resolve_context(ContextLineage(nodes=(admitted,))),
+        backend,
+        SameRunSecretWrites(lambda _owner: ContextState(record=current[0]), backend),
+    )(context_id=admitted.context_id, run_id=None)
+    assert resolver.resolve(str(name)) == "first"
+    current[0] = bound("second", written_by=CommandId("rotate"), lifetime=created)
+    assert resolver.resolve(str(name)) == "second"
+    recreated = CommandId("recreate")
+    current[0] = bound("third", written_by=recreated, lifetime=recreated)
+    with pytest.raises(SecretNotBoundError):
+        resolver.resolve(str(name))

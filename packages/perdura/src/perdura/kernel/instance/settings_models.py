@@ -340,6 +340,9 @@ class InstanceSettingsState(BaseModel):
             return None
         return admitted
 
+    def secret_binding(self, name: SecretName) -> InstanceSecretBinding | None:
+        return next((item for item in self.secret_bindings if item.name == name), None)
+
     @model_validator(mode="after")
     def _require_valid_setting_relationships(self) -> Self:
         self._validate_setting_relationships()
@@ -492,48 +495,6 @@ class RemoveInstanceSecretBinding(BaseModel):
         return _validated_secret_name(value)
 
 
-class InstanceSettingsFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    patch: InstanceSettingsPatch
-
-
-class InstanceSecretBindingSetFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: SecretName
-    binding_identity: SecretBindingId = Field(min_length=1)
-    secret_revision: SecretRevision
-
-
-class InstanceSecretBindingRemoveFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: SecretName
-
-
-def project_instance_settings_fingerprint(
-    change: ChangeInstanceSettings,
-) -> InstanceSettingsFingerprint:
-    return InstanceSettingsFingerprint(patch=change.patch)
-
-
-def project_instance_secret_set_fingerprint(
-    change: SetInstanceSecretBinding,
-) -> InstanceSecretBindingSetFingerprint:
-    return InstanceSecretBindingSetFingerprint(
-        name=change.name,
-        secret_revision=change.secret_revision,
-        binding_identity=change.binding_identity,
-    )
-
-
-def project_instance_secret_remove_fingerprint(
-    change: RemoveInstanceSecretBinding,
-) -> InstanceSecretBindingRemoveFingerprint:
-    return InstanceSecretBindingRemoveFingerprint(name=change.name)
-
-
 class InstanceSettingsChanged(BaseModel):
     """The only durable instance settings patch payload."""
 
@@ -619,18 +580,12 @@ __all__ = [
     "InstanceModelSettings",
     "InstanceRetrySettings",
     "InstanceSecretBinding",
-    "InstanceSecretBindingRemoveFingerprint",
     "InstanceSecretBindingRemoved",
     "InstanceSecretBindingSet",
-    "InstanceSecretBindingSetFingerprint",
     "InstanceSettingField",
     "InstanceSettingsChanged",
-    "InstanceSettingsFingerprint",
     "InstanceSettingsPatch",
     "InstanceSettingsState",
     "RemoveInstanceSecretBinding",
     "SetInstanceSecretBinding",
-    "project_instance_secret_remove_fingerprint",
-    "project_instance_secret_set_fingerprint",
-    "project_instance_settings_fingerprint",
 ]

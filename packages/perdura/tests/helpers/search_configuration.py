@@ -20,8 +20,8 @@ from perdura.abi.plugin.selected_model import selected_model_service_object
 from perdura.abi.plugin.web_search_configuration import web_search_api_key_env
 from perdura.app.configured_search_service import select_configured_search_service
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.plugins.builtin.web.config_provider import WebSearchPluginConfigProvider
 from perdura.primitive.identities import ContextId

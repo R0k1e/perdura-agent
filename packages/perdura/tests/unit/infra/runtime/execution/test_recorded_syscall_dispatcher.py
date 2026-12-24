@@ -9,6 +9,7 @@ import pytest
 from helpers.long_context_history import long_context
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.python_values import InMemoryPythonValueRepository
+from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.execution.context_operations import (
     ContextCreateReceipt,
     ContextHostOperation,
@@ -99,7 +100,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     UnpublishedHostStorageError,
 )
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import (
     CodeGoalRevision,
     CodeRunClaim,
@@ -116,6 +116,7 @@ from perdura.kernel.context.work.state import (
 )
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.execution.python_value import PythonValueRepository
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -1420,9 +1421,11 @@ async def test_dispatch_records_only_declared_secret_values(
     name, arguments, expected
 ) -> None:
     registry = PluginRegistry()
-    registry.register_handle_class(AgentHandle, declaring_module="agents")
-    registry.register_tool(WorkspaceStoreSecretTool, module="workspace.secrets")
-    registry.register_handle_class(ShellSessionHandle, declaring_module="shell")
+    register_tool_classes(registry, "agents", handles=(AgentHandle,))
+    register_tool_classes(
+        registry, "workspace.secrets", tools=(WorkspaceStoreSecretTool,)
+    )
+    register_tool_classes(registry, "shell", handles=(ShellSessionHandle,))
     access = _Access()
     effect = _Effect(
         outcome=RecordedSyscallSuccess(result=SyscallResult(value=arguments))

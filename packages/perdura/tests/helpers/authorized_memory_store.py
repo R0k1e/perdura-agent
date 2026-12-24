@@ -39,7 +39,6 @@ from perdura.infra.runtime.execution.memory_filesystem import (
     HostMemoryResource,
     MemoryDirectoryMembershipCache,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
@@ -47,6 +46,7 @@ from perdura.kernel.context.filesystem_sources import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.llm_wiki.models import WikiFieldWeights
 from perdura.plugins.builtin.llm_wiki.store import LLMWikiStore, MemoryDiagnostic
 from perdura.primitive.identities import ContextId

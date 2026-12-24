@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from helpers.context_execution import responsible_descriptor
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
-from helpers.inbox_entries import inbox_entry
+from helpers.inbox_entries import instructions_input
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -40,9 +40,9 @@ from perdura.kernel.context.rows import (
     CONFIGURATION,
     INFERENCE,
     INPUT,
+    context_of,
     context_record,
 )
-from perdura.kernel.context.rows import CONTEXT as CONTEXT_KIND
 from perdura.kernel.context.section_rows import append_to_tail, sections_head
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.instance.settings_models import ResolvedSettings
@@ -57,7 +57,7 @@ from perdura.primitive.identities import (
 )
 
 RESPONSIBLE = responsible_descriptor(CONTEXT)
-COMMANDS = admission_commands(lambda _configuration, _plugin, name: name != "gone")
+COMMANDS = admission_commands(lambda _configuration, _plugin, name: name != "missing")
 
 
 async def _store(tmp_path: Path, *waiting: str) -> ContextStore:
@@ -72,11 +72,10 @@ async def _store(tmp_path: Path, *waiting: str) -> ContextStore:
             registered_at=OccurredAt(1.0),
         ),
         *(
-            inbox_entry(
+            instructions_input(
                 MessageId(name),
-                source_context_id=CONTEXT,
+                context_id=CONTEXT,
                 position=LogPosition(position),
-                name="context.metadata_changed",
             )
             for position, name in enumerate(waiting, start=2)
         ),
@@ -89,7 +88,9 @@ async def _store(tmp_path: Path, *waiting: str) -> ContextStore:
                     "responsible_endpoint_id": context_endpoint_id(CONTEXT),
                     "creation_skills": (
                         InitialRunSkill(plugin_name=PluginName("tools"), name="kept"),
-                        InitialRunSkill(plugin_name=PluginName("tools"), name="gone"),
+                        InitialRunSkill(
+                            plugin_name=PluginName("tools"), name="missing"
+                        ),
                     ),
                 }
             )
@@ -291,6 +292,6 @@ async def test_a_retried_request_keeps_the_flags_it_was_made_under(tmp_path):
     )
 
     assert (await _admit(store, "retry")).request_flags == narrow
-    context = await store.read(lambda rows: rows.get(CONTEXT_KIND, "singleton"))
+    context = await store.read(context_of)
     assert context is not None and context.permission_goal_epoch == 0
     await store.log.close()

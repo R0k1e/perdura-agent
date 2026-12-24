@@ -1,16 +1,13 @@
-"""Apply fixture configuration through the actual native Instance writer."""
+"""Apply fixture configuration through the actual native Instance Command."""
 
-from perdura.kernel.instance.settings import (
-    build_instance_settings_changed_message,
-    decide_instance_settings_change,
-    reduce_instance_settings_changed,
-)
 from perdura.kernel.instance.settings_models import (
     ChangeInstanceSettings,
     InstanceSettingsPatch,
     InstanceSettingsState,
 )
 from perdura.primitive.identities import MessageId, OccurredAt
+
+from helpers.instance_rows import after_commands, instance_rows
 
 
 def published_instance_settings(patch: InstanceSettingsPatch) -> InstanceSettingsState:
@@ -21,6 +18,4 @@ def published_instance_settings(patch: InstanceSettingsPatch) -> InstanceSetting
         occurred_at=OccurredAt(1),
         caused_by=None,
     )
-    payload = decide_instance_settings_change(command, before)
-    message = build_instance_settings_changed_message(command, payload)
-    return reduce_instance_settings_changed(before, payload, message_id=message.meta.id)
+    return after_commands(instance_rows(settings=before), command).settings

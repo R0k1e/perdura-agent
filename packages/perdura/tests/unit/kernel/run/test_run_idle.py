@@ -66,7 +66,7 @@ from perdura.kernel.execution.step_interruption import (
 from perdura.kernel.execution.step_report import STEP_REPORT, StepReport
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.run.commands import (
@@ -112,7 +112,7 @@ def _message_definitions():
         additional_registrations=(),
     )
     registry.close()
-    definitions, _ = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     return definitions
 
 

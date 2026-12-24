@@ -30,8 +30,8 @@ from perdura.abi.tool.handle_ready import (
 )
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
 from perdura.kernel.operation.deadline import create_local_deadline

@@ -663,7 +663,7 @@ def _declare_provider_version(
         name=_SCOPED_PROVIDER_PACKAGE,
         plugin_version=version,
     )
-    registry.register_provider(
+    registry.provider_registry.register(
         ProviderSpec(
             name=_SCOPED_PROVIDER_PACKAGE,
             provider_names=(_SCOPED_PROVIDER_NAME,),

@@ -21,8 +21,8 @@ from helpers.recorded_step import RecordedStep
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.mcp")]
 

@@ -27,8 +27,8 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import PluginBindingPermissionObject
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec

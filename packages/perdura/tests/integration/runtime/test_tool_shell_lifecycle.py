@@ -83,9 +83,9 @@ from perdura.app.application_boundary import (
 from perdura.app.config.scoped_settings_document import ScopedSettingsPatch
 from perdura.app.config.sections.execution import ExecutionSettingsPatch
 from perdura.infra.runtime.sandbox.shell import PersistentShell
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey as RuntimeIdempotencyKey
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,

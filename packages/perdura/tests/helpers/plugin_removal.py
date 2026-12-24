@@ -21,7 +21,6 @@ from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import SetupDashboardPort
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -54,6 +53,7 @@ from perdura.primitive.identities import (
     ResourceId,
 )
 
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 
 TARGET = PluginName("target")
@@ -196,7 +196,7 @@ class PluginRemovalRuntime:
         self.contexts = dict(contexts)
         self.context_snapshot_calls: list[ContextId] = []
         context_ids = tuple(context_id for context_id, _state in contexts)
-        self.state = InstanceState(
+        self.state = instance_rows(
             settings=build_empty_instance_settings(),
             contexts=context_directory(context_ids),
             plugins=InstancePluginState(

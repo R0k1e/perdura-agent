@@ -27,7 +27,7 @@ from perdura.abi.tool.handle_ready import (
 )
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.handle_ready import handle_ready_message_definition
@@ -121,7 +121,7 @@ def _message_definitions():
         )
     )
     registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
+    effective = EffectiveMessageDefinitionRegistry(registry)
     return effective
 
 

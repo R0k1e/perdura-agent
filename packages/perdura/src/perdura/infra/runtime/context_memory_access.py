@@ -9,7 +9,6 @@ from typing import Protocol
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.context_resources import ContextResourceGrant, SharedContextResource
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_provider import (
     MemoryAccessTarget,
@@ -44,7 +43,6 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
@@ -59,7 +57,7 @@ from perdura.kernel.context.resource_access import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.unread_configuration import configuration_digest
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.runtime_projection import with_run_security
 from perdura.primitive.identities import ContextId
@@ -112,7 +110,7 @@ class MemorySharingContexts(ContextRuntimeSnapshotPort, Protocol):
 @dataclass(frozen=True)
 class LocalContextMemoryAccess:
     contexts: MemorySharingContexts
-    instance_state: Callable[[], InstanceState]
+    instance_state: Callable[[], InstanceRows]
     configurations: ContextRuntimeQueries
     coordinator: ContextAdmissionCoordinator
     directories: ContextDirectories
@@ -123,16 +121,8 @@ class LocalContextMemoryAccess:
         if state.record.permission_goal_epoch != run.permission_goal_epoch:
             raise ContextAccessDenied("Memory caller belongs to another goal")
         if isinstance(run, RunRecord):
-            current = run_by_id(state, run.invocation.run_id)
-            if (
-                current.invocation != run.invocation
-                or current.configuration != run.configuration
-                or current.driver != run.driver
-                or current.responsible_endpoint_id != run.responsible_endpoint_id
-            ):
-                raise ContextAccessDenied(
-                    "Memory caller does not match its admitted Run"
-                )
+            # Only a released build recorded Runs, and every one has ended.
+            raise ContextAccessDenied("Memory caller does not match its admitted Run")
         else:
             if run.inference is not None:
                 actual = state.code_runs.inference_admission(
@@ -369,10 +359,8 @@ class LocalContextMemoryAccess:
             coordinator=self.coordinator,
             directories=self.directories,
         )
-        projection = (
-            await filesystems.authorized_projection_held(run)
-            if isinstance(run, RunRecord)
-            else await filesystems.authorized_context_projection_held(run.configuration)
+        projection = await filesystems.authorized_context_projection_held(
+            run.configuration
         )
         return prepared.model_copy(
             update={
@@ -397,17 +385,8 @@ class LocalContextMemoryAccess:
         if access is FileAccess.READ_WRITE:
             if source.record.lifecycle is not ContextLifecycle.OPEN:
                 raise ContextAccessDenied("A closed memory owner does not admit writes")
-            if isinstance(run, NativeMemoryCaller):
-                if run.operation_id is None:
-                    raise ContextAccessDenied(
-                        "Memory writes require a live CodeRun call"
-                    )
-            elif not caller.code_runs.running and run_by_id(
-                caller, run.invocation.run_id
-            ).phase not in {RunPhase.RUNNING, RunPhase.PAUSING}:
-                raise ContextAccessDenied(
-                    "Memory writes require the caller's running Run"
-                )
+            if not isinstance(run, NativeMemoryCaller) or run.operation_id is None:
+                raise ContextAccessDenied("Memory writes require a live CodeRun call")
         admitted = context_resource_access(
             source.record, caller.record.context_id, SharedContextResource.MEMORY
         )

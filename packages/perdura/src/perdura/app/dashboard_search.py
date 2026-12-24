@@ -43,7 +43,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
-from perdura.kernel.legacy import runs as legacy_runs
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -298,10 +297,6 @@ class DashboardSearchUseCases:
             times = (
                 latest.get(owner.workspace),
                 *owner.updated.values(),
-                *(
-                    run.transitioned_at or run.started_at or run.admitted_at
-                    for run in legacy_runs.retained_runs(owner.state)
-                ),
                 *(
                     admission.lifecycle.settled_at or admission.admitted_at
                     for admission in owner.state.code_runs.admissions

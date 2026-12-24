@@ -53,7 +53,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import (
@@ -74,11 +74,6 @@ _SOURCE = RuntimeMessageSource(
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("commit-cost-test"),
 )
-
-
-class _NoPublications:
-    async def load(self, message, state):
-        raise AssertionError(message.meta.name)
 
 
 class _Reads:
@@ -145,7 +140,7 @@ async def _reads_of_one_post(
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
         ExecutionConfig(runtime_operation_timeout_seconds=30),
@@ -178,8 +173,6 @@ async def _reads_of_one_post(
         initial_state=state,
         commands=commands,
         message_definitions=definitions,
-        publication_loader=_NoPublications(),
-        publication_installer=installer,
         observer=LogAdvanceHub(location="Commit cost test"),
         on_fault=faults.append,
         mailbox_capacity=8,

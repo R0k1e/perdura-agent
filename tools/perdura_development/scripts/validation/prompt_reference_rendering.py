@@ -30,7 +30,6 @@ from perdura.app.plugin_host.code_run_tool_surface import (
     code_run_capabilities,
     code_run_tool_docs,
 )
-from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.infra.plugin.package_archive import read_plugin_package_contents
 from perdura.infra.runtime.sandbox.bootstrap import (
     TaskExecutionNamespace,
@@ -258,17 +257,19 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
             configuration = resolve_context(ContextLineage(nodes=tuple(lineage)))
             # The native prompt and `man` describe what a CodeRun can call.
             snapshot = code_run_tool_docs(registry, configuration)
-            links = link_map_for_tools(snapshot.tool_specs)
             process = SandboxProcessContext(
                 patch={
                     "tool_docs_snapshot": snapshot,
                     "builtin_module_specs": [
                         spec.model_dump(mode="json")
-                        for spec in registry.build_module_specs_for(links)
+                        for spec in registry.sandbox_modules(snapshot.tool_specs)
                     ],
-                    "top_level_tool_specs": registry.build_top_level_tool_specs_for(
-                        links
-                    ),
+                    "top_level_tool_specs": [
+                        spec.model_dump(mode="json")
+                        for spec in registry.sandbox_top_level_tools(
+                            snapshot.tool_specs
+                        )
+                    ],
                     "sandbox_ctx_setter_spec": {
                         "module": "perdura.abi.execution.current_context",
                         "callable": "set_sandbox_ctx",

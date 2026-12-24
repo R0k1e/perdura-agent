@@ -26,7 +26,6 @@ from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
     OperationId,
-    RunId,
 )
 from pydantic import ValidationError
 
@@ -375,14 +374,6 @@ class BindableRuntimeDiagnosticSink(RuntimeDiagnosticSink):
             self._latest = latest
         for diagnostic in pending:
             target.publish(diagnostic)
-
-    def latest_inference_record(
-        self, context_id: ContextId, run_id: RunId
-    ) -> RuntimeDiagnosticRecord | None:
-        """The newest record this Host run made for one historical Run, if any."""
-
-        latest = self._latest
-        return None if latest is None else latest.latest_record(context_id, run_id)
 
     def latest_native_inference_record(
         self, context_id: ContextId, inference_id: OperationId

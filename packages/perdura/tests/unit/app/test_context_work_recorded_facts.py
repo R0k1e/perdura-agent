@@ -4,12 +4,11 @@ import pytest
 from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
 from helpers.long_context_reads import LongContextStepReads, call_context
 from helpers.runtime_context import runtime_context
+from helpers.upgraded_history import upgraded
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
-    OperationRecord,
-    OperationState,
     StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
@@ -31,6 +30,7 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.primitive.identities import (
     ChannelId,
     MessageId,
@@ -48,8 +48,9 @@ UNRESOLVED_ID = MessageId("unresolved:" + "x" * 400)
 
 def _operation(
     name: str, *, ordinal: int, run_id: RunId, step_id: StepId, work_id: WorkItemId
-) -> OperationRecord:
-    return OperationRecord(
+) -> NativeOperationRecord:
+    return NativeOperationRecord(
+        host_handle_source_operation_id=None,
         operation_id=OperationId(f"work-operation-{ordinal}"),
         context_id=LONG_CONTEXT_ID,
         run_id=run_id,
@@ -133,8 +134,16 @@ def _history() -> LongContext:
             ),
         ),
     )
-    creator = creator.model_copy(update={"execution": None})
-    reviser = reviser.model_copy(update={"execution": execution})
+    # A Step kept the WorkItems its Operations changed.
+    creator = creator.model_copy(
+        update={"execution": None, "work_item_ids": (WORK_ID,)}
+    )
+    reviser = reviser.model_copy(
+        update={
+            "execution": execution,
+            "work_item_ids": tuple(sorted((WORK_ID, OTHER_WORK_ID))),
+        }
+    )
     posted = base.communication.all_messages()[0]
     endpoints = tuple(
         endpoint.model_copy(
@@ -221,7 +230,7 @@ def _history() -> LongContext:
             "runs": runs,
             "communication": communication,
             "work": WorkState(items=(work, other)),
-            "operations": OperationState(operations=operations),
+            "operations": NativeOperationState(operations=operations),
             "step_prompts": StepPromptState(),
         }
     )
@@ -237,7 +246,7 @@ def _changes(code_run: DashboardCodeRunView, work_item_id: WorkItemId) -> list[s
 
 
 def _queries(fixture: LongContext) -> ContextDashboardQueries:
-    reads = LongContextStepReads(fixture)
+    reads = LongContextStepReads(upgraded(fixture))
 
     def clock() -> OccurredAt:
         return OccurredAt(100)
@@ -364,7 +373,7 @@ async def test_failed_unsettled_and_foreign_run_operations_do_not_claim_activity
         step_id=passive.step_id,
         work_id=WORK_ID,
     )
-    operations = OperationState(
+    operations = NativeOperationState(
         operations=(*fixture.state.operations.operations, failed, pending, unrelated)
     )
     state = fixture.state.model_copy(update={"operations": operations})

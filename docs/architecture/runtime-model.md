@@ -149,8 +149,9 @@ canonical lifecycle. A failed pre-deletion check preserves source state and
 requires a new Host lifetime for recovery of excluded owners.
 
 Opening a writer loads and validates materialized current state, checks Context
-identity, parent and provisioning acknowledgement, loads exact retained Plugin
-definition publications, then validates typed history. It never reconstructs
+identity, parent and provisioning acknowledgement, requires the Catalog
+packages its bindings and unfinished executions name, then validates typed
+history. It never reconstructs
 current state by reducing history or executes historical Python. The same
 Context layout builder serves every containment depth.
 

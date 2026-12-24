@@ -119,13 +119,11 @@ from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
-from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
@@ -269,35 +267,17 @@ def idle_work_reminder(state: ContextState) -> Command | None:
         or state.code_runs.pending
     ):
         return None
-    after_run_id = None
-    after_inference_id = None
-    if state.code_runs.admissions:
-        last_admission = state.code_runs.admissions[-1]
-        lifecycle = last_admission.lifecycle
-        if (
-            lifecycle is None
-            or lifecycle.phase is InferencePhase.QUEUED
-            or lifecycle.settled_at is None
-        ):
-            return None
-        after_inference_id = last_admission.origin.operation_id
-        after_id = after_inference_id
-        settled_at = lifecycle.settled_at
-        woken_by = last_admission.request_message_id
-    elif legacy_runs.retained_runs(state):
-        last = legacy_runs.retained_runs(state)[-1]
-        if (
-            last.phase not in SETTLED_RUN_PHASES
-            or last.step_ids
-            or last.transitioned_at is None
-        ):
-            return None
-        after_run_id = last.invocation.run_id
-        after_id = after_run_id
-        settled_at = last.transitioned_at
-        woken_by = last.invocation.wake_message_id
-    else:
+    if not state.code_runs.admissions:
         return None
+    last = state.code_runs.admissions[-1]
+    lifecycle = last.lifecycle
+    if (
+        lifecycle is None
+        or lifecycle.phase is InferencePhase.QUEUED
+        or lifecycle.settled_at is None
+    ):
+        return None
+    woken_by = last.request_message_id
     if woken_by is not None and state.inbox.name_of(woken_by) == WORK_IDLE_REMINDED:
         return None
     forgotten = tuple(
@@ -311,7 +291,7 @@ def idle_work_reminder(state: ContextState) -> Command | None:
         derive_intent_digest(
             "work.remind_idle",
             str(state.record.context_id),
-            str(after_id),
+            str(last.origin.operation_id),
         )
     )
     return Command(
@@ -320,12 +300,11 @@ def idle_work_reminder(state: ContextState) -> Command | None:
         data=RemindIdleWork(
             reminder=WorkIdleReminded(
                 context_id=state.record.context_id,
-                after_run_id=after_run_id,
-                after_inference_id=after_inference_id,
+                after_inference_id=last.origin.operation_id,
                 open_work_item_ids=forgotten,
             ),
             message_id=derive_message_id(command_id, 0),
-            occurred_at=settled_at,
+            occurred_at=lifecycle.settled_at,
             source=_SOURCE,
         ),
     )

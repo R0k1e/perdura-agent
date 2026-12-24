@@ -36,6 +36,12 @@ from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.app.config.service import resolve_instance_secret_value
 from perdura.app.plugin_host.runtime_config_binding import InstanceIMAdapterConfig
 from perdura.app.plugin_host.secret_resolver import SecretResolver
+from perdura.contracts.dashboard.setup import (
+    ModelEntryPatch,
+    ModelSettingsPatch,
+    SetupConfigPatch,
+)
+from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import OperationId, PluginName
 from returns.result import Success
 
@@ -338,6 +344,63 @@ async def test_restore_is_provider_agnostic_for_weixin(tmp_path: Path) -> None:
         connection_name="work",
     )
     assert adapter is not None
+
+
+@pytest.mark.anyio
+async def test_a_removed_account_is_added_again_without_its_old_secret(
+    tmp_path: Path,
+) -> None:
+    harness = build_gateway_onboarding_harness(tmp_path)
+    owner = IMProfileOwner.instance()
+    fields = {"app_id": "cli_app", "app_secret": "s3cret", "brand": "lark"}
+    account = IMProfileUpsertRequest(
+        platform="feishu", name="work", owner=owner, fields=fields
+    )
+
+    def configured() -> list[tuple[str, list[str]]]:
+        values = harness.plugin_configs.read("feishu", owner=owner)
+        return [
+            (item.name, list(item.secret_refs))
+            for item in IMPluginConfig.model_validate(values).profiles
+        ]
+
+    for removal in ("first", "second"):
+        await harness.service.upsert_im_profile(account)
+        assert configured() == [("work", ["app_secret"])]
+        await harness.plugin_configs.write(
+            "feishu",
+            {"profiles": []},
+            IdempotencyKey(f"{removal}-removal"),
+            owner=owner,
+        )
+        assert configured() == []
+
+    await harness.service.upsert_im_profile(
+        account.model_copy(update={"fields": {"app_id": "cli_app", "brand": "lark"}})
+    )
+    assert configured() == [("work", [])]
+
+
+@pytest.mark.anyio
+async def test_an_earlier_default_model_can_be_chosen_again(tmp_path: Path) -> None:
+    harness = build_gateway_onboarding_harness(tmp_path)
+    models = tuple(
+        ModelEntryPatch(
+            model_id=name,
+            model_name=name,
+            protocol="openai",
+            api_base="https://models.invalid/v1",
+        )
+        for name in ("one", "two")
+    )
+
+    for chosen in ("one", "two", "one"):
+        await harness.service.apply_config(
+            SetupConfigPatch(
+                models=ModelSettingsPatch(default_model_id=chosen, models=models)
+            )
+        )
+        assert harness.actor.state.settings.default_model_id == chosen
 
 
 pytestmark = pytest.mark.contract_family("runtime.gateway")

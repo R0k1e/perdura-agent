@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 
 from helpers.host_environment import TEST_HOST_DEFAULTS
+from helpers.instance_rows import instance_rows
 
 
 def build_empty_instance_settings() -> InstanceSettingsState:
@@ -18,10 +19,10 @@ def build_empty_instance_settings() -> InstanceSettingsState:
     return InstanceSettingsState(user_timezone=TEST_HOST_DEFAULTS.timezone_name)
 
 
-def build_empty_instance_state() -> InstanceState:
+def build_empty_instance_state() -> InstanceRows:
     """Build an explicit empty Instance state for tests."""
 
-    return InstanceState(settings=build_empty_instance_settings())
+    return instance_rows(settings=build_empty_instance_settings())
 
 
 __all__ = [

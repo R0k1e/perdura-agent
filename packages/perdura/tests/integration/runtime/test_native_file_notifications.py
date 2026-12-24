@@ -13,7 +13,7 @@ from perdura.infra.runtime.native_notification import (
     NativeNotifications,
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 pytestmark = pytest.mark.contract_family("runtime.handles")
 

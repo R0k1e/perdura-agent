@@ -16,7 +16,6 @@ import pytest
 from helpers.directory_storage_owner import directory_storage_guard
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
 from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
@@ -37,15 +36,8 @@ def _materialize_skill(
     source: Path, private_root: Path, request: pytest.FixtureRequest
 ) -> None:
     package = build_canonical_plugin_package(source)
-    binding = PinnedPluginArtifactBinding(
-        name=package.manifest.name,
-        version=package.manifest.version,
-        content_digest=package.content_digest,
-        manifest=package.manifest,
-    )
     materialize_pinned_plugin_artifacts(
         storage_guard=directory_storage_guard(source.parent, request=request),
-        binding=binding,
         package=package,
         scope=ArtifactCopyScope.RUN,
         target_root=private_root,
