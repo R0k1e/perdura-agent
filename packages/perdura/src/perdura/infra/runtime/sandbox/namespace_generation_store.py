@@ -14,6 +14,9 @@ from perdura.infra.persistence.context.layout import (
     context_namespace_root,
     context_runtime_root,
 )
+from perdura.infra.persistence.message_log.released_upgrade.namespace_owner import (
+    generations_named_by_backup,
+)
 from perdura.infra.runtime.retained_directory import reconcile_retained_children
 from perdura.kernel.execution.namespace_generation import (
     NAMESPACE_GENERATION_FORMAT_ID,
@@ -230,7 +233,8 @@ class FilesystemNamespaceGenerationStore:
 
         Only a caller that knows no Step of the Context is between writing a
         generation and committing it may call this: an uncommitted generation
-        is in no lineage and is removed.
+        is in no lineage and is removed. A released generation that the backup
+        of an upgrade names stays in place until the backup goes.
         """
         root = context_namespace_root(self._instance_root, context_id)
         head = lineage[0] if lineage else None
@@ -249,13 +253,12 @@ class FilesystemNamespaceGenerationStore:
                 shutil.rmtree(published)
                 continue
             publish_staged(published, demoted, mode=PublicationMode.REPLACE)
+        kept = generations_named_by_backup(self._instance_root, context_id)
+        if head is not None:
+            kept |= {head.generation.step_terminal_message_id}
         reconcile_retained_children(
             root,
-            frozenset()
-            if head is None
-            else frozenset(
-                {_identity_segment(head.generation.step_terminal_message_id)}
-            ),
+            frozenset(_identity_segment(identity) for identity in kept),
             keep_root_when_empty=True,
         )
 

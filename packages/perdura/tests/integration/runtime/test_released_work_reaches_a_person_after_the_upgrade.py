@@ -180,8 +180,7 @@ _READS_THE_CARD = execute_python_turn(
     "Read the card the earlier work kept.",
     "import json\n"
     "state = await card.state()\n"
-    "await me.dashboard.send('card: ' + json.dumps(state, sort_keys=True))\n"
-    "return",
+    "await me.dashboard.send('card: ' + json.dumps(state, sort_keys=True))",
 )
 
 
@@ -215,7 +214,7 @@ async def test_code_reads_a_card_a_released_task_kept_as_unanswerable(
         if item.claim.code_run_id
         not in {r.code_run_id for r in read.archived_code_runs}
     )
-    assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled
+    assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.detail
     (sent,) = (
         message.content.text
         for message in read.communication.messages
