@@ -2,6 +2,8 @@
 
 from typing import Protocol
 
+from perdura.abi.execution.run_wait_reason import RunWaitReasonKind
+from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
@@ -32,7 +34,6 @@ from perdura.app.context_result_queries import (
     published_result_view,
     recorded_result_view,
 )
-from perdura.app.step_code_runs import step_waited_for_approval
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityApprovalSummary,
     DashboardWorkActivityAssociationAvailability,
@@ -115,7 +116,7 @@ from perdura.kernel.context.work.publications import (
     PublishedResult,
 )
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.run.commands import RunReturn
+from perdura.kernel.run.commands import RunReturn, RunWait
 from perdura.kernel.run.messages import (
     STEP_EXIT_RECORDED,
     STEP_STARTED,
@@ -384,9 +385,20 @@ def _terminal(
         recorded_at=message.meta.at,
         status=fact.status,
         error=code_run_error(fact),
-        waiting_for_approval=True
-        if fact.step is not None and step_waited_for_approval(message)
-        else None,
+        # A Step's exit, archived CodeRun or not, says it waited for approval.
+        waiting_for_approval=True if _waited_for_approval(message) else None,
+    )
+
+
+def _waited_for_approval(exited: Message) -> bool:
+    """Whether a Step a released build recorded ended waiting for an approval."""
+
+    payload = exited.data
+    return (
+        isinstance(payload, StepExitRecorded)
+        and isinstance(payload.transition, RunWait)
+        and payload.transition.reason is not None
+        and payload.transition.reason.kind is RunWaitReasonKind.APPROVAL_PENDING
     )
 
 

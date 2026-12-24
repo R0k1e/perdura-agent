@@ -9,6 +9,7 @@ would tell the same thing.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
@@ -22,7 +23,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     InferencePhase,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, MessageId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -30,7 +30,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 _RUNS_ON = "import asyncio\nawait asyncio.Event().wait()"
 
 
-def _settlements(state: ContextState) -> tuple[MessageId, ...]:
+def _settlements(state: ContextView) -> tuple[MessageId, ...]:
     # A settlement read by an ended inference has settled as an input; its
     # key still names it.
     return tuple(
@@ -38,27 +38,27 @@ def _settlements(state: ContextState) -> tuple[MessageId, ...]:
             {
                 *(
                     entry.message_id
-                    for entry in state.inbox.entries
+                    for entry in state.open_inputs
                     if entry.name == CODE_RUN_SETTLED
                 ),
                 *(
-                    key[0]
-                    for key in state.inbox.settled_key_set()
-                    if key[3] == CODE_RUN_SETTLED
+                    message_id
+                    for name, message_id in state.ended_input_ids
+                    if name == CODE_RUN_SETTLED
                 ),
             }
         )
     )
 
 
-def _both_read(state: ContextState) -> bool:
+def _both_read(state: ContextView) -> bool:
     """Both settlements are read and no inference is left to run."""
 
     settlements = _settlements(state)
     return (
         len(settlements) == 2
-        and all(state.code_runs.admissions_reading(item) for item in settlements)
-        and state.code_runs.active_inference() is None
+        and all(state.inferences_reading(item) for item in settlements)
+        and state.active_inference is None
     )
 
 
@@ -78,8 +78,8 @@ async def test_two_interrupted_code_runs_wake_one_inference(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.running) == 2
-                and state.code_runs.active_inference() is None,
+                predicate=lambda state: len(state.running_code) == 2
+                and state.active_inference is None,
                 what="both jobs to run after the inference ended",
             )
     async with scripted_inference(
@@ -87,8 +87,8 @@ async def test_two_interrupted_code_runs_wake_one_inference(
     ) as inference:
         async with open_lane_host(root) as host:
             # The Context opens with the Host's start and settles what ran.
-            await host_server_state(host.app).services.runtime.current(
-                ContextId(context)
+            await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context)
             )
             state = await wait_for_context_state(
                 host_server_state(host.app),
@@ -96,7 +96,7 @@ async def test_two_interrupted_code_runs_wake_one_inference(
                 predicate=_both_read,
                 what="an inference to read both interrupted jobs",
             )
-            settled = state.code_runs.settled
+            settled = state.code_run_ends
             assert [code.outcome for code in settled] == [
                 CodeRunOutcome.INTERRUPTED,
                 CodeRunOutcome.INTERRUPTED,
@@ -104,7 +104,7 @@ async def test_two_interrupted_code_runs_wake_one_inference(
             assert {code.detail for code in settled} == {
                 "The Host stopped while this CodeRun ran"
             }
-            (_, read) = state.code_runs.admissions
+            (_, read) = state.inferences
             assert read.lifecycle is not None
             assert read.lifecycle.phase is InferencePhase.SUCCEEDED
             assert set(_settlements(state)) == {

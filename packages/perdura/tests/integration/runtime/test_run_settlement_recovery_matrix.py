@@ -16,6 +16,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
@@ -34,8 +35,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import IdempotencyKey, PublicContextControlRequest
@@ -125,8 +124,8 @@ class _Conversation:
     context_id: str
 
     async def wait(
-        self, predicate: Callable[[ContextState], bool], what: str
-    ) -> ContextState:
+        self, predicate: Callable[[ContextView], bool], what: str
+    ) -> ContextView:
         return await wait_for_context_state(
             host_server_state(self.host.app),
             context_id=self.context_id,
@@ -134,14 +133,14 @@ class _Conversation:
             what=what,
         )
 
-    async def settled(self, count: int) -> ContextState:
+    async def settled(self, count: int) -> ContextView:
         """The state once `count` CodeRuns settled and no inference works."""
 
         return await self.wait(
-            lambda state: len(state.code_runs.settled) >= count
-            and state.code_runs.active_inference() is None
-            and not state.code_runs.pending
-            and not state.code_runs.running,
+            lambda state: len(state.code_run_ends) >= count
+            and state.active_inference is None
+            and not state.open_code_runs
+            and not state.running_code,
             f"CodeRun {count} to settle and its inference to end",
         )
 
@@ -166,8 +165,8 @@ async def _conversation(
             yield _Conversation(host, inference, await personal_context_id(host))
 
 
-def _inference_phases(state: ContextState) -> list[RunPhase]:
-    return [fact.phase for fact in inference_read_facts(state)]
+def _inference_phases(state: ContextView) -> list[RunPhase]:
+    return [fact.phase for fact in state.inference_facts]
 
 
 def _assert_rechecked_in_a_new_process(settlement: CodeRunSettlement) -> None:
@@ -180,7 +179,7 @@ class _CancelledThenRechecked:
     stopped: CodeRunSettlement
     # The Provider request of the inference the cancelled settlement woke.
     woken_request: str
-    checked: ContextState
+    checked: ContextView
 
 
 async def _cancel_then_recheck(
@@ -214,7 +213,7 @@ async def _cancel_then_recheck(
             and _inference_phases(state) == [RunPhase.CANCELLED, RunPhase.SUCCEEDED],
             "the cancelled inference and the one its settlement woke to end",
         )
-        (stopped,) = cancelled.code_runs.settled
+        (stopped,) = cancelled.code_run_ends
         conversation.inference.answer_when("check-the-process", _SAME_PROCESS)
         await post_directed_message(
             conversation.host, conversation.context_id, "check-the-process"
@@ -245,7 +244,7 @@ async def test_public_cancel_escalates_for_unresponsive_code(
     assert observed.stopped.detail == _OPERATOR_CANCELLED
     assert _OPERATOR_CANCELLED in observed.woken_request
     # The busy process was abandoned and closed, not left serving code.
-    _assert_rechecked_in_a_new_process(observed.checked.code_runs.settled[1])
+    _assert_rechecked_in_a_new_process(observed.checked.code_run_ends[1])
 
 
 async def test_graceful_cancel_prevents_recovery_after_sandbox_death(
@@ -261,7 +260,7 @@ async def test_graceful_cancel_prevents_recovery_after_sandbox_death(
     code_run_id = observed.stopped.claim.code_run_id
     assert f"{code_run_id} cancelled" in observed.woken_request
     assert f"{code_run_id} interrupted" not in observed.woken_request
-    _assert_rechecked_in_a_new_process(observed.checked.code_runs.settled[1])
+    _assert_rechecked_in_a_new_process(observed.checked.code_run_ends[1])
 
 
 async def test_code_uses_its_configured_no_progress_limit(
@@ -280,7 +279,7 @@ async def test_code_uses_its_configured_no_progress_limit(
         task="stop after the configured number of repeated Agent failures",
     )
 
-    settled = run.state.code_runs.settled
+    settled = run.state.code_run_ends
     assert [item.outcome for item in settled] == [CodeRunOutcome.FAILED] * 3
     assert [
         None if item.progress is None else item.progress.streak for item in settled
@@ -305,7 +304,7 @@ async def test_agent_code_failure_continues_without_system_recovery(
         task="continue after an ordinary Agent code failure",
     )
 
-    failed, continued = run.state.code_runs.settled
+    failed, continued = run.state.code_run_ends
     assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
     assert failed.outcome is CodeRunOutcome.FAILED, failed
     assert failed.exception_type == "ValueError", failed
@@ -330,7 +329,7 @@ async def test_reply_handle_survives_sandbox_death_and_replies_after_recovery(
         )
         state = await conversation.settled(3)
 
-    held, killed, replied = state.code_runs.settled
+    held, killed, replied = state.code_run_ends
     assert held.outcome is CodeRunOutcome.SUCCEEDED, held.traceback
     assert killed.outcome is CodeRunOutcome.INTERRUPTED, killed
     # The Handle came back from the committed namespace in a new process.
@@ -342,7 +341,7 @@ async def test_reply_handle_survives_sandbox_death_and_replies_after_recovery(
     endpoint = context_endpoint_id(ContextId(conversation.context_id))
     replies = [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if message.sender_endpoint_id == endpoint
         and getattr(message.content, "text", None) == _REPLY_AFTER_SANDBOX_DEATH
     ]

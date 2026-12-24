@@ -149,8 +149,9 @@ canonical lifecycle. A failed pre-deletion check preserves source state and
 requires a new Host lifetime for recovery of excluded owners.
 
 Opening a writer loads and validates materialized current state, checks Context
-identity, parent and provisioning acknowledgement, loads exact retained Plugin
-definition publications, then validates typed history. It never reconstructs
+identity, parent and provisioning acknowledgement, requires the Catalog
+packages its bindings and unfinished executions name, then validates typed
+history. It never reconstructs
 current state by reducing history or executes historical Python. The same
 Context layout builder serves every containment depth.
 
@@ -528,7 +529,6 @@ Paths are relative to `packages/perdura/src/perdura/`:
 - `infra/coderun/`: the code host: the resident process, its effects and
   calls.
 - `infra/runtime/execution/operation_executor.py`: Operation dispatch.
-- `kernel/legacy/closure.py`: the one closure of retired Runs at Context open.
 - `infra/runtime/context_execution_access.py`: recorded caller validation and
   coordinated Context writes.
 - `bootstrap/application_host.py`: final composition and lifetime order.
@@ -555,7 +555,6 @@ Behavior evidence includes these paths relative to `packages/perdura/`:
 
 - `tests/integration/runtime/test_context_directory_restart.py`
 - `tests/integration/runtime/test_context_owner_fault_containment.py`
-- `tests/unit/infra/runtime/test_context_run_execution.py`
 - `tests/integration/runtime/test_context_lifecycle_transitions.py`
 - `tests/unit/infra/runtime/test_context_scheduler.py`
 - `tests/unit/infra/runtime/test_context_residency.py`

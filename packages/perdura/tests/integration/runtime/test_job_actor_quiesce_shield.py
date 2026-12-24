@@ -5,6 +5,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_view import view_context
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.native_run_execution import build_native_scheduler
 from helpers.python_values import encoded_python_value
@@ -35,7 +36,6 @@ from perdura.kernel.context.metadata_commands import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -114,7 +114,7 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
         assert response.status_code == 200, response.text
         owner = ContextId(response.json()["context_id"])
         await opened.conversation.dispatch_pending_context_conversation(owner)
-        (initial,) = (await opened.contexts.snapshot(owner)).code_runs.admissions
+        (initial,) = (await view_context(opened.contexts, owner)).inferences
         assert initial.lifecycle is not None
         assert initial.lifecycle.phase is InferencePhase.QUEUED
         subscription = opened.contexts.subscribe(owner)
@@ -122,15 +122,12 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
         async def wait_settled(identity: CodeRunId) -> None:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while True:
-                    state = await opened.contexts.snapshot(owner)
-                    settlement = state.code_runs.settlement(identity)
+                    state = await view_context(opened.contexts, owner)
+                    settlement = state.code_run_end(identity)
                     if settlement is not None:
                         assert settlement.outcome is CodeRunOutcome.SUCCEEDED
                         return
                     await subscription.receive()
-
-        async def complete(run: RunRecord) -> None:
-            del run
 
         async def end_inference(
             state: ContextState, execution: InferenceExecution
@@ -156,7 +153,6 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
             async with build_native_scheduler(
                 opened.contexts,
                 tmp_path,
-                complete,
                 owner=owner,
                 execute_code=execute,
                 execute_inference=end_inference,
@@ -170,7 +166,7 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
                     second = await _submit_code(opened, owner, "second")
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await second_started.wait()
-                    state = await opened.contexts.snapshot(owner)
+                    state = await view_context(opened.contexts, owner)
                     await opened.commands.submit(
                         owner,
                         Command(
@@ -194,16 +190,16 @@ async def test_completed_inference_housekeeping_cannot_redispatch_settled_code(
                     await supervisor.start(owner)
                     third = await _submit_code(opened, owner, "third")
                     await wait_settled(third)
-                    state = await opened.contexts.snapshot(owner)
-                    (ended,) = state.code_runs.admissions
+                    state = await view_context(opened.contexts, owner)
+                    (ended,) = state.inferences
                     assert ended.origin == initial.origin
                     assert ended.lifecycle is not None
                     assert ended.lifecycle.phase is InferencePhase.SUCCEEDED
                     assert executions == [first, second, third]
                     assert tuple(
-                        item.claim.code_run_id for item in state.code_runs.settled
+                        item.claim.code_run_id for item in state.code_run_ends
                     ) == (first, second, third)
-                    assert not state.code_runs.pending
+                    assert not state.open_code_runs
                 finally:
                     release_second.set()
                     release_housekeeping.set()

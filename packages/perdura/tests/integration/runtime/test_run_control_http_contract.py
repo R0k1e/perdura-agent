@@ -8,6 +8,7 @@ import anyio
 import pytest
 from fastapi import FastAPI
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import view_context
 from helpers.conversation_runs import personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -176,13 +177,12 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                     RUNTIME_OBSERVATION_BUDGET_SECONDS,
                 )
                 assert request_started, "The first Host inference request did not start"
-                running = await runtime.snapshot(context_id)
-                admission = running.code_runs.active_inference()
+                running = await view_context(runtime, context_id)
+                admission = running.active_inference
                 assert admission is not None
                 assert admission.lifecycle is not None
                 assert admission.lifecycle.phase is InferencePhase.QUEUED
-                assert not running.runs
-                assert not running.code_runs.records
+                assert not running.code_runs
 
                 paused_request = await client.contexts.pause(
                     public_context_id,
@@ -196,19 +196,17 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                     paused_request.unwrap().control_revision
                     == running.record.control_revision + 1
                 )
-                paused = await runtime.snapshot(context_id)
-                paused_admission = paused.code_runs.inference_admission(
-                    admission.origin.operation_id
-                )
+                paused = await view_context(runtime, context_id)
+                paused_admission = paused.find_inference(admission.origin.operation_id)
                 assert paused_admission is not None
                 assert paused_admission.lifecycle is not None
                 assert paused_admission.lifecycle.phase is InferencePhase.PAUSED
-                assert paused.code_runs.active_inference() is None
+                assert paused.active_inference is None
                 assert (
                     paused.record.control_inference_id == admission.origin.operation_id
                 )
                 assert paused.record.control_execution_id is None
-                assert not paused.code_runs.records
+                assert not paused.code_runs
                 inference.release_first_request.set()
 
                 resumed = await client.contexts.resume(
@@ -226,13 +224,13 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                 settled = await wait_for_context_state(
                     _host_server_state(app),
                     context_id=context_id,
-                    predicate=lambda current: len(current.code_runs.admissions) == 2
-                    and current.code_runs.active_inference() is None
+                    predicate=lambda current: len(current.inferences) == 2
+                    and current.active_inference is None
                     and run_outcome(current).status is not RunOutcomeStatus.PENDING,
                     what="the resumed Inference's outcome",
                 )
-                assert settled.code_runs.admissions[0] == paused_admission
-                final = settled.code_runs.admissions[-1]
+                assert settled.inferences[0] == paused_admission
+                final = settled.inferences[-1]
                 assert final.origin.operation_id != admission.origin.operation_id
                 assert final.continued_from == admission.origin.operation_id
                 assert (
@@ -245,8 +243,6 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                 assert settled.record.control_execution_id is None
                 assert final.lifecycle is not None
                 assert final.lifecycle.phase is InferencePhase.SUCCEEDED
-                assert not settled.runs
-                assert not settled.steps
-                assert len(settled.code_runs.records) == 1
+                assert len(settled.code_runs) == 1
                 assert inference.request_count == 3
                 assert run_outcome(settled).status is RunOutcomeStatus.RETURNED

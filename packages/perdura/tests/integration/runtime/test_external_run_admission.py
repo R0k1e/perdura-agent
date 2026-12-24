@@ -6,6 +6,8 @@ from shutil import copytree
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.context_plugin_services import _call
+from helpers.context_view import view_context
+from helpers.instance_rows import views
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.context import ExecutionSettings
@@ -58,8 +60,8 @@ async def test_public_creation_refuses_execution_priority_before_any_owner_appen
     async with native_external_runs(tmp_path) as opened:
         before_instance = opened.instance.state
         before_contexts = {
-            entry.intent.context_id: await opened.contexts.snapshot(
-                entry.intent.context_id
+            entry.intent.context_id: await view_context(
+                opened.contexts, entry.intent.context_id
             )
             for entry in before_instance.contexts.entries
         }
@@ -79,7 +81,8 @@ async def test_public_creation_refuses_execution_priority_before_any_owner_appen
         assert response.json()["detail"][0]["loc"] == ["body", "spec", "priority"]
         assert opened.instance.state == before_instance
         assert {
-            owner: await opened.contexts.snapshot(owner) for owner in before_contexts
+            owner: await view_context(opened.contexts, owner)
+            for owner in before_contexts
         } == before_contexts
         valid_request = ContextCreateRequest(
             instructions="Preserve strict public priority",
@@ -93,7 +96,7 @@ async def test_public_creation_refuses_execution_priority_before_any_owner_appen
         assert accepted.status_code == 200, accepted.text
         started = accepted.json()
         owner = ContextId(started["context_id"])
-        state = await opened.contexts.snapshot(owner)
+        state = await view_context(opened.contexts, owner)
         assert state.record.instructions == valid_request.instructions
         assert set(started) == {"context_id", "channel_id", "message_cursor"}
         committed_instance = opened.instance.state
@@ -105,7 +108,7 @@ async def test_public_creation_refuses_execution_priority_before_any_owner_appen
         assert replay.status_code == 200, replay.text
         assert replay.json() == started
         assert opened.instance.state == committed_instance
-        assert await opened.contexts.snapshot(owner) == state
+        assert await view_context(opened.contexts, owner) == state
 
 
 @pytest.mark.anyio
@@ -134,8 +137,7 @@ async def test_exact_package_presentations_survive_binding_run_admission_and_rec
         assert response.status_code == 200, response.text
         started = response.json()
         owner = ContextId(started["context_id"])
-        committed = await opened.contexts.snapshot(owner)
-        assert committed.runs == ()
+        committed = await view_context(opened.contexts, owner)
         binding = committed.record.declarations.plugin_bindings[0]
         assert binding is not None
         assert tuple(
@@ -143,7 +145,7 @@ async def test_exact_package_presentations_survive_binding_run_admission_and_rec
             for pin in committed.definition_pins
         ) == ((binding.name, binding.version, binding.content_digest),)
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        assert await reopened.contexts.snapshot(owner) == committed
+        assert await view_context(reopened.contexts, owner) == committed
         replay = await reopened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "wiki-publication"},
@@ -151,7 +153,7 @@ async def test_exact_package_presentations_survive_binding_run_admission_and_rec
         )
         assert replay.status_code == 200, replay.text
         assert replay.json() == started
-        assert await reopened.contexts.snapshot(owner) == committed
+        assert await view_context(reopened.contexts, owner) == committed
 
 
 @pytest.mark.anyio
@@ -171,11 +173,10 @@ async def test_public_run_start_crosses_application_native_owners_and_sqlite(tmp
         )
         assert response.status_code == 200, response.text
         started = response.json()
-        state = await opened.contexts.snapshot(ContextId(started["context_id"]))
+        state = await view_context(opened.contexts, ContextId(started["context_id"]))
         assert state.record.parent_context_id == ContextId("personal")
-        assert state.runs == ()
         assert state.record.declarations.settings.default_model_id == ModelId("model")
-        assert state.communication.all_messages() == ()
+        assert state.messages == ()
         assert state.record.instructions == request.instructions
         before = (opened.instance.state, state)
         replay = await opened.client.post(
@@ -186,7 +187,7 @@ async def test_public_run_start_crosses_application_native_owners_and_sqlite(tmp
         assert replay.status_code == 200, replay.text
         assert replay.json() == started
         assert opened.instance.state == before[0]
-        assert await opened.contexts.snapshot(state.record.context_id) == before[1]
+        assert await view_context(opened.contexts, state.record.context_id) == before[1]
 
 
 @pytest.mark.anyio
@@ -221,27 +222,28 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
         }
     )
     async with native_external_runs(tmp_path) as opened:
-        parent_before = await opened.contexts.snapshot(ContextId("personal"))
+        parent_before = await view_context(opened.contexts, ContextId("personal"))
         response = await opened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "full-native"},
             json=request.model_dump(mode="json"),
         )
         assert response.status_code == 200, response.text
-        state = await opened.contexts.snapshot(ContextId(response.json()["context_id"]))
-        assert state.runs == ()
+        state = await view_context(
+            opened.contexts, ContextId(response.json()["context_id"])
+        )
         assert state.record.title == request.spec.name
         assert state.record.instructions == request.instructions
         assert tuple(pin.name for pin in state.record.creation_skills) == ("review",)
         assert len(state.record.declarations.plugin_bindings) == 1
         ambient = tuple(
             message
-            for message in state.communication.all_messages()
+            for message in state.messages
             if message.addressing is MessageAddressing.AMBIENT
         )
         directed = tuple(
             message
-            for message in state.communication.all_messages()
+            for message in state.messages
             if message.addressing is MessageAddressing.DIRECTED
         )
         assert tuple(message.content.text for message in ambient) == (
@@ -252,7 +254,7 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
             "First directed input",
             "Second directed input",
         )
-        assert {item.message_id for item in state.inbox.all_entries()} == {
+        assert {item.message_id for item in state.inputs} == {
             message.message_id for message in directed
         }
         retained = next(
@@ -282,10 +284,10 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
             assert receipt is not None
             receipt_ids.update(receipt.receipt.message_ids)
         assert state.record.creation_message_id in receipt_ids
-        assert {
-            message.message_id for message in state.communication.all_messages()
-        } <= receipt_ids
-        assert await opened.contexts.snapshot(ContextId("personal")) == parent_before
+        assert {message.message_id for message in state.messages} <= receipt_ids
+        assert (
+            await view_context(opened.contexts, ContextId("personal")) == parent_before
+        )
         before = (opened.instance.state, state)
         replay = await opened.client.post(
             "/api/v1/contexts",
@@ -295,7 +297,7 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
         assert replay.status_code == 200, replay.text
         assert replay.json() == response.json()
         assert opened.instance.state == before[0]
-        assert await opened.contexts.snapshot(state.record.context_id) == before[1]
+        assert await view_context(opened.contexts, state.record.context_id) == before[1]
 
 
 @pytest.mark.anyio
@@ -324,7 +326,7 @@ async def test_retained_request_refuses_changed_input_before_bootstrap_effects(
             for entry in opened.instance.state.contexts.entries
             if entry.intent.parent_context_id == ContextId("personal")
         )
-        before = (opened.instance.state, await opened.contexts.snapshot(owner))
+        before = (opened.instance.state, await view_context(opened.contexts, owner))
         changed_request = request
         profile = None
         if changed == "instructions":
@@ -356,7 +358,7 @@ async def test_retained_request_refuses_changed_input_before_bootstrap_effects(
         assert isinstance(result, Failure)
         assert isinstance(result.failure(), IdempotencyConflictBoundaryError)
         assert opened.instance.state == before[0]
-        assert await opened.contexts.snapshot(owner) == before[1]
+        assert await view_context(opened.contexts, owner) == before[1]
 
 
 @pytest.mark.anyio
@@ -386,13 +388,13 @@ async def test_completed_external_admission_recovers_and_replays_same_sqlite_fac
         assert first.status_code == 200, first.text
         started = first.json()
         owner = ContextId(started["context_id"])
-        committed = (opened.instance.state, await opened.contexts.snapshot(owner))
+        committed = (opened.instance.state, await view_context(opened.contexts, owner))
         assert tuple(pin.name for pin in committed[1].record.creation_skills) == (
             "review",
         )
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        assert reopened.instance.state == committed[0]
-        assert await reopened.contexts.snapshot(owner) == committed[1]
+        assert views(reopened.instance.state) == views(committed[0])
+        assert await view_context(reopened.contexts, owner) == committed[1]
         retry = await reopened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "recovered"},
@@ -400,8 +402,8 @@ async def test_completed_external_admission_recovers_and_replays_same_sqlite_fac
         )
         assert retry.status_code == 200, retry.text
         assert retry.json() == started
-        assert reopened.instance.state == committed[0]
-        assert await reopened.contexts.snapshot(owner) == committed[1]
+        assert views(reopened.instance.state) == views(committed[0])
+        assert await view_context(reopened.contexts, owner) == committed[1]
 
 
 def _source():
@@ -434,7 +436,7 @@ async def test_interrupted_request_resumes_original_intent_after_parent_revision
             for entry in opened.instance.state.contexts.entries
             if entry.intent.parent_context_id == ContextId("personal")
         )
-        parent = await opened.contexts.snapshot(ContextId("personal"))
+        parent = await view_context(opened.contexts, ContextId("personal"))
         await opened.commands.submit(
             ContextId("personal"),
             Command(
@@ -459,9 +461,9 @@ async def test_interrupted_request_resumes_original_intent_after_parent_revision
             json=request.model_dump(mode="json"),
         )
         assert retry.status_code == 200, retry.text
-        child = await opened.contexts.snapshot(retained.context_id)
+        child = await view_context(opened.contexts, retained.context_id)
         assert (
-            await opened.contexts.snapshot(ContextId("personal"))
+            await view_context(opened.contexts, ContextId("personal"))
         ).record.revision == parent.record.revision + 1
         assert child.record.declarations.settings.default_model_id == ModelId(
             "explicit-model"
@@ -497,9 +499,9 @@ async def test_public_context_cancel_preserves_other_contexts_and_replays_its_re
             await opened.conversation.dispatch_pending_context_conversation(owner)
             created.append(owner)
         owner, sibling = created
-        before_owner = await opened.contexts.snapshot(owner)
-        before_sibling = await opened.contexts.snapshot(sibling)
-        (execution,) = before_owner.code_runs.admissions
+        before_owner = await view_context(opened.contexts, owner)
+        before_sibling = await view_context(opened.contexts, sibling)
+        (execution,) = before_owner.inferences
         payload = {"expected_revision": before_owner.record.control_revision}
         cancelled = await opened.client.post(
             f"/api/v1/contexts/{owner}:cancel",
@@ -507,19 +509,16 @@ async def test_public_context_cancel_preserves_other_contexts_and_replays_its_re
             json=payload,
         )
         assert cancelled.status_code == 200, cancelled.text
-        after = await opened.contexts.snapshot(owner)
+        after = await view_context(opened.contexts, owner)
         assert after.record.control_action is ContextControlAction.CANCEL
         assert after.record.control_inference_id == execution.origin.operation_id
-        (cancelled_inference,) = after.code_runs.admissions
+        (cancelled_inference,) = after.inferences
         assert cancelled_inference.origin == execution.origin
         assert cancelled_inference.lifecycle is not None
         assert cancelled_inference.lifecycle.phase is InferencePhase.CANCELLED
         assert after.record.instructions == before_owner.record.instructions
-        assert (
-            after.communication.all_messages()
-            == before_owner.communication.all_messages()
-        )
-        assert await opened.contexts.snapshot(sibling) == before_sibling
+        assert after.messages == before_owner.messages
+        assert await view_context(opened.contexts, sibling) == before_sibling
         replay = await opened.client.post(
             f"/api/v1/contexts/{owner}:cancel",
             headers={"Idempotency-Key": "cancel-context"},
@@ -527,12 +526,12 @@ async def test_public_context_cancel_preserves_other_contexts_and_replays_its_re
         )
         assert replay.status_code == 200, replay.text
         assert replay.json() == cancelled.json()
-        assert await opened.contexts.snapshot(owner) == after
+        assert await view_context(opened.contexts, owner) == after
         stale = await opened.client.post(
             f"/api/v1/contexts/{owner}:cancel",
             headers={"Idempotency-Key": "stale-control"},
             json=payload,
         )
         assert stale.status_code == 409, stale.text
-        assert await opened.contexts.snapshot(owner) == after
-        assert await opened.contexts.snapshot(sibling) == before_sibling
+        assert await view_context(opened.contexts, owner) == after
+        assert await view_context(opened.contexts, sibling) == before_sibling

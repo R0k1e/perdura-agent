@@ -47,8 +47,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     MessageLogError,
@@ -66,7 +64,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     ResourceId,
-    StepId,
 )
 
 # How long a read waits on an opening before giving the owner's ordinary refusal.
@@ -142,13 +139,6 @@ class LocalOperatorContextReads:
         self.authorize_operator_call(call)
         await self._opening_settled(context_id)
         return await self._contexts.current(context_id)
-
-    async def read_replay_step(
-        self, call: BoundaryCallContext, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
-        return await self._contexts.read_replay_step(context_id, step_id)
 
     async def messages(
         self,
@@ -319,8 +309,6 @@ class LocalOperatorContextReads:
             if owner is None:
                 owner = await self.snapshot(call, content.context_id)
                 owners[content.context_id] = owner
-            if content.run_id is not None:
-                run_by_id(owner, content.run_id)
             if (
                 owner.record.lifecycle is ContextLifecycle.OPEN
                 and approval_still_applies(owner, content, message.message_id)

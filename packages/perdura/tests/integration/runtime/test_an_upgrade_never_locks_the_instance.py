@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from helpers.context_view import ContextView
 from helpers.conversation_runs import permitted_personal_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -17,6 +17,7 @@ from helpers.queued_inference import scripted_inference
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
+from perdura.infra.persistence.message_log.object_rows import stored_row
 from perdura.infra.persistence.message_log.payload_bytes import (
     decode_payload_bytes,
     encode_payload_bytes,
@@ -24,7 +25,6 @@ from perdura.infra.persistence.message_log.payload_bytes import (
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.primitive.json import canonical_json
 
@@ -78,21 +78,14 @@ def _store_as_an_earlier_build_did(instance: Path) -> None:
     """
 
     with sqlite_transaction(instance_message_log_path(instance)) as connection:
-        ((key, payload_json),) = (
-            (key, payload)
-            for key, payload in connection.execute(
-                "SELECT record_key, payload_json FROM actor_state_record "
-                "WHERE partition = 'instance.plugin'"
-            )
-            if key.startswith("package\0")
-        )
-        record = json.loads(unpack_record_payload(payload_json))
+        ((key, body),) = connection.execute(
+            "SELECT key, body FROM object WHERE kind = 'package'"
+        ).fetchall()
+        record = json.loads(unpack_record_payload(body))
         record["manifest"] = _with_removed_field(record["manifest"])
-        rewritten = canonical_json(record)
         connection.execute(
-            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
-            "WHERE partition = 'instance.plugin' AND record_key = ?",
-            (rewritten, sha256(rewritten.encode("utf-8")).hexdigest(), key),
+            "UPDATE object SET body = ?, checksum = ? WHERE kind = 'package'",
+            stored_row("package", key, canonical_json(record)),
         )
         ((seq, data_json),) = connection.execute(
             "SELECT seq, data_json FROM message_log "
@@ -208,8 +201,8 @@ def test_a_stored_package_the_build_rejects_is_refused_and_removable(
     ] == [[(_NAME, _VERSION)]]
 
 
-def _first_settled(state: ContextState) -> bool:
-    admissions = state.code_runs.admissions
+def _first_settled(state: ContextView) -> bool:
+    admissions = state.inferences
     if not admissions or admissions[0].lifecycle is None:
         return False
     return admissions[0].lifecycle.phase is not InferencePhase.QUEUED
@@ -248,7 +241,7 @@ async def test_an_inference_whose_package_the_build_refuses_ends_with_the_cause(
             stopped = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal,
-                predicate=lambda state: bool(state.code_runs.admissions),
+                predicate=lambda state: bool(state.inferences),
                 what="the inference to be admitted",
             )
             assert not _first_settled(stopped)
@@ -266,7 +259,7 @@ async def test_an_inference_whose_package_the_build_refuses_ends_with_the_cause(
                 what="the inference to end",
             )
     assert inference.request_count == sent
-    lifecycle = state.code_runs.admissions[0].lifecycle
+    lifecycle = state.inferences[0].lifecycle
     assert lifecycle is not None
     assert lifecycle.phase is InferencePhase.FAILED
     assert lifecycle.failure is not None

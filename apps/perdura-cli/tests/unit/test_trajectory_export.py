@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from zipfile import ZipFile
@@ -8,29 +7,14 @@ from zipfile import ZipFile
 import pytest
 from helpers.context_execution import responsible_descriptor
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
-from helpers.recorded_prompt_histories import (
-    SECOND_STATIC_PROMPT,
-    as_compression_step,
-    summarized_through,
-    with_second_front,
-)
-from helpers.trajectory_prompt_members import (
-    PROMPT_DEFINITIONS_MEMBER,
-    STEP_PROMPTS_MEMBER,
-    prompt_definitions,
-    reconstructed_snapshots,
-    step_prompt_lines,
-)
+from helpers.upgraded_history import upgraded_state, with_released_run
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
-    OperationRecord,
-    OperationState,
     StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
@@ -80,7 +64,6 @@ from perdura.cli.composition import trajectory
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import (
     opening_communication_facts,
     operator_channel_id,
@@ -107,28 +90,18 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.code_history_compaction import (
-    CodeHistoryCompactionPlan,
-    CodeHistorySourceRange,
-    CompactablePrefixMode,
-)
 from perdura.kernel.execution.models import (
     StepOutput,
     StepTerminal,
     StepTerminalKind,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.run_manifest import RunContextBounds, project_run_manifest
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.legacy.step_prompt import (
-    assemble_recorded_prompt,
-    recorded_run_history,
-)
+from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
@@ -144,7 +117,9 @@ from perdura.primitive.identities import (
 CONTEXT = ContextId("context-1")
 
 
-def _state(run_id: str) -> ContextState:
+def _released_state(run_id: str) -> ContextState:
+    """A Context one Run of a released build ended in, as that build stored it."""
+
     communication = CommunicationState()
     descriptor = responsible_descriptor(CONTEXT)
     for message in opening_communication_facts(
@@ -171,28 +146,12 @@ def _state(run_id: str) -> ContextState:
         record=record,
         communication=communication,
     )
-    state = admit_run(
-        initial,
-        RunInvocation(
-            context_id=CONTEXT,
-            run_id=RunId(run_id),
-            operation_id=OperationId(f"invoke-{run_id}"),
-        ),
-        ContextLineage(nodes=(record,)),
-        configuration=resolve_context(ContextLineage(nodes=(record,))),
-        responsible=descriptor,
-        system_recovery_ceiling=3,
-    )
-    run = run_by_id(state, RunId(run_id)).model_copy(
-        update={
-            "phase": RunPhase.SUCCEEDED,
-            "attempt": 1,
-            "admitted_at": OccurredAt(1),
-            "started_at": OccurredAt(2),
-            "settled_at": OccurredAt(3),
-        }
-    )
-    return state.model_copy(update={"runs": (run,)})
+    state = with_released_run(initial, RunId(run_id))
+    return state
+
+
+def _state(run_id: str) -> ContextState:
+    return upgraded_state(_released_state(run_id))
 
 
 def test_trajectory_export_writes_canonical_members_and_manifest(
@@ -223,7 +182,7 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
         "canonical/python_value_bodies.jsonl",
     } == names
     assert manifest["context_id"] == "context-1"
-    # The fixture's one Run settled, so its trajectory is complete.
+    # The fixture's one Inference settled, so its trajectory is complete.
     assert manifest["complete"] is True
     assert manifest["schema_version"] == 3
     assert {row["path"] for row in manifest["files"]} == names - {"manifest.json"}
@@ -244,30 +203,6 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
     with pytest.raises(FileExistsError):
         trajectory.write_zip_exclusive(output, files)
     assert output.read_bytes() == b"sentinel"
-
-
-def test_work_recorded_as_steps_has_its_step_members() -> None:
-    state = _state("run-1").model_copy(
-        update={"steps": (_settled_step(step_id="step-1", run_id="run-1", index=0),)}
-    )
-    files, manifest = trajectory.build_trajectory_files(
-        state=state, context_id="context-1"
-    )
-    assert {
-        "canonical/steps.jsonl",
-        "canonical/completions.jsonl",
-        "canonical/prompts.jsonl",
-        STEP_PROMPTS_MEMBER,
-        PROMPT_DEFINITIONS_MEMBER,
-    } <= set(files)
-    # A Task none of whose Steps recorded a prompt has both members, empty.
-    listed = manifest["files"]
-    assert isinstance(listed, list)
-    assert {
-        row["path"]: (row["byte_size"], row["record_count"])
-        for row in listed
-        if row["path"] in {STEP_PROMPTS_MEMBER, PROMPT_DEFINITIONS_MEMBER}
-    } == {STEP_PROMPTS_MEMBER: (0, 0), PROMPT_DEFINITIONS_MEMBER: (0, 0)}
 
 
 _CHAT_RUN_ID = "run-chat"
@@ -502,11 +437,13 @@ def _state_with_channel_history(run_id: str) -> ContextState:
     for fact in facts:
         communication = reduce_communication(communication, fact)
 
-    state = _state(run_id)
+    state = _released_state(run_id)
     run = run_by_id(state, typed_run_id).model_copy(
         update={"phase": RunPhase.RUNNING, "settled_at": None}
     )
-    return state.model_copy(update={"communication": communication, "runs": (run,)})
+    return upgraded_state(
+        state.model_copy(update={"communication": communication, "runs": (run,)})
+    )
 
 
 def test_trajectory_export_chat_jsonl_covers_chat_and_interaction_in_order() -> None:
@@ -563,8 +500,9 @@ def _succeeded_operation(
     requested_at: float,
     terminal_at: float,
     step_id: str,
-) -> OperationRecord:
-    return OperationRecord(
+) -> NativeOperationRecord:
+    return NativeOperationRecord(
+        host_handle_source_operation_id=None,
         operation_id=operation_id,
         context_id=CONTEXT,
         run_id=RunId(run_id),
@@ -586,20 +524,20 @@ def _succeeded_operation(
     )
 
 
-def _state_with_operations_and_no_channel(
+def _released_operations(
     run_id: str,
-    operations: tuple[OperationRecord, ...],
+    operations: tuple[NativeOperationRecord, ...],
     *,
     steps: tuple[StepProjection, ...] = (),
 ) -> ContextState:
-    state = _state(run_id)
+    state = _released_state(run_id)
     run = run_by_id(state, RunId(run_id))
     run = run.model_copy(update={"step_ids": tuple(step.step_id for step in steps)})
     return state.model_copy(
         update={
             "runs": (run,),
             "steps": steps,
-            "operations": OperationState(operations=operations),
+            "operations": NativeOperationState(operations=operations),
         }
     )
 
@@ -635,27 +573,14 @@ def _step(*, step_id: str, run_id: str, index: int) -> StepProjection:
     )
 
 
-def test_a_trajectory_shows_where_its_context_was_compacted_and_where_it_could_not_be() -> (
-    None
-):
+def test_a_trajectory_shows_where_its_context_could_not_be_compacted() -> None:
     run_id = "run-compacted"
-    compression = _step(step_id="step-1", run_id=run_id, index=1).model_copy(
-        update={
-            "mode": StepMode.COMPRESSION,
-            "code_history_compaction": CodeHistoryCompactionPlan(
-                source_step_range=CodeHistorySourceRange(
-                    start_step_index=StepSeq(0), end_step_index=StepSeq(0)
-                ),
-                keep_steps=0,
-                mode=CompactablePrefixMode.RETAINED_TURNS_SUMMARY,
-                source_characters=4000,
-            ),
-        }
+    steps = tuple(
+        _step(step_id=f"step-{index}", run_id=run_id, index=index) for index in range(2)
     )
-    steps = (_step(step_id="step-0", run_id=run_id, index=0), compression)
-    state = _state_with_operations_and_no_channel(run_id, (), steps=steps)
+    state = _released_operations(run_id, (), steps=steps)
     crossing = ContextBudgetCrossing(
-        step_index=StepSeq(2), projected_tokens=9000, context_window=8000
+        step_index=StepSeq(1), projected_tokens=9000, context_window=8000
     )
     state = state.model_copy(
         update={
@@ -666,24 +591,11 @@ def test_a_trajectory_shows_where_its_context_was_compacted_and_where_it_could_n
     )
 
     files, _manifest = trajectory.build_trajectory_files(
-        state=state, context_id="context-1"
+        state=upgraded_state(state), context_id="context-1"
     )
 
-    rows = _jsonl_rows(files, "canonical/steps.jsonl")
-    assert [(row["mode"], row["compaction"]) for row in rows] == [
-        ("normal", None),
-        (
-            "compression",
-            {
-                "prefix_mode": "retained_turns_summary",
-                "start_step_index": 0,
-                "end_step_index": 0,
-                "source_characters": 4000,
-            },
-        ),
-    ]
     assert _jsonl_rows(files, "canonical/context_budget_crossings.jsonl") == [
-        {"step_index": 2, "projected_tokens": 9000, "context_window": 8000}
+        {"step_index": 1, "projected_tokens": 9000, "context_window": 8000}
     ]
 
 
@@ -716,8 +628,12 @@ def test_trajectory_export_chat_jsonl_merges_assistant_and_tool_call_when_channe
         terminal_at=11.5,
         step_id="step-1",
     )
-    state = _state_with_operations_and_no_channel(
-        run_id, (tool_operation, infer_operation)
+    state = upgraded_state(
+        _released_operations(
+            run_id,
+            (tool_operation, infer_operation),
+            steps=(_settled_step(step_id="step-1", run_id=run_id, index=0),),
+        )
     )
     files, _manifest = trajectory.build_trajectory_files(
         state=state,
@@ -727,10 +643,7 @@ def test_trajectory_export_chat_jsonl_merges_assistant_and_tool_call_when_channe
         json.loads(line)
         for line in files["canonical/chat.jsonl"].decode("utf-8").splitlines()
     ]
-    completion_entries = [
-        json.loads(line)
-        for line in files["canonical/completions.jsonl"].decode("utf-8").splitlines()
-    ]
+    inference_entries = _jsonl_rows(files, "canonical/inferences.jsonl")
     operation_entries = [
         json.loads(line)
         for line in files["canonical/operations.jsonl"].decode("utf-8").splitlines()
@@ -748,11 +661,10 @@ def test_trajectory_export_chat_jsonl_merges_assistant_and_tool_call_when_channe
         for entry in chat_entries
     )
 
-    assert len(completion_entries) == 1
-    assert assistant_entry["assistant_text"] == completion_entries[0]["assistant_text"]
-    assert assistant_entry["reasoning"] == completion_entries[0]["reasoning"]
-    assert assistant_entry["finish_reason"] == completion_entries[0]["finish_reason"]
-    assert assistant_entry["requested_at"] == completion_entries[0]["requested_at"]
+    assert len(inference_entries) == 1
+    assert assistant_entry["assistant_text"] == inference_entries[0]["assistant_text"]
+    assert assistant_entry["finish_reason"] == inference_entries[0]["finish_reason"]
+    assert assistant_entry["requested_at"] == inference_entries[0]["requested_at"]
 
     tool_operation_entry = next(
         entry
@@ -761,41 +673,6 @@ def test_trajectory_export_chat_jsonl_merges_assistant_and_tool_call_when_channe
     )
     assert tool_call_entry["request"] == tool_operation_entry["request"]
     assert tool_call_entry["result"] == tool_operation_entry["result"]
-
-
-def test_trajectory_export_completions_jsonl_gains_requested_at() -> None:
-    run_id = "run-merge-completions"
-    infer_operation = _succeeded_operation(
-        operation_id=OperationId("op-model-infer-2"),
-        run_id=run_id,
-        name="model.infer",
-        arguments={},
-        result_value={
-            "content": "hello",
-            "reasoning_content": "Considering the result.",
-            "finish_reason": "stop",
-            "usage": {},
-        },
-        requested_at=42.0,
-        terminal_at=42.5,
-        step_id="step-1",
-    )
-    state = _state_with_operations_and_no_channel(run_id, (infer_operation,))
-    files, _manifest = trajectory.build_trajectory_files(
-        state=state,
-        context_id="context-1",
-    )
-    completion_entries = [
-        json.loads(line)
-        for line in files["canonical/completions.jsonl"].decode("utf-8").splitlines()
-    ]
-    assert len(completion_entries) == 1
-    assert completion_entries[0]["requested_at"] == 42.0
-    assert completion_entries[0]["reasoning"] == "Considering the result."
-    assert (
-        completion_entries[0]["response"]["reasoning_content"]
-        == "Considering the result."
-    )
 
 
 def test_trajectory_export_names_the_execution_that_changed_the_workspace() -> None:
@@ -815,8 +692,8 @@ def test_trajectory_export_names_the_execution_that_changed_the_workspace() -> N
         terminal_at=5.5,
         step_id="step-2",
     )
-    state = _state_with_operations_and_no_channel(
-        run_id, (write_operation,), steps=steps
+    state = upgraded_state(
+        _released_operations(run_id, (write_operation,), steps=steps)
     )
 
     files, _manifest = trajectory.build_trajectory_files(
@@ -824,15 +701,9 @@ def test_trajectory_export_names_the_execution_that_changed_the_workspace() -> N
         context_id="context-1",
     )
 
-    step_entries = {
-        entry["step_id"]: entry
-        for entry in (
-            json.loads(line)
-            for line in files["canonical/steps.jsonl"].decode("utf-8").splitlines()
-        )
-    }
     assert {
-        step_id: entry["workspace_changed"] for step_id, entry in step_entries.items()
+        row["code_run_id"]: row["workspace_changed"]
+        for row in _jsonl_rows(files, "canonical/code_runs.jsonl")
     } == {
         "step-0": False,
         "step-1": False,
@@ -846,37 +717,8 @@ def test_trajectory_export_names_the_execution_that_changed_the_workspace() -> N
         for line in files["canonical/file_events.jsonl"].decode("utf-8").splitlines()
     ]
     assert len(file_events) == 1
-    assert file_events[0]["step_id"] == "step-2"
+    assert file_events[0]["code_run_id"] == "step-2"
     assert file_events[0]["path"] == "workspace/changed.txt"
-
-
-_STEP_RECORD_KEYS = {
-    "step_index",
-    "step_id",
-    "context_id",
-    "attempt",
-    "generated_code",
-    "summary",
-    "execution_start",
-    "execution_end",
-    "duration_ms",
-    "terminal",
-    "text_output",
-    "operation_ids",
-    "retried",
-    "workspace_changed",
-    "mode",
-    "compaction",
-}
-_PROMPT_INDEX_KEYS = {"operation_id", "step_id"}
-_LARGE_STATIC_PROMPT = "PROMPT-A-" + ("W" * 8000)
-_KNOWN_MISSING = [
-    "provider HTTP envelopes and stream chunks were not persisted by Perdura",
-    "provider/model identity is null when absent from persisted OperationRecord data",
-    "retry attempt envelopes are not present in the current persisted OperationRecord schema",
-    "MIME is unavailable for persisted file operations",
-]
-_LONG_RUN = RunId("run-0")
 
 
 def _jsonl_rows(files: dict[str, bytes], path: str) -> list[dict[str, object]]:
@@ -887,310 +729,13 @@ def _jsonl_rows(files: dict[str, bytes], path: str) -> list[dict[str, object]]:
     ]
 
 
-def _exported(
-    state: ContextState,
-) -> dict[str, bytes]:
-    files, _manifest = trajectory.build_trajectory_files(
-        state=state,
-        context_id=str(LONG_CONTEXT_ID),
-    )
-    return files
-
-
-def _assembled_snapshots(
-    state: ContextState, run_id: RunId
-) -> dict[str, dict[str, object]]:
-    """What `assemble_recorded_prompt` returns for each Step Job state assembles."""
-
-    return {
-        str(step.step_id): prompt.model_dump(mode="json")
-        for step in state.steps_of(run_id)
-        for prompt in (assemble_recorded_prompt(step.step_id, state),)
-        if prompt is not None
-    }
-
-
 def _text_count(content: bytes, text: str) -> int:
     """How often one recorded text occurs in a JSON member."""
 
     return content.count(json.dumps(text, ensure_ascii=False)[1:-1].encode("utf-8"))
 
 
-def test_trajectory_export_stores_each_step_as_one_line() -> None:
-    """TET-A-STEP-IS-ONE-LINE, TET-A-FRONT-IS-STORED-ONCE and the round trip."""
-
-    job = long_context(
-        runs=1,
-        steps_per_run=12,
-        messages_per_run=4,
-    )
-    own_steps = job.state.steps_of(_LONG_RUN)
-    written_step = own_steps[1]
-    write_operation = _succeeded_operation(
-        operation_id=OperationId("op-file-write"),
-        run_id=str(_LONG_RUN),
-        name="file.write",
-        arguments={"path": "workspace/changed.txt"},
-        result_value={"ok": True},
-        requested_at=float(written_step.started_at) + 6.0,
-        terminal_at=float(written_step.started_at) + 6.5,
-        step_id=str(written_step.step_id),
-    )
-    state = job.state.model_copy(
-        update={
-            "operations": OperationState(
-                operations=(*job.state.operations.operations, write_operation)
-            )
-        }
-    )
-    files, manifest = trajectory.build_trajectory_files(
-        state=state,
-        context_id=str(LONG_CONTEXT_ID),
-    )
-
-    recorded_steps = [
-        step for step in own_steps if state.step_prompts.get(step.step_id) is not None
-    ]
-    # The fixture's ninth Step asked for no decision and recorded no prompt.
-    assert len(recorded_steps) == len(own_steps) - 1
-    lines = step_prompt_lines(files)
-    assert [line["step_id"] for line in lines] == [
-        str(step.step_id) for step in recorded_steps
-    ]
-    assert [line["step_index"] for line in lines] == [
-        int(step.seq) for step in recorded_steps
-    ]
-    assert [line["operation_id"] for line in lines] == [
-        str(decision.operation_id)
-        for step in recorded_steps
-        for decision in (state.operations.decision_of(step.step_id),)
-        if decision is not None
-    ]
-    assert {
-        str(step.step_id): _text_count(
-            files[STEP_PROMPTS_MEMBER],
-            record.turn.mailbox_content,
-        )
-        for step in recorded_steps
-        for record in (state.step_prompts.get(step.step_id),)
-        if record is not None
-    } == {str(step.step_id): 1 for step in recorded_steps}
-
-    fronts = prompt_definitions(files)
-    assert {line["definition_digest"] for line in lines} == set(fronts)
-    assert len(fronts) == 1
-    (front,) = fronts.values()
-    static_prompt = front["static_prompt_content"]
-    assert isinstance(static_prompt, str)
-    assert {
-        path: _text_count(content, static_prompt)
-        for path, content in files.items()
-        if path not in {"canonical/message_log.jsonl", "manifest.json"}
-    } == {
-        path: 1 if path == PROMPT_DEFINITIONS_MEMBER else 0
-        for path in files
-        if path not in {"canonical/message_log.jsonl", "manifest.json"}
-    }
-
-    assembled = _assembled_snapshots(state, _LONG_RUN)
-    assert set(assembled) == {str(step.step_id) for step in recorded_steps}
-    reconstructed = reconstructed_snapshots(files)
-    assert reconstructed == assembled
-    first, last = str(recorded_steps[0].step_id), str(recorded_steps[-1].step_id)
-    assert reconstructed[first]["retained_turns"] == []
-    last_retained = reconstructed[last]["retained_turns"]
-    assert isinstance(last_retained, list)
-    assert [turn["step_id"] for turn in last_retained if isinstance(turn, dict)] == [
-        str(step.step_id) for step in recorded_steps[:-1]
-    ]
-
-    infer_operations = [
-        operation
-        for operation in state.operations.operations
-        if str(operation.request.name) == "model.infer"
-    ]
-    recorded_arguments = [
-        {
-            "parser_version": operation.request.model_dump(mode="json")[
-                "arguments"
-            ].get("parser_version")
-        }
-        for operation in sorted(
-            infer_operations, key=lambda operation: float(operation.requested_at)
-        )
-    ]
-    prompts = _jsonl_rows(files, "canonical/prompts.jsonl")
-    assert len(prompts) == len(infer_operations)
-    assert all(set(row) == _PROMPT_INDEX_KEYS for row in prompts)
-    assert [row["step_id"] for row in prompts] == [
-        str(step.step_id) for step in recorded_steps
-    ]
-
-    file_events = _jsonl_rows(files, "canonical/file_events.jsonl")
-    assert [
-        event["step_id"]
-        for event in file_events
-        if event["path"] == "workspace/changed.txt"
-    ] == [str(written_step.step_id)]
-    steps_rows = _jsonl_rows(files, "canonical/steps.jsonl")
-    assert all(set(row) == _STEP_RECORD_KEYS for row in steps_rows)
-    assert {row["step_id"]: row["workspace_changed"] for row in steps_rows} == {
-        str(step.step_id): str(step.step_id)
-        in {event["step_id"] for event in file_events}
-        for step in own_steps
-    }
-
-    operations_rows = _jsonl_rows(files, "canonical/operations.jsonl")
-    assert [
-        row["request"]["arguments"]
-        for row in operations_rows
-        if row["request"]["name"] == "model.infer"
-    ] == recorded_arguments
-    completions = _jsonl_rows(files, "canonical/completions.jsonl")
-    assert [row["request"]["arguments"] for row in completions] == recorded_arguments
-    chat_entries = _jsonl_rows(files, "canonical/chat.jsonl")
-    assert [
-        row["request"]["arguments"]
-        for row in chat_entries
-        if row.get("source") == "assistant"
-    ] == recorded_arguments
-
-    listed_files = manifest["files"]
-    assert isinstance(listed_files, list)
-    manifest_files = {
-        str(row["path"]): row for row in listed_files if isinstance(row, dict)
-    }
-    assert set(manifest_files) == set(files) - {"manifest.json"}
-    for path, line_count in (
-        (STEP_PROMPTS_MEMBER, len(lines)),
-        (PROMPT_DEFINITIONS_MEMBER, len(fronts)),
-    ):
-        listed = manifest_files[path]
-        assert listed["byte_size"] == len(files[path])
-        assert listed["sha256"] == hashlib.sha256(files[path]).hexdigest()
-        assert listed["record_count"] == line_count
-    assert manifest["known_missing"] == _KNOWN_MISSING
-
-
-def test_trajectory_export_large_prompt_is_not_embedded_six_times() -> None:
-    job = long_context(
-        runs=1,
-        steps_per_run=2,
-        messages_per_run=2,
-    )
-    state, _digest = with_second_front(
-        job.state,
-        _LONG_RUN,
-        from_index=0,
-        static_prompt_content=_LARGE_STATIC_PROMPT,
-    )
-    files = _exported(state)
-    needle = _LARGE_STATIC_PROMPT.encode("utf-8")
-    projection_paths = (
-        "canonical/prompts.jsonl",
-        "canonical/operations.jsonl",
-        "canonical/steps.jsonl",
-        "canonical/chat.jsonl",
-        "canonical/completions.jsonl",
-        "canonical/context.json",
-    )
-    assert {
-        path: files[path].count(needle) for path in projection_paths
-    } == dict.fromkeys(projection_paths, 0)
-    assert {
-        path: files[path].count(needle)
-        for path in (PROMPT_DEFINITIONS_MEMBER, STEP_PROMPTS_MEMBER)
-    } == {PROMPT_DEFINITIONS_MEMBER: 1, STEP_PROMPTS_MEMBER: 0}
-    assert [
-        snapshot["static_prompt_content"]
-        for snapshot in reconstructed_snapshots(files).values()
-    ] == [_LARGE_STATIC_PROMPT] * 2
-
-
-def test_a_window_jump_stores_a_second_front() -> None:
-    """Scenario a-window-jump-names-a-second-front."""
-
-    job = long_context(
-        runs=1,
-        steps_per_run=6,
-        messages_per_run=2,
-    )
-    state, second_digest = with_second_front(job.state, _LONG_RUN, from_index=3)
-    files = _exported(state)
-
-    lines = step_prompt_lines(files)
-    first_digest = lines[0]["definition_digest"]
-    assert [line["definition_digest"] for line in lines] == [
-        first_digest if index < 3 else second_digest for index in range(len(lines))
-    ]
-    definition_rows = _jsonl_rows(files, PROMPT_DEFINITIONS_MEMBER)
-    assert [row["definition_digest"] for row in definition_rows] == sorted(
-        [str(first_digest), second_digest]
-    )
-    fronts = prompt_definitions(files)
-    assert fronts[second_digest]["static_prompt_content"] == SECOND_STATIC_PROMPT
-
-    reconstructed = reconstructed_snapshots(files)
-    assert reconstructed == _assembled_snapshots(state, _LONG_RUN)
-    assert len(reconstructed) == len(lines)
-    for line in lines:
-        retained = reconstructed[str(line["step_id"])]["retained_turns"]
-        assert isinstance(retained, list)
-        assert [turn["definition"] for turn in retained] == [
-            fronts[str(line["definition_digest"])],
-            *([None] * (len(retained) - 1)),
-        ][: len(retained)]
-
-
-def test_a_step_that_left_no_turn_has_a_null_turn() -> None:
-    """TET-A-STEP-THAT-LEFT-NO-TURN-SAYS-SO: a summarized and a compression Step."""
-
-    job = long_context(
-        runs=1,
-        steps_per_run=7,
-        messages_per_run=2,
-    )
-    own_steps = job.state.steps_of(_LONG_RUN)
-    compression = own_steps[4]
-    state = as_compression_step(
-        summarized_through(job.state, _LONG_RUN, step_index=1),
-        compression.step_id,
-    )
-    files = _exported(state)
-
-    lines = step_prompt_lines(files)
-    turn_bearing = [
-        str(entry.step.step_id)
-        for entry in recorded_run_history(_LONG_RUN, state)
-        if entry.turn is not None
-    ]
-    assert [line["step_id"] for line in lines if line["turn"] is not None] == (
-        turn_bearing
-    )
-    without_turn = [line for line in lines if line["turn"] is None]
-    assert [line["step_id"] for line in without_turn] == [
-        str(step.step_id) for step in (own_steps[0], own_steps[1], compression)
-    ]
-    for line in without_turn:
-        record = state.step_prompts.get(StepId(str(line["step_id"])))
-        assert record is not None
-        snapshot = line["snapshot"]
-        assert isinstance(snapshot, dict)
-        assert snapshot["current_mailbox_content"] == record.turn.mailbox_content
-        assert snapshot["current_step_index"] == line["step_index"]
-
-    reconstructed = reconstructed_snapshots(files)
-    assert reconstructed == _assembled_snapshots(state, _LONG_RUN)
-    last_retained = reconstructed[str(own_steps[-1].step_id)]["retained_turns"]
-    assert isinstance(last_retained, list)
-    assert [turn["step_id"] for turn in last_retained] == [
-        step_id for step_id in turn_bearing if step_id != str(own_steps[-1].step_id)
-    ]
-
-
-def test_trajectory_export_counts_every_provider_call_a_run_made() -> None:
-    """FAILED-USAGE-006/007: every provider call a Run made is counted."""
-
+def test_trajectory_export_counts_every_provider_call_of_released_work() -> None:
     run_id = "run-billed"
     billed = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
     succeeded = _succeeded_operation(
@@ -1234,7 +779,16 @@ def test_trajectory_export_counts_every_provider_call_a_run_made() -> None:
             ),
         }
     )
-    state = _state_with_operations_and_no_channel(run_id, (succeeded, failed))
+    state = upgraded_state(
+        _released_operations(
+            run_id,
+            (succeeded, failed),
+            steps=tuple(
+                _settled_step(step_id=f"step-{index}", run_id=run_id, index=index - 1)
+                for index in (1, 2)
+            ),
+        )
+    )
 
     files, _manifest = trajectory.build_trajectory_files(
         state=state,
@@ -1245,19 +799,10 @@ def test_trajectory_export_counts_every_provider_call_a_run_made() -> None:
     assert usage["input_tokens"] == 30
     assert usage["output_tokens"] == 15
     assert usage["request_count"] == 3
-    completions = _jsonl_rows(files, "canonical/completions.jsonl")
-    by_operation = {row["operation_id"]: row for row in completions}
-    assert by_operation["op-failed"]["response"] is None
-    assert by_operation["op-failed"]["usage"]["input_tokens"] == 20
-    prior_attempts = by_operation["op-failed"]["prior_attempts"]
-    assert isinstance(prior_attempts, list)
-    assert [row["code"] for row in prior_attempts] == ["empty_completion"]
-    assert by_operation["op-succeeded"]["usage"]["input_tokens"] == 10
-    assert by_operation["op-succeeded"]["prior_attempts"] == []
 
 
 def test_trajectory_export_context_usage_covers_every_context_inference() -> None:
-    """All executions in one Context contribute to the exported usage and Steps."""
+    """Every Inference of one Context contributes to the usage and CodeRuns."""
 
     parent_id = "run-parent"
     child_id = "run-child"
@@ -1289,22 +834,24 @@ def test_trajectory_export_context_usage_covers_every_context_inference() -> Non
         terminal_at=11.5,
         step_id="step-child",
     )
-    parent = _state_with_operations_and_no_channel(
+    parent = _released_operations(
         parent_id,
         (parent_op,),
         steps=(_settled_step(step_id="step-parent", run_id=parent_id, index=0),),
     )
-    child = _state_with_operations_and_no_channel(
+    child = _released_operations(
         child_id,
         (child_op,),
         steps=(_settled_step(step_id="step-child", run_id=child_id, index=1),),
     )
-    state = parent.model_copy(
-        update={
-            "runs": parent.runs + child.runs,
-            "steps": parent.steps + child.steps,
-            "operations": OperationState(operations=(parent_op, child_op)),
-        }
+    state = upgraded_state(
+        parent.model_copy(
+            update={
+                "runs": parent.runs + child.runs,
+                "steps": parent.steps + child.steps,
+                "operations": NativeOperationState(operations=(parent_op, child_op)),
+            }
+        )
     )
 
     files, _manifest = trajectory.build_trajectory_files(
@@ -1315,23 +862,9 @@ def test_trajectory_export_context_usage_covers_every_context_inference() -> Non
     usage = json.loads(files["canonical/usage.json"])
     assert usage["input_tokens"] == 30
     assert usage["request_count"] == 2
-    assert usage["step_count"] == 2
-    steps = _jsonl_rows(files, "canonical/steps.jsonl")
-    assert [row["step_id"] for row in steps] == ["step-parent", "step-child"]
-
-
-def test_trajectory_prompt_history_spans_every_context_execution() -> None:
-    state = long_context(runs=2, steps_per_run=3, messages_per_run=1).state
-    files, _manifest = trajectory.build_trajectory_files(
-        state=state, context_id=str(LONG_CONTEXT_ID)
-    )
-    expected = {
-        str(step.step_id): prompt.model_dump(mode="json")
-        for step in state.steps
-        for prompt in (assemble_recorded_prompt(step.step_id, state),)
-        if prompt is not None
-    }
-    assert reconstructed_snapshots(files) == expected
+    assert [
+        row["code_run_id"] for row in _jsonl_rows(files, "canonical/code_runs.jsonl")
+    ] == ["step-parent", "step-child"]
 
 
 def _recorded_manifest(
@@ -1353,8 +886,10 @@ _WIDER = RunContextBounds(
 
 
 def test_the_manifest_names_every_set_of_bounds_the_context_ran_under() -> None:
-    state = long_context(runs=1, steps_per_run=3, messages_per_run=0).state
-    starts = sorted(float(step.started_at) for step in state.steps)
+    state = upgraded_state(
+        long_context(runs=1, steps_per_run=3, messages_per_run=0).state
+    )
+    starts = sorted(float(record.submitted_at) for record in state.code_runs.records)
     assert len(starts) == 3
     superseded = _recorded_manifest("superseded", at=0.0, bounds=_BOUNDS)
     first = _recorded_manifest("first", at=starts[0] - 1.0, bounds=_BOUNDS)

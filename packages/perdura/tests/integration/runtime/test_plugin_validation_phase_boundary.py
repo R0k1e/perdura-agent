@@ -11,14 +11,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from helpers.plugin_validation import admit_declarations, validate_plugin
 from perdura.app.plugin_host.validation.model import (
     RuleId,
     RuleSeverity,
-    ValidationTarget,
 )
 from perdura.infra.plugin import validation_sandbox
-from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.infra.plugin.validator import validate_plugin, validate_plugin_declarations
 
 pytestmark = [
     pytest.mark.contract_family("runtime.plugins"),
@@ -26,7 +24,7 @@ pytestmark = [
 ]
 
 
-def _declaration_case(tmp_path: Path, source: str) -> ValidationTarget:
+def _declaration_case(tmp_path: Path, source: str) -> Path:
     root = tmp_path / "package"
     extension = root / "dev.perdura"
     extension.mkdir(parents=True)
@@ -45,7 +43,7 @@ def _declaration_case(tmp_path: Path, source: str) -> ValidationTarget:
         encoding="utf-8",
     )
     (extension / "plugin.py").write_text(source, encoding="utf-8")
-    return ValidationTarget(plugin_dir=root)
+    return root
 
 
 @pytest.mark.parametrize(
@@ -91,8 +89,7 @@ def test_admission_refuses_a_callable_surface_that_disagrees_with_its_document(
     tmp_path: Path, source: str
 ) -> None:
     target = _declaration_case(tmp_path, source)
-    digest = build_canonical_plugin_package(target.plugin_dir).content_digest
-    result = validate_plugin_declarations(target, content_digest=digest)
+    result = admit_declarations(target)
     assert any(item.severity is RuleSeverity.ERROR for item in result.violations)
     assert result.declarations is None
 
@@ -103,7 +100,7 @@ _STALL_WINDOW_S = 2.0
 _COMPUTE_SECONDS = 3 * _STALL_WINDOW_S
 
 
-def _phase_probe(tmp_path: Path, register_body: str) -> ValidationTarget:
+def _phase_probe(tmp_path: Path, register_body: str) -> Path:
     plugin = tmp_path / "plugin"
     extension = plugin / "dev.perdura"
     extension.mkdir(parents=True)
@@ -118,7 +115,7 @@ def _phase_probe(tmp_path: Path, register_body: str) -> ValidationTarget:
     (extension / "plugin.py").write_text(
         "import time\n\ndef register(ctx):\n" + register_body, encoding="utf-8"
     )
-    return ValidationTarget(plugin_dir=plugin)
+    return plugin
 
 
 def test_a_register_that_keeps_computing_outlasts_the_stall_window(

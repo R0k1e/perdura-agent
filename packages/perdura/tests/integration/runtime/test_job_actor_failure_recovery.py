@@ -14,6 +14,7 @@ from zipfile import ZipFile
 import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
@@ -24,8 +25,8 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.rejected_commits import accept_commits, reject_commits
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -60,7 +61,6 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
     CommandId,
@@ -97,21 +97,21 @@ def _source() -> RuntimeMessageSource:
     )
 
 
-def _phase(state: ContextState) -> InferencePhase | None:
-    (admission,) = state.code_runs.admissions
+def _phase(state: ContextView) -> InferencePhase | None:
+    (admission,) = state.inferences
     assert admission.lifecycle is not None
     return admission.lifecycle.phase
 
 
-def _recovered(state: ContextState) -> bool:
+def _recovered(state: ContextView) -> bool:
     """The Inference that waited on its code ended, and so did the code."""
 
-    (inference, *_) = state.code_runs.admissions
+    (inference, *_) = state.inferences
     return (
         inference.lifecycle is not None
         and inference.lifecycle.phase is InferencePhase.SUCCEEDED
-        and state.code_runs.active_inference() is None
-        and not state.code_runs.running
+        and state.active_inference is None
+        and not state.running_code
     )
 
 
@@ -142,11 +142,10 @@ async def test_a_reply_after_a_cancel_does_not_continue_the_inference(
                 asking = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda snapshot: snapshot.code_runs.active_inference()
-                    is not None,
+                    predicate=lambda snapshot: snapshot.active_inference is not None,
                     what="the Inference to ask the model",
                 )
-                admission = asking.code_runs.active_inference()
+                admission = asking.active_inference
                 assert admission is not None
                 (
                     await host.sdk.contexts.cancel(
@@ -174,7 +173,7 @@ async def test_a_reply_after_a_cancel_does_not_continue_the_inference(
                         ended=InferenceEnded(
                             context_id=owner,
                             inference_id=admission.origin.operation_id,
-                            goal_revision=cancelled.code_runs.goal_revision.value,
+                            goal_revision=cancelled.goal_revision,
                             inference_origin=admission.origin,
                             provider_completion=ModelCompletion(
                                 content="Three.",
@@ -195,17 +194,16 @@ async def test_a_reply_after_a_cancel_does_not_continue_the_inference(
                 assert (
                     await runtime.read_command_receipt(owner, stale.command_id) is None
                 )
-                after = await runtime.current(owner)
+                after = await view_context(runtime, owner)
                 assert after.code_runs == cancelled.code_runs
         finally:
             inference.release_first_response()
-        assert after.runs == ()
         # The cancel recorded the call it cut, which neither ran code nor answered.
-        (cut,) = after.code_runs.turns
+        (cut,) = after.turns
         assert cut.code_run_id is None
         assert cut.failure_codes == (InterruptedCallReason.INTERRUPTED,)
-        assert not after.code_runs.pending
-        assert not after.code_runs.settled
+        assert not after.open_code_runs
+        assert not after.code_run_ends
         assert len(inference.received_payloads) == 1
 
 
@@ -247,17 +245,14 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
             before = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.running),
+                predicate=lambda snapshot: bool(snapshot.running_code),
                 what="the code to run",
             )
-            (claim,) = before.code_runs.running
+            (claim,) = before.running_code
             # The code runs in its residency before the owner faults.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await entered.wait()
-            with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
-                connection.execute(
-                    "CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON actor_state_root BEGIN SELECT RAISE(ABORT, 'injected owner commit failure'); END"
-                )
+            reject_commits(context_store_path(tmp_path, owner))
             with pytest.raises(ActorFaultedError):
                 await runtime.commands.submit(
                     owner,
@@ -278,15 +273,14 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
                     deadline=actor_test_deadline(),
                 )
             with pytest.raises(ContextRuntimeUnavailableError):
-                await runtime.snapshot(owner)
+                await view_context(runtime, owner)
             # The code ends after the fault; its result has no owner to commit
             # to, and the owner's code residency is closed.
             (context_workspace_root(tmp_path, owner) / "release").touch()
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await closed.wait()
             assert opened == [owner]
-        with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
-            connection.execute("DROP TRIGGER reject_actor_state_root")
+        accept_commits(context_store_path(tmp_path, owner))
 
     async with scripted_inference(
         tmp_path,
@@ -295,7 +289,7 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
     ) as inference:
         async with open_lane_host(tmp_path) as host:
             runtime = _runtime(host)
-            await runtime.snapshot(owner)
+            await view_context(runtime, owner)
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
@@ -306,17 +300,16 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
         assert len(inference.received_payloads) == 1
     # Recovery settles the code from what the owner committed: the code
     # was running, and its uncommitted result is not taken as its outcome.
-    (settlement,) = settled.code_runs.settled
+    (settlement,) = settled.code_run_ends
     assert settlement.claim == claim
     assert settlement.outcome is CodeRunOutcome.INTERRUPTED
-    assert not settled.code_runs.running
-    assert not settled.code_runs.pending
+    assert not settled.running_code
+    assert not settled.open_code_runs
     # The recovered Inference still waits on its code, so the settlement
     # answers that call and wakes no other Inference.
     assert settlement.claimed_inline and not settlement.wakes
-    (recovered,) = settled.code_runs.admissions
-    assert recovered.origin == before.code_runs.admissions[0].origin
-    assert settled.runs == ()
+    (recovered,) = settled.inferences
+    assert recovered.origin == before.inferences[0].origin
     # The code did not run again.
     assert opened == [owner]
 
@@ -342,10 +335,10 @@ async def test_diagnosis_archive_contains_the_recorded_internal_failure(
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await converse(host, context, "Add one and two")
-            state = await _runtime(host).current(ContextId(context))
+            state = await view_context(_runtime(host), context)
         assert inference.received_payloads == []
 
-    (admission,) = state.code_runs.admissions
+    (admission,) = state.inferences
     assert admission.lifecycle is not None
     assert admission.lifecycle.phase is InferencePhase.FAILED
     failure = admission.lifecycle.failure

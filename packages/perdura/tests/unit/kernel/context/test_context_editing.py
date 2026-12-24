@@ -70,6 +70,25 @@ def _state(sections: ContextSections) -> ContextState:
     return state.model_copy(update={"context_sections": sections})
 
 
+def _apply(
+    state: ContextState,
+    edit: ContextEdit,
+    *,
+    author: str,
+    maintenance_run: RunId | None,
+) -> tuple[ContextSections, tuple[str, ...]]:
+    """Apply one edit to a Context whose current state shows nothing."""
+
+    return apply_context_edit(
+        state.context_sections,
+        edit,
+        instructions=instructions_entry(state.record),
+        current_state=tuple,
+        author=author,
+        maintenance_run=maintenance_run,
+    )
+
+
 def _tail_edit(
     version: int,
     read: tuple[ContextEntry, ...],
@@ -85,9 +104,7 @@ def _tail_edit(
 
 
 def _applied(state: ContextState, edit: ContextEdit, author: str) -> ContextState:
-    sections, _ = apply_context_edit(
-        state, edit, author=author, maintenance_run=None, now=OccurredAt(1)
-    )
+    sections, _ = _apply(state, edit, author=author, maintenance_run=None)
     return state.model_copy(update={"context_sections": sections})
 
 
@@ -107,9 +124,7 @@ def test_a_tail_edit_prunes_rewrites_and_adds_by_id() -> None:
             ContextEditEntry(kind="note", text="Checked the rows."),
         ),
     )
-    sections, notes = apply_context_edit(
-        state, edit, author="m_claim", maintenance_run=None, now=OccurredAt(1)
-    )
+    sections, notes = _apply(state, edit, author="m_claim", maintenance_run=None)
     assert notes == ()
     assert [entry.text for entry in sections.tail] == [
         "Hello",
@@ -141,9 +156,7 @@ def test_an_entry_over_a_limit_is_refused_alone() -> None:
             ContextEditEntry(kind="note", text="Checked the rows."),
         ),
     )
-    sections, notes = apply_context_edit(
-        state, edit, author="m_claim", maintenance_run=None, now=OccurredAt(1)
-    )
+    sections, notes = _apply(state, edit, author="m_claim", maintenance_run=None)
     assert [entry.text for entry in sections.tail] == [
         "Hello",
         "A dump",
@@ -170,16 +183,12 @@ def test_concurrent_edits_of_one_entry_keep_the_first_settlement() -> None:
     first = _tail_edit(0, (entry,), (ContextEditEntry(id=entry.id, text="First"),))
     second = _tail_edit(0, (entry,), (ContextEditEntry(id=entry.id, text="Second"),))
     state = _applied(state, first, "m_first")
-    sections, notes = apply_context_edit(
-        state, second, author="m_second", maintenance_run=None, now=OccurredAt(2)
-    )
+    sections, notes = _apply(state, second, author="m_second", maintenance_run=None)
     assert [item.text for item in sections.tail] == ["First"]
     assert any("changed by other code after you read it" in note for note in notes)
 
     removal = _tail_edit(0, (entry,), ())
-    sections, notes = apply_context_edit(
-        state, removal, author="m_third", maintenance_run=None, now=OccurredAt(3)
-    )
+    sections, notes = _apply(state, removal, author="m_third", maintenance_run=None)
     assert [item.text for item in sections.tail] == ["First"]
     assert any("was not removed" in note for note in notes)
 
@@ -201,9 +210,7 @@ def test_standing_and_history_change_only_in_maintenance() -> None:
         ),
         history=ContextSegmentEdit(entries=(ContextEditEntry(text="It happened"),)),
     )
-    sections, notes = apply_context_edit(
-        state, edit, author="m_claim", maintenance_run=None, now=OccurredAt(1)
-    )
+    sections, notes = _apply(state, edit, author="m_claim", maintenance_run=None)
     assert sections.standing == (fact,)
     assert sections.history == ()
     assert OUTSIDE_MAINTENANCE_NOTE in notes
@@ -211,7 +218,7 @@ def test_standing_and_history_change_only_in_maintenance() -> None:
 
 def test_the_instructions_are_restored_when_deleted() -> None:
     state = _state(ContextSections())
-    head = instructions_entry(state)
+    head = instructions_entry(state.record)
     assert context_view(state).standing == (head,)
     edit = ContextEdit(
         version=0,
@@ -219,9 +226,7 @@ def test_the_instructions_are_restored_when_deleted() -> None:
             base=(ContextEntryRead(id=head.id, digest=""),), entries=()
         ),
     )
-    _, notes = apply_context_edit(
-        state, edit, author="m_claim", maintenance_run=None, now=OccurredAt(1)
-    )
+    _, notes = _apply(state, edit, author="m_claim", maintenance_run=None)
     assert any(note.startswith(f"Restored {head.id}") for note in notes)
     assert context_view(state).standing == (head,)
 
@@ -292,12 +297,11 @@ def test_maintenance_cannot_remove_an_entry_that_arrived_after_the_freeze() -> N
     arrived = _entry("arrived", "Sent during Maintenance")
     state = _state(_staged(ContextSections(tail=(absorbed,))).appended(arrived))
     live = state.context_sections.tail
-    sections, _ = apply_context_edit(
+    sections, _ = _apply(
         state,
         _tail_edit(state.context_sections.head.version, live, ()),
         author="m_claim",
         maintenance_run=RunId("maintenance"),
-        now=OccurredAt(1),
     )
     assert sections.tail == live
     published = publish_maintenance(sections)

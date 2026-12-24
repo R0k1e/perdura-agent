@@ -8,6 +8,7 @@ filesystem or network object rule is not sandbox admission.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.native_active_run import admit_active_run
 from helpers.native_external_runs import native_external_runs
 from helpers.native_permission_approval import resolve_native_approval
@@ -28,9 +29,9 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.settings_use_cases import remember_always_allow
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import MessageId
 
 pytestmark = [
@@ -78,7 +79,7 @@ def _permission(kind, opened, tmp_path):
 async def _lineage(opened, state, *, network: bool | None = None):
     records = [state.record]
     while records[-1].parent_context_id is not None:
-        parent = await opened.contexts.snapshot(records[-1].parent_context_id)
+        parent = await view_context(opened.contexts, records[-1].parent_context_id)
         records.append(parent.record)
     settings = opened.instance.state.settings
     return ContextLineage(
@@ -155,7 +156,7 @@ async def test_an_in_sandbox_approval_stores_no_rule(tmp_path: Path, kind: str) 
             assert leaving.missing == requirements
             assert leaving.allowed == ()
     async with native_external_runs(tmp_path / "instance", recover=True) as restarted:
-        recovered = await restarted.contexts.snapshot(context_id)
+        recovered = await view_context(restarted.contexts, context_id)
         assert _approval_rules(recovered, request_ids) == ()
         decision = resolve_context_permissions(
             await _lineage(restarted, recovered),
@@ -212,7 +213,7 @@ async def test_a_domain_object_approval_stores_one_rule_on_the_requesting_contex
         )
         assert _domain_rule_facts(approved, request_ids) == expected
     async with native_external_runs(tmp_path / "instance", recover=True) as restarted:
-        recovered = await restarted.contexts.snapshot(context_id)
+        recovered = await view_context(restarted.contexts, context_id)
         assert _domain_rule_facts(recovered, request_ids) == expected
 
 
@@ -226,9 +227,11 @@ async def test_always_allow_survives_instance_recovery_and_covers_a_leaving(
             _permission(kind, first, tmp_path)
             for kind in ("file", "network", "context")
         )
-        parent_id = (await first.contexts.snapshot(context_id)).record.parent_context_id
+        parent_id = (
+            await view_context(first.contexts, context_id)
+        ).record.parent_context_id
         assert parent_id is not None
-        parent = await first.contexts.snapshot(parent_id)
+        parent = await view_context(first.contexts, parent_id)
         approved, _ = await resolve_native_approval(
             first,
             context_id,
@@ -250,7 +253,7 @@ async def test_always_allow_survives_instance_recovery_and_covers_a_leaving(
         ]
         assert first.instance.state.settings.always_allow == ()
         assert (
-            await first.contexts.snapshot(parent.record.context_id)
+            await view_context(first.contexts, parent.record.context_id)
         ).record == parent.record
         open_decision = resolve_context_permissions(
             await _lineage(first, approved),
@@ -284,7 +287,7 @@ async def test_always_allow_survives_instance_recovery_and_covers_a_leaving(
         assert covered.allowed == (network,)
         assert covered.missing == covered.denied == ()
     async with native_external_runs(tmp_path / "instance", recover=True) as restarted:
-        recovered = await restarted.contexts.snapshot(context_id)
+        recovered = await view_context(restarted.contexts, context_id)
         assert [rule.object for rule in _approval_rules(recovered, request_ids)] == [
             context_object
         ]

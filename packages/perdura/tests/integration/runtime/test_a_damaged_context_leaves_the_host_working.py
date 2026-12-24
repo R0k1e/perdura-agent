@@ -1,5 +1,7 @@
 """Damage in the stored state of one Context stops only that Context."""
 
+import json
+import shutil
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -7,22 +9,17 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
     personal_context_id,
     post_directed_message,
 )
-from helpers.first_version_store import (
-    remove_grounded_write_projection,
-    remove_pending_event_projection,
-    remove_work_terminal_projection,
-)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     QueuedInferenceServer,
-    code_tool_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -31,7 +28,10 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
 )
 from perdura.contracts.config.models import RuntimeCheckStatus
-from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.context.layout import (
+    context_store_path,
+    context_store_root,
+)
 from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_REVISION,
 )
@@ -45,7 +45,10 @@ from perdura.primitive.identities import ContextId
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 # The revision the grounded write upgrade starts from.
-_BEFORE_GROUNDED_WRITES = 4
+# An Instance the released v0.1.4 left: Personal delegated to one Workspace.
+_RELEASED = (
+    Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1/delegated"
+)
 
 
 @pytest.fixture
@@ -72,10 +75,10 @@ async def _interrupted_inference(
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         while not inference.first_response_requested.is_set():
             await anyio.sleep(0.02)
-    state = await host_server_state(host.app).services.runtime.contexts.current(
-        ContextId(context_id)
+    state = await view_context(
+        host_server_state(host.app).services.runtime.contexts, ContextId(context_id)
     )
-    admission = state.code_runs.active_inference()
+    admission = state.active_inference
     assert admission is not None
     return admission
 
@@ -255,19 +258,19 @@ def _store_format(root: Path, context_id: str) -> int:
     return int(revision)
 
 
-def _written_by_the_previous_format(root: Path, context_id: str) -> None:
-    """Mark a store as written by the format before grounded write versions.
+def _released_instance(root: Path) -> tuple[str, str]:
+    """Copy an Instance the released v0.1.4 left; return Personal and its Workspace."""
 
-    The steps to the current format rewrite the records they read, and leave
-    alone what they do not need to change.
-    """
-
-    store = context_store_path(root, ContextId(context_id))
-    with closing(sqlite3.connect(store)) as connection, connection:
-        remove_grounded_write_projection(connection)
-        remove_pending_event_projection(connection)
-        remove_work_terminal_projection(connection)
-        connection.execute(f"PRAGMA user_version = {_BEFORE_GROUNDED_WRITES}")
+    shutil.copytree(_RELEASED / "instance", root)
+    identities = json.loads((_RELEASED / "identities.json").read_text())
+    personal = str(identities["personal_id"])
+    (workspace,) = (str(owner) for owner in identities["workspace_ids"])
+    for owner in (personal, workspace):
+        # The fixture's empty owned directories have no tracked files.
+        directory = context_store_root(root, ContextId(owner))
+        for name in ("workspace", "shared", "resources"):
+            (directory / name).mkdir(exist_ok=True)
+    return personal, workspace
 
 
 def _unreadable_operations(root: Path, context_id: str) -> None:
@@ -290,22 +293,15 @@ async def test_a_store_that_cannot_be_upgraded_stops_only_its_context(
     """The other stores take the new format; that one keeps its own until it reads."""
 
     root = tmp_path / "instance"
-    turns = [
-        code_tool_turn(
-            "Create a workspace file and subscribe to a timer.",
-            "from pathlib import Path\n"
-            "(Path(me.workspace) / 'proof.txt').write_text('proof')\n"
-            "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=2))",
-        ),
-        *(["Noted."] * 6),
-    ]
-    async with scripted_inference(root, monkeypatch, turns):
-        async with open_lane_host(root) as host:
-            workspace = await permitted_workspace_context(host)
-            personal = await personal_context_id(host)
-            await converse(host, workspace, "Work on this")
-        for context_id in (workspace, personal):
-            _written_by_the_previous_format(root, context_id)
+    personal, workspace = _released_instance(root)
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 6):
+        # Configuring the provider opened and upgraded every store; the
+        # Workspace's goes back to what the release wrote.
+        store = context_store_path(root, ContextId(workspace))
+        store.write_bytes(
+            (_RELEASED / "instance" / store.relative_to(root)).read_bytes()
+        )
+        assert _store_format(root, workspace) == 1
         readable = _stored(root, workspace)
         _unreadable_operations(root, workspace)
         damaged = _stored(root, workspace)

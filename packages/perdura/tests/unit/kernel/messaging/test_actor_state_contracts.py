@@ -15,6 +15,7 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateStoredRecord,
     actor_state_record_key,
     digest_partition_descriptors,
+    forgetting_partition_kinds,
 )
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStateUpgradeFailed,
@@ -150,6 +151,11 @@ def test_singleton_partition_requires_one_record() -> None:
 
 
 def test_kinds_of_one_partition_keep_apart_by_their_key() -> None:
+    with forgetting_partition_kinds():
+        _kinds_keep_apart_by_their_key()
+
+
+def _kinds_keep_apart_by_their_key() -> None:
     first = keyed_partition_contract(
         ActorStatePartition.CONTEXT_WORK, _Payload, _key, kind="item"
     )

@@ -6,8 +6,6 @@ import pytest
 from helpers.work_item_grounding import grounding_refs
 from perdura.abi.execution.done_when import DoneWhenDeclaration
 from perdura.abi.execution.work_claim import (
-    MAX_CLAIM_UTF8_BYTES,
-    ClaimValidationError,
     validate_claim,
 )
 from perdura.abi.notice.message import Message
@@ -192,20 +190,6 @@ def test_canonical_creation_message_records_the_normalized_claim() -> None:
 # --- CLAIM-EVIDENCE-JUDGE-001: declaration-time validation is shape-only ------
 
 
-def test_empty_or_whitespace_only_decode_validates_to_none() -> None:
-    assert validate_claim(None) is None
-    assert validate_claim("") is None
-    assert validate_claim("   ") is None
-    assert validate_claim([]) is None
-
-
-def test_oversized_declaration_is_rejected() -> None:
-    oversized = "x" * (MAX_CLAIM_UTF8_BYTES + 1)
-
-    with pytest.raises(ClaimValidationError, match="exceeds the maximum size"):
-        validate_claim(oversized)
-
-
 def test_absent_claim_view_is_an_empty_list() -> None:
     omitted = _created_journal(None)
     blank = _created_journal("   ")
@@ -221,7 +205,7 @@ def test_historical_string_claim_still_decodes() -> None:
             "context_id": str(_CONTEXT),
             "goal": "Ship the report",
             "done_when": _CLAIM,
-            "phase": "ready",
+            "phase": "active",
             "origin": "agent",
         }
     )

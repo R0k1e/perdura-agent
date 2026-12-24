@@ -18,6 +18,7 @@ from helpers.long_context_reads import (
     LongContextObservabilityReads,
     call_context,
 )
+from helpers.upgraded_history import upgraded
 from perdura import __main__ as cli_entrypoint
 from perdura.abi.json import JsonObject
 from perdura.abi.observability import SpanRecord, UsageSummaryView, UsageView
@@ -57,7 +58,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     ACKNOWLEDGE_CONTEXT,
     MARK_CONTEXTS_DELETING,
     PROVISION_CONTEXT,
@@ -372,7 +373,7 @@ class Services:
 
 def _services() -> Services:
     provider = ObservabilityQueryProvider(
-        Reads(long_context(runs=1, steps_per_run=2, messages_per_run=0))
+        Reads(upgraded(long_context(runs=1, steps_per_run=2, messages_per_run=0)))
     )
     return Services(DiagnosticsQueries(provider), provider)
 

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, held_archived_code_runs
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.messaging.actor_state_contracts import (
     ActorStatePartitionDeclaration,
@@ -50,6 +51,16 @@ CONTEXT_CODE_RUN_RECORD = keyed_partition_contract(
     retired="context.code_run_record",
 )
 
+# What an Agent did in each CodeRun a released build ran as a Step. Only a
+# read of history needs it; the upgrade of a released store writes it once.
+CONTEXT_CODE_RUN_ARCHIVE = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_RUN,
+    ArchivedCodeRun,
+    lambda item: actor_state_record_key(str(item.code_run_id)),
+    kind="archived",
+    retired="context.code_run_archive",
+)
+
 
 CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (
     KindedPartitionDeclaration(
@@ -59,6 +70,7 @@ CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (
             CONTEXT_CODE_RUN_ACTIVE,
             CONTEXT_CODE_RUN_SETTLED,
             CONTEXT_CODE_RUN_RECORD,
+            CONTEXT_CODE_RUN_ARCHIVE,
         ),
     ),
 )
@@ -85,6 +97,12 @@ _KIND_PROJECTIONS: tuple[ActorStatePartitionProjection[ContextState], ...] = (
         partition=CONTEXT_CODE_RUN_RECORD.partition,
         read_segments=lambda state: (
             CONTEXT_CODE_RUN_RECORD.segment(state.code_runs.records),
+        ),
+    ),
+    ActorStatePartitionProjection[ContextState](
+        partition=CONTEXT_CODE_RUN_ARCHIVE.partition,
+        read_segments=lambda state: (
+            CONTEXT_CODE_RUN_ARCHIVE.segment(held_archived_code_runs(state)),
         ),
     ),
 )

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
@@ -127,7 +128,7 @@ async def test_a_loaded_history_is_dropped_once_the_context_is_idle(
             assert isinstance(runtime, ContextHostRuntime)
             context = ContextId(personal_id)
             assert not isinstance(
-                await runtime.contexts.snapshot(context), CurrentContextState
+                await view_context(runtime.contexts, context), CurrentContextState
             )
             assert runtime.contexts.history_loads(context) == 1
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):

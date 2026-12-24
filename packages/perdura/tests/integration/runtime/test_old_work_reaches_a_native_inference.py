@@ -1,21 +1,21 @@
 """An Agent whose work was done in Steps goes on with it in native inferences.
 
-Each test copies a store a Host wrote while it worked in Steps, stopped in one
-state, and opens it on the CodeRun path with a scripted endpoint that keeps
-what it receives. The stores are retained in `step_era_work_1`, written by the
-Step runtime at the commit its provenance names.
+Each test copies a store the released v0.1.4 wrote while it worked in Steps,
+stopped in one state, and opens it on the CodeRun path with a scripted
+endpoint that keeps what it receives. The stores are kept in
+`released_step_work_1`.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
-import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     post_directed_message,
@@ -27,21 +27,9 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.abi.json import is_string_object_dict
-from perdura.infra.persistence.context.layout import context_store_path
-from perdura.infra.persistence.message_log.revision6.retired import stored_under
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
-from perdura.kernel.context.partitions.section import (
-    CONTEXT_SECTION_ENTRY,
-    CONTEXT_SECTIONS_HEAD,
-)
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import original_invocation
-from perdura.kernel.messaging.actor_current_state import digest_partition_rows
-from perdura.kernel.run.final_failure import awaits_system_recovery
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -67,8 +55,7 @@ _CUTS = {
     "cancel": _LONG,
     "last": _LONG,
 }
-_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/step_era_work_1"
-_OPEN = frozenset({RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING})
+_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 
 
 def _request_text(payload: object) -> str:
@@ -92,10 +79,10 @@ def _request_text(payload: object) -> str:
     return "\n".join(parts)
 
 
-def _external_calls(state: ContextState) -> list[OperationRecord]:
+def _external_calls(state: ContextView) -> list[OperationRecord]:
     return [
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if operation.request.tool_name == "shell.external"
     ]
 
@@ -133,41 +120,12 @@ def _marks(store: Path) -> str:
     return "".join(path.read_text() for path in store.rglob("mark"))
 
 
-def _forget_sections(store: Path, context_id: str) -> None:
-    """Leave the store as a release without context sections wrote it."""
-
-    partitions = (
-        stored_under(CONTEXT_SECTIONS_HEAD),
-        stored_under(CONTEXT_SECTION_ENTRY),
-    )
-    with sqlite3.connect(context_store_path(store, ContextId(context_id))) as database:
-        database.execute(
-            "DELETE FROM actor_state_record WHERE partition IN (?, ?)", partitions
-        )
-        database.execute(
-            "DELETE FROM actor_state_partition WHERE partition IN (?, ?)", partitions
-        )
-        database.execute(
-            "UPDATE actor_state_root SET root_sha256 = ?",
-            (
-                digest_partition_rows(
-                    tuple(
-                        database.execute(
-                            "SELECT partition, record_count, last_changed_position "
-                            "FROM actor_state_partition ORDER BY partition"
-                        )
-                    )
-                ),
-            ),
-        )
-
-
 async def _reached(
     host: LaneHost,
     context_id: str,
-    predicate: Callable[[ContextState], bool],
+    predicate: Callable[[ContextView], bool],
     what: str,
-) -> ContextState:
+) -> ContextView:
     """The complete state once `predicate` holds, opening the Context if needed."""
 
     context = ContextId(context_id)
@@ -176,59 +134,59 @@ async def _reached(
     # wait's bound on an executing Step does not apply; the whole wait has the
     # observation budget.
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await runtime.snapshot(context)
+        await view_context(runtime, context)
     subscription = runtime.subscribe(context)
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while not predicate(runtime.resident_state(context)):
+            while not predicate(await view_context(runtime, context)):
                 await subscription.receive()
     except TimeoutError as timeout:
         raise AssertionError(f"Context never reached {what}") from timeout
     finally:
         await subscription.aclose()
-    return await runtime.snapshot(context)
+    return await view_context(runtime, context)
 
 
-def _answered(state: ContextState) -> bool:
-    """The old work ended for good, or the latest native Inference has ended.
+def _answered(state: ContextView) -> bool:
+    """No Inference is open, and no code waits to run.
 
-    A native Inference is no Run: the Step-era Run keeps the phase it ended in.
+    The upgrade ended each old Run as the Inference it became; the stop wakes
+    nothing, so only a later message admits another.
     """
 
-    if any(run.phase in _OPEN for run in state.runs):
-        return False
-    code = state.code_runs
-    if code.admissions:
-        lifecycle = code.admissions[-1].lifecycle
-        return (
-            code.active_inference() is None
-            and not code.pending
-            and lifecycle is not None
-            and lifecycle.phase is not InferencePhase.QUEUED
+    return (
+        bool(state.inferences)
+        and state.active_inference is None
+        and not state.open_code_runs
+        and all(
+            item.lifecycle is not None
+            and item.lifecycle.phase is not InferencePhase.QUEUED
+            for item in state.inferences
         )
-    latest = state.runs[-1]
-    return latest.phase in SETTLED_RUN_PHASES - {
-        RunPhase.PAUSED
-    } and not awaits_system_recovery(latest)
-
-
-def _answer_of_the_failed_run(state: ContextState) -> InferenceAdmission:
-    """The one native Inference that answered the Step-era Run that failed."""
-
-    (failed,) = state.runs
-    assert failed.phase is RunPhase.FAILED
-    (answer,) = state.code_runs.admissions
-    assert answer.lifecycle is not None
-    assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
-    # It answers what the Run was started for.
-    assert (
-        answer.origin.input_message_id
-        == original_invocation(state, failed).input_message_id
     )
-    return answer
 
 
-async def _settled(host: LaneHost, context_id: str) -> ContextState:
+def _stopped_run(state: ContextView) -> InferenceAdmission:
+    """The one Inference the old Run became, failed by the stop."""
+
+    run = state.inferences[0]
+    assert run.origin.run_id is not None
+    assert run.lifecycle is not None
+    assert run.lifecycle.phase is InferencePhase.FAILED
+    return run
+
+
+def _code_of(state: ContextView, run: InferenceAdmission) -> list[str]:
+    """The CodeRuns the Steps of the old Run became."""
+
+    return [
+        str(record.code_run_id)
+        for record in state.code_runs
+        if record.inference_id == run.origin.operation_id
+    ]
+
+
+async def _settled(host: LaneHost, context_id: str) -> ContextView:
     return await _reached(host, context_id, _answered, "the Agent to answer natively")
 
 
@@ -236,15 +194,12 @@ def _last(inference: QueuedInferenceServer) -> str:
     return _request_text(inference.received_payloads[-1])
 
 
-@pytest.mark.parametrize("sections", ["absent", "kept"])
 async def test_the_first_native_request_holds_the_work_done_in_steps(
-    sections: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
     # Three Steps added up, failed to open the ledger and reported.
     context_id = _context_of(store, "three_steps")
-    if sections == "absent":
-        _forget_sections(store, context_id)
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 4) as inference:
         async with open_lane_host(store) as host:
             await converse(host, context_id, "What did you just do?")
@@ -294,35 +249,6 @@ async def test_a_first_request_the_host_stops_leaves_the_old_work_in_once(
         assert text.count("the total is 42") == 1
 
 
-async def test_old_work_joins_what_an_agent_already_wrote_natively(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = tmp_path / "instance"
-    # A native inference kept a note before two Steps added up and reported;
-    # the capture noted the tail that inference left.
-    facts = _retained(store, "native_then_steps")
-    context_id = str(facts["context_id"])
-    native_tail = facts["native_tail"]
-    assert isinstance(native_tail, list)
-    earlier = [tuple(entry) for entry in native_tail]
-    async with scripted_inference(store, monkeypatch, ("Noted.",) * 4) as inference:
-        async with open_lane_host(store) as host:
-            await converse(host, context_id, "What did you just do?")
-            after = await _reached(host, context_id, lambda _: True, "its state")
-        request = _last(inference)
-    now = [(entry.id, entry.text) for entry in after.context_sections.tail]
-    assert [entry for entry in now if entry in earlier] == earlier
-    parts = (
-        "The ledger is blue.",
-        "total = 6 * 7",
-        "the total is 42",
-        "Reported.",
-        "What did you just do?",
-    )
-    places = [request.rindex(part) for part in parts]
-    assert places == sorted(places)
-
-
 async def test_a_call_awaiting_approval_ends_without_starting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -332,10 +258,13 @@ async def test_a_call_awaiting_approval_ends_without_starting(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
-        (request,) = map(_request_text, inference.received_payloads)
+            assert not inference.received_payloads
+            await converse(host, context_id, "Where are you?")
+        request = _last(inference)
+    _stopped_run(state)
     (external,) = _external_calls(state)
     assert external.outcome is OperationOutcome.CANCELLED
-    assert "shell.external: not started" in request
+    assert "Mark the ledger." in request
     assert _marks(store) == ""
 
 
@@ -348,7 +277,8 @@ async def test_a_run_past_its_last_recovery_fails_for_good(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             failed = await _settled(host, context_id)
-            assert [run.phase for run in failed.runs] == [RunPhase.FAILED]
+            assert len(failed.inferences) == 1
+            _stopped_run(failed)
             assert not inference.received_payloads
             await converse(host, context_id, "Where are you?")
         request = _last(inference)
@@ -365,10 +295,13 @@ async def test_interrupted_code_is_answered_without_running_again(
     context_id = _context_of(store, f"killed_{cut}")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
+            stopped = await _settled(host, context_id)
+            assert not inference.received_payloads
+            await converse(host, context_id, "Where are you?")
             state = await _settled(host, context_id)
         request = _last(inference)
-    _answer_of_the_failed_run(state)
-    assert len(state.runs[0].step_ids) == 1
+    run = _stopped_run(stopped)
+    assert len(_code_of(state, run)) == 1
     assert len(inference.received_payloads) == 1
     assert _marks(store) == "x"
     assert "Add up the ledger." in request
@@ -377,7 +310,6 @@ async def test_interrupted_code_is_answered_without_running_again(
         assert OperationOutcome.OUTCOME_UNKNOWN in {
             operation.outcome for operation in _external_calls(state)
         }
-        assert "shell.external: outcome_unknown" in request
 
 
 async def test_a_run_between_two_steps_is_answered_from_its_own_input(
@@ -389,15 +321,13 @@ async def test_a_run_between_two_steps_is_answered_from_its_own_input(
     context_id = _context_of(store, "stopped_between_steps")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
-            state = await _settled(host, context_id)
+            stopped = await _settled(host, context_id)
+            assert not inference.received_payloads
+            await converse(host, context_id, "Where are you?")
         (request,) = map(_request_text, inference.received_payloads)
-    _answer_of_the_failed_run(state)
-    assert len(state.steps) == 1
+    assert len(_code_of(stopped, _stopped_run(stopped))) == 1
     assert "Add up the ledger." in request
-    assert request.count("the first part is done") == 2
-    # Its own input is what is answered, not the report of its last Step.
-    posted = state.communication.all_messages()[0].message_id
-    assert str(posted) in request.rpartition("[Input]")[2]
+    assert "the first part is done" in request
 
 
 async def test_a_step_whose_model_never_answered_is_answered_natively(
@@ -408,19 +338,20 @@ async def test_a_step_whose_model_never_answered_is_answered_natively(
     context_id = _context_of(store, "model_never_answered")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
-            state = await _settled(host, context_id)
+            stopped = await _settled(host, context_id)
+            assert not inference.received_payloads
+            await converse(host, context_id, "Where are you?")
         assert "Add up the ledger." in _last(inference)
-    _answer_of_the_failed_run(state)
-    assert len(state.runs[0].step_ids) == 1
+    assert len(_code_of(stopped, _stopped_run(stopped))) == 1
 
 
 @pytest.mark.parametrize(
     ("control", "ended"),
-    [("pause", RunPhase.PAUSED), ("cancel", RunPhase.CANCELLED)],
+    [("pause", InferencePhase.PAUSED), ("cancel", InferencePhase.CANCELLED)],
 )
 async def test_a_controlled_run_ends_as_it_was_asked_to(
     control: str,
-    ended: RunPhase,
+    ended: InferencePhase,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -429,25 +360,23 @@ async def test_a_controlled_run_ends_as_it_was_asked_to(
     context_id = _context_of(store, f"killed_{control}")
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
-            stopped = await _reached(
-                host,
-                context_id,
-                lambda state: state.runs[0].phase not in _OPEN,
-                "the controlled Run to end",
-            )
-            assert stopped.runs[0].phase is ended
+            stopped = await _settled(host, context_id)
+            run = stopped.inferences[0]
+            assert run.lifecycle is not None
+            assert run.lifecycle.phase is ended
             assert not inference.received_payloads
             if control == "pause":
                 await _control(host, context_id, "resume", revision=1)
             await converse(host, context_id, "Where are you?")
             state = await _settled(host, context_id)
         request = _last(inference)
-    # The Step-era Run keeps the end it was asked for; a native Inference
-    # answered the later message.
-    assert [run.phase for run in state.runs] == [ended]
-    answer = state.code_runs.admissions[-1]
+    # The old Run keeps the end it was asked for; a native Inference answered
+    # the later message.
+    assert state.inferences[0] == run
+    answer = state.inferences[-1]
     assert answer.lifecycle is not None
     assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
-    assert len(state.runs[0].step_ids) == 1
+    # No code ran for the old Run after the Host reopened.
+    assert _code_of(state, run) == _code_of(stopped, run)
     assert "await asyncio.sleep(900)" in request
     assert _marks(store) == "x"

@@ -11,12 +11,6 @@
         "en": "Connects WeChat so Agents can chat with you there.",
         "zh-CN": "连接微信，让 Agent 在那里与你对话。"
       },
-      "definitions": [
-        {
-          "name": "plugin.weixin.tool_result",
-          "schema_version": 1
-        }
-      ],
       "plugin_dependencies": [
         {
           "name": "im",

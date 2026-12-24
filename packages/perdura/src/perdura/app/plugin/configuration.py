@@ -44,11 +44,11 @@ from perdura.contracts.dashboard.plugins import (
     DashboardPluginConfigView,
     DashboardRefusedPluginConfigView,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.plugin_commands import (
     CONFIGURE_INSTANCE_PLUGIN,
     ConfigureInstancePlugin,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,

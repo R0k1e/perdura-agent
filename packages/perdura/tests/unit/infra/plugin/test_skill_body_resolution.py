@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from helpers.directory_storage_owner import directory_storage_guard
+from helpers.instance_rows import with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
@@ -15,7 +16,6 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
@@ -24,7 +24,7 @@ from perdura.infra.plugin.package_archive import (
     read_plugin_package_contents,
 )
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.instance.plugin_catalog import PluginCatalogPackage
@@ -56,7 +56,7 @@ def _use_cases() -> PluginUseCases:
         MagicMock(),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         SignedPluginAssetGrantAuthority.create(),
         EnvironmentPluginDependencyValidator(),
@@ -90,8 +90,9 @@ def test_resolved_skill_body_comes_from_the_catalog_package(tmp_path: Path) -> N
         admitted_for=context_id,
     )
     runtime = MagicMock()
-    runtime.state = build_empty_instance_state().model_copy(
-        update={"plugins": InstancePluginState(packages=(catalog_package,))}
+    runtime.state = with_views(
+        build_empty_instance_state(),
+        plugins=InstancePluginState(packages=(catalog_package,)),
     )
     runtime.instance_resource_service.return_value.read.return_value = package.content
 
@@ -111,18 +112,11 @@ def test_skill_references_materialize_from_the_exact_pinned_package(
     request: pytest.FixtureRequest,
 ) -> None:
     package = _package(tmp_path / "review", references=True)
-    binding = PinnedPluginArtifactBinding(
-        name=package.manifest.name,
-        version=package.manifest.version,
-        content_digest=package.content_digest,
-        manifest=package.manifest,
-    )
     workdir = tmp_path / "workdir"
     workdir.mkdir()
 
     materialize_pinned_plugin_artifacts(
         storage_guard=directory_storage_guard(tmp_path, request=request),
-        binding=binding,
         package=package,
         scope=ArtifactCopyScope.RUN,
         target_root=workdir / ".perdura",

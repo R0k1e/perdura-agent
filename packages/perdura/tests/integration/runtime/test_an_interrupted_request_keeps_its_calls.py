@@ -15,6 +15,7 @@ from pathlib import Path
 import anyio
 import pytest
 from anyio import to_thread
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     answered,
     permitted_workspace_context,
@@ -36,7 +37,6 @@ from helpers.usage_outputs import PricedModel, cli_usage_outputs
 from perdura.abi.observability import UsageTotalsView, UsageView
 from perdura.infra.runtime.inference.reliability import SingleCallInferenceService
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 
@@ -122,14 +122,14 @@ async def _control(host: LaneHost, context_id: str, action: str) -> None:
 
 async def _ended(
     host: LaneHost, context_id: str, message: str, *phases: InferencePhase
-) -> ContextState:
+) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
         predicate=lambda snapshot: answered(snapshot, message)
         and tuple(
             admission.lifecycle.phase
-            for admission in snapshot.code_runs.admissions
+            for admission in snapshot.inferences
             if admission.lifecycle is not None
         )
         == phases,
@@ -176,8 +176,8 @@ async def test_a_controlled_request_keeps_its_calls_and_counts_the_one_in_flight
     assert (usage.input_tokens, usage.output_tokens) == (100, 7)
     assert _reasons(usage)["interrupted"] == 1
     # The calls belong to the fact that ended the inference, not to a later one.
-    (admission,) = state.code_runs.admissions
-    (turn,) = state.code_runs.turns
+    (admission,) = state.inferences
+    (turn,) = state.turns
     assert admission.lifecycle is not None
     assert turn.completed_at == admission.lifecycle.settled_at
     # The Host's stop after it, and the readers without a Host, add nothing.
@@ -270,13 +270,13 @@ async def test_new_instructions_keep_the_calls_of_the_request_they_replace(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.code_runs.admissions) > 1
-                and snapshot.code_runs.active_inference() is None,
+                predicate=lambda snapshot: len(snapshot.inferences) > 1
+                and snapshot.active_inference is None,
                 what="the work under the new instructions to end",
             )
             usage = await _usage(host, context_id)
 
-    replaced = state.code_runs.admissions[0]
+    replaced = state.inferences[0]
     assert replaced.lifecycle is not None
     assert replaced.lifecycle.phase is InferencePhase.CANCELLED
     assert usage.failed_calls.call_count == 2
@@ -322,8 +322,8 @@ async def test_a_host_stop_counts_the_call_in_flight(tmp_path: Path) -> None:
             await inference.wait_until_holding()
         inference.release()
         async with open_lane_host(tmp_path) as host:
-            await host_server_state(host.app).services.runtime.snapshot(
-                ContextId(context_id)
+            await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
             await _ended(host, context_id, message, InferencePhase.SUCCEEDED)
             usage = await _usage(host, context_id)

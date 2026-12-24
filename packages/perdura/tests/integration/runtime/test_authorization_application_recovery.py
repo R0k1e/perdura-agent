@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -32,7 +33,6 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
 )
 from perdura.bootstrap.application_host import ShutdownClock
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
@@ -42,11 +42,7 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import (
-    channel_dashboard_reader_endpoint,
-    interaction_response_for,
-)
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -87,18 +83,18 @@ def turns():
     )
 
 
-def sends(state: ContextState):
+def sends(state: ContextView):
     return tuple(
         item
-        for item in state.operations.operations
+        for item in state.operations
         if item.request.name == "communication.channel.send"
     )
 
 
-def delivered(state: ContextState):
+def delivered(state: ContextView):
     return tuple(
         item
-        for item in state.communication.all_messages()
+        for item in state.messages
         if isinstance(item.content, TextMessageContent) and item.content.text == _MARKER
     )
 
@@ -120,7 +116,7 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
             assert created.status_code == 200, created.text
             owner = ContextId(created.json()["context_id"])
             runtime = host_server_state(host.app).services.runtime
-            initial = await runtime.snapshot(owner)
+            initial = await view_context(runtime, owner)
             parent = initial.record.parent_context_id
             assert parent is not None
             channel = operator_channel_id(owner)
@@ -191,14 +187,14 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
             assert operation.authorization.state is OperationAuthorizationState.AWAITING
             [card] = [
                 item
-                for item in waiting.communication.all_messages()
+                for item in waiting.messages
                 if isinstance(item.content, InteractionRequestContent)
                 and isinstance(item.content.request, ApprovalRequest)
             ]
             [block] = card.content.request.blocks
             assert block.writer_context_id == parent
             assert delivered(waiting) == ()
-            reader = channel_dashboard_reader_endpoint(waiting.communication, channel)
+            reader = waiting.dashboard_reader_of(channel)
             assert reader is not None
 
             # Stop provider work first, then persist precisely the operator
@@ -242,18 +238,13 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
                 ),
                 deadline=runtime.new_deadline(),
             )
-            stopped = await runtime.snapshot(owner)
+            stopped = await view_context(runtime, owner)
+            assert stopped.answer_to(card.message_id).message_id == response_id
             assert (
-                interaction_response_for(
-                    stopped.communication, card.message_id
-                ).message_id
-                == response_id
-            )
-            assert (
-                stopped.operations.require(operation.operation_id).phase
+                stopped.operation(operation.operation_id).phase
                 is OperationPhase.REQUEST_COMMITTED
             )
-            before_parent = await runtime.snapshot(parent)
+            before_parent = await view_context(runtime, parent)
             [still_blocked] = [
                 rule
                 for rule in before_parent.record.declarations.permissions.rules
@@ -263,12 +254,12 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
             assert delivered(stopped) == ()
 
         async with open_lane_host(instance) as restarted:
-            await host_server_state(restarted.app).services.runtime.snapshot(owner)
+            await view_context(host_server_state(restarted.app).services.runtime, owner)
             completed = await wait_for_context_state(
                 host_server_state(restarted.app),
                 context_id=owner,
                 predicate=lambda state: (
-                    current := state.operations.get(operation.operation_id)
+                    current := state.find_operation(operation.operation_id)
                 )
                 is not None
                 and (
@@ -276,28 +267,23 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
                     or sum(
                         isinstance(item.content, InteractionRequestContent)
                         and isinstance(item.content.request, ApprovalRequest)
-                        for item in state.communication.all_messages()
+                        for item in state.messages
                     )
                     > 1
                 ),
                 what="the same channel operation to complete its recorded approval",
             )
-            resumed = completed.operations.require(operation.operation_id)
+            resumed = completed.operation(operation.operation_id)
             assert resumed.request == operation.request
             assert resumed.outcome is OperationOutcome.SUCCEEDED, (
                 None if resumed.error is None else resumed.error.developer.summary
             )
             assert len(sends(completed)) == 1
             assert len(delivered(completed)) == 1
-            assert (
-                interaction_response_for(
-                    completed.communication, card.message_id
-                ).message_id
-                == response_id
+            assert completed.answer_to(card.message_id).message_id == response_id
+            current_parent = await view_context(
+                host_server_state(restarted.app).services.runtime, parent
             )
-            current_parent = await host_server_state(
-                restarted.app
-            ).services.runtime.snapshot(parent)
             [applied] = [
                 rule
                 for rule in current_parent.record.declarations.permissions.rules
@@ -350,17 +336,17 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                     predicate=lambda state: any(
                         op.request.name == "file.python_io"
                         and op.phase is OperationPhase.SETTLED
-                        for op in state.operations.operations
+                        for op in state.operations
                     )
                     and any(
                         note.text == "The refused attempt ended."
-                        for note in state.code_runs.notes
+                        for note in state.notes
                     ),
                     what="the refused operation and explanatory card",
                 )
                 cards = [
                     item
-                    for item in snapshot.communication.all_messages()
+                    for item in snapshot.messages
                     if isinstance(item.content, InteractionRequestContent)
                     and isinstance(item.content.request, ApprovalRequest)
                 ]
@@ -371,17 +357,15 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                             op.outcome,
                             None if op.error is None else op.error.developer.summary,
                         )
-                        for op in snapshot.operations.operations
+                        for op in snapshot.operations
                         if op.request.name == "file.python_io"
                     ),
-                    snapshot.runs[-1].configuration.settings.sandbox,
-                    snapshot.runs[-1].configuration.settings.approval,
                     destination.exists(),
                 )
                 [card] = cards
                 [operation] = [
                     op
-                    for op in snapshot.operations.operations
+                    for op in snapshot.operations
                     if op.request.name == "file.python_io"
                     and isinstance(op.request.arguments, dict)
                     and op.request.arguments.get("action") == "mkdir"
@@ -411,26 +395,23 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
                     headers=headers("never-explicit-review", "never-explicit-review"),
                 )
                 assert answer.status_code == 200, answer.text
-                after = await host_server_state(host.app).services.runtime.snapshot(
-                    owner
+                after = await view_context(
+                    host_server_state(host.app).services.runtime, owner
                 )
-                stopped = after.operations.require(operation.operation_id)
+                stopped = after.operation(operation.operation_id)
                 assert stopped.phase is OperationPhase.SETTLED
                 assert stopped.outcome is OperationOutcome.FAILED
                 assert stopped.request == operation.request
                 assert stopped.terminal_message_id == operation.terminal_message_id
-                assert after.code_runs.settled == snapshot.code_runs.settled
-                assert not after.code_runs.pending
-                assert (
-                    interaction_response_for(after.communication, card.message_id)
-                    is None
-                )
+                assert after.code_run_ends == snapshot.code_run_ends
+                assert not after.open_code_runs
+                assert after.answer_to(card.message_id) is None
                 assert not destination.exists()
                 assert (
                     sum(
                         isinstance(item.content, InteractionRequestContent)
                         and isinstance(item.content.request, ApprovalRequest)
-                        for item in after.communication.all_messages()
+                        for item in after.messages
                     )
                     == 1
                 )

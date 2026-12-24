@@ -1,7 +1,6 @@
 """Native approval reducers preserve the refused object and its actual owner."""
 
 import pytest
-from helpers.declared_waker_fixtures import OTHER_RUN_ID, RUN_ID
 from helpers.native_approval_contracts import resolve_native_approval
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
@@ -16,12 +15,11 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionResponseContent
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.security_commands import ContextPermissionsChanged
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 
 def _request(host: str = "api.example.com") -> PermissionRequest:
@@ -97,17 +95,14 @@ def test_native_approval_records_the_answer_without_granting_an_endpoint(
     assert isinstance(responses[0].content, InteractionResponseContent)
     assert isinstance(responses[0].content.response, ApprovalResponse)
     assert responses[0].content.response.decision is decision
-    assert run_by_id(result.after, RUN_ID) == run_by_id(result.before, RUN_ID)
-    assert run_by_id(result.after, OTHER_RUN_ID) == run_by_id(
-        result.before, OTHER_RUN_ID
-    )
+    assert result.after.code_runs == result.before.code_runs
     assert result.after.resources == result.before.resources
 
 
 def test_a_denial_creates_no_authority() -> None:
     result = resolve_native_approval(ApprovalDecision.DENY, (_request(),))
     assert result.after.record == result.before.record
-    assert result.after.runs == result.before.runs
+    assert result.after.code_runs == result.before.code_runs
     assert result.after.resources == result.before.resources
     responses = [
         message
@@ -155,5 +150,5 @@ def test_one_batch_decision_does_not_grant_every_approved_endpoint() -> None:
     )
     assert granted.allowed == (requirements[0],)
     assert granted.denied == (requirements[1],)
-    assert result.after.runs == result.before.runs
+    assert result.after.code_runs == result.before.code_runs
     assert result.after.resources == result.before.resources

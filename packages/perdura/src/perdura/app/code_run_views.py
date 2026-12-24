@@ -5,15 +5,10 @@ from __future__ import annotations
 from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.app.archived_code_runs import archived_code_run, archived_operations
 from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_run_operations
 from perdura.app.operation_views import operation_view
-from perdura.app.step_code_runs import (
-    step_error,
-    step_namespace,
-    step_operations,
-    step_usage,
-)
 from perdura.app.turn_usage_view import usage_view
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunErrorView,
@@ -41,8 +36,7 @@ from perdura.kernel.execution.usage import (
     turn_calls,
     turn_duration_ms,
 )
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.primitive.identities import InferenceAddress, OccurredAt, StepId
+from perdura.primitive.identities import OccurredAt
 
 _TRANSITIONS = {
     WorkOperation.CREATE: DashboardWorkTransitionKind.CREATED,
@@ -54,13 +48,7 @@ _TRANSITIONS = {
 
 
 def code_run_view(state: ContextState, fact: CodeRunFact) -> DashboardCodeRunView:
-    if fact.step is not None:
-        usage, inference_ms = step_usage(state, fact.step)
-    else:
-        usage, inference_ms = None, None
-        if fact.turn is not None:
-            usage = usage_view(turn_calls(fact.turn))
-            inference_ms = turn_duration_ms(fact.turn)
+    turn = fact.turn
     return DashboardCodeRunView(
         context_id=fact.context_id,
         code_run_id=fact.code_run_id,
@@ -73,8 +61,8 @@ def code_run_view(state: ContextState, fact: CodeRunFact) -> DashboardCodeRunVie
         submitted_at=fact.submitted_at,
         started_at=fact.started_at,
         settled_at=fact.settled_at,
-        usage=usage,
-        inference_ms=inference_ms,
+        usage=None if turn is None else usage_view(turn_calls(turn)),
+        inference_ms=None if turn is None else turn_duration_ms(turn),
         execution_ms=fact.execution_ms,
         operations=stated_operations(state, fact),
         work_item_transitions=work_transitions(state, fact),
@@ -91,8 +79,15 @@ def stated_operations(
     record is shown only for a call nothing else in the ledger shows.
     """
 
-    if fact.step is not None:
-        return step_operations(state, fact.step)
+    # The calls of a CodeRun a released build ran are in its archive, which
+    # only a read of history holds; current state shows its Operations.
+    archived = (
+        archived_code_run(state, str(fact.code_run_id))
+        if state.holds_whole_history
+        else None
+    )
+    if archived is not None:
+        return archived_operations(state, archived, fact)
     operations = code_run_operations(state, fact)
     raised = {
         operation.request.invocation_key
@@ -121,10 +116,6 @@ def work_transitions(
 
 
 def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
-    if fact.step is not None:
-        return step_error(
-            None if fact.step.terminal is None else fact.step.terminal.error
-        )
     settlement = fact.settlement
     if settlement is None or fact.status in {
         DashboardCodeRunStatus.SUCCEEDED,
@@ -143,49 +134,30 @@ def namespace_view(
 ) -> DashboardNamespaceView:
     """The variables the latest CodeRun that committed its namespace left."""
 
-    cursor = encode_message_log_cursor(state.log_position)
     current = state.code_runs.namespace_view
-    if current is not None:
-        record = next(
-            (
-                item
-                for item in reversed(state.code_runs.records)
-                if item.claim_id == current.claim_id
-            ),
-            None,
-        )
-        writers = {
-            str(writer.claim_id): (_writer_ref(state, writer), writer.title)
-            for writer in current.writers
-        }
-        return _namespace(
-            state,
-            current.observed(),
-            observed_at=observed_at,
-            left_by=None
-            if record is None
-            else DashboardCodeRunRef(
-                context_id=state.record.context_id,
-                inference_id=code_run_public_execution_id(record),
-                code_run_id=DashboardCodeRunId(str(record.code_run_id)),
-            ),
-            writers=writers,
-        )
-    recorded = step_namespace(state)
-    if recorded is None:
+    if current is None:
         return DashboardNamespaceView(
             context_id=state.record.context_id,
-            cursor=cursor,
+            cursor=encode_message_log_cursor(state.log_position),
             observed_at=observed_at,
             left_by=None,
         )
-    fact, observation = recorded
+    record = state.code_runs.record_for_claim(current.claim_id)
     return _namespace(
         state,
-        observation,
+        current.observed(),
         observed_at=observed_at,
-        left_by=fact.ref,
-        writers=_step_writers(state, observation),
+        left_by=None
+        if record is None
+        else DashboardCodeRunRef(
+            context_id=state.record.context_id,
+            inference_id=code_run_public_execution_id(record),
+            code_run_id=DashboardCodeRunId(str(record.code_run_id)),
+        ),
+        writers={
+            str(writer.claim_id): (_writer_ref(state, writer), writer.title)
+            for writer in current.writers
+        },
     )
 
 
@@ -199,32 +171,6 @@ def _writer_ref(state: ContextState, writer: NamespaceWriter) -> DashboardCodeRu
         inference_id=None if record is None else code_run_public_execution_id(record),
         code_run_id=DashboardCodeRunId(str(writer.code_run_id)),
     )
-
-
-def _step_writers(
-    state: ContextState, observation: AgentDataPlaneNamespaceObservation
-) -> _Writers:
-    identities = {
-        *(item.last_changed_step_id for item in observation.variables),
-        *(item.last_modified_step_id for item in observation.functions),
-    }
-    writers: _Writers = {}
-    for identity in identities:
-        step = (
-            None
-            if identity is None
-            else legacy_steps.find_step(state, StepId(identity))
-        )
-        if step is not None:
-            writers[str(identity)] = (
-                DashboardCodeRunRef(
-                    context_id=step.context_id,
-                    inference_id=InferenceAddress(str(step.run_id)),
-                    code_run_id=DashboardCodeRunId(str(step.step_id)),
-                ),
-                None if step.execution is None else step.execution.intent_summary,
-            )
-    return writers
 
 
 def _namespace(

@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, permitted_workspace_context, run_steps
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -21,8 +22,8 @@ from helpers.recorded_step import RecordedStep
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.mcp")]
 
@@ -68,7 +69,7 @@ async def _bind_secret(host: LaneHost, context_id: str) -> str:
         headers=headers("bind-owned-secret", "bind-owned-secret"),
     )
     assert bound.status_code == 200, bound.text
-    state = await host_server_state(host.app).services.runtime.snapshot(context_id)
+    state = await view_context(host_server_state(host.app).services.runtime, context_id)
     (binding,) = (
         item
         for item in state.record.declarations.secret_bindings
@@ -150,10 +151,10 @@ async def _grant(
 
 
 async def _approval_cards(host: LaneHost, context_id: str) -> int:
-    state = await host_server_state(host.app).services.runtime.snapshot(context_id)
+    state = await view_context(host_server_state(host.app).services.runtime, context_id)
     return sum(
         1
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     )

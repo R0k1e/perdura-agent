@@ -293,9 +293,7 @@ async def _follow_the_handles(
         )
         state = await host.read(read_test_context_state, context_id)
         records: JsonObject = {
-            name: state.operations.require(
-                OperationId(str(probes[f"{name}_operation_id"]))
-            )
+            name: state.operation(OperationId(str(probes[f"{name}_operation_id"])))
             .public_record()
             .model_dump(mode="json")
             for name in ("quick", "slow")

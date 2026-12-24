@@ -12,6 +12,7 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_context_completion,
 )
+from helpers.context_view import view_context
 from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -27,8 +28,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import PluginBindingPermissionObject
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
@@ -212,24 +212,20 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
             result = await wait_for_context_completion(
                 host.sdk, SDKContextId(str(child_context_id))
             )
-            child_state = host_server_state(host.app).services.runtime.resident_state(
-                child_context_id
+            child_state = await view_context(
+                host_server_state(host.app).services.runtime, child_context_id
             )
             assert run_outcome(child_state).status is not RunOutcomeStatus.PENDING
-            child_inference_id = inference_read_facts(child_state)[-1].inference_id
-            child_admission = child_state.code_runs.inference_for_public_id(
-                child_inference_id
-            )
+            child_inference_id = child_state.inference_facts[-1].inference_id
+            child_admission = child_state.inference_at(child_inference_id)
             assert child_admission is not None
-            admitted_lineage = child_state.inference_configuration(
-                child_admission.configuration_ref.sha256
-            ).lineage
+            admitted_lineage = child_state.configuration_of(child_admission).lineage
             admitted_parent = next(
                 item for item in admitted_lineage if item.context_id == context_id
             )
-            settled_parent_state = host_server_state(
-                host.app
-            ).services.runtime.resident_state(context_id)
+            settled_parent_state = await view_context(
+                host_server_state(host.app).services.runtime, context_id
+            )
             assert run_outcome(settled_parent_state).status is RunOutcomeStatus.RETURNED
             settled_parent = settled_parent_state.record
             # The Host may already be closing the returned parent, which moves

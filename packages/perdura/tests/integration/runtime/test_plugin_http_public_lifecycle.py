@@ -10,9 +10,9 @@ import pytest
 from helpers.host_context_observation import wait_for_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import application_host
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     read_plugin_package_contents,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
@@ -202,34 +202,8 @@ def test_plugin_detail_covers_every_surface_category_and_confines_asset_reads(
 
         # Static, manifest-derived categories: always populated once the package
         # is loaded, independent of any Context or Instance binding.
-        assert {item["name"] for item in detail["message_definitions"]} == {
-            "plugin.tool-web.tool_result"
-        }
-
-        # A definition states what the Message carries, not just that it exists.
-        definition = detail["message_definitions"][0]
-        assert definition["scope"] == "context"
-        assert definition["schema_version"] == 1
-        fields = {field["name"]: field for field in definition["top_level_fields"]}
-        assert set(fields) == {
-            "operation_id",
-            "tool_name",
-            "result",
-            "error",
-        }
-        assert fields["operation_id"]["type"] == "string"
-        assert fields["operation_id"]["required"] is True
-        assert fields["error"]["required"] is False
-        # A nested model reaches the row as its name and its fields exactly once.
-        assert fields["error"]["type"] == "SyscallError | null"
-        nested = {model["name"] for model in definition["nested_models"]}
-        assert {"SyscallError", "SyscallResult"} <= nested
-        syscall_error = next(
-            model
-            for model in definition["nested_models"]
-            if model["name"] == "SyscallError"
-        )
-        assert "code" in {field["name"] for field in syscall_error["fields"]}
+        assert detail["message_definitions"] == []
+        assert detail["message_guides"] == []
 
         # Runtime categories declared by the package's own register(ctx): loaded
         # into the live registry at Host startup, not gated by activation.
@@ -539,10 +513,10 @@ def test_plugin_detail_declares_no_filesystem_plane_for_a_shipped_package(
         assert detail_response.json()["filesystem"] == []
 
 
-def test_plugin_detail_lists_memory_provider_and_message_guide(
+def test_plugin_detail_lists_memory_provider(
     tmp_path: Path,
 ) -> None:
-    """The native package retains its provider and registered guide identity."""
+    """The native package retains its provider identity."""
 
     app = create_test_http_app(tmp_path / "instance")
 
@@ -554,11 +528,6 @@ def test_plugin_detail_lists_memory_provider_and_message_guide(
         memory = detail["memory"]
         assert memory is not None
         assert memory["provider_name"]
-        # Guide registration identity remains stable across wording changes.
-        guides = detail["message_guides"]
-        assert [(guide["target"], guide["contributor_id"]) for guide in guides] == [
-            ("plugin.llm-wiki.tool_result", "memory-search-zero-hits")
-        ]
 
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     answered,
     converse,
@@ -41,7 +42,6 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.context_sections import ENTRY_SOURCE_LIMIT, ContextEntry
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 
@@ -75,12 +75,12 @@ def _volatile(payload: object) -> str:
     return _messages(payload)[2]
 
 
-def _maintenance_ended(state: ContextState) -> bool:
+def _maintenance_ended(state: ContextView) -> bool:
     return any(
         item.maintenance
         and item.lifecycle is not None
         and item.lifecycle.phase is not InferencePhase.QUEUED
-        for item in state.code_runs.admissions
+        for item in state.inferences
     )
 
 
@@ -122,10 +122,10 @@ async def test_a_tail_prune_and_a_state_edit_apply_at_the_next_inference(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2,
                 what="both CodeRuns to settle",
             )
-            folding = state.code_runs.settled[-1]
+            folding = state.code_run_ends[-1]
             assert folding.outcome is CodeRunOutcome.SUCCEEDED, folding.traceback
             assert any(
                 "Standing context and work history change only in Maintenance" in note
@@ -243,10 +243,10 @@ async def test_required_state_cannot_be_hidden(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) == 2,
                 what="both CodeRuns to settle",
             )
-            notes = state.code_runs.settled[-1].context_notes
+            notes = state.code_run_ends[-1].context_notes
             assert any(note.startswith("Restored work:") for note in notes), notes
             assert "Review invoices" in _volatile(inference.received_payloads[-1])
 
@@ -304,7 +304,7 @@ async def test_maintenance_publishes_its_revision_and_keeps_messages_sent_meanwh
                 and answered(snapshot, late_id),
                 what="Maintenance and the message sent during it",
             )
-            sections = settled.context_sections
+            sections = settled.sections
             assert sections.head.maintenance is None
             assert sections.head.published_version > 0
             assert [entry.text for entry in sections.standing] == [
@@ -363,7 +363,7 @@ async def test_failed_maintenance_keeps_the_previous_revision(
                 predicate=_maintenance_ended,
                 what="the failed Maintenance to end",
             )
-            sections = state.context_sections
+            sections = state.sections
             assert sections.head.maintenance is None
             assert sections.standing == ()
             assert any("Tidy up when you can" in entry.text for entry in sections.tail)
@@ -406,17 +406,17 @@ async def test_an_entry_over_a_limit_is_refused_and_the_other_edits_apply(
             )
             maintained = {
                 record.code_run_id
-                for record in state.code_runs.records
+                for record in state.code_runs
                 if record.origin is CodeRunOrigin.MAINTENANCE
             }
             (curated,) = (
                 item
-                for item in state.code_runs.settled
+                for item in state.code_run_ends
                 if item.claim.code_run_id in maintained
             )
             assert curated.outcome is CodeRunOutcome.SUCCEEDED
             assert curated.context_notes
-            sections = state.context_sections
+            sections = state.sections
             assert [entry.text for entry in sections.standing] == ["Kept fact."]
             assert sections.history == ()
 
@@ -447,10 +447,10 @@ async def test_an_entry_names_the_records_it_came_from(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                predicate=lambda snapshot: bool(snapshot.code_run_ends),
                 what="the CodeRun to settle",
             )
-            (settled,) = state.code_runs.settled
+            (settled,) = state.code_run_ends
             assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
             assert settled.value_excerpt == repr("Quote me exactly")
 
@@ -569,7 +569,7 @@ async def test_cached_prefixes_change_only_when_maintenance_publishes(
                         host_server_state(host.app),
                         context_id=context,
                         predicate=lambda snapshot: (
-                            snapshot.context_sections.head.published_version > 0
+                            snapshot.sections.head.published_version > 0
                         ),
                         what="Maintenance to publish",
                     )
@@ -623,7 +623,7 @@ async def test_an_over_budget_context_completes_maintenance(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda snapshot: (
-                    snapshot.context_sections.head.published_version > 0
+                    snapshot.sections.head.published_version > 0
                 ),
                 what="Maintenance over budget to publish",
             )
@@ -635,8 +635,8 @@ async def test_an_over_budget_context_completes_maintenance(
             maintenance = payloads[1]
             assert "This inference is Maintenance" in _volatile(maintenance)
             assert "context budget" in _volatile(maintenance)
-            observed = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context)
+            observed = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context)
             )
             assert "omitted" not in _volatile(payloads[-1]), (
                 [
@@ -645,7 +645,7 @@ async def test_an_over_budget_context_completes_maintenance(
                 ],
                 [
                     (entry.id, entry.kind, len(entry.text))
-                    for entry in observed.context_sections.tail
+                    for entry in observed.sections.tail
                 ],
             )
             assert "Short question" in _volatile(payloads[-1])
@@ -715,13 +715,13 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
                     server,
                     context_id=context,
                     predicate=lambda snapshot: (
-                        snapshot.context_sections.head.maintenance is not None
+                        snapshot.sections.head.maintenance is not None
                     ),
                     what="the staged revision",
                 )
             finally:
                 inference.release_first_response()
-            frozen = during.context_sections
+            frozen = during.sections
             staged = frozen.head.maintenance
             assert staged is not None
             condensed = next(e for e in staged.tail if e.text == "Paste 7, condensed.")
@@ -755,7 +755,7 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
         assert "[Tail continues:" in first_page, prompt_sizes
         assert any("Paste 4:" in entry.text for entry in unread), prompt_sizes
         assert f"[{condensed.id} " not in first_page, prompt_sizes
-        sections = state.context_sections
+        sections = state.sections
         kept = {entry.id: entry for entry in sections.tail}
         assert all(kept[entry.id] == entry for entry in unread)
         assert [entry.id for entry in sections.tail] == [
@@ -808,16 +808,16 @@ async def _reach_half_done_maintenance(
         host_server_state(host.app),
         context_id=context,
         predicate=lambda snapshot: any(
-            _LATE in entry.text for entry in snapshot.context_sections.tail
+            _LATE in entry.text for entry in snapshot.sections.tail
         ),
         what="the message sent during Maintenance",
     )
-    staged = state.context_sections.head.maintenance
+    staged = state.sections.head.maintenance
     assert staged is not None
     assert [entry.text for entry in staged.standing] == ["Half done."]
     assert staged.tail == ()
     return _CutMaintenance(
-        context_id=context, late_id=late_id, tail=state.context_sections.tail
+        context_id=context, late_id=late_id, tail=state.sections.tail
     )
 
 
@@ -853,7 +853,7 @@ async def test_maintenance_cut_off_with_its_host_leaves_no_edit_and_can_run_agai
         inference.load(("Card payment noted.",))
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)
-            await server.services.runtime.snapshot(ContextId(context))
+            await view_context(server.services.runtime, ContextId(context))
             state = await wait_for_context_state(
                 server,
                 context_id=context,
@@ -861,7 +861,7 @@ async def test_maintenance_cut_off_with_its_host_leaves_no_edit_and_can_run_agai
                 and answered(snapshot, before.late_id),
                 what="the cut off Maintenance to end and the message to be answered",
             )
-            sections = state.context_sections
+            sections = state.sections
             assert sections.head.maintenance is None
             assert sections.head.published_version == 0
             assert sections.standing == ()
@@ -892,10 +892,10 @@ async def test_maintenance_cut_off_with_its_host_leaves_no_edit_and_can_run_agai
                 server,
                 context_id=context,
                 predicate=lambda snapshot: (
-                    snapshot.context_sections.head.published_version > 0
+                    snapshot.sections.head.published_version > 0
                 ),
                 what="the second Maintenance to publish",
             )
-            assert [entry.text for entry in state.context_sections.history] == [
+            assert [entry.text for entry in state.sections.history] == [
                 "Invoices: Friday, by card."
             ]

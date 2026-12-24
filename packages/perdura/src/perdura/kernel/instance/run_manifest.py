@@ -2,32 +2,18 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from perdura.kernel.instance.rows import InstanceTransaction
+
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.json_migration import JsonMigrationChain, JsonMigrationStep
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-    require_closed_frozen_model_instance,
-)
-from perdura.abi.notice.message_definition import (
-    MessageDefinition,
-    MessageReducer,
-    MessageScope,
-)
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    CommandDefinition,
-    default_fingerprint_projector,
-)
 from perdura.primitive.identities import (
     CommandName,
     MessageId,
     OccurredAt,
-    RuntimeComponentId,
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,12 +21,6 @@ from pydantic import BaseModel, ConfigDict, Field
 RECORD_RUN_MANIFEST = CommandName("instance.record_run_manifest")
 RUN_MANIFEST_RECORDED_NAME: MessageName = parse_message_name(
     "instance.run_manifest_recorded"
-)
-
-_RUN_MANIFEST_SOURCE = RuntimeMessageSource(
-    kind=MessageSourceKind.RUNTIME,
-    content_authority=MessageAuthority.RUNTIME,
-    component_id=RuntimeComponentId("actor:backend"),
 )
 
 
@@ -99,7 +79,7 @@ def _migrate_run_manifest_v1(payload: JsonObject) -> JsonObject:
     }
 
 
-_RUN_MANIFEST_MIGRATIONS = JsonMigrationChain(
+RUN_MANIFEST_MIGRATIONS = JsonMigrationChain(
     owner="instance.run_manifest_recorded",
     version_field=None,
     baseline=SchemaVersion(1),
@@ -143,72 +123,8 @@ _RUN_MANIFEST_MIGRATIONS = JsonMigrationChain(
 )
 
 
-def decide_record_run_manifest(command: RecordRunManifest) -> tuple[Message, ...]:
-    """Produce exactly one durable run-manifest fact."""
-
-    return (
-        Message(
-            meta=MessageMeta(
-                id=command.message_id,
-                name=RUN_MANIFEST_RECORDED_NAME,
-                source=_RUN_MANIFEST_SOURCE,
-                at=command.occurred_at,
-                caused_by=None,
-            ),
-            data=project_run_manifest(command.bounds),
-        ),
-    )
-
-
-def run_manifest_command_definitions() -> tuple[CommandDefinition, ...]:
-    return (
-        CommandDefinition(
-            name=RECORD_RUN_MANIFEST,
-            actor_scope=ActorScope.INSTANCE,
-            input_model=RecordRunManifest,
-            fingerprint_projector=default_fingerprint_projector(RecordRunManifest),
-            authorizer=_authorize_record_run_manifest,
-            decision=_decide_record_run_manifest,
-            emitted_message_names=(RUN_MANIFEST_RECORDED_NAME,),
-        ),
-    )
-
-
-def run_manifest_message_definitions(
-    reducer: MessageReducer,
-) -> tuple[MessageDefinition, ...]:
-    return (
-        MessageDefinition(
-            name=RUN_MANIFEST_RECORDED_NAME,
-            scope=MessageScope.INSTANCE,
-            payload=RunManifestRecorded,
-            schema_version=SchemaVersion(3),
-            reducer=reducer,
-            migration_chain=_RUN_MANIFEST_MIGRATIONS,
-        ),
-    )
-
-
-def _record_run_manifest(data: BaseModel) -> RecordRunManifest:
-    return require_closed_frozen_model_instance(
-        data,
-        model_type=RecordRunManifest,
-        location="instance definitions RecordRunManifest",
-    )
-
-
-def _authorize_record_run_manifest(data: BaseModel, state: BaseModel) -> bool:
-    del state
-    _record_run_manifest(data)
-    return True
-
-
-def _decide_record_run_manifest(
-    data: BaseModel,
-    state: BaseModel,
-) -> tuple[Message, ...]:
-    del state
-    return decide_record_run_manifest(_record_run_manifest(data))
+def record_run_manifest(tx: InstanceTransaction, data: RecordRunManifest) -> None:
+    tx.fact(RUN_MANIFEST_RECORDED_NAME, project_run_manifest(data.bounds))
 
 
 __all__ = [
@@ -217,8 +133,6 @@ __all__ = [
     "RecordRunManifest",
     "RunContextBounds",
     "RunManifestRecorded",
-    "decide_record_run_manifest",
     "project_run_manifest",
-    "run_manifest_command_definitions",
-    "run_manifest_message_definitions",
+    "record_run_manifest",
 ]

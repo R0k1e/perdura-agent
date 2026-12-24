@@ -37,8 +37,8 @@ from perdura.app.context_applications import effective_context_applications
 from perdura.app.context_runtime_queries import ContextRuntimeView
 from perdura.app.plugin_asset_access import PluginAssetGrantAuthority, PluginAssetReader
 from perdura.contracts.dashboard.plugins import PluginAssetContent
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import (
     CapabilityToken,
     ContextId,
@@ -114,7 +114,7 @@ class PluginPortRuntime(Protocol):
     async def require_context_access(self, context_id: ContextId) -> None: ...
 
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
     async def plugin_configuration(
         self, context_id: ContextId, inference_id: InferenceAddress | None
@@ -470,7 +470,7 @@ class PluginPortUseCases:
     @staticmethod
     def _require_activation(
         binding: PluginPortBinding,
-        instance_state: InstanceState,
+        instance_state: InstanceRows,
         configuration: ResolvedContext | None,
     ) -> None:
         if binding.instance_key.owner_kind is OwnerScopeKind.INSTANCE:

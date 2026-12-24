@@ -14,6 +14,7 @@ import anyio
 import httpx
 import pytest
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
+from helpers.context_view import view_context
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -61,9 +62,8 @@ from perdura.app.app_command_ports import (
 )
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.transport.remote_access.access import PERDURA_DASHBOARD_PORT_ENV
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
@@ -106,14 +106,14 @@ _UNCONFIRMED_KEY = "plugin-authoring-refused-and-cancelled"
 _CONFIRMATION_WAIT_PERMISSION = PermissionRulesDraft()
 
 
-def _recorded_plugin_operations(
+async def _recorded_plugin_operations(
     state: HostServerState, started: ContextCreated
 ) -> frozenset[PluginOperation]:
     context_id = RuntimeContextId(started.context_id)
-    snapshot = state.services.runtime.resident_state(context_id)
+    snapshot = await view_context(state.services.runtime, context_id)
     return frozenset(
         _PLUGIN_OPERATIONS[str(operation.request.name)]
-        for operation in snapshot.operations.operations
+        for operation in snapshot.operations
         if str(operation.request.name) in _PLUGIN_OPERATIONS
     )
 
@@ -562,8 +562,8 @@ async def _start_until_confirmation(
     finally:
         await subscription.aclose()
     if message is None:
-        snapshot = state.services.runtime.resident_state(
-            RuntimeContextId(started.context_id)
+        snapshot = await view_context(
+            state.services.runtime, RuntimeContextId(started.context_id)
         )
         raise AssertionError(
             "no plugin confirmation request reached the Context channel; "
@@ -714,7 +714,7 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     permissions=_AUTHORING_AND_BINDING_PERMISSION,
                     raw=raw,
                 )
-                assert _recorded_plugin_operations(state, started) == frozenset()
+                assert await _recorded_plugin_operations(state, started) == frozenset()
 
                 await _respond_to_confirmation(
                     client,
@@ -729,10 +729,10 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 run = await _wait_for_settled_run(state, started.context_id)
 
                 assert run.status is RunOutcomeStatus.RETURNED, run.error
-                authoring_state = state.services.runtime.resident_state(
-                    RuntimeContextId(started.context_id)
+                authoring_state = await view_context(
+                    state.services.runtime, RuntimeContextId(started.context_id)
                 )
-                authoring_facts = inference_read_facts(authoring_state)
+                authoring_facts = authoring_state.inference_facts
                 report = await read_written_json_object(
                     store_root,
                     RuntimeContextId(started.context_id),
@@ -765,7 +765,7 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     idempotency_key="authorize-exact-verifier-binding",
                 )
                 inference.verification_authorized.set()
-                assert _recorded_plugin_operations(state, started) == frozenset(
+                assert await _recorded_plugin_operations(state, started) == frozenset(
                     {
                         PluginOperation.NEW,
                         PluginOperation.PREPARE_INSTALL,
@@ -778,16 +778,14 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 verification_state = await wait_for_context_state(
                     state,
                     context_id=verification_context_id,
-                    predicate=lambda current: not current.code_runs.running,
+                    predicate=lambda current: not current.running_code,
                     what="the verifier's code to stop",
                 )
                 verification_run = run_outcome(verification_state)
                 assert verification_state.record.parent_context_id == started.context_id
-                verification_inference = inference_read_facts(verification_state)[-1]
-                verification_admission = (
-                    verification_state.code_runs.inference_for_public_id(
-                        verification_inference.inference_id
-                    )
+                verification_inference = verification_state.inference_facts[-1]
+                verification_admission = verification_state.inference_at(
+                    verification_inference.inference_id
                 )
                 assert verification_admission is not None
                 child_code_trace = tuple(
@@ -796,7 +794,7 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                         "value": item.value_excerpt,
                         "traceback": item.traceback,
                     }
-                    for item in verification_state.code_runs.settled
+                    for item in verification_state.code_run_ends
                 )
                 assert verification_run.status is RunOutcomeStatus.RETURNED, (
                     f"inference_phase={verification_inference.phase.value} "
@@ -809,10 +807,10 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 goal_execution_index = len(authoring_facts) - 1
                 # Creating an Agent delegates nothing: its return spends no
                 # turn of its creator, which the operator asks next.
-                creator = state.services.runtime.resident_state(
-                    RuntimeContextId(started.context_id)
+                creator = await view_context(
+                    state.services.runtime, RuntimeContextId(started.context_id)
                 )
-                assert len(inference_read_facts(creator)) == goal_execution_index + 1
+                assert len(creator.inference_facts) == goal_execution_index + 1
                 asked = await client.channels.send_message(
                     ContextId(started.context_id),
                     ChannelId(channel_id),
@@ -825,13 +823,13 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     context_id=started.context_id,
                     predicate=lambda snapshot: any(
                         execution.phase in SETTLED_RUN_PHASES
-                        for execution in inference_read_facts(snapshot)[
+                        for execution in snapshot.inference_facts[
                             goal_execution_index + 1 :
                         ]
                     ),
                     what="creator to acknowledge the finished verification",
                 )
-                creator_facts = inference_read_facts(creator_after_verification)
+                creator_facts = creator_after_verification.inference_facts
                 verification_read = creator_facts[goal_execution_index + 1]
                 assert verification_read.phase is RunPhase.SUCCEEDED, (
                     verification_read.error,
@@ -844,8 +842,8 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 assert creator_facts[0] == authoring_facts[0]
                 inherited_plugin = next(
                     item
-                    for item in verification_state.inference_configuration(
-                        verification_admission.configuration_ref.sha256
+                    for item in verification_state.configuration_of(
+                        verification_admission
                     ).plugins
                     if str(item.name) == _PLUGIN_NAME
                 )
@@ -1064,8 +1062,8 @@ async def _refused_and_cancelled(
                 parked = await wait_for_context_state(
                     state,
                     context_id=cancelled.context_id,
-                    predicate=lambda current: bool(current.code_runs.settled)
-                    and bool(current.code_runs.running),
+                    predicate=lambda current: bool(current.code_run_ends)
+                    and bool(current.running_code),
                     what="the authoring code to await the confirmation",
                 )
                 cancellation = await client.contexts.cancel(
@@ -1083,16 +1081,16 @@ async def _refused_and_cancelled(
                 snapshot = await wait_for_context_state(
                     state,
                     context_id=cancelled.context_id,
-                    predicate=lambda current: not current.code_runs.running
+                    predicate=lambda current: not current.running_code
                     and all(
                         fact.phase in SETTLED_RUN_PHASES
-                        for fact in inference_read_facts(current)
+                        for fact in current.inference_facts
                     ),
                     what="the cancelled Context's code and Inference to stop",
                 )
-                assert [
-                    fact.inference_id for fact in inference_read_facts(snapshot)
-                ] == [fact.inference_id for fact in inference_read_facts(parked)]
+                assert [fact.inference_id for fact in snapshot.inference_facts] == [
+                    fact.inference_id for fact in parked.inference_facts
+                ]
                 assert snapshot.record.control_action is not None
                 assert snapshot.record.control_action.value == "cancel"
                 assert snapshot.record.control_revision == controlled.control_revision
@@ -1101,11 +1099,11 @@ async def _refused_and_cancelled(
                     "outcome": run_outcome(snapshot).status.value,
                     "control_action": snapshot.record.control_action.value,
                     "code_outcomes": [
-                        item.outcome.value for item in snapshot.code_runs.settled
+                        item.outcome.value for item in snapshot.code_run_ends
                     ],
                     "code_details": [
                         item.detail or (item.traceback or "")
-                        for item in snapshot.code_runs.settled
+                        for item in snapshot.code_run_ends
                     ],
                 }
     return observation
@@ -1119,7 +1117,7 @@ async def _no_plugin_operation(
         {
             "plugin_operations": sorted(
                 operation.value
-                for operation in _recorded_plugin_operations(state, started)
+                for operation in await _recorded_plugin_operations(state, started)
             ),
             "plugin_applications": [
                 item for item in applications if item["plugin_name"] == _PLUGIN_NAME

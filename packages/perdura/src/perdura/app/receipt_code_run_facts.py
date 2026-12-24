@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from math import inf
 
-from perdura.abi.execution.syscall import OperationRecord
-from perdura.app.step_code_runs import step_number
 from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.code_run_state import (
     CodeRunRecord,
@@ -14,18 +12,11 @@ from perdura.kernel.context.code_run_state import (
     inference_turn_public_id,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.operation_history_index import recorded_model_id
 from perdura.kernel.execution.usage import (
     ModelCall,
-    RecordedInferenceCompletionInvalid,
-    inference_usage_record,
-    step_execution_ms,
-    step_inference_ms,
     turn_calls,
     turn_duration_ms,
 )
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.steps import StepProjection
 from perdura.primitive.identities import InferenceAddress, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
@@ -35,21 +26,6 @@ class ReceiptCharge(BaseModel):
 
     terminal_at: float
     calls: tuple[ModelCall, ...]
-
-    @classmethod
-    def from_operation(
-        cls, state: ContextState, operation: OperationRecord
-    ) -> ReceiptCharge | None:
-        try:
-            record = inference_usage_record(state, state.record.context_id, operation)
-        except RecordedInferenceCompletionInvalid:
-            return cls.model_construct(
-                terminal_at=float(operation.terminal_clock),
-                calls=(ModelCall(model_id=recorded_model_id(operation)),),
-            )
-        if record is None:
-            return None
-        return cls.model_construct(terminal_at=record.terminal_at, calls=record.calls)
 
 
 class ReceiptCodeRunFact(BaseModel):
@@ -70,28 +46,6 @@ class ReceiptCodeRunFact(BaseModel):
     active_until: float | None
     measured_seconds: float | None
     charges: tuple[ReceiptCharge, ...]
-
-    @classmethod
-    def from_step(cls, state: ContextState, step: StepProjection) -> ReceiptCodeRunFact:
-        return cls._measured(
-            code_run_id=str(step.step_id),
-            number=step_number(state, step.seq),
-            inference_id=InferenceAddress(str(step.run_id)),
-            work_item_ids=step.work_item_ids,
-            started_at=float(step.started_at),
-            terminal_at=None if step.terminal_at is None else float(step.terminal_at),
-            measured=(
-                (step_inference_ms(state, step.step_id), step_execution_ms(step))
-                if step.terminal_at is not None
-                else ()
-            ),
-            charges=tuple(
-                charge
-                for operation in state.operations.originated_by_step(step.step_id)
-                if (charge := ReceiptCharge.from_operation(state, operation))
-                is not None
-            ),
-        )
 
     @classmethod
     def from_record(
@@ -180,21 +134,20 @@ def receipt_code_run_facts(state: ContextState) -> tuple[ReceiptCodeRunFact, ...
     """
 
     facts = [
-        ReceiptCodeRunFact.from_step(state, step)
-        for step in sorted(
-            legacy_steps.retained_steps(state), key=lambda step: step.seq
-        )
-    ]
-    if not state.code_runs.records and not state.code_runs.turns:
-        return tuple(facts)
-    facts.extend(
         ReceiptCodeRunFact.from_record(state, record)
         for record in state.code_runs.records
-    )
+    ]
+    # A turn no CodeRun names is charged on its own: one that submitted no
+    # code, or an earlier model call of a released build's Step.
+    named = {
+        record.turn_message_id
+        for record in state.code_runs.records
+        if record.turn_message_id is not None
+    }
     facts.extend(
         ReceiptCodeRunFact.from_turn(turn)
         for turn in state.code_runs.turns
-        if turn.code_run_id is None
+        if turn.message_id not in named
     )
     return tuple(
         sorted(

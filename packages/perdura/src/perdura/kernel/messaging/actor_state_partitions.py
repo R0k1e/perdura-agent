@@ -5,12 +5,6 @@ from enum import StrEnum, unique
 
 @unique
 class ActorStatePartition(StrEnum):
-    INSTANCE_DIRECTORY = "instance.directory"
-    INSTANCE_SETTINGS = "instance.settings"
-    INSTANCE_PLUGIN = "instance.plugin"
-    INSTANCE_CONNECTION = "instance.connection"
-    INSTANCE_RESOURCE = "instance.resource"
-
     CONTEXT_METADATA = "context.metadata"
     CONTEXT_DECLARATION = "context.declaration"
     CONTEXT_SECTION = "context.section"
@@ -32,26 +26,8 @@ class ActorStatePartition(StrEnum):
     CONTEXT_LEGACY_EXECUTION = "context.legacy_execution"
 
 
-INSTANCE_STATE_PARTITIONS = tuple(
-    sorted(
-        (
-            partition
-            for partition in ActorStatePartition
-            if partition.value.startswith("instance.")
-        ),
-        key=lambda partition: partition.value,
-    )
-)
-
 CONTEXT_STATE_PARTITIONS = tuple(
-    sorted(
-        (
-            partition
-            for partition in ActorStatePartition
-            if partition.value.startswith("context.")
-        ),
-        key=lambda partition: partition.value,
-    )
+    sorted(ActorStatePartition, key=lambda partition: partition.value)
 )
 
 
@@ -64,7 +40,6 @@ def accepts_partition_catalog(
 
 __all__ = [
     "CONTEXT_STATE_PARTITIONS",
-    "INSTANCE_STATE_PARTITIONS",
     "ActorStatePartition",
     "accepts_partition_catalog",
 ]

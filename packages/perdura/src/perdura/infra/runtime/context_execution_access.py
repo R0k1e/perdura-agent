@@ -1,4 +1,4 @@
-"""Admitted Step authority for Context application mutations, without operator identity."""
+"""Admitted call authority for Context application mutations, without operator identity."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -6,9 +6,7 @@ from time import time
 
 from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
-    OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -32,10 +30,10 @@ from perdura.app.context_execution_port import ContextExecutionCommands
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.long_text_spill import resolve_json_value
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     redact_syscall_request,
 )
+from perdura.infra.runtime.execution.long_text_spill import resolve_json_value
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -54,8 +52,6 @@ from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.execution.python_value import PythonValueRepository
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.kernel.syscall.commands import RECORD_SYSCALL_AUTHORIZATION
@@ -94,27 +90,6 @@ def require_recorded_call(
         raise ContextAccessDenied(
             "Call arguments do not match their canonical recording"
         )
-
-
-def _granted_pre_effect_continuation(
-    state: ContextState, operation: OperationRecord
-) -> bool:
-    """Whether this call is the one continuation of a granted pre-effect wait."""
-
-    authorization = operation.authorization
-    if (
-        authorization is None
-        or authorization.state is not OperationAuthorizationState.GRANTED
-    ):
-        return False
-    step_id = state.operations.origin_step_id(operation)
-    if step_id is None:
-        return False
-    try:
-        step = legacy_steps.step_by_id(state, step_id)
-    except (LookupError, ValueError):
-        return False
-    return step.context_id == operation.context_id and step.run_id == operation.run_id
 
 
 class LocalContextExecutionAccess:
@@ -165,13 +140,7 @@ class LocalContextExecutionAccess:
         recorded = state.operations.get(caller.operation_id)
         if recorded is None:
             raise ContextAccessDenied("Context operation is absent")
-        configuration = (
-            await self._configurations.run_configuration(
-                run_by_id(state, caller.run_id)
-            )
-            if caller.run_id is not None
-            else self._configurations.resident_configuration(caller.context_id)
-        )
+        configuration = self._configurations.resident_configuration(caller.context_id)
         registry = self._configurations.runtime_for(configuration).registry
         require_recorded_call(
             recorded.request,
@@ -275,25 +244,10 @@ class LocalContextExecutionAccess:
             )
         if operation.phase not in phases:
             raise ContextAccessDenied(refusal)
-        if caller.run_id is None:
-            _require_live_source(state, operation, require_interactive=False)
-            return state
-        step_id = state.operations.origin_step_id(operation)
-        active = legacy_steps.active_step(state, caller.run_id)
-        owns_active_step = (
-            step_id is not None and active is not None and active.step_id == step_id
-        )
-        # A granted pre-effect call finishes once after its Step has ended.
-        # A later Step of the same Run is active then; the lost Step is not replayed.
-        if not owns_active_step and not _granted_pre_effect_continuation(
-            state, operation
-        ):
-            raise ContextAccessDenied("Context call does not own the active Step")
-        if run_by_id(state, caller.run_id).phase not in {
-            RunPhase.RUNNING,
-            RunPhase.PAUSING,
-        }:
+        if caller.run_id is not None:
+            # Only a Run a released build recorded names one, and it has ended.
             raise ContextAccessDenied("Context call Run is not executing")
+        _require_live_source(state, operation, require_interactive=False)
         return state
 
     async def im_setup_continuation_state(
@@ -352,8 +306,6 @@ class LocalContextExecutionAccess:
             or source.context_id != context_id
             or source.run_id != lifecycle.run_id
             or source.origin != lifecycle.origin
-            or state.operations.origin_step_id(source)
-            != state.operations.origin_step_id(lifecycle)
             or source.request.name
             not in {SyscallName("im.setup.begin"), SyscallName("im.setup.refresh")}
             or source.outcome not in {None, OperationOutcome.SUCCEEDED}
@@ -385,24 +337,14 @@ class LocalContextExecutionAccess:
             raise ContextAccessDenied(
                 "IM setup refresh does not match its exact session"
             )
-        if lifecycle.run_id is None:
-            # Code started it: it goes on while its Context is open and goes
-            # on with the same goal, after the code ended.
-            _require_live_source(state, lifecycle, require_interactive=False)
-            return state
-        run = run_by_id(state, lifecycle.run_id)
-        step_id = state.operations.origin_step_id(source)
-        step = None if step_id is None else legacy_steps.find_step(state, step_id)
-        if (
-            run.phase not in {RunPhase.RUNNING, RunPhase.WAITING}
-            or run.attempt is None
-            or step is None
-            or step.run_id != lifecycle.run_id
-            or step.attempt != run.attempt
-        ):
+        if lifecycle.run_id is not None:
+            # Only a Run a released build recorded names one, and it has ended.
             raise ContextAccessDenied(
                 "IM setup continuation is outside its live source Run attempt"
             )
+        # Code started it: it goes on while its Context is open and goes on
+        # with the same goal, after the code ended.
+        _require_live_source(state, lifecycle, require_interactive=False)
         return state
 
     async def read_im_setup_continuation_receipt(
@@ -462,17 +404,8 @@ class LocalContextExecutionAccess:
             raise ContextAccessDenied(
                 "IM setup replay has no committed lifecycle receipt"
             )
-        state = await self._contexts.snapshot(context_id)
-        lifecycle = state.operations.require(lifecycle_operation_id)
-        if lifecycle.run_id is None:
-            # Code reads the Context's configuration as it is now.
-            return self._configurations.resident_configuration(context_id)
-        original = run_by_id(state, lifecycle.run_id)
-        if original.invocation.context_id != context_id:
-            raise ContextAccessDenied("IM setup replay Run belongs to another Context")
-        return (
-            await self._configurations.run_with_configuration(original)
-        ).configuration
+        # The replay reads the Context's configuration as it is now.
+        return self._configurations.resident_configuration(context_id)
 
     async def im_setup_continuation_replay_profile_name(
         self,

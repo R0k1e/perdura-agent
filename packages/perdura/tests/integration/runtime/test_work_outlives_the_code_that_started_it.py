@@ -12,6 +12,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.attached_im_chat import set_rules
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -32,10 +33,10 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import context_shared_root
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SdkContextId
@@ -70,14 +71,14 @@ class _Conversation:
 
     async def settled(self, count: int) -> CodeRunSettlement:
         state = await self.wait(
-            lambda current: len(current.code_runs.settled) >= count
-            and not current.code_runs.pending
+            lambda current: len(current.code_run_ends) >= count
+            and not current.open_code_runs
             and all(run.phase in SETTLED_RUN_PHASES for run in current.runs),
             f"CodeRun {count} and its request to end",
         )
-        return state.code_runs.settled[count - 1]
+        return state.code_run_ends[count - 1]
 
-    async def wait(self, predicate, what: str) -> ContextState:
+    async def wait(self, predicate, what: str) -> ContextView:
         return await wait_for_context_state(
             host_server_state(self.host.app),
             context_id=self.context_id,
@@ -114,12 +115,12 @@ async def _conversation(
         yield conversation
 
 
-def _download(state: ContextState):
+def _download(state: ContextView):
     """The download itself, not the call that started it and returned its Handle."""
 
     (operation,) = (
         item
-        for item in state.operations.operations
+        for item in state.operations
         if item.request.name == "web.download"
         and item.host_handle_source_operation_id is not None
     )
@@ -196,7 +197,7 @@ async def test_a_download_runs_on_after_its_code_is_cancelled(
             await conversation.wait(
                 lambda state: any(
                     getattr(message.content, "text", None) == "Started"
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                 ),
                 "the code to wait for its download again",
             )
@@ -255,10 +256,10 @@ async def test_a_cancel_remains_visible_after_resume(
             while not marker.is_file():
                 await anyio.sleep(0.02)
         running = await conversation.wait(
-            lambda state: bool(state.code_runs.running),
+            lambda state: bool(state.running_code),
             "the running CodeRun after its marker was written",
         )
-        (claim,) = running.code_runs.running
+        (claim,) = running.running_code
         owner = SdkContextId(conversation.context_id)
         controls = conversation.host.sdk.contexts
         armed.set()
@@ -302,7 +303,7 @@ async def test_a_cancel_remains_visible_after_resume(
             assert cancelled.control_revision == paused.control_revision + 1
             assert resumed.control_revision == cancelled.control_revision + 1
             assert current.record.control_action is ContextControlAction.RESUME
-            assert current.code_runs.running == (claim,), current.code_runs.settled
+            assert current.running_code == (claim,), current.code_run_ends
         finally:
             release.set()
 
@@ -415,7 +416,7 @@ async def test_cancelling_code_that_waits_for_a_work_item_keeps_its_process(
             lambda state: any(
                 item.request.name == "work.await_completion"
                 and item.phase is OperationPhase.EXECUTING
-                for item in state.operations.operations
+                for item in state.operations
             ),
             "the code to wait for the WorkItem",
         )

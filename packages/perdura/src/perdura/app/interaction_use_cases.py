@@ -90,7 +90,6 @@ from perdura.kernel.context.permissions import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord, DeliveryState
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -814,10 +813,6 @@ class SecretInteractionUseCases:
                     raise ContextCommandRefused(
                         "Secret interaction is already answered"
                     )
-                run_id = content.run_id
-                # A card a CodeRun asked belongs to its Context, not to a Run.
-                if run_id is not None:
-                    run_by_id(state, run_id)
                 if (
                     existing is None
                     and state.record.lifecycle is not ContextLifecycle.OPEN
@@ -886,7 +881,7 @@ class SecretInteractionUseCases:
                         name=RESOLVE_INTERACTION,
                         data=ResolveInteraction(
                             context_id=context_id,
-                            run_id=run_id,
+                            run_id=content.run_id,
                             channel_id=reply.channel_id,
                             sender_endpoint_id=sender,
                             request_message_id=reply.reply_to_message_id,
@@ -926,7 +921,7 @@ class SecretInteractionUseCases:
                     )
                 return _result(
                     context_id=context_id,
-                    run_id=run_id,
+                    run_id=content.run_id,
                     message_id=response_message_id,
                     response=response,
                 )

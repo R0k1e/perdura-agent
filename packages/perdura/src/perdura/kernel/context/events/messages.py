@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from functools import reduce
-
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.plugin.events import EventSubscriptionStatus
@@ -21,16 +19,6 @@ from perdura.kernel.context.events.source_failure import (
     SOURCE_FAILURE_MESSAGE_NAMES,
     SOURCE_FAILURE_PAYLOADS,
 )
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    ScheduleCancelled,
-    ScheduleCancelReason,
-    ScheduleId,
-    SchedulePhase,
-    ScheduleState,
-)
-from perdura.kernel.context.scheduling.reducer import reduce_schedule_cancelled
-from perdura.primitive.identities import ContextId
 from pydantic import BaseModel
 
 EVENT_SUBSCRIPTION_REGISTERED = parse_message_name("event.subscription_registered")
@@ -123,58 +111,6 @@ def reduce_event_message(state: BaseModel, message: Message) -> EventState:
     )
 
 
-def close_subscriptions_of_ended_owners(
-    *,
-    events: EventState,
-    schedules: ScheduleState,
-    ended_context_ids: frozenset[ContextId],
-) -> tuple[EventState, ScheduleState]:
-    """Cancel every still-active subscription these ended Tasks owned.
-
-    Delivery is addressed to the owning Task, so once that Task has ended the
-    system records the cancellation its owner is no longer there to request and
-    releases the pending timer schedule that would otherwise come due against a
-    subscription nobody can act on. A subscription that is already cancelled or
-    exhausted is left exactly as it is: it is not active, and how it stopped
-    being active is the one thing still worth reading.
-    """
-
-    if not ended_context_ids:
-        return events, schedules
-    orphaned = frozenset(
-        record.subscription.subscription_id
-        for record in events.subscriptions
-        if record.subscription.owner_context_id in ended_context_ids
-        and not record.cancelled
-        and record.status is EventSubscriptionStatus.ACTIVE
-    )
-    if not orphaned:
-        return events, schedules
-    due_schedule_ids = sorted(
-        schedule.schedule_id
-        for schedule in schedules.schedules
-        if schedule.phase is SchedulePhase.PENDING
-        and isinstance(schedule.target, EventTimerTarget)
-        and schedule.target.subscription_id in orphaned
-    )
-    return (
-        events.cancel(orphaned),
-        reduce(_release_owner_schedule, due_schedule_ids, schedules),
-    )
-
-
-def _release_owner_schedule(
-    schedules: ScheduleState, schedule_id: ScheduleId
-) -> ScheduleState:
-    return reduce_schedule_cancelled(
-        schedules,
-        ScheduleCancelled(
-            schedule_id=schedule_id,
-            reason=ScheduleCancelReason.OWNER_CANCELLED,
-        ),
-    )
-
-
 def _payload[PayloadT: BaseModel](message: Message, model: type[PayloadT]) -> PayloadT:
     return require_closed_frozen_model_instance(
         message.data,
@@ -192,6 +128,5 @@ __all__ = [
     "EVENT_SUBSCRIPTION_RESUMED",
     "EVENT_SUBSCRIPTION_UPDATED",
     "EVENT_TIMER_MISSED",
-    "close_subscriptions_of_ended_owners",
     "reduce_event_message",
 ]

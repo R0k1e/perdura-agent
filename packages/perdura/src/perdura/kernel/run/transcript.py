@@ -138,7 +138,7 @@ def _requeued_after_interruption(step: StepProjection) -> bool:
     """True for a prior Step interrupted-recovery settled before its code ran.
 
     ``interruption.inbox_disposition`` is ``REQUEUED`` exactly when
-    ``plan_interrupted_step_recovery`` found no operation beyond the Step's
+    interrupted-Step recovery found no operation beyond the Step's
     own decision -- the durable fact that its code never began, independent
     of whether that decision was ever requested, or even completed. A Step
     with a decision that did complete but whose code never ran is this case

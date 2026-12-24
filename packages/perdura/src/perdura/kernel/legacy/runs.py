@@ -11,8 +11,6 @@ if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
     from perdura.kernel.run.models import (
         RunInvocation,
-        RunNameEntry,
-        RunNameRecord,
         RunRecord,
     )
 
@@ -29,14 +27,19 @@ def run_at(state: ContextState, position: int) -> RunRecord:
     return state.runs[position]
 
 
-def run_names(state: ContextState) -> tuple[RunNameEntry, ...]:
-    """Every name recorded for a Run, in the order it was recorded."""
-
-    return state.run_names
-
-
 def run_position(state: ContextState, run_id: RunId) -> int | None:
     return state.execution_index().runs.get(run_id)
+
+
+def run_unless_converted(state: ContextState, run_id: RunId) -> RunRecord | None:
+    """The Run, or None when the upgrade made it an Inference, which has ended.
+
+    Raises when the Context has neither.
+    """
+
+    if state.code_runs.admission_for_legacy_run(run_id) is not None:
+        return None
+    return run_by_id(state, run_id)
 
 
 def run_by_id(state: ContextState, run_id: RunId) -> RunRecord:
@@ -76,22 +79,14 @@ def open_runs(state: ContextState) -> tuple[RunRecord, ...]:
     return tuple(state.runs[position] for position in sorted(index.open_runs.values()))
 
 
-def recorded_name(state: ContextState, run_id: RunId) -> RunNameRecord | None:
-    return next(
-        (entry.record for entry in state.run_names if entry.run_id == run_id),
-        None,
-    )
-
-
 __all__ = [
     "conversation_origin_run",
     "open_runs",
     "original_invocation",
-    "recorded_name",
     "retained_runs",
     "run_at",
     "run_by_id",
     "run_for_operation",
-    "run_names",
     "run_position",
+    "run_unless_converted",
 ]

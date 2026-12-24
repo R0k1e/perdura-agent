@@ -16,7 +16,6 @@ from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.read_cursor_commands import AdvanceChannelReadCursor
 from perdura.kernel.communication.stored_messages import StoredMessageReads
@@ -25,7 +24,7 @@ from perdura.kernel.context.lifecycle_commands import ReopenContext, RequestCont
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
-from perdura.kernel.legacy.steps import StepProjectionFacts
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -45,7 +44,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RunId,
-    StepId,
 )
 
 
@@ -72,7 +70,7 @@ class LocalContextFileRuntime:
         self._deadline = deadline
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._instance.state
 
     async def request_close_reconciliation(self, context_id: ContextId) -> None:
@@ -96,11 +94,6 @@ class LocalContextFileRuntime:
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextState:
         return await self._reads.current(call_context, context_id)
-
-    async def read_replay_step(
-        self, call_context: BoundaryCallContext, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        return await self._reads.read_replay_step(call_context, context_id, step_id)
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
         await self._configurations.require_context_access_held(context_id)

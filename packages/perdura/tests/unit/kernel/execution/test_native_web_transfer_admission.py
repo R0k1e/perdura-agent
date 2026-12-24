@@ -36,12 +36,12 @@ from perdura.abi.tool.handle_ready import (
     WebRequestIdentity,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunId
 from perdura.kernel.context.operation_state import (
     reduce_context_operations,
     syscall_origin_is_active,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
@@ -76,7 +76,7 @@ async def web_transfer_fixture(tmp_path: Path, *, request=False):
     boundary = NativeRunOperationBoundary(tmp_path)
     security = _Security(HostSecurity())
     executor = boundary.executor(
-        "web.request_start" if request else "web.download",
+        "web.request" if request else "web.download",
         {"url": "https://download.test/file", **({"method": "GET"} if request else {})},
         operation_id=OperationId("download-source"),
     )

@@ -18,10 +18,10 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
 

@@ -44,8 +44,7 @@ from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.memory.message_recall import MemoryRecallPolicy
 from perdura.kernel.operation.stop_clock import SharedStopClock
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import ContextId, PluginName, PrincipalId, RunId
+from perdura.primitive.identities import ContextId, PluginName, PrincipalId
 
 RECALL_POLICY_CONFIG_NAMES: Mapping[str, str] = {
     "recall_score_threshold": "score_threshold",
@@ -472,7 +471,6 @@ class MemoryRuntimes:
         self._secret_backend = secret_backend
         self._directories = directories
         self._held: dict[str, _HeldMemory] = {}
-        self._runs: dict[tuple[ContextId, RunId], BoundMemory | None] = {}
         # Workspaces on one existing folder share its store; writes serialize
         # per store root rather than per owner.
         self._root_locks: dict[Path, Lock] = {}
@@ -514,7 +512,6 @@ class MemoryRuntimes:
                         else:
                             cleanup_failures.append(error)
             self._held.clear()
-            self._runs.clear()
             self._root_locks.clear()
             if cleanup_failures:
                 raise ExceptionGroup("Memory resource cleanup failed", cleanup_failures)
@@ -623,14 +620,6 @@ class MemoryRuntimes:
                     del self._held[key]
             if failures:
                 raise ExceptionGroup("Context memory release failed", failures)
-            for key in tuple(self._runs):
-                if key[0] == context_id:
-                    del self._runs[key]
-
-    async def binding(self, run: RunRecord) -> BoundMemory | None:
-        memory = await self._binding(run)
-        self._runs[(run.invocation.context_id, run.invocation.run_id)] = memory
-        return memory
 
     async def native_binding(self, caller: NativeMemoryCaller) -> BoundMemory | None:
         """Bind an Inference or call without creating a Run memory identity."""
@@ -674,26 +663,3 @@ class MemoryRuntimes:
                     held.runtime, target, run, self._access, held.resource
                 )
         return BoundMemory(MappingProxyType(runtimes), own.policy) if runtimes else None
-
-    def bound(self, *, context_id: ContextId, run_id: RunId) -> BoundMemory | None:
-        key = (context_id, run_id)
-        if key not in self._runs:
-            raise RuntimeError("Run memory must be bound before execution")
-        return self._runs[key]
-
-    def resolver(self, run: RunRecord) -> RunMemoryResolver:
-        return RunMemoryResolver(
-            self.bound(
-                context_id=run.invocation.context_id, run_id=run.invocation.run_id
-            ),
-            run=run,
-            access=self._access,
-        )
-
-    async def memory_root(self, run: RunRecord) -> str | None:
-        await self._materializer.ensure(run.configuration)
-        if self._provider(run.configuration) is None:
-            return None
-        return self._directories.memory_relative(
-            run.configuration.workspace_id or run.configuration.lineage[0].context_id
-        )

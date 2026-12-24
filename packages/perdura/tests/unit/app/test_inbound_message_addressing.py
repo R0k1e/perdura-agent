@@ -19,6 +19,7 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.im_delivery import prepared_im_delivery_binding
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
@@ -37,7 +38,6 @@ from perdura.abi.plugin.resource import MediaType
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -68,6 +68,7 @@ from perdura.kernel.instance.gateways import (
     GatewayProfile,
     InstanceGatewayState,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.run.models import RunInvocation
@@ -92,7 +93,7 @@ _ENDPOINT = im_session_endpoint_id("telegram", "main", "chat-1")
 
 @dataclass
 class _Runtime:
-    state: InstanceState
+    state: InstanceRows
     contexts: dict[ContextId, ContextState]
     instance_commands: list[Command] = field(default_factory=list)
     context_commands: list[tuple[ContextId, Command]] = field(default_factory=list)
@@ -280,7 +281,7 @@ def _runtime(
         }
     )
     return _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_settings(),
             gateways=InstanceGatewayState(profiles=(_profile(),)),
         ),
@@ -413,7 +414,7 @@ async def test_unrouted_ingress_without_canonical_custody_is_explicitly_refused(
     """This routing fixture cannot claim custody without canonical configuration."""
 
     runtime = _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_settings(),
             gateways=InstanceGatewayState(profiles=(_profile(),)),
         ),

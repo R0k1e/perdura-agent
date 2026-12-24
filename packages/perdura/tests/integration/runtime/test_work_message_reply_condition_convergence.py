@@ -20,7 +20,6 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 
 pytestmark = pytest.mark.contract_family("runtime.messaging")
 
@@ -59,26 +58,25 @@ sent_message.message_id""",
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(inference_read_facts(state))
-                and inference_read_facts(state)[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase is RunPhase.SUCCEEDED,
                 what="the greeting WorkItem and retained receipt to settle",
             )
-            first, following = settled.code_runs.settled
+            first, following = settled.code_run_ends
             assert first.outcome is CodeRunOutcome.SUCCEEDED, first.traceback
             assert following.outcome is CodeRunOutcome.SUCCEEDED, following.traceback
             assert following.value_excerpt is not None
             message_id = literal_eval(following.value_excerpt)
             (sent,) = [
                 message
-                for message in settled.communication.all_messages()
+                for message in settled.messages
                 if getattr(message.content, "text", None)
                 == "Hello from the convergence test."
             ]
             assert str(sent.message_id) == message_id
             assert sent.code_run_id == str(first.claim.code_run_id)
-            (work,) = settled.work.items
+            (work,) = settled.work_items
             assert work.phase.value == "completed"
             assert [str(ref.message_id) for ref in work.refs] == [request_id]
-            assert not settled.steps
             assert inference.request_count == 3
             assert inference.exhausted_requests == 0

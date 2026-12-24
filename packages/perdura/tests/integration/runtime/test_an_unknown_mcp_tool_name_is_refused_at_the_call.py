@@ -29,6 +29,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.context_view import view_context
 from helpers.grounded_work_prelude import CLOSE_GROUNDED_WORK_PROGRAM, grounded_programs
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -65,9 +66,8 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.runtime_settings import MCPServerConfig as NativeMCPServerConfig
 from perdura.api.http.deps import HostServerState
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
@@ -308,7 +308,7 @@ async def _observe(
                                 context="mcp.call request",
                             )
                         )
-                        for operation in state.operations.operations
+                        for operation in state.operations
                         if str(operation.request.name) == "mcp.call"
                     },
                 )
@@ -431,12 +431,12 @@ async def _catalog_checkpoint(
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             while True:
-                snapshot = state.services.runtime.resident_state(
-                    ContextId(created.context_id)
+                snapshot = await view_context(
+                    state.services.runtime, ContextId(created.context_id)
                 )
                 failures = [
                     settled
-                    for settled in snapshot.code_runs.settled
+                    for settled in snapshot.code_run_ends
                     if settled.outcome is not CodeRunOutcome.SUCCEEDED
                 ]
                 assert not failures, failures
@@ -512,7 +512,7 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
         )
         connections = [
             operation
-            for operation in initial.operations.operations
+            for operation in initial.operations
             if str(operation.request.name) == "mcp.connect"
             and operation.result is not None
         ]
@@ -578,7 +578,7 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
                     result,
                     [
                         (fact.phase.value, repr(fact.error))
-                        for fact in inference_read_facts(snapshot)
+                        for fact in snapshot.inference_facts
                     ],
                     [
                         (
@@ -586,9 +586,9 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
                             operation.phase.value,
                             repr(operation.error),
                         )
-                        for operation in snapshot.operations.operations
+                        for operation in snapshot.operations
                     ],
-                    [repr(settled) for settled in snapshot.code_runs.settled],
+                    [repr(settled) for settled in snapshot.code_run_ends],
                 )
             )
         run = result.unwrap()

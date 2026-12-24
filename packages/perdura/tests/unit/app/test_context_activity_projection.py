@@ -89,7 +89,6 @@ from perdura.kernel.context.work.models import (
     WorkCompleted,
     WorkResultVersion,
 )
-from perdura.kernel.execution.execution_identity import derive_step_terminal_message_id
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     CancellationMode,
@@ -428,7 +427,7 @@ def _recorded_step(
         started_at=OccurredAt(3),
         inbox_message_ids=(),
     )
-    ended_id = derive_step_terminal_message_id(MessageId("started"))
+    ended_id = MessageId("ended")
     started = fact(STEP_STARTED, StepStarted(step=step), identity="started", seq=3)
     terminal = fact(
         STEP_EXIT_RECORDED,
@@ -469,7 +468,6 @@ def _recorded_step(
         work_item_ids=(),
         error=None,
         execution_ms=None,
-        step=step,
     )
     return code_run, started, terminal
 

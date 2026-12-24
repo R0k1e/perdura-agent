@@ -276,9 +276,9 @@ It also removes the Host sandbox
 and restart records beside the Instance (`<instance>.sandbox.json` and
 `<instance>.restart.json`, kept with `--keep-data` like the lock), the installer's cache directory `~/.cache/perdura-install`
 (the installer points the uv and npm caches of its own commands there, so a
-shared cache is neither filled nor removed), the user-level Plugin declaration
-cache `~/.local/share/perdura/plugin-declarations` that every Host of the user
-shares (with its `perdura` directory once empty) and the install record
+shared cache is neither filled nor removed), the Plugin declaration
+cache `~/.local/share/perdura/plugin-declarations` that releases up to 0.1.4
+wrote (with its `perdura` directory once empty) and the install record
 `~/.perdura.install`. The installer writes into that key=value record what it
 creates outside the checkout and the Instance, each fact before it creates
 what the fact names: the home directories it creates (the launcher directory,
@@ -540,7 +540,7 @@ Storage formats carry revisions owned by their code declarations. A release
 ships the format of its exported tree. The first release uses fresh Instances
 for operators who ran pre-release builds. After publication, an incompatible
 change requires an explicit decision with a migration. Storage admission and
-registered adjacent upgrades belong to
+registered upgrades belong to
 [Event log and storage](event-log-and-storage.md#release-format-and-migrations).
 Unsupported revisions are refused unchanged.
 

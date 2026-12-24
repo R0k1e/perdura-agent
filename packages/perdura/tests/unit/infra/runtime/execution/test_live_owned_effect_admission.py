@@ -1,6 +1,6 @@
 """Prepared ownership is scoped to actual actors, Operations and current NONE."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -9,15 +9,15 @@ from unittest.mock import MagicMock
 import anyio
 import pytest
 from helpers.builtin_plugins import builtin_registry
+from helpers.live_code_run import CODE_CLAIM, CODE_RUN
 from helpers.live_step_contexts import live_step_contexts
 from helpers.long_context_history import long_context
 from helpers.native_filesystem_views import HeldViewLookup
-from helpers.native_handle_result import bind_handle_runtime, native_handle_result
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.python_values import encoded_python_value
 from helpers.run_operation_services import isolated_run_services
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.task_environment import host_file_service_context
 from helpers.unused_execution import reject_unused_execution_profile
+from helpers.upgraded_history import upgraded_state
 from helpers.verified_routes import bind_filesystem_admission
 from perdura.abi.execution.context import ExecutionSettings, StepKernelCtx
 from perdura.abi.execution.context_operations import (
@@ -29,8 +29,12 @@ from perdura.abi.execution.context_operations import (
 )
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.effect_deadline import bind_effect_barrier
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.handle_work import (
+    EffectDeparture,
+    HandleWork,
+    PreparedHandleWork,
+)
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
@@ -38,19 +42,20 @@ from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
 )
 from perdura.abi.execution.run_owned_operations import OperationOperation
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
     SyscallRequest,
+    SyscallResult,
 )
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.json import JsonValue
 from perdura.abi.notice.message import (
     MessageAuthority,
 )
@@ -70,9 +75,6 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PermissionUnavailableError,
-)
-from perdura.abi.tool.handle_ready import (
-    HandleCompletionWithError,
 )
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
@@ -95,7 +97,11 @@ from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolve
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunSubmission,
+    ContextInferenceOrigin,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
@@ -103,11 +109,11 @@ from perdura.kernel.context.filesystem import (
 )
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import (
-    ContextLineage,
     ResolvedContext,
-    resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
@@ -172,13 +178,11 @@ class _Materializer:
         self.runtime_for(configuration)
 
     def runtime_for(self, configuration: ResolvedContext):
-        if not any(
-            run.configuration == configuration
-            and run.invocation.context_id == state.record.context_id
+        if configuration.lineage[-1].context_id not in {
+            state.record.context_id
             for state in (self.snapshots.state, *self.snapshots.related)
-            for run in state.runs
-        ):
-            raise ContextAccessDenied("Registry is outside the actual admitted Runs")
+        }:
+            raise ContextAccessDenied("Registry is outside the admitted Contexts")
         return self
 
 
@@ -192,36 +196,17 @@ class _Fixture:
         initial: ContextState | None = None,
         ancestors: tuple[ContextState, ...] = (),
     ):
-        initial = (
+        initial = upgraded_state(
             initial or long_context(runs=2, steps_per_run=1, messages_per_run=0).state
-        )
-        step = initial.steps[-1].model_copy(
-            update={
-                "terminal_message_id": None,
-                "terminal_at": None,
-                "terminal": None,
-                "execution": None,
-            }
-        )
-        run = initial.runs[-1].model_copy(
-            update={"phase": RunPhase.RUNNING, "settled_at": None}
         )
         record = initial.record.model_copy(
             update={
+                "opened_message_id": MessageId("opened"),
                 "declarations": ContextDeclarations(
                     settings=ExecutionSettings(
                         interaction_mode=RunInteractionMode.NON_INTERACTIVE
                     )
-                )
-            }
-        )
-        run = run.model_copy(
-            update={
-                "configuration": resolve_context(
-                    ContextLineage(
-                        nodes=(*(state.record for state in ancestors), record),
-                    )
-                )
+                ),
             }
         )
         self.root = root
@@ -230,19 +215,46 @@ class _Fixture:
             host_handle_source_operation_id=None,
             operation_id=OperationId("actual-source"),
             context_id=record.context_id,
-            run_id=step.run_id,
-            origin=StepOperationOrigin(step_id=step.step_id),
+            run_id=None,
+            origin=CodeRunOperationOrigin(claim_message_id=CODE_CLAIM),
             request=request,
             request_message_id=MessageId("source-request"),
             requested_at=OccurredAt(3),
             deadline_at=None,
             phase=OperationPhase.EXECUTING,
         )
+        goal = initial.code_runs.goal_revision.value
         current = initial.model_copy(
             update={
                 "record": record,
-                "runs": (*initial.runs[:-1], run),
-                "steps": (*initial.steps[:-1], step),
+                "code_runs": initial.code_runs.model_copy(
+                    update={
+                        "pending": (
+                            CodeRunSubmission(
+                                code_run_id=CODE_RUN,
+                                context_id=record.context_id,
+                                canonical_code="pass",
+                                inputs=CodeRuntimePreparation(
+                                    args=encoded_python_value({})
+                                ),
+                                goal_revision=goal,
+                                # Nobody can be asked for this unattended code.
+                                inference_origin=ContextInferenceOrigin(
+                                    operation_id=OperationId("inference"),
+                                    input_message_id=MessageId("request"),
+                                ),
+                            ),
+                        ),
+                        "running": (
+                            CodeRunClaim(
+                                code_run_id=CODE_RUN,
+                                context_id=record.context_id,
+                                claim_id=CODE_CLAIM,
+                                goal_revision=goal,
+                            ),
+                        ),
+                    }
+                ),
                 "operations": NativeOperationState(
                     operations=(*initial.operations.operations, source)
                 ),
@@ -273,7 +285,7 @@ class _Fixture:
         projection = build_context_filesystem_projection(
             user_namespace=FilesystemNamespace.HOST,
             context_id=record.context_id,
-            run_id=step.run_id,
+            run_id=None,
             roots=ContextFilesystemRoots(
                 workspace_namespace=FilesystemNamespace.HOST,
                 workspace=root,
@@ -294,8 +306,8 @@ class _Fixture:
             commands=MagicMock(),
             coordinator=self.coordinator,
             context_id=record.context_id,
-            origin_run_id=step.run_id,
-            origin_step_id=step.step_id,
+            origin_run_id=None,
+            origin_step_id=None,
             operation_id=source.operation_id,
             operation_origin=source.origin,
             instance_root=root,
@@ -312,7 +324,7 @@ class _Fixture:
                 *(state.record.context_id for state in ancestors),
                 record.context_id,
             ),
-            run_id=step.run_id,
+            run_id=None,
             workdir=root,
             private_root=root / "private",
             filesystem_projection=projection,
@@ -328,7 +340,7 @@ class _Fixture:
                 kind=ProcessBoundaryKind.MANAGED_PROCESS,
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),
             ),
-            settings=run.configuration.settings,
+            settings=record.declarations.settings,
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),
             memory_runtime_resolver=MagicMock(spec=MemoryRuntimeResolver),
@@ -336,7 +348,6 @@ class _Fixture:
                 self.executor,
                 operation_id=values["operation_id"],
                 operation_origin=values["operation_origin"],
-                origin_step_id=values["step_id"],
             ),
             context_operations=MagicMock(spec=ContextOperationPort),
             live_permissions=self.permissions,
@@ -349,80 +360,53 @@ class _Fixture:
             request=request,
             operation_id=source.operation_id,
             operation_origin=source.origin,
-            step_id=step.step_id,
+            step_id=None,
             deadline=LocalDeadline.idle_only(),
         )
         self.caller = ContextCaller(
             context_id=record.context_id,
-            run_id=step.run_id,
+            run_id=None,
             operation_id=source.operation_id,
         )
 
-    async def record_result(self):
+    def record_result(self) -> None:
+        """Keep the ended call of earlier code, which later code still reads."""
+
         state = self.snapshots.state
-        owner = state.runs[0]
-        step_id = owner.step_ids[0]
-        boundary = NativeRunOperationBoundary(self.root)
-        # Produce the Handle while its owner Step is live, then retain the
-        # resulting records in the later, independently admitted reader Run.
-        owner_step = state.step(step_id)
-        boundary.state = state.model_copy(
-            update={
-                "runs": tuple(
-                    run.model_copy(
-                        update={"phase": RunPhase.RUNNING, "settled_at": None}
-                    )
-                    if run.invocation.run_id == owner.invocation.run_id
-                    else run
-                    for run in state.runs
-                ),
-                "steps": tuple(
-                    step.model_copy(
-                        update={
-                            "terminal": None,
-                            "terminal_at": None,
-                            "terminal_message_id": None,
-                            "execution": None,
-                        }
-                    )
-                    if step.step_id == owner_step.step_id
-                    else step
-                    for step in state.steps
-                ),
-            }
-        )
-        boundary.template = replace(
-            boundary.template,
-            context_id=state.record.context_id,
-            origin_run_id=owner.invocation.run_id,
-            origin_step_id=step_id,
-            operation_origin=StepOperationOrigin(step_id=step_id),
-        )
-        bind_handle_runtime(boundary)
-        source, _, identity = await native_handle_result(
-            boundary,
-            source_operation_id=OperationId("result-producer"),
+        ended = NativeOperationRecord(
+            host_handle_source_operation_id=None,
             operation_id=OperationId("owned-result"),
-            result=None if self.failed else {"answer": "retained"},
-        )
-        if self.failed:
-            await source.complete_handle_operation(
-                HandleCompletionWithError(
-                    operation_id=OperationId("owned-result"),
-                    identity=identity,
-                    operation="shell.invocation",
-                    status=OperationOutcome.FAILED,
-                    error=SyscallError(
-                        category=SyscallErrorCategory.EXTERNAL,
-                        code=SyscallErrorCode("creation_failed"),
-                        developer=DeveloperDiagnostic(summary="Creation failed"),
-                        agent_sentence="Creation failed",
-                        details={},
-                    ),
-                )
+            context_id=state.record.context_id,
+            run_id=None,
+            origin=CodeRunOperationOrigin(claim_message_id=MessageId("earlier-claim")),
+            request=SyscallRequest(
+                name="shell.spawn",
+                result_authority=MessageAuthority.RUNTIME,
+                arguments={},
+            ),
+            request_message_id=MessageId("owned-result-request"),
+            requested_at=OccurredAt(1),
+            deadline_at=None,
+            returned_handle=True,
+            phase=OperationPhase.SETTLED,
+            outcome=OperationOutcome.FAILED
+            if self.failed
+            else OperationOutcome.SUCCEEDED,
+            result=None if self.failed else SyscallResult(value={"answer": "retained"}),
+            error=SyscallError(
+                category=SyscallErrorCategory.EXTERNAL,
+                code=SyscallErrorCode("creation_failed"),
+                developer=DeveloperDiagnostic(summary="Creation failed"),
+                agent_sentence="Creation failed",
+                details={},
             )
+            if self.failed
+            else None,
+            terminal_message_id=MessageId("owned-result-ended"),
+            terminal_at=OccurredAt(2),
+        )
         self.snapshots.state = state.model_copy(
-            update={"operations": boundary.state.operations}
+            update={"operations": state.operations.append(ended)}
         )
 
     @asynccontextmanager
@@ -491,9 +475,11 @@ def _result_request(**extra):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("failed", [False, True])
-async def test_an_owned_operation_result_remains_readable_across_runs(tmp_path, failed):
+async def test_an_owned_operation_result_remains_readable_by_later_code(
+    tmp_path, failed
+):
     fixture = _Fixture(tmp_path, _result_request(), failed=failed)
-    await fixture.record_result()
+    fixture.record_result()
     prepared = await fixture.executor.prepare_operation(
         OperationOperation.RESULT_READ,
         fixture.context.request.arguments,
@@ -560,7 +546,7 @@ async def test_a_foreign_result_requires_complete_recorded_returned_provenance(
 @pytest.mark.parametrize("target", ["context", "operation"])
 async def test_current_none_precedes_operation_read_ownership(tmp_path, target):
     fixture = _Fixture(tmp_path, _result_request())
-    await fixture.record_result()
+    fixture.record_result()
     prepared = await fixture.executor.prepare_operation(
         OperationOperation.RESULT_READ,
         fixture.context.request.arguments,
@@ -817,26 +803,12 @@ def _channel_effect(requirement: PermissionRequirement):
     return calls, claims, prepare, provider
 
 
-def _pause_after_second_release(coordinator):
-    """Release the second admission hold, then wait while another edit commits."""
+def _entry(start: Callable[[PreparedHandleWork | None], Awaitable[None]]):
+    """The runner's side of a call, whose start commit is `start`."""
 
-    original = coordinator.hold
-    gap = anyio.Event()
-    resume = anyio.Event()
-    completed = 0
-
-    @asynccontextmanager
-    async def hold():
-        nonlocal completed
-        async with original():
-            yield
-        completed += 1
-        if completed == 2:
-            gap.set()
-            await resume.wait()
-
-    coordinator.hold = hold
-    return gap, resume
+    entry = MagicMock(spec=["start", "queue", "hand_over", "measured"])
+    entry.start = start
+    return entry
 
 
 @pytest.mark.anyio
@@ -853,36 +825,31 @@ async def test_a_typed_revocation_between_permission_check_and_claim_never_enter
         object=channel, level=PermissionLevel.READ_WRITE
     )
     calls, claims, prepare, provider = _channel_effect(requirement)
-    dispatcher = VFSDispatcher()
-    dispatcher.register_kernel_op(
-        kernel_op("effect.use_channel", provider, prepare=prepare),
-        owner=(OwnerScopeKind.CONTEXT, fixture.context.context_id),
-    )
-    gap, resume = _pause_after_second_release(fixture.coordinator)
 
-    async def revoke() -> None:
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await gap.wait()
+    async def revoked_after_preparation(arguments, ctx):
+        # The one check and the claim share the next hold: this is the last gap.
+        prepared = await prepare(arguments, ctx)
         async with fixture.coordinator.hold():
             fixture.rules((channel, PermissionLevel.NONE))
-        resume.set()
+        return prepared
 
+    dispatcher = VFSDispatcher()
+    dispatcher.register_kernel_op(
+        kernel_op("effect.use_channel", provider, prepare=revoked_after_preparation),
+        owner=(OwnerScopeKind.CONTEXT, fixture.context.context_id),
+    )
     request = SyscallRequest(
         name="effect.use_channel",
         result_authority=MessageAuthority.RUNTIME,
         arguments={},
     )
 
-    async def claim() -> None:
+    async def claim(work: PreparedHandleWork | None) -> None:
+        assert work is None
         claims.append(fixture.coordinator.held_by_current_task())
 
-    async with anyio.create_task_group() as tasks:
-        tasks.start_soon(revoke)
-        with bind_effect_barrier(claim):
-            with pytest.raises(
-                (PermissionDeniedError, PermissionUnavailableError)
-            ) as raised:
-                await dispatcher.dispatch(request, fixture.context)
+    with pytest.raises((PermissionDeniedError, PermissionUnavailableError)) as raised:
+        await dispatcher.dispatch(request, fixture.context, _entry(claim))
 
     assert raised.value.requirements == (requirement,)
     assert calls == []
@@ -917,7 +884,8 @@ async def test_effect_claim_holds_admission_until_the_execution_record_is_append
     release = anyio.Event()
     edited = anyio.Event()
 
-    async def claim() -> None:
+    async def claim(work: PreparedHandleWork | None) -> None:
+        assert work is None
         claims.append(fixture.coordinator.held_by_current_task())
         entered.set()
         await release.wait()
@@ -929,14 +897,84 @@ async def test_effect_claim_holds_admission_until_the_execution_record_is_append
 
     async with anyio.create_task_group() as tasks:
         tasks.start_soon(editor)
-        with bind_effect_barrier(claim):
-            tasks.start_soon(dispatcher.dispatch, request, fixture.context)
-            await entered.wait()
-            with anyio.move_on_after(0.05):
-                await edited.wait()
-            assert not edited.is_set()
-            release.set()
+        tasks.start_soon(dispatcher.dispatch, request, fixture.context, _entry(claim))
+        await entered.wait()
+        with anyio.move_on_after(0.05):
             await edited.wait()
+        assert not edited.is_set()
+        release.set()
+        await edited.wait()
 
     assert claims == [True]
     assert calls == [True]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_queued_work_leaves_only_under_the_permission_in_force_then(
+    tmp_path, revoked
+):
+    fixture = _Fixture(tmp_path, _result_request())
+    channel = ChannelPermissionObject(
+        instance_id=LOCAL_INSTANCE_ID,
+        context_id=fixture.context.context_id,
+        channel_id=ChannelId("other-channel"),
+    )
+    requirement = PermissionRequirement(
+        object=channel, level=PermissionLevel.READ_WRITE
+    )
+    sent: list[bool] = []
+    starts: list[bool] = []
+    queued: list[PreparedHandleWork] = []
+
+    async def queue(ctx, depart: EffectDeparture) -> HandleWork:
+        del ctx
+
+        async def run() -> JsonValue:
+            if revoked:
+                async with fixture.coordinator.hold():
+                    fixture.rules((channel, PermissionLevel.NONE))
+            await depart()
+            sent.append(True)
+            return {"sent": True}
+
+        return HandleWork(handle={}, run=run)
+
+    async def prepare(arguments, ctx):
+        del arguments, ctx
+        return PreparedHandleWork(
+            provider_input=MagicMock(), requirements=(requirement,), queue=queue
+        )
+
+    async def unused(arguments, ctx):
+        raise AssertionError("Queued work is carried out by its queue")
+
+    dispatcher = VFSDispatcher()
+    dispatcher.register_kernel_op(
+        kernel_op("effect.use_channel", unused, prepare=prepare),
+        owner=(OwnerScopeKind.CONTEXT, fixture.context.context_id),
+    )
+
+    async def start(work: PreparedHandleWork | None) -> None:
+        assert work is None
+        starts.append(fixture.coordinator.held_by_current_task())
+
+    async def admitted(work: PreparedHandleWork) -> None:
+        assert fixture.coordinator.held_by_current_task()
+        queued.append(work)
+
+    entry = _entry(start)
+    entry.queue = admitted
+    request = SyscallRequest(
+        name="effect.use_channel",
+        result_authority=MessageAuthority.RUNTIME,
+        arguments={},
+    )
+    if revoked:
+        with pytest.raises((PermissionDeniedError, PermissionUnavailableError)):
+            await dispatcher.dispatch(request, fixture.context, entry)
+    else:
+        await dispatcher.dispatch(request, fixture.context, entry)
+    assert len(queued) == 1
+    assert starts == ([] if revoked else [True])
+    assert sent == ([] if revoked else [True])

@@ -57,7 +57,7 @@ class RunBoundCapabilities:
             declarations = contents.mcp_servers().declarations
             apps = package.manifest.perdura_extension.codex_apps
             if declarations:
-                root = view.package_root(binding)
+                root = view.package(binding).root
                 data_root = self.plugin_data_root(context_id, binding.name)
                 servers.extend(
                     McpPackageServer(
@@ -122,7 +122,7 @@ class RunBoundCapabilities:
             )
         }
         registry = self.configurations.runtime_for(configuration).registry
-        snapshot = tool_docs or registry.build_context_tool_docs_snapshot(configuration)
+        snapshot = tool_docs or registry.context_tool_docs(configuration)
         skills: list[AgentDataPlaneSkill] = []
         for pin in pins:
             selected = effective.get(pin.name)

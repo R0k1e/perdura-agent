@@ -36,7 +36,6 @@ from perdura.abi.execution.process_environment import (
     HostExecutionSnapshot,
     capture_host_execution_snapshot,
 )
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.observability import RuntimeStartupPhaseName
 from perdura.abi.plugin.gateway_catalog import supports_restored_im_adapter
 from perdura.abi.plugin.ownership import OwnerScopeKind
@@ -88,6 +87,7 @@ from perdura.app.plugin_agent_use_cases import (
     PluginAgentUseCases,
 )
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_port_use_cases import PluginPortUseCases
 from perdura.app.provider_configuration_service import ProviderConfigurationService
 from perdura.app.runtime_availability import InstanceRootUnavailableError
@@ -166,7 +166,6 @@ from perdura.infra.persistence.fs.path_guard import resolve_confined_dashboard_a
 from perdura.infra.persistence.instance.generation_gate import InstanceStoreInspection
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
-    instance_resources_root,
 )
 from perdura.infra.persistence.instance.store_readiness import (
     hold_validated_instance_store,
@@ -183,27 +182,19 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.install import PluginContextFactory, load_plugins
-from perdura.infra.plugin.manager import PluginPackage
+from perdura.infra.plugin.install import PluginContextFactory
+from perdura.infra.plugin.manager import load_plugins
 from perdura.infra.plugin.mcp_oauth import InstalledPackageMcpOAuthAdapter
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
 from perdura.infra.plugin.package_root_store import (
     PLUGIN_PACKAGES_AREA,
     PluginPackageRootStore,
 )
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.open_file_limit import raise_open_file_limit
 from perdura.infra.process.process_broker import ProcessBroker, ProcessBrokerLost
 from perdura.infra.resource.dashboard_assets import DASHBOARD_ASSETS_DIR
-from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
-    load_builtin_plugin_message_artifacts,
     open_builtin_plugin_package_snapshot,
     shipped_builtin_plugin_packages,
 )
@@ -319,12 +310,11 @@ from perdura.infra.transport.remote_access.access import (
 )
 from perdura.infra.update_surface import RecentReleaseLookup, resolve_product_version
 from perdura.kernel.actor.log_advance import CombinedLogAdvanceObserver, LogAdvanceHub
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.profile_config import OTelConfig
-from perdura.kernel.resource.models import ResourceScope
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
 from perdura.primitive.object_identity import ObjectKind, new_object_id
 from pydantic import BaseModel
@@ -726,7 +716,7 @@ async def _open_host_processes(
         ExitStack() as holds,
     ):
         package_roots = (
-            PluginPackageRootStore.for_user(instance_cache)
+            PluginPackageRootStore(instance_cache)
             if opening.plugin_package_roots is None
             else opening.plugin_package_roots
         )
@@ -841,13 +831,7 @@ async def _open_host(
         egress=host_egress,
     )
     plugin_loader = partial(
-        load_plugins,
-        plugin_registry=plugin_registry,
-        driver_registry=driver_registry,
-        secret_service=config_service,
-        package_loader=lambda: processes.builtin_packages,
-        shell_runtime=shell_runtime,
-        egress=host_egress,
+        load_plugins, plugin_context_factory(None), processes.builtin_packages
     )
     with active_startup().phase(RuntimeStartupPhaseName.PROVIDER_INIT):
         await to_thread.run_sync(plugin_loader, abandon_on_cancel=False)
@@ -857,17 +841,6 @@ async def _open_host(
     spare_processes = SpareSandboxProcesses(
         registry=processes.registry,
         capacity=effective_security.sandbox_spare_processes,
-    )
-    instance_publication_loader = PinnedPluginMessageDefinitionPublicationLoader(
-        ResourcePluginPackageReader(
-            state_selector=instance_resource_state,
-            store=ContentAddressedResourceStore(
-                instance_resources_root(paths.instance_dir)
-            ),
-            scope=ResourceScope.INSTANCE,
-        ),
-        builtin_package_identities,
-        declarations=StoredPluginMessageDeclarationReader(package_roots),
     )
     runtime_diagnostic_sink = BindableRuntimeDiagnosticSink()
     trace_capture_binding = BindableLocalTraceCapture()
@@ -934,9 +907,6 @@ async def _open_host(
             marketplace=github_marketplace_source,
             asset_grants=SignedPluginAssetGrantAuthority.create(),
             builtin_identities=builtin_package_identities,
-            builtin_context_artifacts=load_builtin_plugin_message_artifacts(
-                processes.builtin_packages, scope=MessageScope.CONTEXT
-            ),
             environment=validated.environment,
             process_boundary=processes.boundary,
             process_registry=processes.registry,
@@ -965,7 +935,6 @@ async def _open_host(
                 on_control_plane_fault=control_plane_faulted,
                 instance_root=paths.instance_dir,
                 inspection=validated.inspection,
-                instance_publication_loader=instance_publication_loader,
                 observer=CombinedLogAdvanceObserver(LogAdvanceObservation(), activity),
                 mailbox_capacity=bootstrap.runtime.mailbox_queue_maxsize,
                 runtime_operation_timeout_seconds=bootstrap.runtime.execution.runtime_operation_timeout_seconds,

@@ -2,7 +2,6 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -11,32 +10,21 @@ from time import time
 import anyio
 import pytest
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
-from helpers.historical_step_commands import (
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-    RunOpeningFacts,
-    StartRun,
-    StartStep,
-    historical_context_command_definitions,
-    opening_brief_message_ids,
-)
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.native_run_execution import (
     CallbackCodeRuns,
     build_native_scheduler,
 )
-from helpers.python_values import encoded_python_value, python_value_ref
+from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import (
     ContextDelegateRequest,
     ContextHostOperation,
 )
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
@@ -47,18 +35,9 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
 )
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
-)
-from perdura.abi.notice.message_definition import MessageDefinition
-from perdura.abi.notice.message_transform import (
-    MessagePresentationRegistration,
-)
-from perdura.abi.notice.retained_turn_window import (
-    RetainedTurnWindow,
-    RetainedTurnWindowMode,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
@@ -97,7 +76,6 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     SETTLE_CODE_RUN,
@@ -120,11 +98,10 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
     InferencePhase,
 )
-from perdura.kernel.context.commands import AdmitInference, AdmitRun
+from perdura.kernel.context.commands import AdmitInference
 from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.definitions import (
     ADMIT_INFERENCE,
-    ADMIT_RUN,
     context_command_definitions,
     context_message_definitions,
 )
@@ -154,18 +131,10 @@ from perdura.kernel.context.work.models import (
     CompleteWorkItem,
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkReturn
-from perdura.kernel.execution.execution_identity import (
-    derive_step_exit_command_id,
-    derive_step_terminal_message_id,
-)
-from perdura.kernel.execution.models import (
-    ErrorCategory,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
-)
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
+    NamespaceCodeRunOwner,
+    NamespaceGenerationCommit,
     NamespaceGenerationManifest,
     NamespaceGenerationRef,
     NamespacePayloadChecksum,
@@ -176,29 +145,13 @@ from perdura.kernel.execution.sandbox_errors import SandboxUnreachable
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.commands import (
-    RecordStepExit,
-    RunContinue,
-    RunFail,
-    RunReturn,
-    RunWait,
-)
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_REQUEST,
@@ -212,57 +165,20 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     RuntimeComponentId,
-    StepId,
-    StepSeq,
     WorkItemId,
 )
-from pydantic import BaseModel
-
-
-@dataclass(frozen=True)
-class _RunPublication:
-    message: Message
-    definitions: tuple[MessageDefinition, ...] = ()
-    presentations: tuple[MessagePresentationRegistration, ...] = ()
-
-
-class Publications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        if not isinstance(state, ContextState) or state.definition_pins:
-            raise ValueError("This composition admits Runs with no package pins")
-        return _RunPublication(message=message)
-
-    async def load_current(self, state: BaseModel) -> CurrentMessageDefinitionArtifacts:
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
 
 
 class Artifacts:
-    def __init__(self, *, historical: bool = False) -> None:
-        self.historical = historical
-
     async def build(self) -> ContextActorArtifacts:
         registry = MessageDefinitionRegistry()
         for definition in context_message_definitions():
             registry.register(definition)
         registry.close()
-        definitions, installer = compose_effective_message_definition_registry(registry)
+        definitions = EffectiveMessageDefinitionRegistry(registry)
         commands = CommandDefinitionRegistry()
-        command_definitions = (
-            historical_context_command_definitions
-            if self.historical
-            else context_command_definitions
-        )
-        for definition in command_definitions(
-            # Steps these cases record are identical filler; the no-progress
-            # limit is not what they are about.
-            ExecutionConfig(
-                runtime_operation_timeout_seconds=5,
-                max_code_runs_without_progress=1_000,
-            ),
+        for definition in context_command_definitions(
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
             delivery_policies=fixture_delivery_policy,
@@ -272,8 +188,7 @@ class Artifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=definitions,
-            publication_loader=Publications(),
-            publication_installer=installer,
+            require_packages=lambda state: None,
         )
 
 
@@ -287,7 +202,7 @@ _SOURCE = RuntimeMessageSource(
 
 @asynccontextmanager
 async def _context(
-    tmp_path: Path, *, historical: bool = False
+    tmp_path: Path,
 ) -> AsyncIterator[ContextSupervisor]:
     directory = admit_context_intent(
         ContextDirectory(),
@@ -309,7 +224,7 @@ async def _context(
         activity=LogAdvanceHub(location="Execution test activity"),
         instance_root=tmp_path,
         directory=lambda: directory,
-        artifacts=Artifacts(historical=historical),
+        artifacts=Artifacts(),
         clock=lambda: OccurredAt(time()),
         mailbox_capacity=8,
         command_timeout_seconds=2,
@@ -321,16 +236,6 @@ async def _context(
             directory, _OWNER, MessageId("provisioned"), opened
         )
         yield contexts
-
-
-class _Completions:
-    """The retired Runs each open of the Context ended."""
-
-    def __init__(self) -> None:
-        self.runs: list[RunRecord] = []
-
-    async def __call__(self, state: ContextState, ended: frozenset[RunId]) -> None:
-        self.runs.extend(run for run in state.runs if run.invocation.run_id in ended)
 
 
 class _UnexpectedInference:
@@ -416,43 +321,6 @@ async def _wait_for_inference_phase(
         await subscription.aclose()
 
 
-async def _admit(
-    contexts: ContextSupervisor,
-    identity: str = "run",
-    *,
-    recovery_of: RunId | None = None,
-) -> None:
-    state = await contexts.snapshot(_OWNER)
-    await contexts.submit(
-        _OWNER,
-        Command(
-            command_id=CommandId(f"admit-{identity}"),
-            name=ADMIT_RUN,
-            data=AdmitRun(
-                invocation=RunInvocation(
-                    context_id=_OWNER,
-                    run_id=RunId(identity),
-                    operation_id=OperationId(identity),
-                    recovery_of=recovery_of,
-                    wake_message_id=(
-                        state.record.opened_message_id
-                        if recovery_of is None
-                        else run_by_id(state, recovery_of).transition_message_id
-                    ),
-                ),
-                lineage=ContextLineage(nodes=(state.record,)),
-                configuration=resolve_context(ContextLineage(nodes=(state.record,))),
-                responsible=responsible_descriptor(_OWNER),
-                message_id=MessageId(f"admitted-{identity}"),
-                occurred_at=OccurredAt(time()),
-                source=_SOURCE,
-                system_recovery_ceiling=3,
-            ),
-        ),
-        deadline=create_local_deadline(2),
-    )
-
-
 async def _request_close(contexts: ContextSupervisor) -> None:
     state = await contexts.snapshot(_OWNER)
     await contexts.submit(
@@ -481,7 +349,6 @@ async def test_closing_context_does_not_execute_or_fail_its_queued_inference(tmp
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             execute_inference=unexpected,
         ) as execution:
@@ -522,7 +389,7 @@ async def test_owner_exit_after_cancelled_stop_wakes_only_closing_context(
     async with _context(tmp_path) as contexts:
         inference = await _admit_inference(contexts)
         async with build_native_scheduler(
-            contexts, tmp_path, _Completions(), owner=_OWNER, execute_inference=infer
+            contexts, tmp_path, owner=_OWNER, execute_inference=infer
         ) as execution:
             try:
                 await execution.start(_OWNER)
@@ -618,7 +485,7 @@ async def test_closing_context_allows_active_cancellation_and_cleanup(tmp_path):
     async with _context(tmp_path) as contexts:
         inference = await _admit_inference(contexts)
         async with build_native_scheduler(
-            contexts, tmp_path, _Completions(), owner=_OWNER, execute_inference=infer
+            contexts, tmp_path, owner=_OWNER, execute_inference=infer
         ) as execution:
             await execution.start(_OWNER)
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -640,15 +507,13 @@ async def test_empty_context_scope_starts_once_and_stops_without_runtime(
 ) -> None:
     async with _context(tmp_path) as contexts:
         unexpected = _UnexpectedInference()
-        completions = _Completions()
         async with build_native_scheduler(
-            contexts, tmp_path, completions, owner=_OWNER, execute_inference=unexpected
+            contexts, tmp_path, owner=_OWNER, execute_inference=unexpected
         ) as execution:
             await execution.start(_OWNER)
             await execution.start(_OWNER)
             await execution.stop(_OWNER)
         assert not unexpected.calls
-        assert completions.runs == []
         assert (await contexts.snapshot(_OWNER)).record.title == "Personal"
 
 
@@ -660,9 +525,8 @@ async def test_a_queued_cancel_settles_without_running_its_inference(
         inference = await _admit_inference(contexts)
         await _cancel_inference(contexts, inference)
         unexpected = _UnexpectedInference()
-        completions = _Completions()
         async with build_native_scheduler(
-            contexts, tmp_path, completions, owner=_OWNER, execute_inference=unexpected
+            contexts, tmp_path, owner=_OWNER, execute_inference=unexpected
         ) as execution:
             await execution.start(_OWNER)
             await anyio.wait_all_tasks_blocked()
@@ -671,23 +535,19 @@ async def test_a_queued_cancel_settles_without_running_its_inference(
         assert admission is not None
         assert admission.lifecycle.phase is InferencePhase.CANCELLED
         # A native Inference is not a Run: nothing is reported as one.
-        assert completions.runs == []
         assert not unexpected.calls
 
 
 def _write_generation(
-    store: FilesystemNamespaceGenerationStore,
-    terminal: MessageId,
-    index: int,
-    command_id: CommandId,
+    store: FilesystemNamespaceGenerationStore, claim_id: MessageId, terminal: MessageId
 ) -> NamespaceGenerationRef:
-    payload = dump_namespace({"index": index})
+    payload = dump_namespace({"terminal": str(terminal)})
     return store.write_generation(
         _OWNER,
-        RunId("run"),
+        NamespaceCodeRunOwner(claim_id=claim_id),
         NamespaceGenerationManifest(
             step_terminal_message_id=terminal,
-            committed_command_id=command_id,
+            committed_command_id=CommandId(f"{terminal}:settle"),
             value_graph=AvailableNamespaceValueGraph(
                 payload_size=len(payload),
                 checksum=NamespacePayloadChecksum(sha256(payload).hexdigest()),
@@ -701,143 +561,93 @@ def _write_generation(
     )
 
 
-@pytest.mark.anyio
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "phase", [RunPhase.WAITING, RunPhase.FAILED, RunPhase.SUCCEEDED]
-)
-@pytest.mark.parametrize("keep", [1, 3])
-async def test_current_state_prunes_real_generations_after_coalesced_step_history(
-    tmp_path: Path, phase: RunPhase, keep: int
-) -> None:
-    async with _context(tmp_path, historical=True) as contexts:
-        await _admit(contexts)
-        start_id = CommandId("generation-run-start")
+async def _run_code_that_commits_a_namespace(
+    contexts: ContextSupervisor,
+    store: FilesystemNamespaceGenerationStore,
+    identity: str,
+) -> NamespaceGenerationRef:
+    code_run_id, settled = CodeRunId(identity), MessageId(f"{identity}-settled")
+    claim = CodeRunClaim(
+        code_run_id=code_run_id,
+        context_id=_OWNER,
+        claim_id=MessageId(f"{identity}-claimed"),
+    )
+    reference = _write_generation(store, claim.claim_id, settled)
+    predecessor = (await contexts.snapshot(_OWNER)).namespace_head
+    for name, data in (
+        (
+            SUBMIT_CODE_RUN,
+            SubmitCodeRun(
+                submission=CodeRunSubmission(
+                    code_run_id=code_run_id,
+                    context_id=_OWNER,
+                    canonical_code="pass",
+                    inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                ),
+                message_id=MessageId(f"{identity}-submitted"),
+                occurred_at=_now(),
+                source=_SOURCE,
+            ),
+        ),
+        (
+            CLAIM_CODE_RUN,
+            ClaimCodeRun(
+                claim=claim,
+                message_id=claim.claim_id,
+                occurred_at=_now(),
+                source=_SOURCE,
+            ),
+        ),
+        (
+            SETTLE_CODE_RUN,
+            SettleCodeRun(
+                settlement=CodeRunSettlement(
+                    claim=claim,
+                    outcome=CodeRunOutcome.SUCCEEDED,
+                    namespace_commit=NamespaceGenerationCommit(
+                        generation=reference, predecessor=predecessor
+                    ),
+                ),
+                message_id=settled,
+                occurred_at=_now(),
+                source=_SOURCE,
+            ),
+        ),
+    ):
         await contexts.submit(
             _OWNER,
-            Command(
-                command_id=start_id,
-                name=START_RUN,
-                data=StartRun(
-                    context_id=_OWNER,
-                    run_id=RunId("run"),
-                    message_id=MessageId("generation-run-started"),
-                    occurred_at=_now(),
-                    source=_SOURCE,
-                    opening_facts=RunOpeningFacts(),
-                    opening_brief_message_ids=opening_brief_message_ids(start_id),
-                ),
-            ),
+            Command(command_id=CommandId(f"{identity}:{name}"), name=name, data=data),
             deadline=create_local_deadline(2),
         )
+    return reference
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("keep", [1, 3])
+async def test_a_context_keeps_the_newest_generations_its_code_committed(
+    tmp_path: Path, keep: int
+) -> None:
+    async with _context(tmp_path) as contexts:
         store = FilesystemNamespaceGenerationStore(tmp_path)
-        references = []
-        for index in range(5):
-            state = await contexts.snapshot(_OWNER)
-            run_by_id(state, RunId("run"))
-            started = MessageId(f"generation-step-{index}-started")
-            step_id = StepId(f"generation-step-{index}")
-            await contexts.submit(
-                _OWNER,
-                Command(
-                    command_id=CommandId(f"generation-step-{index}"),
-                    name=START_STEP,
-                    data=StartStep(
-                        context_id=_OWNER,
-                        run_id=RunId("run"),
-                        step_id=step_id,
-                        seq=StepSeq(index),
-                        attempt=1,
-                        inbox_message_ids=(),
-                        wake_message_ids=(),
-                        retained_turn_window=RetainedTurnWindow(
-                            mode=RetainedTurnWindowMode.JUMPING,
-                            bound=2,
-                            ceiling=4,
-                            floor=0,
-                        ),
-                        message_id=started,
-                        occurred_at=_now(),
-                        source=_SOURCE,
-                    ),
-                ),
-                deadline=create_local_deadline(2),
-            )
-            reference = _write_generation(
-                store,
-                derive_step_terminal_message_id(started),
-                index,
-                derive_step_exit_command_id(started),
-            )
-            references.append(reference)
-            value = (
-                python_value_ref(str(step_id), "return")
-                if index == 4 and phase is RunPhase.SUCCEEDED
-                else None
-            )
-            transition = (
-                (
-                    RunWait(message_ids=())
-                    if phase is RunPhase.WAITING
-                    else RunFail(
-                        error=RunFailure(
-                            category=ErrorCategory.POLICY_DENIED,
-                            developer=DeveloperDiagnostic(summary="Stopped"),
-                            agent_sentence="Stopped",
-                            exit_code=1,
-                        ),
-                        origin=RunFailureClaimOrigin.SYSTEM_TERMINAL,
-                    )
-                    if phase is RunPhase.FAILED
-                    else RunReturn(value=value)
-                )
-                if index == 4
-                else RunContinue()
-            )
-            await contexts.submit(
-                _OWNER,
-                Command(
-                    command_id=derive_step_exit_command_id(started),
-                    name=RECORD_STEP_EXIT,
-                    data=RecordStepExit(
-                        context_id=_OWNER,
-                        run_id=RunId("run"),
-                        step_id=step_id,
-                        attempt=1,
-                        terminal=StepTerminal(
-                            kind=StepTerminalKind.COMPLETED,
-                            output=StepOutput(value=value),
-                            error=None,
-                            namespace_manifest_sha256=reference.manifest_sha256,
-                        ),
-                        transition=transition,
-                        message_id=reference.step_terminal_message_id,
-                        occurred_at=_now(),
-                        source=_SOURCE,
-                    ),
-                ),
-                deadline=create_local_deadline(2),
-            )
+        references = [
+            await _run_code_that_commits_a_namespace(contexts, store, f"code-{index}")
+            for index in range(5)
+        ]
         orphan = _write_generation(
-            store, MessageId("uncommitted-orphan"), 99, CommandId("uncommitted")
+            store, MessageId("lost-claim"), MessageId("uncommitted-orphan")
         )
         before = await contexts.snapshot(_OWNER)
-        unexpected = _UnexpectedInference()
-        completions = _Completions()
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            completions,
             owner=_OWNER,
-            execute_inference=unexpected,
             generation_keep=keep,
         ) as execution:
             await execution.start(_OWNER)
             await execution.stop(_OWNER)
-        after = await contexts.snapshot(_OWNER)
-        assert after == before
-        # Settled or not, the lineage's newest `keep` survive: the head where it
-        # was published, the rest in the Context's cache entry.
+        assert await contexts.snapshot(_OWNER) == before
+        # The lineage's newest `keep` survive: the head where it was published,
+        # the rest in the Context's cache entry.
         head, demoted = references[-1], references[-keep:-1]
         for reference in (*references, orphan):
             terminal = reference.step_terminal_message_id
@@ -845,7 +655,6 @@ async def test_current_state_prunes_real_generations_after_coalesced_step_histor
             waiting = demoted_namespace_generation_dir(tmp_path, _OWNER, terminal)
             assert published.is_dir() is (reference == head)
             assert waiting.is_dir() is (reference in demoted)
-        assert not unexpected.calls
 
 
 class _Diagnostics:
@@ -885,7 +694,6 @@ async def test_a_crashed_execution_loop_is_reported_and_restarted(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             diagnostics=diagnostics,
             restart_policy=ObserverRestartPolicy(
@@ -920,7 +728,6 @@ async def test_an_execution_loop_failing_past_the_bound_is_isolated(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             diagnostics=diagnostics,
             restart_policy=ObserverRestartPolicy(
@@ -1098,12 +905,10 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
         )
         assert retry == first
         unexpected = _UnexpectedInference()
-        completions = _Completions()
         for _ in range(2):
             async with build_native_scheduler(
                 contexts,
                 tmp_path,
-                completions,
                 owner=_OWNER,
                 execute_inference=unexpected,
             ) as execution:
@@ -1146,7 +951,6 @@ async def test_code_transport_loss_settles_effects_before_restart(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             execute_code=execute,
         ) as execution:
@@ -1222,7 +1026,6 @@ async def test_code_runs_of_one_context_run_concurrently_beside_its_run_loop(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             execute_code=execute,
         ) as execution:
@@ -1325,7 +1128,6 @@ async def test_code_judgment_is_a_durable_context_input(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             execute_code=execute,
         ) as execution:
@@ -1501,7 +1303,6 @@ async def test_an_event_whose_process_cannot_start_still_tells_the_model_its_cod
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             code_runtime_factory=refuse,
         ) as supervisor:
@@ -1592,7 +1393,6 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
         async with build_native_scheduler(
             contexts,
             tmp_path,
-            _Completions(),
             owner=_OWNER,
             code_runtime_factory=open_runtime,
         ) as supervisor:
@@ -1725,7 +1525,6 @@ async def _delegate_two_requests(
     async with build_native_scheduler(
         opened.contexts,
         tmp_path,
-        _Completions(),
         owner=_OWNER,
         execute_code=route_code,
         execute_inference=route_inference,

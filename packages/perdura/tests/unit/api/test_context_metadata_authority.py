@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_commands
 from helpers.context_plugin_services import _call
+from helpers.dashboard_queries import dashboard_queries
 from helpers.native_active_run import native_active_run
 from helpers.native_external_runs import native_external_runs
 from helpers.workspace_folders import workspace_folder_policy
@@ -59,7 +60,6 @@ from perdura.contracts.public.context_metadata import (
     ContextMetadataView,
 )
 from perdura.kernel.actor.domain_command import CommandAuthorizationDenied
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -70,7 +70,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
 )
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import OpenContext
 from perdura.kernel.context.definitions import OPEN_CONTEXT, context_message_definitions
 from perdura.kernel.context.lifecycle_commands import (
@@ -98,6 +97,7 @@ from perdura.kernel.context.work.models import (
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandDefinitionRegistry
 from perdura.kernel.messaging.idempotency import (
@@ -148,7 +148,7 @@ def _dashboard_boundary(opened):
 
     class Services:
         contexts = ContextUseCases(
-            ContextDashboardQueries(
+            dashboard_queries(
                 opened.reads,
                 clock=clock,
                 result_queries=ContextResultQueries(opened.reads, clock=clock),
@@ -752,9 +752,7 @@ def test_metadata_commands_require_a_revision_and_concrete_intent():
 
 def test_metadata_fingerprints_ignore_only_append_envelope_identity():
     registry = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         registry.register(definition)
     registry.close()
     source = RuntimeMessageSource(
@@ -816,11 +814,7 @@ async def test_metadata_projection_is_typed_and_wrong_fact_family_is_refused(tmp
     async with native_external_runs(tmp_path) as opened:
         original = await opened.contexts.snapshot(ContextId("personal"))
         definition = next(
-            item
-            for item in context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=5)
-            )
-            if item.name == CHANGE_CONTEXT_METADATA
+            item for item in context_commands() if item.name == CHANGE_CONTEXT_METADATA
         )
         request = ChangeContextMetadata(
             context_id=original.record.context_id,

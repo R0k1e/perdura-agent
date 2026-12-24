@@ -437,8 +437,8 @@ An `outcome` is `code` when the answer ran a CodeRun, `ended` when it called
 no tool, `rejected` when it could not run, with the `problem` the model was
 told, `failed` when no provider call answered, with the `failure`, and
 `interrupted` when the request was ended before its answer took effect.
-`operations.jsonl`, `file_events.jsonl` and `chat.jsonl` name the CodeRun or
-the Step an Operation belongs to.
+`operations.jsonl`, `file_events.jsonl` and `chat.jsonl` name the CodeRun an
+Operation belongs to.
 
 A prompt is there for every sending: a turn a restart sent again has one for
 each, and its line in `inferences.jsonl` names the one that was answered. A
@@ -449,9 +449,12 @@ masked records the Context keeps, with media by path and digest. A request
 made before Perdura recorded prompts has a null `prompt_message_id`, and
 `known_missing` then says so.
 
-Work recorded as Steps adds `steps.jsonl`, `completions.jsonl`,
-`prompts.jsonl`, `step_prompts.jsonl` and `prompt_definitions.jsonl`. Without
-such work the archive does not have them. The archive
+A Step a released build ran is a line of `code_runs.jsonl` like any other
+CodeRun. Its `archived` object holds what the Step kept: how it ended, what its
+code printed and returned, its calls, its error, and the model's reply and
+reasoning. An output too long to keep whole is shortened in `stdout`, and
+`stdout_python_value_id` names its whole text in `python_value_bodies.jsonl`.
+Its model call is a line of `inferences.jsonl`. The archive
 holds no raw Message stream; `messages.jsonl` of
 `perdura export diagnose` is that stream. `canonical/usage.json` is this
 Context's totals over every provider call it recorded, the naming of its

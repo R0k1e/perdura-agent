@@ -76,15 +76,12 @@ The browser readiness probe waits for its Chromium launch child under the
 same launch backstop, and the child sets no launch figure of its own; a child
 silent past the backstop fails the probe with a reason naming the probe and
 the wait.
-Preparation copies shipped Builtin documents keyed by package and generator sources into the Instance
-cache. A key with no valid shipped document takes the user's shared declaration
-document when an earlier Instance admitted it; only then does an admission child
-run, and the missing keys are admitted concurrently in a bounded pool. When
-shipped documents exist but none matches the installed sources, startup logs one
-line naming the mismatch with how many documents came from the shared cache and
-from admission: `WARNING` when admission ran, `INFO` when the shared cache
-covered every miss. A restart finds every document in the Instance cache and
-logs nothing. Those three phases are named on the Host startup trace. HTTP login
+Preparation reads each shipped Builtin document by package and generator
+sources. A key with no valid shipped document runs an admission child, in a
+bounded pool, and keeps its document in the Instance cache. When documents
+shipped but some package was admitted, startup logs one `WARNING` with the
+number admitted. A restart finds those documents in the Instance cache and logs
+nothing. Those three phases are named on the Host startup trace. HTTP login
 and serve observations progress independently. Startup joins these
 results before publishing the catalog and Host readiness.
 
@@ -132,8 +129,8 @@ the selected bind host and dashboard port explicitly through the listener and
 application factories.
 
 Host metadata reads stored, digest-bound Plugin declaration documents. Builtin
-documents are a build output of the installed code; startup copies a matching
-shipped document into the Instance cache and does not generate one. Startup
+documents are a build output of the installed code; startup reads a matching
+shipped document in place and does not generate one. Startup
 does not warm provider implementations, and nothing imports LiteLLM before the
 first completion, search or model-description demand. Composition records `config_load`,
 plugin-declaration admission, `store_open`, `store_recover`, `provider_init`
@@ -448,7 +445,7 @@ names.
   owns the Instance lock only when a bounded exact-current read-only snapshot
   succeeds; a missing, non-current, or unreadable store preserves the original
   resident-holder failure. Provider set delegates directly to the existing
-  Application factory and does not pre-read a bootstrap or InstanceState
+  Application factory and does not pre-read a bootstrap or Instance
   snapshot.
 - [`perdura.app.provider_configuration_service`](../../packages/perdura/src/perdura/app/provider_configuration_service.py)
   validates provider capabilities and merges CLI model patches before delegating
@@ -464,7 +461,7 @@ resource scope opens. Domain layers never receive the dependency container.
 Persistence readiness holds the Instance lock, creates the Instance root and its
 fixed directories (`_instance`, `_instance/db`, `contexts`), inspects canonical Instance and
 Context stores (the root, the format identity and the metadata of each Context,
-never its other partitions), plans registered adjacent upgrades for the complete set, and
+never its other partitions), plans registered upgrades for the complete set, and
 validates the resulting current stores before opening services. Unknown
 revisions are refused before any upgrade. Damage is not a format: a Context
 store that SQLite cannot read, or whose root or metadata does not decode, is

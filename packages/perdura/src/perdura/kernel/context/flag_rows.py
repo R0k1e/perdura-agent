@@ -1,0 +1,500 @@
+"""Which request's flags the work opened for one input runs under.
+
+A person's message starts a request of its own, under the Instance's settings.
+Every other input continues work, so it carries the sandbox and approval of
+the request that started that work, until the goal changes. `INPUT_FLAGS`
+names each kind of input once and says where it takes them from.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Mapping
+
+from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy, RequestFlags
+from perdura.abi.execution.syscall import CodeRunOperationOrigin
+from perdura.abi.notice.message_name import MessageName, parse_message_name
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.models import (
+    ContextEndpointDescriptor,
+    InteractionRequestContent,
+    InteractionResponseContent,
+    PostedCommunicationMessage,
+)
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
+    INFERENCE_CONTEXT_FULL,
+    CodeRunId,
+    CodeRunLimit,
+    CodeRunRecord,
+    CodeRunSettlement,
+    CodeRunStillRunning,
+    InferenceAdmission,
+    InferenceContextFull,
+)
+from perdura.kernel.context.delegation import (
+    DELEGATION_OWNER_LOST,
+    DELEGATION_SETTLED,
+    WORK_CANCEL_REQUESTED,
+    WORK_IDLE_REMINDED,
+    DelegationOwnerLost,
+    DelegationSettled,
+    WorkCancelRequested,
+    WorkIdleReminded,
+)
+from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
+from perdura.kernel.context.events.models import EventFired, EventTimerMissed
+from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
+from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
+from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
+from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
+from perdura.kernel.context.rows import (
+    CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
+    DELEGATION,
+    ENDPOINT,
+    INFERENCE,
+    INPUT,
+    MESSAGE,
+    OPERATION,
+    SETTINGS,
+    SUBSCRIPTION,
+    WORK_ITEM,
+    context_of,
+    latest,
+)
+from perdura.kernel.delivery.messages import (
+    DELIVERY_ABANDONED,
+    DELIVERY_SUCCEEDED,
+    DeliveryAbandoned,
+    DeliverySucceeded,
+)
+from perdura.kernel.inbox.claims import find_input, is_opening_input
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.run.runtime_projection import narrower_sandbox, narrowest_flags
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+from perdura.primitive.identities import (
+    MessageId,
+    OperationId,
+    RunId,
+    SubscriptionId,
+    WorkItemId,
+)
+from pydantic import JsonValue
+
+# An input that starts a request of its own.
+_OWN = RequestFlags()
+
+# ``never`` refuses what ``on-request`` may ask for.
+_APPROVAL_ORDER = (ApprovalPolicy.NEVER, ApprovalPolicy.ON_REQUEST)
+
+# How many CodeRuns one step of a walk back reads.
+_WALK = 32
+
+# What states the flags of one input: flags of its own, or the Inference it
+# goes on from. The narrowest of several counts; none means the input names no
+# source.
+_Source = RequestFlags | InferenceAdmission
+_Sources = tuple[_Source, ...]
+
+
+def carried_flags(
+    rows: RowReader, input_message_id: MessageId | None, *, instance: RequestFlags
+) -> RequestFlags:
+    """The flags of the Inference that answers this input."""
+
+    return narrowest_flags(
+        (_source_flags(rows, item) for item in _sources(rows, input_message_id)),
+        instance=instance,
+    )
+
+
+def posted_flags(
+    rows: RowReader, posted: PostedCommunicationMessage
+) -> RequestFlags | None:
+    """The flags of this Agent's work that posted one message, if it is known."""
+
+    if posted.code_run_id is not None:
+        record = rows.get(CODE_RUN_RECORD, str(posted.code_run_id))
+        if record is not None and record.limit is not None:
+            return record.limit.flags
+    source = next(iter(_author_sources(rows, posted.message_id)), None)
+    return None if source is None else _source_flags(rows, source)
+
+
+def code_run_flags(rows: RowReader, record: CodeRunRecord) -> RequestFlags:
+    """The flags this code runs under: its request's, or those it was limited to.
+
+    They stay its own when the goal changes: a call that outlived its code is
+    judged by the request it was made for.
+    """
+
+    if record.limit is not None:
+        return record.limit.flags
+    source = next(iter(_code(rows, record.code_run_id)), _OWN)
+    return source if isinstance(source, RequestFlags) else source.request_flags
+
+
+def limit_beside_running_code(
+    rows: RowReader, flags: RequestFlags, *, instance: RequestFlags
+) -> CodeRunLimit | None:
+    """What narrower code that runs now takes from code submitted beside it.
+
+    One process runs all of a Context's code, so code with wider flags starts
+    at once under the narrower ones instead of waiting for that code to end.
+    """
+
+    limit: CodeRunLimit | None = None
+    for claim in rows.all(CODE_RUN_CLAIM):
+        record = rows.get(CODE_RUN_RECORD, str(claim.code_run_id))
+        held = _OWN if record is None else code_run_flags(rows, record)
+        approval = flags.approval or instance.approval
+        other_approval = held.approval or instance.approval
+        update: dict[str, SandboxMode | ApprovalPolicy] = {}
+        if narrower_sandbox(held, flags, instance=instance) and (
+            sandbox := held.sandbox or instance.sandbox
+        ):
+            update["sandbox"] = sandbox
+        if (
+            approval is not None
+            and other_approval is not None
+            and _APPROVAL_ORDER.index(other_approval) < _APPROVAL_ORDER.index(approval)
+        ):
+            update["approval"] = other_approval
+        if update:
+            flags = flags.model_copy(update=update)
+            limit = CodeRunLimit(flags=flags, beside=claim.code_run_id)
+    return limit
+
+
+def _sources(rows: RowReader, input_message_id: MessageId | None) -> _Sources:
+    context = context_of(rows)
+    if (latest(rows, INFERENCE) is None and context.layer is not AgentRole.CHILD) or (
+        input_message_id is not None and is_opening_input(rows, input_message_id)
+    ):
+        return (_opening_flags(rows),)
+    if input_message_id is None:
+        return (_OWN,)
+    return _input_sources(rows, input_message_id) or _unnamed_sources(rows)
+
+
+def _unnamed_sources(rows: RowReader) -> _Sources:
+    """The sources of an input that names none, as older records have it.
+
+    Its work may be any that has not ended, or the latest.
+    """
+
+    last = latest(rows, INFERENCE)
+    return (
+        _OWN,
+        *(() if last is None else (last,)),
+        *rows.where(INFERENCE, "live", "1"),
+        *(
+            source
+            for claim in rows.all(CODE_RUN_CLAIM)
+            for source in _code(rows, claim.code_run_id)
+        ),
+        *(
+            source
+            for operation in rows.where(OPERATION, "open", "1")
+            for source in _call(rows, operation)
+        ),
+    )
+
+
+def _opening_flags(rows: RowReader) -> RequestFlags:
+    """What the creation stated for its own request, never a later setting."""
+
+    context = context_of(rows)
+    if context.permission_goal_epoch != INITIAL_PERMISSION_GOAL_EPOCH or not (
+        (
+            context.creation_requires_activation
+            and context.creation_message_id is not None
+        )
+        or context.layer is AgentRole.CHILD
+    ):
+        return _OWN
+    settings = rows.get(SETTINGS, "singleton") or ExecutionSettings()
+    return RequestFlags(sandbox=settings.sandbox, approval=settings.approval)
+
+
+def _source_flags(rows: RowReader, source: _Source) -> RequestFlags:
+    if isinstance(source, RequestFlags):
+        return source
+    return (
+        source.request_flags
+        if source.permission_goal_epoch == context_of(rows).permission_goal_epoch
+        else _OWN
+    )
+
+
+def _of_run(rows: RowReader, run_id: RunId | str | None) -> _Sources:
+    """The Inference a Run recorded before native execution was converted to."""
+
+    return () if run_id is None else rows.where(INFERENCE, "legacy_run", str(run_id))
+
+
+def _inference(rows: RowReader, inference_id: OperationId) -> _Sources:
+    admission = rows.get(INFERENCE, str(inference_id))
+    if admission is None:
+        raise ValueError("The input's originating Inference is absent")
+    return (admission,)
+
+
+def _input_sources(rows: RowReader, input_id: MessageId) -> _Sources:
+    entry = rows.get(INPUT, str(input_id))
+    posted = rows.get(
+        MESSAGE, str(input_id if entry is None else entry.source_message_id)
+    )
+    if posted is not None:
+        return _message(rows, posted)
+    context = context_of(rows)
+    if input_id == context.control_message_id:
+        if context.control_inference_id is not None:
+            return _inference(rows, context.control_inference_id)
+        return _of_run(rows, context.control_execution_id)
+    ended = rows.where(INFERENCE, "ended_by", str(input_id))
+    if ended:
+        return ended[-1:]
+    entry = find_input(rows, input_id)
+    if entry is None:
+        return ()
+    named = INPUT_FLAGS.get(entry.name, _call_named_by)
+    return () if named is None else named(rows, entry)
+
+
+def _message(rows: RowReader, posted: PostedCommunicationMessage) -> _Sources:
+    asked = () if posted.reply_to is None else _author_sources(rows, posted.reply_to)
+    if isinstance(posted.content, InteractionResponseContent):
+        # An answer to a card goes on with the work that asked.
+        return asked
+    endpoint = rows.get(ENDPOINT, str(posted.sender_endpoint_id))
+    if endpoint is None:
+        raise ValueError("A posted Message requires its sender's endpoint")
+    sender = endpoint.endpoint.descriptor
+    if not isinstance(sender, ContextEndpointDescriptor):
+        return (posted.request_flags or _OWN,)
+    context = context_of(rows)
+    from_parent = sender.context_id == context.parent_context_id
+    # A child and its parent share one Workspace; Personal shares none.
+    shared = (
+        context.layer is AgentRole.CHILD
+        if from_parent
+        else context.layer is not AgentRole.PERSONAL
+    )
+    stated = posted.request_flags if shared else _OWN
+    if from_parent:
+        return (_OWN, stated or _OWN)
+    # Another Agent goes on with the work that asked it, within the flags of
+    # the work it sent this from.
+    if stated is None:
+        return asked
+    if stated.stated:
+        return (*(asked or (_OWN,)), stated)
+    return asked or (_OWN,)
+
+
+def _code(rows: RowReader, code_run_id: CodeRunId | None) -> _Sources:
+    record = (
+        None if code_run_id is None else rows.get(CODE_RUN_RECORD, str(code_run_id))
+    )
+    if record is None:
+        return ()
+    if record.inference_id is not None:
+        return _inference(rows, record.inference_id)
+    if record.subscription_id is not None:
+        return _subscription(rows, record.subscription_id)
+    return _of_run(rows, record.run_id)
+
+
+def _call(rows: RowReader, operation: NativeOperationRecord | None) -> _Sources:
+    if operation is None:
+        return ()
+    if not isinstance(origin := operation.origin, CodeRunOperationOrigin):
+        return _of_run(rows, operation.run_id)
+    return next(
+        (
+            _code(rows, record.code_run_id)
+            for record in rows.where(
+                CODE_RUN_RECORD, "claim", str(origin.claim_message_id)
+            )
+        ),
+        (),
+    )
+
+
+def _subscription(rows: RowReader, subscription_id: SubscriptionId) -> _Sources:
+    """The flags the subscription recorded, else those of what registered it."""
+
+    record = rows.get(SUBSCRIPTION, str(subscription_id))
+    if record is None:
+        return ()
+    subscription = record.subscription
+    if subscription.request_flags is not None:
+        return (subscription.request_flags,)
+    return _of_run(rows, subscription.registered_by_run_id)
+
+
+def _work(rows: RowReader, work_item_id: WorkItemId) -> _Sources:
+    """The latest work on an item, else the request that asked for it."""
+
+    item = rows.get(WORK_ITEM, str(work_item_id))
+    request = (
+        None
+        if item is None or item.delegation is None
+        else rows.get(MESSAGE, str(item.delegation.request_message_id))
+    )
+    for record in _newest_code_runs(rows):
+        if work_item_id in record.work_item_ids:
+            return _code(rows, record.code_run_id)
+        if request is not None and record.submitted_at < request.occurred_at:
+            break
+    return () if request is None else _message(rows, request)
+
+
+def _newest_code_runs(rows: RowReader) -> Iterator[CodeRunRecord]:
+    before: int | None = None
+    while page := rows.page(
+        CODE_RUN_RECORD, RowPage(before=before, limit=_WALK, newest_first=True)
+    ):
+        yield from (record for _number, record in page)
+        before = page[-1][0]
+
+
+def _author_sources(rows: RowReader, message_id: MessageId) -> _Sources:
+    """The request authority of one of this Agent's messages."""
+
+    posted = rows.get(MESSAGE, str(message_id))
+    if posted is not None:
+        if posted.sender_endpoint_id != context_endpoint_id(
+            context_of(rows).context_id
+        ):
+            return ()
+        if posted.code_run_id is not None:
+            return _code(rows, CodeRunId(posted.code_run_id))
+        if isinstance(posted.content, InteractionRequestContent):
+            return _of_run(rows, posted.content.run_id)
+        return _of_run(rows, None if posted.origin is None else posted.origin.run_id)
+    for delegation in rows.where(DELEGATION, "request", str(message_id)):
+        return _code(rows, delegation.code_run_id)
+    # The receiver alone keeps a message sent to an Agent below; the call that
+    # sent it names it in its result.
+    return next(
+        (
+            sources
+            for operation in reversed(rows.where(OPERATION, "sent", str(message_id)))
+            if (sources := _call(rows, operation))
+        ),
+        (),
+    )
+
+
+def _posted_here(rows: RowReader, message_id: MessageId) -> _Sources:
+    sources = _author_sources(rows, message_id)
+    posted = rows.get(MESSAGE, str(message_id))
+    if posted is not None and posted.code_run_id is not None:
+        record = rows.get(CODE_RUN_RECORD, str(posted.code_run_id))
+        if record is not None and record.limit is not None:
+            return (*(sources or (_OWN,)), record.limit.flags)
+    return sources
+
+
+def _handle(rows: RowReader, entry: InboxEntry) -> _Sources:
+    ready = decode_handle_ready(entry.body, schema_version=entry.schema_version)
+    return _call(rows, rows.get(OPERATION, str(ready.operation_id)))
+
+
+def _named(body: JsonValue, field: str) -> str | None:
+    value = body.get(field) if isinstance(body, dict) else None
+    return None if value is None else str(value)
+
+
+def _call_named_by(rows: RowReader, entry: InboxEntry) -> _Sources:
+    """A call's end, or a Plugin's Message: the call it names, if it names one."""
+
+    named = _named(entry.body, "operation_id")
+    return () if named is None else _call(rows, rows.get(OPERATION, named))
+
+
+def _run_named_by(rows: RowReader, entry: InboxEntry) -> _Sources:
+    return _of_run(rows, _named(entry.body, "run_id"))
+
+
+def _context_full(rows: RowReader, entry: InboxEntry) -> _Sources:
+    full = InferenceContextFull.model_validate(entry.body)
+    return _inference(rows, full.inference_origin.operation_id)
+
+
+def _idle(rows: RowReader, entry: InboxEntry) -> _Sources:
+    reminder = WorkIdleReminded.model_validate(entry.body)
+    return (
+        _of_run(rows, reminder.after_run_id)
+        if reminder.after_inference_id is None
+        else _inference(rows, reminder.after_inference_id)
+    )
+
+
+def _delegated(rows: RowReader, delegation_id: MessageId) -> _Sources:
+    delegation = rows.get(DELEGATION, str(delegation_id))
+    return () if delegation is None else _code(rows, delegation.code_run_id)
+
+
+# Where each input that is no message takes its flags. None states that the
+# fact belongs to no work: it is read like an input that names no source.
+INPUT_FLAGS: Mapping[MessageName, Callable[[RowReader, InboxEntry], _Sources] | None]
+INPUT_FLAGS = {
+    CONTEXT_METADATA_CHANGED: lambda _rows, _entry: (_OWN,),
+    CODE_RUN_SETTLED: lambda rows, entry: _code(
+        rows, CodeRunSettlement.model_validate(entry.body).claim.code_run_id
+    ),
+    CODE_RUN_STILL_RUNNING: lambda rows, entry: _code(
+        rows, CodeRunStillRunning.model_validate(entry.body).code_run_id
+    ),
+    INFERENCE_CONTEXT_FULL: _context_full,
+    WORK_IDLE_REMINDED: _idle,
+    WORK_CANCEL_REQUESTED: lambda rows, entry: _work(
+        rows, WorkCancelRequested.model_validate(entry.body).work_item_id
+    ),
+    DELEGATION_SETTLED: lambda rows, entry: _delegated(
+        rows, DelegationSettled.model_validate(entry.body).delegation_id
+    ),
+    DELEGATION_OWNER_LOST: lambda rows, entry: _delegated(
+        rows, DelegationOwnerLost.model_validate(entry.body).delegation_id
+    ),
+    EVENT_FIRED: lambda rows, entry: _subscription(
+        rows, EventFired.model_validate(entry.body).subscription_id
+    ),
+    EVENT_TIMER_MISSED: lambda rows, entry: _subscription(
+        rows, EventTimerMissed.model_validate(entry.body).subscription_id
+    ),
+    HANDLE_READY: _handle,
+    **dict.fromkeys(CALL_END_MESSAGE_NAMES, _call_named_by),
+    CONTEXT_RESULT_DELIVERED: _call_named_by,
+    DELIVERY_SUCCEEDED: lambda rows, entry: _posted_here(
+        rows, DeliverySucceeded.model_validate(entry.body).message_id
+    ),
+    DELIVERY_ABANDONED: lambda rows, entry: _posted_here(
+        rows, DeliveryAbandoned.model_validate(entry.body).message_id
+    ),
+    # Facts of releases that ran the model in Runs and Steps.
+    parse_message_name("run.skill_activated"): _run_named_by,
+    parse_message_name("run.skill_deactivated"): _run_named_by,
+    parse_message_name("step.report"): _run_named_by,
+    # The health of a connection or of the file watch, which many requests use.
+    **dict.fromkeys(SOURCE_FAILURE_MESSAGE_NAMES),
+}
+
+
+__all__ = [
+    "INPUT_FLAGS",
+    "carried_flags",
+    "code_run_flags",
+    "limit_beside_running_code",
+    "posted_flags",
+]

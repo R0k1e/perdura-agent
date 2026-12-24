@@ -103,7 +103,7 @@ from perdura.kernel.context.workspace_grants import (
     workspace_grant_fact,
 )
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.legacy.runs import run_by_id, run_unless_converted
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -181,7 +181,7 @@ def _require_request(
         raise LookupError("Interaction request does not exist in this Context")
     if command.run_id is not None:
         try:
-            run_by_id(state, command.run_id)
+            run_unless_converted(state, command.run_id)
         except ValueError as error:
             raise ContextCommandRefused(
                 "Interaction owning Run is unavailable"
@@ -962,9 +962,12 @@ def _approval_source_refusal(
     if not lasting_only and record.paused:
         return "Approval belongs to a task that is no longer current"
     try:
-        run = run_by_id(state, run_id)
+        run = run_unless_converted(state, run_id)
     except ValueError:
         return "Interaction owning Run is unavailable"
+    if run is None:
+        # The upgrade ended the released Run that asked.
+        return "Approval belongs to a task that is no longer current"
     if run.permission_goal_epoch != record.permission_goal_epoch:
         return "Approval belongs to an expired task goal"
     if (

@@ -47,8 +47,8 @@ from perdura.contracts.dashboard.scopes import (
     DashboardScopedSettingsDocumentView,
 )
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
     REMOVE_INSTANCE_SECRET_BINDING_NAME,
@@ -124,7 +124,7 @@ async def remember_always_allow(
 
 class InstanceSettingsRuntime(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
     def command_time(self) -> OccurredAt: ...
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from typing import NewType, Self
 
@@ -97,11 +99,97 @@ class ActorStateRecordValue(BaseModel):
         return self
 
 
+# Record ordinals only order a partition's records; they need not be dense.
+# Each kind of a partition holds its own band of ordinals, its records numbered
+# from the band's start in order, so a kind that grows or shrinks moves no
+# record of another kind.
+KIND_BAND_BITS = 40
+_PARTITION_KINDS: dict[ActorStatePartition, tuple[str, ...]] = {}
+
+
+def register_partition_kinds(
+    partition: ActorStatePartition, kinds: tuple[str, ...]
+) -> None:
+    """Name the kinds of a partition, in the order of their ordinal bands."""
+
+    known = _PARTITION_KINDS.setdefault(partition, kinds)
+    if known != kinds:
+        raise ValueError(
+            "register_partition_kinds: a partition declares its kinds once; "
+            f"partition={partition.value!r} known={known!r} kinds={kinds!r}"
+        )
+
+
+@contextmanager
+def forgetting_partition_kinds() -> Iterator[None]:
+    """Forget, on leaving, every partition kind declared inside.
+
+    A declaration of kinds is once per partition for the life of the process;
+    a declaration made for a while, such as one a test makes for a partition
+    the product also declares, is made inside this scope.
+    """
+
+    kept = dict(_PARTITION_KINDS)
+    _PARTITION_KINDS.clear()
+    try:
+        yield
+    finally:
+        _PARTITION_KINDS.clear()
+        _PARTITION_KINDS.update(kept)
+
+
+def partition_is_kinded(partition: ActorStatePartition) -> bool:
+    """Whether a partition's records are kinds that each hold a band."""
+
+    return bool(_PARTITION_KINDS.get(partition))
+
+
+def kind_band(partition: ActorStatePartition, record_key: str) -> int:
+    """The first ordinal of the band the kind of this record key holds."""
+
+    kinds = _PARTITION_KINDS.get(partition)
+    if not kinds:
+        return 0
+    head = str(record_key).partition("\0")[0]
+    try:
+        return kinds.index(head) << KIND_BAND_BITS
+    except ValueError:
+        raise ValueError(
+            "kind_band: record key names no kind of its partition; "
+            f"partition={partition.value!r} record_key={record_key!r}"
+        ) from None
+
+
+def position_in_kind(
+    partition: ActorStatePartition, record_key: str, ordinal: int
+) -> int:
+    """A record's position among the records of its kind."""
+
+    return ordinal - kind_band(partition, record_key)
+
+
+def record_ordinals(
+    partition: ActorStatePartition, keys: Iterable[str]
+) -> tuple[int, ...]:
+    """The ordinal of each record of a partition, given its keys in order."""
+
+    if not _PARTITION_KINDS.get(partition):
+        return tuple(range(len(tuple(keys))))
+    counts: dict[int, int] = {}
+    ordinals: list[int] = []
+    for key in keys:
+        band = kind_band(partition, key)
+        index = counts.get(band, 0)
+        counts[band] = index + 1
+        ordinals.append(band + index)
+    return tuple(ordinals)
+
+
 class ActorStateRecordMove(BaseModel):
     """A stored record that keeps its payload and takes another ordinal.
 
-    Kinds share one partition's ordinals, so a kind that grows moves the
-    records of the kinds after it, read or not.
+    A kind's records hold consecutive ordinals of its band, so a record
+    inserted or removed in a kind moves the records after it in that kind.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -411,14 +499,21 @@ class ActorCurrentStateMaterialization(BaseModel):
                 f"do not match records; invalid={invalid_counts!r}"
             )
         invalid_ordinals = tuple(
-            (descriptor.partition.value, tuple(ordinals[descriptor.partition]))
+            descriptor.partition.value
             for descriptor in descriptors
-            if ordinals[descriptor.partition] != list(range(descriptor.record_count))
+            if any(
+                later <= earlier
+                for earlier, later in zip(
+                    ordinals[descriptor.partition],
+                    ordinals[descriptor.partition][1:],
+                    strict=False,
+                )
+            )
         )
         if invalid_ordinals:
             raise ValueError(
-                "ActorCurrentStateMaterialization.records: expected one dense "
-                "zero-based ordinal sequence per partition; "
+                "ActorCurrentStateMaterialization.records: expected distinct "
+                "ordinals per partition; "
                 f"invalid={invalid_ordinals!r}"
             )
         extra = frozenset(record.partition for record in self.records) - frozenset(
@@ -530,8 +625,19 @@ def parse_actor_state_record_key(
 def ordered_partition_values(
     values: ActorStatePartitionValues,
 ) -> ActorStatePartitionValues:
-    ordinal_payloads_by_key(values)
+    _refuse_duplicate_keys(values)
     return values
+
+
+def _refuse_duplicate_keys(values: ActorStatePartitionValues) -> None:
+    seen: set[ActorStateRecordKey] = set()
+    for position, (record_key, _payload) in enumerate(values):
+        if record_key in seen:
+            raise ValueError(
+                "actor_current_state.ordinal_payloads_by_key: duplicate record "
+                f"key; record_key={record_key!r} ordinal={position}"
+            )
+        seen.add(record_key)
 
 
 def _require_non_empty(value: str, *, location: str) -> None:
@@ -551,9 +657,17 @@ def _require_digest(value: ActorStateDigest, *, location: str) -> None:
 
 def ordinal_payloads_by_key(
     values: ActorStatePartitionValues,
+    partition: ActorStatePartition | None = None,
 ) -> dict[ActorStateRecordKey, tuple[int, BaseModel]]:
+    """Each record's ordinal and payload by key; dense when no partition is named."""
+
+    ordinals = (
+        range(len(values))
+        if partition is None
+        else record_ordinals(partition, (key for key, _ in values))
+    )
     result: dict[ActorStateRecordKey, tuple[int, BaseModel]] = {}
-    for ordinal, (record_key, payload) in enumerate(values):
+    for ordinal, (record_key, payload) in zip(ordinals, values, strict=True):
         if record_key in result:
             raise ValueError(
                 "actor_current_state.ordinal_payloads_by_key: duplicate record "
@@ -564,6 +678,7 @@ def ordinal_payloads_by_key(
 
 
 __all__ = [
+    "KIND_BAND_BITS",
     "ActorCurrentStateMaterialization",
     "ActorCurrentStateRoot",
     "ActorStateCommitPlan",
@@ -583,7 +698,13 @@ __all__ = [
     "actor_state_record_key",
     "digest_partition_descriptors",
     "digest_partition_rows",
+    "forgetting_partition_kinds",
+    "kind_band",
     "ordered_partition_values",
     "ordinal_payloads_by_key",
     "parse_actor_state_record_key",
+    "partition_is_kinded",
+    "position_in_kind",
+    "record_ordinals",
+    "register_partition_kinds",
 ]

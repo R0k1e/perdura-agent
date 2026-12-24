@@ -15,6 +15,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
@@ -35,13 +36,12 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
 from perdura.abi.plugin.permission import AuthorizationBlock
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from starlette.responses import StreamingResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -162,18 +162,18 @@ async def _set_server_level(
 async def _blocking_approvals(
     state: HostServerState, context_id: str
 ) -> list[tuple[AuthorizationBlock, ...]]:
-    snapshot = await state.services.runtime.snapshot(context_id)
+    snapshot = await view_context(state.services.runtime, context_id)
     return [
         message.content.request.blocks
-        for message in snapshot.communication.all_messages()
+        for message in snapshot.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and message.content.request.blocks
     ]
 
 
-def _assert_first_code_run_succeeded(parked: ContextState) -> None:
-    first = parked.code_runs.settled[0]
+def _assert_first_code_run_succeeded(parked: ContextView) -> None:
+    first = parked.code_run_ends[0]
     assert first.outcome is CodeRunOutcome.SUCCEEDED, first
 
 
@@ -242,10 +242,10 @@ async def test_without_a_stored_rule_the_connection_keeps_its_traffic_unprompted
                 reached = len(streams)
                 await _wait_for_streams(streams, reached + 2)
 
-                snapshot = await state.services.runtime.snapshot(workspace)
+                snapshot = await view_context(state.services.runtime, workspace)
                 assert not [
                     message
-                    for message in snapshot.communication.all_messages()
+                    for message in snapshot.messages
                     if isinstance(message.content, InteractionRequestContent)
                     and isinstance(message.content.request, ApprovalRequest)
                 ]
@@ -320,8 +320,8 @@ async def test_a_call_on_a_held_server_does_not_reach_it_after_its_grant_is_revo
                     await converse(host, workspace, "Call again.")
                     blocks = await _blocking_approvals(state, workspace)
                     assert blocks, (
-                        await state.services.runtime.snapshot(workspace)
-                    ).code_runs.settled
+                        await view_context(state.services.runtime, workspace)
+                    ).code_run_ends
                 finally:
                     release_stream.set()
                 assert {block.object.kind for block in blocks[0]} == {"mcp_server"}
@@ -353,25 +353,25 @@ await me.dashboard.send(f"Later: {{ended}}")
 """
 
 
-def _said(state: ContextState, start: str) -> str | None:
+def _said(state: ContextView, start: str) -> str | None:
     return next(
         (
             text
-            for message in state.communication.all_messages()
+            for message in state.messages
             if (text := getattr(message.content, "text", "")).startswith(start)
         ),
         None,
     )
 
 
-def _open_cards(state: ContextState) -> list[PostedCommunicationMessage]:
+def _open_cards(state: ContextView) -> list[PostedCommunicationMessage]:
     return [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
         and message.content.request.waits_for_decision
-        and state.communication.interaction_response_for(message.message_id) is None
+        and state.answer_to(message.message_id) is None
     ]
 
 

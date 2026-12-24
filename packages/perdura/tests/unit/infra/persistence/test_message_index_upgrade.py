@@ -1,4 +1,4 @@
-"""The revision 6 step indexes every Message of a store.
+"""The upgrade of a released store indexes every Message of it.
 
 Upgrading a store keeps each Context's Messages and each Channel's open
 interaction requests as the stored records stated them before the upgrade.
@@ -33,12 +33,12 @@ _PERSISTED = Path(__file__).parents[3] / "fixtures" / "persisted"
 _STORES = (
     "message_log_generation_1/instance/contexts/"
     "2ef6a535e8b5145059a8c07894d0d25059f83ea25aa5fe0fdc39b522bcc75268/domain.db",
-    "native_inference_pre_authority_1/instance/contexts/"
-    "7ed3dd4154ab83bfd0c6379967a4986fa3fcd1d28fd4a327f4a7e44cce2179aa/domain.db",
-    "step_era_work_1/awaiting_approval/instance/contexts/"
-    "195243bb1da5f103af463782bf1d7fd39ef55fa0acf2759c607a04d9071191f1/domain.db",
-    "step_era_work_1/native_then_steps/instance/contexts/"
-    "49d0a6f3f9e206dcabf8728060c02d7008c89baed9c7956d8e3b634e384d0c45/domain.db",
+    *sorted(
+        str(store.relative_to(_PERSISTED))
+        for store in (_PERSISTED / "released_step_work_1").glob(
+            "*/instance/contexts/*/domain.db"
+        )
+    ),
 )
 
 

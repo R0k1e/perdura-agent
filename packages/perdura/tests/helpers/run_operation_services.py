@@ -34,12 +34,12 @@ from perdura.infra.runtime.execution.operation_executor import (
     RunOperationServices,
 )
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -52,6 +52,7 @@ from perdura.primitive.identities import (
     RunId,
 )
 
+from helpers.instance_rows import instance_rows
 from helpers.native_run_communication import (
     FamilyContext,
     NoExternalInteraction,
@@ -181,7 +182,7 @@ def file_watch_authority(
     configurations: ContextRuntimeQueries,
     coordinator: ContextAdmissionCoordinator,
     directories: ContextDirectories,
-    instance: Callable[[], InstanceState],
+    instance: Callable[[], InstanceRows],
 ) -> FileWatchAuthority:
     """Use the fixture's live state and actual source registries without substitutes."""
     return FileWatchAuthority(
@@ -208,10 +209,9 @@ def isolated_run_services(
     *,
     coordinator: ContextAdmissionCoordinator | None = None,
 ) -> RunOperationServices:
-    run = state.runs[-1]
     projection = ContextFilesystemProjection(
         context_id=state.record.context_id,
-        run_id=run.invocation.run_id,
+        run_id=None,
         workdir=root,
         workspace_access=FileAccess.READ_WRITE,
         shared_root=root / "shared",
@@ -221,7 +221,7 @@ def isolated_run_services(
     )
     profile = SandboxProfile(profile_id="isolated-operation")
     publication = IsolatedPublication()
-    instance = InstanceState(settings=InstanceSettingsState())
+    instance = instance_rows(settings=InstanceSettingsState())
     family = FamilyContext(state)
     snapshots = IsolatedRuntimeState(family)
     admission = (

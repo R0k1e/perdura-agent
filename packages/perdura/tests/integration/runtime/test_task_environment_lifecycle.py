@@ -85,8 +85,7 @@ from perdura.infra.runtime.sandbox.subprocess_launcher import (
     SandboxSubprocessKind,
     build_isolated_subprocess_cmd,
 )
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -103,9 +102,7 @@ _IMPORT_PROBE = (
 
 
 def _runtime_identity(label: str) -> str:
-    return derive_run_runtime_identity(
-        ContextId("context-environment-lifecycle"), RunId(label), 1
-    )
+    return f"environment-lifecycle-{label}"
 
 
 _PROBE_SOURCE = '''"""Provision one Task environment in its own OS process."""

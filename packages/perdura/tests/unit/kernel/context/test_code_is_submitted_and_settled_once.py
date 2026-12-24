@@ -1,0 +1,419 @@
+"""Code is submitted once and settled once, with everything it did or nothing."""
+
+import pytest
+from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
+from helpers.inbox_entries import instructions_input
+from helpers.python_values import encoded_python_value
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.file_read_capture import CapturedSourceReads
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.sandbox_policy import RequestFlags
+from perdura.abi.execution.source_version import (
+    SourceRead,
+    SourceVersion,
+    SourceVersionKind,
+)
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
+    SyscallName,
+    SyscallRequest,
+)
+from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.provider_usage import UsageMetrics
+from perdura.kernel.context import code_run_commands
+from perdura.kernel.context.code_run_commands import CODE_RUN_COMMANDS
+from perdura.kernel.context.code_run_definitions import (
+    SETTLE_CODE_RUN,
+    SettleCodeRun,
+    SubmitCodeRun,
+)
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_GOAL_CHANGED,
+    SUBMIT_CODE_RUN,
+    CodeGoalRevision,
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+    ContextInferenceOrigin,
+    InferenceAdmission,
+    InferenceLifecycle,
+)
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.configuration_reference import RunConfigurationRef
+from perdura.kernel.context.context_sections import (
+    ContextEdit,
+    ContextEditEntry,
+    ContextSegmentEdit,
+)
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    INPUT,
+    NAMESPACE,
+    TURN,
+)
+from perdura.kernel.context.section_rows import read_sections
+from perdura.kernel.context.source_rows import latest_read_of
+from perdura.kernel.execution.namespace_generation import (
+    NamespaceGenerationCommit,
+    NamespaceGenerationRef,
+)
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.messaging.row_commands import row_command
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
+
+_ORIGIN = ContextInferenceOrigin(
+    operation_id=OperationId("inference"), input_message_id=MessageId("asked")
+)
+_ANSWER = ModelCompletion(
+    content="",
+    usage=UsageMetrics(input_tokens=3, output_tokens=1, total_tokens=4),
+    finish_reason="tool_calls",
+).model_dump(mode="json")
+
+
+def _inference() -> InferenceAdmission:
+    return InferenceAdmission(
+        context_id=CONTEXT,
+        origin=_ORIGIN,
+        admission_message_id=MessageId("admitted"),
+        admitted_at=OccurredAt(1.0),
+        request_message_id=MessageId("asked"),
+        configuration_ref=RunConfigurationRef(sha256="0" * 64, size=1),
+        request_flags=RequestFlags(),
+        permission_goal_epoch=0,
+        goal_revision=0,
+        responsible_endpoint_id=context_endpoint_id(CONTEXT),
+        lifecycle=InferenceLifecycle(),
+    )
+
+
+def _submission(name: str, *, code: str = "x = 1", turn: int = 0) -> CodeRunSubmission:
+    return CodeRunSubmission(
+        code_run_id=CodeRunId(name),
+        context_id=CONTEXT,
+        canonical_code=code,
+        inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+        inference_origin=_ORIGIN,
+        inference_turn=turn,
+        write_names=("x",),
+    )
+
+
+def _submits(submission: CodeRunSubmission) -> SubmitCodeRun:
+    return SubmitCodeRun(
+        submission=submission,
+        provider_completion=_ANSWER,
+        requested_at=OccurredAt(1.5),
+        message_id=MessageId(f"{submission.code_run_id}-submitted"),
+        occurred_at=OccurredAt(2.0),
+        source=SOURCE,
+    )
+
+
+def _claim(name: str) -> CodeRunClaim:
+    return CodeRunClaim(
+        code_run_id=CodeRunId(name),
+        context_id=CONTEXT,
+        claim_id=MessageId(f"{name}-claim"),
+    )
+
+
+def _settles(
+    name: str,
+    *,
+    awaited: bool = True,
+    commits: bool = False,
+    outcome: CodeRunOutcome = CodeRunOutcome.SUCCEEDED,
+    **reported: object,
+) -> SettleCodeRun:
+    message_id = MessageId(f"{name}-settled")
+    return SettleCodeRun(
+        settlement=CodeRunSettlement(
+            claim=_claim(name),
+            outcome=outcome,
+            namespace_commit=NamespaceGenerationCommit(
+                generation=NamespaceGenerationRef(
+                    step_terminal_message_id=message_id, manifest_sha256="a" * 64
+                ),
+                predecessor=None,
+            )
+            if commits
+            else None,
+            **reported,
+        ),
+        awaited=awaited,
+        message_id=message_id,
+        occurred_at=OccurredAt(3.0),
+        source=SOURCE,
+    )
+
+
+async def _submit(store: ContextStore, submission: CodeRunSubmission) -> None:
+    await store.run(
+        CODE_RUN_COMMANDS,
+        SUBMIT_CODE_RUN,
+        _submits(submission),
+        command_id=f"{submission.code_run_id}-submit",
+    )
+
+
+async def _settle(store: ContextStore, data: SettleCodeRun):
+    return await store.run(
+        CODE_RUN_COMMANDS,
+        SETTLE_CODE_RUN,
+        data,
+        command_id=f"{data.settlement.claim.code_run_id}-settle",
+    )
+
+
+async def _running(tmp_path, *rows) -> ContextStore:
+    """A Context whose Inference submitted one CodeRun that now runs."""
+
+    store = await open_context_store(tmp_path / "domain.db", _inference(), *rows)
+    await _submit(store, _submission("one"))
+    await store.step(lambda tx: tx.put(_claim("one")))
+    return store
+
+
+async def _settled(store: ContextStore, name: str = "one") -> CodeRunSettlement:
+    held = await store.read(lambda rows: rows.get(CODE_RUN_SETTLEMENT, name))
+    assert held is not None
+    return held
+
+
+async def test_an_awaited_result_reaches_its_inference_and_no_other(tmp_path) -> None:
+    store = await _running(tmp_path)
+
+    first = await _settle(store, _settles("one", value_excerpt="1"))
+    again = await _settle(store, _settles("one", value_excerpt="1"))
+
+    assert again.receipt == first.receipt and again.transaction is None
+    settled = await _settled(store)
+    assert settled.claimed_inline and not settled.wakes
+    assert await store.read(lambda rows: rows.get(INPUT, "one-settled")) is None
+    assert await store.read(lambda rows: rows.all(CODE_RUN)) == ()
+    assert await store.read(lambda rows: rows.all(CODE_RUN_CLAIM)) == ()
+    record = await store.read(lambda rows: rows.get(CODE_RUN_RECORD, "one"))
+    assert record is not None and record.settled_at == 3.0
+    (turn,) = await store.read(lambda rows: rows.where(TURN, "inference", "inference"))
+    assert turn.code_run_id == "one"
+    tail = (await store.read(read_sections)).tail
+    assert [entry.text for entry in tail] == ["one\nx = 1", "one succeeded\nvalue: 1"]
+
+    with pytest.raises(ContextCommandRefused, match="running claim"):
+        await store.run(
+            CODE_RUN_COMMANDS, SETTLE_CODE_RUN, _settles("one"), command_id="other"
+        )
+    await store.log.close()
+
+
+async def test_a_code_run_is_submitted_once_and_names_what_it_shares(tmp_path) -> None:
+    store = await _running(tmp_path)
+
+    with pytest.raises(ContextCommandRefused, match="already exists"):
+        await store.run(
+            CODE_RUN_COMMANDS,
+            SUBMIT_CODE_RUN,
+            _submits(_submission("one", turn=1)),
+            command_id="again",
+        )
+    await _submit(store, _submission("two", turn=1))
+
+    beside = await store.read(lambda rows: rows.get(CODE_RUN, "two"))
+    assert beside is not None
+    assert [item.code_run_id for item in beside.name_collisions] == ["one"]
+    await store.log.close()
+
+
+async def test_a_result_nobody_waits_for_becomes_an_input_with_its_answers(
+    tmp_path,
+) -> None:
+    lost = NativeOperationRecord(
+        operation_id=OperationId("wait"),
+        context_id=CONTEXT,
+        run_id=None,
+        origin=CodeRunOperationOrigin(claim_message_id=MessageId("one-claim")),
+        request=SyscallRequest(
+            name=SyscallName("message.await_reply"),
+            result_authority=MessageAuthority.RUNTIME,
+            arguments={"message_id": "question"},
+        ),
+        request_message_id=MessageId("wait:requested"),
+        requested_at=OccurredAt(1.0),
+        deadline_at=None,
+        host_handle_source_operation_id=None,
+        phase=OperationPhase.SETTLED,
+        outcome=OperationOutcome.CANCELLED,
+        terminal_message_id=MessageId("wait:ended"),
+        terminal_at=OccurredAt(2.0),
+        error=SyscallError(
+            category=SyscallErrorCategory.VALIDATION,
+            code=SyscallErrorCode("cancelled"),
+            developer=DeveloperDiagnostic(summary="cancelled"),
+            agent_sentence="cancelled",
+            details={},
+        ),
+    )
+    answer = instructions_input(
+        MessageId("answer"),
+        context_id=CONTEXT,
+        claimed_by=InputClaim(kind=InputClaimKind.CODE, consumer_id="wait"),
+    )
+    store = await _running(tmp_path, lost, answer)
+
+    await _settle(store, _settles("one", awaited=False))
+
+    settled = await _settled(store)
+    assert settled.wakes and settled.unread_answers == ("answer",)
+    waiting = await store.read(lambda rows: rows.where(INPUT, "unclaimed", "1"))
+    assert {str(entry.message_id) for entry in waiting} == {"answer", "one-settled"}
+    await store.log.close()
+
+
+async def test_a_namespace_commits_only_on_the_head_the_code_started_from(
+    tmp_path,
+) -> None:
+    store = await _running(tmp_path)
+    await _submit(store, _submission("two", turn=1))
+    await store.step(lambda tx: tx.put(_claim("two")))
+
+    await _settle(store, _settles("one", commits=True))
+    await _settle(store, _settles("two", commits=True))
+
+    head = await store.read(lambda rows: rows.get(NAMESPACE, "singleton"))
+    assert head is not None and head.code_run_claim_id == "one-claim"
+    assert (await _settled(store, "one")).outcome is CodeRunOutcome.SUCCEEDED
+    overtaken = await _settled(store, "two")
+    assert overtaken.outcome is CodeRunOutcome.CANCELLED
+    assert overtaken.namespace_commit is None
+    await store.log.close()
+
+
+async def test_code_of_replaced_instructions_ends_cancelled(tmp_path) -> None:
+    store = await _running(tmp_path)
+    await store.step(lambda tx: tx.put(CodeGoalRevision(value=1)))
+
+    await _settle(store, _settles("one", commits=True))
+
+    settled = await _settled(store)
+    assert settled.outcome is CodeRunOutcome.CANCELLED
+    assert settled.detail == CODE_RUN_GOAL_CHANGED
+    assert not settled.wakes and not settled.claimed_inline
+    assert await store.read(lambda rows: rows.get(NAMESPACE, "singleton")) is None
+    await store.log.close()
+
+
+@pytest.mark.parametrize("finished", [True, False])
+async def test_a_context_edit_applies_only_when_its_code_finished(
+    tmp_path, finished: bool
+) -> None:
+    store = await _running(tmp_path)
+    edit = ContextEdit(
+        version=0,
+        tail=ContextSegmentEdit(
+            entries=(ContextEditEntry(kind="note", text="Remember this."),)
+        ),
+    )
+
+    done = await _settle(
+        store,
+        _settles(
+            "one",
+            outcome=CodeRunOutcome.SUCCEEDED if finished else CodeRunOutcome.FAILED,
+            context_edit=edit,
+        ),
+    )
+
+    assert done.transaction is not None
+    names = [str(fact.meta.name) for fact in done.transaction.facts]
+    assert names == (
+        ["context.edited", "code_run.settled"] if finished else ["code_run.settled"]
+    )
+    settled = await _settled(store)
+    assert settled.context_edit is None
+    tail = (await store.read(read_sections)).tail
+    assert any(entry.text == "Remember this." for entry in tail) is finished
+    assert bool(settled.context_notes) is not finished
+    await store.log.close()
+
+
+async def test_the_files_code_read_are_its_reads_and_the_latest_ones(tmp_path) -> None:
+    store = await _running(tmp_path)
+
+    def read(version: str) -> SourceRead:
+        return SourceRead(
+            source="/work/a.txt",
+            version=SourceVersion(kind=SourceVersionKind.DIGEST, value=version),
+        )
+
+    await _settle(
+        store,
+        _settles(
+            "one",
+            source_reads=CapturedSourceReads(
+                operation_id=OperationId("reads"), reads=(read("old"), read("new"))
+            ),
+        ),
+    )
+
+    assert await store.read(
+        lambda rows: latest_read_of(
+            rows, "/work/a.txt", claim_id=MessageId("another-claim")
+        )
+    ) == (read("new"),)
+    settled = await _settled(store)
+    assert settled.source_reads is None and settled.operations == ()
+    await store.log.close()
+
+
+async def test_a_settlement_that_dies_midway_leaves_the_code_running(tmp_path) -> None:
+    store = await _running(tmp_path)
+    before = await store.everything()
+
+    class Died(BaseException):
+        pass
+
+    def dies(tx, data) -> None:
+        code_run_commands.settle_code_run(tx, data)
+        raise Died
+
+    data = _settles("one", awaited=False, commits=True)
+    with pytest.raises(Died):
+        await store.run(
+            {SETTLE_CODE_RUN: row_command(SettleCodeRun, dies)},
+            SETTLE_CODE_RUN,
+            data,
+            command_id="one-settle",
+        )
+    assert await store.everything() == before
+
+    done = await _settle(store, data)
+    assert done.transaction is not None
+    assert await store.read(lambda rows: rows.get(INPUT, "one-settled")) is not None
+    await store.log.close()
+
+
+async def test_repeated_code_without_effect_reaches_the_limit(tmp_path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", _inference())
+    limited = []
+    for number in range(7):
+        name = f"run-{number}"
+        await _submit(store, _submission(name, turn=number))
+        await store.step(lambda tx, name=name: tx.put(_claim(name)))
+        await _settle(store, _settles(name))
+        limited.append((await _settled(store, name)).progress_limited)
+    assert limited == [False] * 5 + [True] * 2
+    await store.log.close()

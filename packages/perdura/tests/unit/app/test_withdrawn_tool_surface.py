@@ -1,6 +1,7 @@
 """Object authority and callable catalog availability are separate facts."""
 
 import pytest
+from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
@@ -50,7 +51,7 @@ def _registry(availability: CallableAvailability = AVAILABLE) -> PluginRegistry:
         availability=availability,
     )
     reader = type("ContextReader", (Tool,), {"contract": spec})
-    registry.register_tool(reader, module="contexts")
+    register_tool_classes(registry, "contexts", tools=(reader,))
     return registry
 
 
@@ -115,7 +116,7 @@ async def test_one_object_none_does_not_hide_a_tool_that_can_read_another_object
         _rule(blocked, PermissionLevel.NONE), _rule(allowed, PermissionLevel.READ)
     )
     registry = _registry()
-    snapshot = registry.build_context_tool_docs_snapshot(resolve_context(lineage))
+    snapshot = registry.context_tool_docs(resolve_context(lineage))
     assert any(
         spec.module == "contexts" and spec.name == "read"
         for spec in snapshot.tool_specs
@@ -146,7 +147,7 @@ async def test_one_object_none_does_not_hide_a_tool_that_can_read_another_object
 def test_actual_role_availability_still_controls_the_callable(
     availability, worker, visible
 ):
-    snapshot = _registry(availability).build_context_tool_docs_snapshot(
+    snapshot = _registry(availability).context_tool_docs(
         resolve_context(_lineage(worker=worker))
     )
     assert (

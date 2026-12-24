@@ -1,6 +1,6 @@
-"""Revision 3 to 4: retire WorkItem waits, timed suspends and old event actions.
+"""Upgrade transform: retire WorkItem waits, timed suspends and old event actions.
 
-A store written before this revision can hold records of mechanisms that no
+A revision 1 store can hold records of mechanisms that no
 longer exist. This step rewrites them to the shapes the running Context writes
 now, or removes them where nothing replaces them:
 
@@ -20,7 +20,7 @@ now, or removes them where nothing replaces them:
   about a retired wait is removed with its deliveries, and the settlement of
   an event `spawn` command is no longer a conversation input.
 
-Record payloads are read unpacked and written back packed as revision 3
+Record payloads are read unpacked and written back packed as the current format
 stores them, with the digest of the unpacked canonical text. The log is
 untouched.
 """
@@ -43,11 +43,9 @@ from perdura.kernel.context.message_migrations import (
     without_retired_boundary,
 )
 from perdura.primitive.identities import SchemaVersion
-from perdura.primitive.json import canonical_json
 
-from .generation_upgrade import register_generation_migrator
-from .partition_rewrite import reseal_partition_root
-from .record_payload import pack_record_payload, unpack_record_payload
+from .record_payload import unpack_record_payload
+from .released_upgrade.stored_records import delete_records, rewrite_record
 from .retired_partitions import RetiredPartition
 
 type _Payload = JsonObject
@@ -65,14 +63,12 @@ _RETIRED_SUBSCRIPTION_FIELDS = (
     "spawn_failure_streak",
 )
 _KEPT_HOLDS = frozenset({"no_progress"})
-_UPDATE_BATCH = 10_000
 # The length a NeedsDecision reason may have, and the part of a webhook
 # delivery that is printed beside it.
 _REASON_CHARS = 2000
 _EVENT_SHOWN_CHARS = 3000
 
 
-@register_generation_migrator(from_generation=3, to_generation=4)
 def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
     connection.execute(f"DROP INDEX IF EXISTS {_RETIRED_INDEX}")
     scope = connection.execute(
@@ -101,12 +97,8 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
                 _without_messages(retired_frames | spawn_inputs),
             ),
         )
-        removed = False
         for partition, rewrite in rewrites:
-            removed = _rewrite_partition(connection, partition, rewrite) or removed
-        if removed:
-            reseal_partition_root(connection)
-    connection.execute("PRAGMA user_version = 4")
+            _rewrite_partition(connection, partition, rewrite)
 
 
 def _subscription(record: _Payload) -> _Payload | None:
@@ -349,65 +341,23 @@ def _rewrite_partition(
     connection: sqlite3.Connection,
     partition: RetiredPartition,
     rewrite: _Rewrite,
-) -> bool:
-    """Rewrite one partition's records; report whether any record was removed."""
+) -> None:
+    """Rewrite one partition's records; one rewritten to nothing is removed."""
 
     rows = connection.execute(
         "SELECT record_key, payload_json FROM actor_state_record "
         "WHERE partition = ? ORDER BY ordinal",
         (partition.value,),
     ).fetchall()
-    updates: list[tuple[str | bytes, str, str, str]] = []
-    kept: list[str] = []
     removed: list[str] = []
     for key, payload_json in rows:
         record = json.loads(unpack_record_payload(payload_json))
         rewritten = rewrite(record)
         if rewritten is None:
             removed.append(key)
-            continue
-        kept.append(key)
-        if rewritten is not record:
-            payload = canonical_json(rewritten)
-            updates.append(
-                (
-                    pack_record_payload(payload),
-                    sha256(payload.encode("utf-8")).hexdigest(),
-                    partition.value,
-                    key,
-                )
-            )
-    connection.executemany(
-        "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
-        "WHERE partition = ? AND record_key = ?",
-        updates,
-    )
-    if not removed:
-        return False
-    connection.executemany(
-        "DELETE FROM actor_state_record WHERE partition = ? AND record_key = ?",
-        ((partition.value, key) for key in removed),
-    )
-    # Ordinals stay a gapless sequence in their previous order.
-    moved = [(ordinal, key) for ordinal, key in enumerate(kept)]
-    for start in range(0, len(moved), _UPDATE_BATCH):
-        connection.executemany(
-            "UPDATE actor_state_record SET ordinal = ? "
-            "WHERE partition = ? AND record_key = ?",
-            [
-                (ordinal, partition.value, key)
-                for ordinal, key in moved[start : start + _UPDATE_BATCH]
-            ],
-        )
-    position = connection.execute(
-        "SELECT position FROM actor_state_root WHERE singleton = 1"
-    ).fetchone()[0]
-    connection.execute(
-        "UPDATE actor_state_partition SET record_count = ?, "
-        "last_changed_position = ? WHERE partition = ?",
-        (len(kept), position, partition.value),
-    )
-    return True
+        elif rewritten is not record:
+            rewrite_record(connection, partition.value, key, rewritten)
+    delete_records(connection, partition.value, removed)
 
 
 __all__ = ["retire_waits_and_event_actions"]

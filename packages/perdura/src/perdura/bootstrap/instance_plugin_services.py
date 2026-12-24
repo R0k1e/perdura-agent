@@ -180,11 +180,7 @@ async def compose_instance_plugin_services(
     ) -> tuple[PluginModulePackage, ...]:
         view = context_configurations().runtime_for(configuration)
         return tuple(
-            host.package_roots.module_package(
-                name=binding.name,
-                content_digest=binding.content_digest,
-                root=view.package_root(binding),
-            )
+            view.package(binding)
             for selection in configuration.plugins
             if (binding := selection.binding) is not None
         )

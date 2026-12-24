@@ -28,7 +28,6 @@ from helpers.queued_inference import (
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.app import context_dashboard_queries as dashboard_queries
 from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
@@ -94,7 +93,7 @@ async def _hand_off(
         host_server_state(host.app),
         context_id=workspace_id,
         predicate=lambda state: inference.unserved_turns == 0
-        and bool(facts := inference_read_facts(state))
+        and bool(facts := state.inference_facts)
         and all(fact.phase in SETTLED_RUN_PHASES for fact in facts),
         what="the workspace to take its turns and end its Inference",
     )

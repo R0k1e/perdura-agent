@@ -93,7 +93,14 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
     delivered = command.delivered
     operation = context.operations.require(delivered.operation_id)
-    if operation.run_id != delivered.owner_run_id:
+    # The upgrade of a released store names no Run on the Operation a Step
+    # made; the Run it was is the origin of its converted Inference.
+    converted = (
+        operation.run_id is None
+        and context.code_runs.admission_for_legacy_run(delivered.owner_run_id)
+        is not None
+    )
+    if operation.run_id != delivered.owner_run_id and not converted:
         raise ValueError(
             "A delivered result is told to the execution that created its Agent"
         )
@@ -138,8 +145,13 @@ def result_delivered_command_definition() -> CommandDefinition:
     )
 
 
+# The creator's own input: a released child tells it once its store opens.
+# Only ReleasedResultDelivery submits this command, and only for an Inference
+# the upgrade marked `owes_results`, so a native child never sends it. v0.1.4
+# declared the same notice with WakeAlways; a notice it already told stays
+# read, because the upgrade builds the Inbox from the stored frames.
 RESULT_DELIVERED_VISIBILITY = MessageVisibility(
-    inbox=False,
+    inbox=True,
     wake=WakeAlways(),
 )
 

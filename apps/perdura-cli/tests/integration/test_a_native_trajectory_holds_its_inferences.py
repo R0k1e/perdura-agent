@@ -10,12 +10,16 @@ from __future__ import annotations
 import functools
 import json
 import shutil
+import sqlite3
+from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 from threading import Event
 from zipfile import ZipFile
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
@@ -45,8 +49,25 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.runtime.execution import code_inference
+from perdura.infra.runtime.python_value_repository import python_value_id
 from perdura.kernel.context.inference_prompt_record import prompt_revision
-from perdura.primitive.identities import CommandId, ContextId, SecretRevision
+from perdura.kernel.execution.python_value import (
+    PYTHON_VALUE_FORMAT_ID,
+    PYTHON_VALUE_FORMAT_REVISION,
+    PythonValueChecksum,
+    PythonValueEncoding,
+    PythonValueManifest,
+    PythonValueProducer,
+    PythonValueProducerId,
+    PythonValueProducerKind,
+    PythonValueSlot,
+)
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    OccurredAt,
+    SecretRevision,
+)
 from pydantic import JsonValue, TypeAdapter
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
@@ -60,9 +81,16 @@ _STEP_MEMBERS = {
 }
 _STEP_HISTORY = (
     Path(__file__).resolve().parents[4]
-    / "packages/perdura/tests/fixtures/persisted/delegated_workspace_step_history_1"
+    / "packages/perdura/tests/fixtures/persisted/released_step_work_1/delegated"
 )
-_OLD_STEP_CODE = "await workspace.open('tracker-' + 'owner')\nreturn"
+# The code and text of the two Steps Personal ran under the released v0.1.4.
+_OLD_STEPS = (
+    (
+        "ws = await workspace.open('Build the tiny tracker app.')\nreturn",
+        "Hand the app to a workspace.",
+    ),
+    ("outcome = await ws.result()\nreturn", "The workspace returned; read it."),
+)
 _NO_PROMPT = (
     "the prompt of a model request whose prompt_message_id is null was not persisted"
 )
@@ -467,16 +495,16 @@ async def test_a_code_run_still_running_leaves_the_trajectory_incomplete(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.code_runs.running),
+                predicate=lambda state: bool(state.running_code),
                 what="the background CodeRun to start",
             )
             files = await _export(root, context_id, tmp_path / "trajectory.zip")
             # Reading the Instance leaves the code its live Host runs alone.
-            state = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
-            assert state.code_runs.running
-            assert not state.code_runs.settled
+            assert state.running_code
+            assert not state.code_run_ends
 
     (code_run,) = _rows(files, "code_runs.jsonl")
     assert code_run["outcome"] is None
@@ -512,7 +540,7 @@ async def test_an_inference_that_ran_full_is_named_by_the_one_that_continues(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: len(state.code_runs.turns) == 4,
+                predicate=lambda state: len(state.turns) == 4,
                 what="the work to go on after Maintenance",
             )
     files = await _export(root, context_id, tmp_path / "trajectory.zip")
@@ -558,14 +586,14 @@ async def test_a_request_asked_again_after_a_restart_names_its_own_prompt(
         inference.release_first_response()
         rules.write_text("Quote every price in yen.\n", encoding="utf-8")
         async with open_lane_host(root) as host:
-            await host_server_state(host.app).services.runtime.snapshot(
-                ContextId(context_id)
+            await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.code_runs.admissions)
-                and state.code_runs.active_inference() is None,
+                predicate=lambda state: bool(state.inferences)
+                and state.active_inference is None,
                 what="the request asked again to be answered",
             )
     files = await _export(root, context_id, tmp_path / "trajectory.zip")
@@ -635,20 +663,107 @@ async def test_a_secret_masked_in_the_prompt_record_stays_masked(
     }
 
 
-async def test_old_steps_and_native_work_are_both_exported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Native work on a Personal Context whose old Step an older Host recorded."""
+def _copy_step_history(root: Path) -> str:
+    """A copy of the store v0.1.4 wrote, and its Personal Context."""
 
     identities = json.loads((_STEP_HISTORY / "identities.json").read_text())
     personal_id = str(identities["personal_id"])
-    root = tmp_path / "instance"
     shutil.copytree(_STEP_HISTORY / "instance", root)
     # The fixture's empty owned directories have no tracked files.
-    for owner in (personal_id, str(identities["workspace_id"])):
+    for owner in (personal_id, *map(str, identities["workspace_ids"])):
         directory = context_store_root(root, ContextId(owner))
         for name in ("workspace", "shared", "resources"):
             (directory / name).mkdir(exist_ok=True)
+    return personal_id
+
+
+def _print_long_output(directory: Path, text: str) -> str:
+    """Make the first Step print `text` as v0.1.4 kept it: short, and whole aside."""
+
+    with closing(sqlite3.connect(directory / "domain.db")) as store, store:
+        key, payload = store.execute(
+            "SELECT record_key, payload_json FROM actor_state_record "
+            "WHERE partition = 'context.step' ORDER BY ordinal LIMIT 1"
+        ).fetchone()
+        step = json.loads(payload)
+        producer = PythonValueProducer(
+            kind=PythonValueProducerKind.STEP,
+            producer_id=PythonValueProducerId(step["step_id"]),
+        )
+        whole = python_value_id(producer, PythonValueSlot.STEP_TEXT_OUTPUT)
+        step["execution"]["text_output"] = {
+            "display": f"{text[:1000]}\n{text[-1000:]}",
+            "total_characters": len(text),
+            "body_ref": {"python_value_id": whole},
+        }
+        written = json.dumps(step)
+        store.execute(
+            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
+            "WHERE partition = 'context.step' AND record_key = ?",
+            (written, sha256(written.encode()).hexdigest(), key),
+        )
+    value = directory / "python-values" / whole
+    value.mkdir(parents=True)
+    (value / "value-graph.cloudpickle").write_bytes(text.encode())
+    manifest = PythonValueManifest(
+        format_id=PYTHON_VALUE_FORMAT_ID,
+        format_revision=PYTHON_VALUE_FORMAT_REVISION,
+        python_value_id=whole,
+        encoding=PythonValueEncoding.UTF8_TEXT,
+        byte_size=len(text.encode()),
+        checksum=PythonValueChecksum(sha256(text.encode()).hexdigest()),
+        producer=producer,
+        slot=PythonValueSlot.STEP_TEXT_OUTPUT,
+        created_at=OccurredAt(1),
+    )
+    (value / "manifest.json").write_text(manifest.model_dump_json())
+    return str(step["step_id"])
+
+
+@pytest.mark.parametrize("opened", [True, False])
+async def test_the_whole_text_an_old_step_printed_is_exported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, opened: bool
+) -> None:
+    """Also when the Host that upgraded the Instance stopped before the Context."""
+
+    root = tmp_path / "instance"
+    personal_id = _copy_step_history(root)
+    directory = context_store_root(root, ContextId(personal_id))
+    printed = "first line\n" + "retained evidence\n" * 1_700 + "last line\n"
+    step_id = _print_long_output(directory, printed)
+    released = shutil.copytree(directory, tmp_path / "released")
+    async with scripted_inference(root, monkeypatch, ()):
+        async with open_lane_host(root) as host:
+            await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(personal_id)
+            )
+    if not opened:
+        shutil.rmtree(directory)
+        shutil.copytree(released, directory)
+    before = (directory / "domain.db").read_bytes()
+    files = await _export(root, personal_id, tmp_path / "trajectory.zip")
+
+    assert (directory / "domain.db").read_bytes() == before
+    long, short = (row["archived"] for row in _rows(files, "code_runs.jsonl"))
+    assert isinstance(long, dict)
+    assert isinstance(short, dict)
+    assert long["code_run_id"] == step_id
+    assert len(long["stdout"]) + long["stdout_omitted"] == len(printed)
+    bodies = {
+        row["python_value_id"]: row["text"]
+        for row in _rows(files, "python_value_bodies.jsonl")
+    }
+    assert bodies[long["stdout_python_value_id"]] == printed
+    assert short["stdout_python_value_id"] is None
+
+
+async def test_old_steps_and_native_work_are_both_exported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native work on a Personal Context whose old Steps the released v0.1.4 ran."""
+
+    root = tmp_path / "instance"
+    personal_id = _copy_step_history(root)
     script = (code_tool_turn("Add again.", "total = 4\ntotal"), "Four.")
     async with scripted_inference(root, monkeypatch, script) as inference:
         async with open_lane_host(root) as host:
@@ -658,25 +773,30 @@ async def test_old_steps_and_native_work_are_both_exported(
         received = len(inference.received_payloads)
     files = await _export(root, personal_id, tmp_path / "trajectory.zip")
 
-    assert set(files) >= _STEP_MEMBERS
-    # The old Step keeps its own rows, and its calls name it.
-    (step,) = _rows(files, "steps.jsonl")
-    assert step["generated_code"] == _OLD_STEP_CODE
-    step_id = step["step_id"]
-    (completion,) = _rows(files, "completions.jsonl")
-    assert completion["step_id"] == step_id
-    assert completion["assistant_text"] == "Open it."
-    assert [row["step_id"] for row in _rows(files, "step_prompts.jsonl")] == [step_id]
-    old_calls = [row for row in _rows(files, "operations.jsonl") if row["step_id"]]
-    assert {row["step_id"] for row in old_calls} == {step_id}
-    assert {row["code_run_id"] for row in old_calls} == {None}
-    assert "workspace.open" in {_request_name(row) for row in old_calls}
+    # The upgrade made each old Step a CodeRun of the Inference its Run
+    # became; no Step member is left.
+    assert not _STEP_MEMBERS & set(files)
+    inferences = _rows(files, "inferences.jsonl")
+    code_runs = _rows(files, "code_runs.jsonl")
+    old_runs = [row for row in code_runs if row["archived"] is not None]
+    assert [row["code"] for row in old_runs] == [code for code, _text in _OLD_STEPS]
+    old_turns = [row for row in inferences if row["run_id"] is not None]
+    assert [row["code_run_id"] for row in old_turns] == [
+        row["code_run_id"] for row in old_runs
+    ]
+    assert [row["inference_id"] for row in old_turns] == [
+        row["inference_id"] for row in old_runs
+    ]
+    assert {row["outcome"] for row in old_turns} == {"code"}
+    assert "workspace.open" in {
+        _request_name(row) for row in _rows(files, "operations.jsonl")
+    }
 
-    # The native work is one Inference with its CodeRun, beside the Step.
-    coded, ended = _rows(files, "inferences.jsonl")
+    # The native work is one Inference with its CodeRun, beside the old ones.
+    coded, ended = (row for row in inferences if row["run_id"] is None)
     assert [row["outcome"] for row in (coded, ended)] == ["code", "ended"]
     assert coded["inference_id"] == ended["inference_id"]
-    (code_run,) = _rows(files, "code_runs.jsonl")
+    (code_run,) = (row for row in code_runs if row["archived"] is None)
     assert code_run["code"] == "total = 4\ntotal"
     assert code_run["code_run_id"] == coded["code_run_id"]
     assert code_run["inference_id"] == coded["inference_id"]
@@ -684,14 +804,18 @@ async def test_old_steps_and_native_work_are_both_exported(
     assert [
         prompts[row["prompt_message_id"]]["inference_id"] for row in (coded, ended)
     ] == [coded["inference_id"]] * 2
-    # The old Run's naming request names no Inference.
-    (naming,) = (row for row in prompts.values() if row["purpose"] == "naming")
-    assert (naming["inference_id"], naming["names_inference_id"]) == (None, None)
+    # A naming request of an old Run names no Inference.
+    assert all(
+        (row["inference_id"], row["names_inference_id"]) == (None, None)
+        for row in prompts.values()
+        if row["purpose"] == "naming"
+    )
 
     usage = _object(files, "canonical/usage.json")
     assert received == 2
-    # The native requests and the one the old Host recorded are counted once.
-    assert usage["request_count"] == received + 1
-    assert usage["step_count"] == usage["code_run_count"] == 1
-    assert usage["inference_count"] == 1
+    # The native requests and the two the old Host recorded are counted once.
+    assert usage["request_count"] == received + len(_OLD_STEPS)
+    assert usage["step_count"] == 0
+    assert usage["code_run_count"] == 1 + len(_OLD_STEPS)
+    assert usage["inference_count"] == 1 + len(old_turns)
     assert (usage["input_tokens"], usage["output_tokens"]) == shown

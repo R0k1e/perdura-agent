@@ -26,7 +26,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
+from helpers.context_sandbox_profile import code_authority, compiled_for_code
 from helpers.plugin_acquisition_context import CurrentLineage
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -91,21 +92,14 @@ from perdura.infra.runtime.sandbox.subprocess_launcher import (
     SandboxSubprocessKind,
     build_isolated_subprocess_cmd,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.models import AttemptOrdinal
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.models import RunInvocation
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId, RunId
 
 _seatbelt_required = pytest.mark.skipif(
     platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
@@ -284,18 +278,12 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
         )
     )
     state = state.model_copy(update={"record": current.record})
-    lineage = ContextLineage(nodes=(state.record,))
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=context_id,
-            run_id=run_id,
-            operation_id=OperationId("private-read"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
+    # full-access releases the filesystem boundary. The protected-read denial
+    # is proved under workspace-write.
+    authority = code_authority(
+        state.record,
+        LOCAL_INSTANCE_ID,
+        defaults=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
     )
     projection = build_context_filesystem_projection(
         context_id=context_id,
@@ -333,20 +321,9 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
         sealed_runtime_roots=lambda root: (),
         plugin_packages=lambda activation: (),
     )
-    return resolver(
-        activation=RunActivation(
-            run=run_by_id(state, run_id),
-            attempt=AttemptOrdinal(1),
-            # full-access releases the filesystem boundary. The protected-read
-            # denial is proved under workspace-write.
-            settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
-            file_policy=CurrentFilePolicy(
-                instance_id=LOCAL_INSTANCE_ID,
-                context_id=context_id,
-                goal_epoch=state.record.permission_goal_epoch,
-                lineage=lineage,
-            ),
-        ),
+    return compiled_for_code(
+        resolver,
+        authority,
         projection=projection,
         runtime_root=layout.runtime_root,
         environment_root=layout.workdir / "environment",

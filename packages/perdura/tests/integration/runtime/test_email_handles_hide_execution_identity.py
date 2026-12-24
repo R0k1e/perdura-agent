@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -20,8 +21,8 @@ from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -91,10 +92,11 @@ async def test_email_handles_continue_across_executions_and_refuse_a_replaced_le
                     "Reconnect the mailbox",
                 ):
                     await converse(host, context_id, message)
-                    state = await host_server_state(host.app).services.runtime.snapshot(
-                        ContextId(context_id)
+                    state = await view_context(
+                        host_server_state(host.app).services.runtime,
+                        ContextId(context_id),
                     )
-                    ended = state.code_runs.settled[-1]
+                    ended = state.code_run_ends[-1]
                     assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
                     if message == "Save the mailbox profile":
                         configuration = next(

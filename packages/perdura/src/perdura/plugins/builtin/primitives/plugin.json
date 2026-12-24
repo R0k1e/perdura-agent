@@ -11,13 +11,7 @@
       "description": {
         "en": "The basic tools every Agent has.",
         "zh-CN": "每个 Agent 都具备的基础工具。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.primitives.tool_result",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }

@@ -1,11 +1,12 @@
-"""Bring the work an Agent did in Steps into its context sections, once.
+"""Bring the work an Agent did in a released build into its context sections, once.
 
-An Agent whose earlier work ran in Steps has that work only in its Step
-records, which no inference reads. Before its first inference one Command
-reads them here and writes what the Agent did since its last Maintenance into
-the tail, as a CodeRun would have left it, and an earlier compressed summary
-into the work history. The snapshot records how far it read, so nothing is
-written twice and nothing reads the Steps for a prompt again.
+A released build ran an Agent's code in Steps; the upgrade keeps each as a
+CodeRun with its archive, which no inference reads. Before its first
+inference one Command reads them here and writes what the Agent did since its
+last Maintenance into the tail, as a CodeRun would have left it, and an
+earlier compressed summary into the work history. The snapshot records how
+far it read, so nothing is written twice and nothing reads the archive for a
+prompt again.
 
 Entries are only added, each at its own time. An Agent that already worked
 natively keeps what it wrote or edited there, in its own order.
@@ -15,8 +16,6 @@ from __future__ import annotations
 
 import json
 
-from perdura.abi.execution.agent_failure import agent_error_text
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -25,7 +24,11 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import Message, MessageMeta, RuntimeMessageSource
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.plugin.provider import ModelCompletion
+from perdura.kernel.context.archived_code_run import (
+    ArchivedCodeRun,
+    ArchivedCodeRunStatus,
+)
+from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunRecord
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import (
     ENTRY_SOURCE_LIMIT,
@@ -41,22 +44,11 @@ from perdura.kernel.context.context_tail import (
     seeded_sections,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import StepTerminalKind
-from perdura.kernel.execution.step_decision import (
-    MODEL_INFER_SYSCALL,
-    AgentCompletionParsePolicy,
-    ParsedAgentCompletion,
-    StepCompletionRefused,
-    parse_agent_completion,
-)
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
     default_fingerprint_projector,
 )
-from perdura.kernel.run.maintenance_round import normal_steps_since_maintenance
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
 )
@@ -74,10 +66,6 @@ _INTERRUPTED = (
     "It stopped while its code ran: whether the rest ran or took effect is "
     "unknown, and it is not run again."
 )
-_OUTCOMES = {
-    StepTerminalKind.COMPLETED: "succeeded",
-    StepTerminalKind.CANCELLED: "cancelled",
-}
 
 
 class StepsCarried(BaseModel):
@@ -99,33 +87,30 @@ class CarrySteps(BaseModel):
     source: RuntimeMessageSource
 
 
+def _archived_runs(
+    state: ContextState,
+) -> tuple[tuple[CodeRunRecord, ArchivedCodeRun], ...]:
+    """Each CodeRun a released build ran as a Step, in order, with its archive.
+
+    Only the state that holds the Context's history has them.
+    """
+
+    archive = {item.code_run_id: item for item in state.archived_code_runs}
+    return tuple(
+        (record, archive[str(record.code_run_id)])
+        for record in state.code_runs.records
+        if str(record.code_run_id) in archive
+    )
+
+
 def steps_to_carry(state: ContextState) -> int | None:
-    """How many Steps the sections must come to hold, None when they do."""
+    """How many CodeRuns the sections must come to hold, None when they do."""
 
-    through = int(legacy_steps.next_step_seq(state))
+    archived = _archived_runs(state)
+    if not archived:
+        return None
+    through = archived[-1][0].seq + 1
     return through if state.context_sections.head.carried_steps < through else None
-
-
-def _submitted_code(
-    state: ContextState, step: StepProjection
-) -> ParsedAgentCompletion | None:
-    """The code a Step ran, or was given before it was cut off."""
-
-    execution = step.execution
-    if execution is not None:
-        return ParsedAgentCompletion(
-            summary=execution.intent_summary, canonical_code=execution.canonical_code
-        )
-    decision = state.operations.decision_of(step.step_id)
-    if decision is None or decision.outcome is not OperationOutcome.SUCCEEDED:
-        return None
-    try:
-        return parse_agent_completion(
-            ModelCompletion.model_validate(decision.succeeded_result.value),
-            policy=AgentCompletionParsePolicy.NORMAL,
-        )
-    except StepCompletionRefused:
-        return None
 
 
 def _operation_line(operation: OperationRecord) -> str:
@@ -142,16 +127,18 @@ def _operation_line(operation: OperationRecord) -> str:
     return f"operation {name}: {outcome}"
 
 
-def _operation_lines(state: ContextState, step: StepProjection) -> tuple[str, ...]:
-    """What each call of the Step's code came to, the Runtime's own left out.
+def _operation_lines(state: ContextState, record: CodeRunRecord) -> tuple[str, ...]:
+    """What each call of the code came to, the Runtime's own left out.
 
     One call may be several operations; they say the same thing once.
     """
 
+    if record.claim_id is None:
+        return ()
     lines: dict[tuple[str, str], str] = {}
-    for operation in state.operations.originated_by_step(step.step_id):
+    for operation in state.operations.of_code_run(record.claim_id):
         request = operation.request
-        if request.name == MODEL_INFER_SYSCALL or (
+        if (
             request.tool_name is None
             and operation.outcome is OperationOutcome.SUCCEEDED
         ):
@@ -162,69 +149,55 @@ def _operation_lines(state: ContextState, step: StepProjection) -> tuple[str, ..
     return tuple(lines.values())
 
 
-def _outcome_text(state: ContextState, step: StepProjection) -> str:
-    terminal = step.terminal
-    if terminal is None:
-        raise ValueError("Only an ended Step leaves an outcome")
-    execution = step.execution
-    error = terminal.error
+def _outcome_text(
+    state: ContextState, record: CodeRunRecord, archived: ArchivedCodeRun
+) -> str:
     lines: list[str] = []
-    if terminal.interruption is not None:
-        lines.append(f"Step {int(step.seq)} interrupted")
-        lines.append(
-            "None of its code ran."
-            if terminal.interrupted_before_code
-            else _INTERRUPTED
-        )
+    interrupted = archived.status is ArchivedCodeRunStatus.INTERRUPTED
+    if interrupted:
+        lines.append(f"Step {record.seq} interrupted")
+        lines.append("None of its code ran." if archived.before_code else _INTERRUPTED)
     else:
-        ended = _OUTCOMES.get(terminal.kind, "failed")
-        if error is not None and error.return_not_taken:
-            ended = _OUTCOMES[StepTerminalKind.COMPLETED]
-        lines.append(f"Step {int(step.seq)} {ended}")
-    output = terminal.output or terminal.execution_result
-    if output is not None and output.value_excerpt is not None:
-        lines.append(f"value: {output.value_excerpt}")
-    if execution is not None and execution.text_output.display:
-        lines.append(f"stdout:\n{execution.text_output.display}")
-    if error is not None and terminal.interruption is None:
-        stated = agent_error_text(error, stated_by_row=False)
-        if stated:
-            lines.append(stated)
-    lines.extend(_operation_lines(state, step))
+        lines.append(f"Step {record.seq} {archived.status.value}")
+    if archived.value is not None:
+        lines.append(f"value: {archived.value}")
+    if archived.stdout:
+        lines.append(f"stdout:\n{archived.stdout}")
+    if archived.error is not None and not interrupted:
+        lines.append(archived.error.summary)
+    lines.extend(_operation_lines(state, record))
     return "\n".join(lines)
 
 
 def _step_entries(
-    state: ContextState, step: StepProjection
+    state: ContextState, record: CodeRunRecord, archived: ArchivedCodeRun
 ) -> tuple[tuple[OccurredAt, ContextEntry], ...]:
-    """The code of one Step and how it ended, each at its time."""
+    """The code of one CodeRun and how it ended, each at its time."""
 
-    terminal = step.terminal
-    if terminal is None or step.terminal_at is None:
-        return ()
-    code = _submitted_code(state, step)
-    if code is None and terminal.interruption is not None:
+    code_run_id = str(record.code_run_id)
+    if archived.code is None and archived.status is ArchivedCodeRunStatus.INTERRUPTED:
         # It was cut off before the model answered: there is nothing to know.
         return ()
-    source = (str(step.step_id),)
+    ended_at = record.settled_at or record.submitted_at
+    source = (code_run_id,)
     ended = ContextEntry(
-        id=fact_entry_id(SETTLEMENT_KIND, str(step.step_id)),
+        id=fact_entry_id(SETTLEMENT_KIND, code_run_id),
         kind=SETTLEMENT_KIND,
-        text=_outcome_text(state, step)[:ENTRY_TEXT_CHARS],
+        text=_outcome_text(state, record, archived)[:ENTRY_TEXT_CHARS],
         sources=source,
     )
-    if code is None:
-        return ((step.terminal_at, ended),)
-    head = f"Step {int(step.seq)}"
-    if code.summary is not None:
-        head += f" {json.dumps(code.summary, ensure_ascii=False)}"
+    if archived.code is None:
+        return ((ended_at, ended),)
+    head = f"Step {record.seq}"
+    if record.title is not None:
+        head += f" {json.dumps(record.title, ensure_ascii=False)}"
     submitted = ContextEntry(
-        id=fact_entry_id(CODE_KIND, str(step.step_id)),
+        id=fact_entry_id(CODE_KIND, code_run_id),
         kind=CODE_KIND,
-        text=f"{head}\n{code.canonical_code}"[:ENTRY_TEXT_CHARS],
+        text=f"{head}\n{archived.code}"[:ENTRY_TEXT_CHARS],
         sources=source,
     )
-    return ((step.started_at, submitted), (step.terminal_at, ended))
+    return ((record.submitted_at, submitted), (ended_at, ended))
 
 
 def _entry_times(
@@ -275,55 +248,81 @@ def _in_time_order(
     return (*merged, *(entry for _, entry in waiting))
 
 
+def _summarized(
+    archived: tuple[tuple[CodeRunRecord, ArchivedCodeRun], ...],
+) -> tuple[int, ContextEntry] | None:
+    """The summary that replaced the earlier CodeRuns, and the last it covers."""
+
+    last = next(
+        (
+            index
+            for index in range(len(archived) - 1, -1, -1)
+            if archived[index][1].history_summary is not None
+        ),
+        None,
+    )
+    if last is None:
+        return None
+    record, item = archived[last]
+    covered = [str(each.code_run_id) for each, _ in archived[: last + 1]]
+    return record.seq, ContextEntry(
+        id=context_entry_id("seed", "steps", str(record.seq)),
+        kind="history",
+        text=f"Steps 0 to {record.seq}, summarized:\n{item.history_summary}"[
+            :ENTRY_TEXT_CHARS
+        ],
+        sources=tuple(covered[-ENTRY_SOURCE_LIMIT:]),
+    )
+
+
 def _with_summary(
-    state: ContextState, history: tuple[ContextEntry, ...]
+    archived: tuple[tuple[CodeRunRecord, ArchivedCodeRun], ...],
+    history: tuple[ContextEntry, ...],
 ) -> tuple[ContextEntry, ...]:
     """The work history with the summary that replaced older Steps, if any."""
 
-    compacted = legacy_steps.conversation_lineage(state).code_history
-    through = compacted.compacted_until_step_index
-    if through is None:
+    summarized = _summarized(archived)
+    if summarized is None:
         return history
-    covered = [
-        step for step in legacy_steps.retained_steps(state) if step.seq <= through
-    ]
-    summary = ContextEntry(
-        id=context_entry_id("seed", "steps", str(int(through))),
-        kind="history",
-        text=f"Steps 0 to {int(through)}, summarized:\n{compacted.compacted_text}"[
-            :ENTRY_TEXT_CHARS
-        ],
-        sources=tuple(str(step.step_id) for step in covered[-ENTRY_SOURCE_LIMIT:]),
-    )
+    through, summary = summarized
     if any(entry.id == summary.id for entry in history):
         return history
-    maintained = max(
-        (
-            step.seq
-            for step in legacy_steps.retained_steps(state)
-            if step.mode is StepMode.MAINTENANCE
-        ),
-        default=None,
-    )
+    maintained = _last_maintenance(archived)
     if maintained is not None and maintained > through:
         return (summary, *history)
     return (*history, summary)
 
 
-def carried_sections(state: ContextState, through: int) -> ContextSections:
-    """The sections with the work of the Steps before ``through`` in them."""
+def _last_maintenance(
+    archived: tuple[tuple[CodeRunRecord, ArchivedCodeRun], ...],
+) -> int | None:
+    return max(
+        (
+            record.seq
+            for record, _ in archived
+            if record.origin is CodeRunOrigin.MAINTENANCE
+        ),
+        default=None,
+    )
 
+
+def carried_sections(state: ContextState, through: int) -> ContextSections:
+    """The sections with the work of the CodeRuns before ``through`` in them."""
+
+    archived = _archived_runs(state)
     sections = seeded_sections(state)
     first = sections.head.carried_steps
-    compacted = legacy_steps.conversation_lineage(
-        state
-    ).code_history.compacted_until_step_index
+    summarized = _summarized(archived)
+    compacted = None if summarized is None else summarized[0]
+    maintained = _last_maintenance(archived)
     carried = [
         timed
-        for step in normal_steps_since_maintenance(state)
-        if first <= int(step.seq) < through
-        and (compacted is None or step.seq > compacted)
-        for timed in _step_entries(state, step)
+        for record, item in archived
+        if record.origin is CodeRunOrigin.INFERENCE
+        and first <= record.seq < through
+        and (maintained is None or record.seq > maintained)
+        and (compacted is None or record.seq > compacted)
+        for timed in _step_entries(state, record, item)
     ]
     unedited = sections.head.maintenance
     if unedited is not None and sections.staged_edits_of(unedited.run_id):
@@ -339,7 +338,7 @@ def carried_sections(state: ContextState, through: int) -> ContextSections:
         ],
         _entry_times(state, sections.tail),
     )
-    history = _with_summary(state, sections.history)
+    history = _with_summary(archived, sections.history)
     head = updated.head.model_copy(update={"carried_steps": through})
     if head.maintenance is not None:
         # The Maintenance that starts with this inference maintains them too.
@@ -358,7 +357,7 @@ def carried_sections(state: ContextState, through: int) -> ContextSections:
 def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if not isinstance(data, CarrySteps) or not isinstance(state, ContextState):
         raise ValueError("Carrying Steps requires Context state")
-    if legacy_steps.has_active_step(state) or steps_to_carry(state) != data.through:
+    if steps_to_carry(state) != data.through:
         raise ContextCommandRefused("These Steps are not the ones left to carry")
     return (
         Message(

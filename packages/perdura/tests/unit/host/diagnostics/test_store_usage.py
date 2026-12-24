@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
@@ -16,8 +17,6 @@ from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 

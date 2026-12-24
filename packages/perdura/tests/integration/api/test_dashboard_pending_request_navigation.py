@@ -23,7 +23,6 @@ from helpers.subprocess_environment import node_executable, subprocess_environme
 from perdura.abi.json import JsonObject
 from perdura.contracts.dashboard.contexts import DashboardAttentionView
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -374,8 +373,8 @@ async def test_approval_from_home_wakes_the_requesting_workspace(
             parked = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
-                and snapshot.code_runs.active_inference() is None,
+                predicate=lambda snapshot: bool(snapshot.code_run_ends)
+                and snapshot.active_inference is None,
                 what="the approval request's inference to end",
             )
             response = await host.http.get("/ui-api/v1/attention")
@@ -406,16 +405,14 @@ async def test_approval_from_home_wakes_the_requesting_workspace(
             continued = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda snapshot: len(snapshot.code_runs.settled)
-                > len(parked.code_runs.settled)
-                and snapshot.code_runs.active_inference() is None,
+                predicate=lambda snapshot: len(snapshot.code_run_ends)
+                > len(parked.code_run_ends)
+                and snapshot.active_inference is None,
                 what="the workspace to run code after the browser approval",
             )
-            resumed = continued.code_runs.settled[len(parked.code_runs.settled)]
+            resumed = continued.code_run_ends[len(parked.code_run_ends)]
             assert resumed.outcome is CodeRunOutcome.SUCCEEDED, resumed
-            assert len(inference_read_facts(continued)) > len(
-                inference_read_facts(parked)
-            )
+            assert len(continued.inference_facts) > len(parked.inference_facts)
 
 
 pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]

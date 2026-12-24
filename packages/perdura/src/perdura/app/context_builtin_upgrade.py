@@ -7,8 +7,8 @@ Builtins are part of the running Host. Their digest is the digest of their
 source, so a source update changes it without a version change. Before any
 Context owner opens, each Context with changed Builtin pins or configuration
 commits one native `context.upgrade_builtin_plugins` Command. The same Command
-gives each unfinished Run and the unfinished Inference the shipped Builtins;
-their other Plugins keep their exact packages.
+gives the unfinished Inference the shipped Builtins; its other Plugins keep
+their exact packages.
 The change of execution identity is a canonical fact; history is unchanged.
 
 A configuration the shipped Builtin does not accept stays stored under the
@@ -46,18 +46,16 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.models import (
-    ContextDefinitionPin,
     ContextMetadata,
     ContextPluginConfiguration,
 )
 from perdura.kernel.context.plugin_commands import (
     ContextBuiltinPluginUpgrade,
     InferenceBuiltinPluginUpgrade,
-    RunBuiltinPluginUpgrade,
     RunBuiltinReplacement,
     UpgradeContextBuiltinPlugins,
 )
-from perdura.kernel.context.resolution import ResolvedContext, with_builtin_bindings
+from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.plugins import InstancePluginState
 from perdura.kernel.messaging.command import Command
@@ -70,7 +68,6 @@ from perdura.kernel.plugin_configuration import (
     ValidatedPluginConfig,
     validate_plugin_config_payload,
 )
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandName,
@@ -78,7 +75,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    PluginContentDigest,
     PluginName,
     RuntimeComponentId,
 )
@@ -93,8 +89,6 @@ class ContextBuiltinSnapshot:
     bindings: tuple[PluginBinding, ...]
     configurations: tuple[ContextPluginConfiguration, ...]
     disabled_plugins: tuple[PluginName, ...]
-    definition_pins: tuple[ContextDefinitionPin, ...]
-    unfinished_runs: tuple[RunRecord, ...]
     unfinished_inference: InferenceExecution | None = None
 
 
@@ -228,12 +222,9 @@ class ContextBuiltinRepin:
                 or name in local_names
                 or name in state.disabled_plugins
                 or original.config.content_digest == package.content_digest
-                or not _inherits_repin(
-                    state.metadata.parent_context_id,
-                    name,
-                    original.config.content_digest,
-                    package,
-                    owners,
+                or _saved_for_a_package(original, catalog)
+                or not _inherits_shipped(
+                    state.metadata.parent_context_id, name, package, owners
                 )
             ):
                 continue
@@ -243,12 +234,6 @@ class ContextBuiltinRepin:
                 )
             except _ConfigurationNotAccepted as refusal:
                 refused[name] = str(refusal)
-        runs = tuple(
-            upgrade
-            for run in state.unfinished_runs
-            if (upgrade := self._run_upgrade(run, shipped, message_id, refused))
-            is not None
-        )
         inference = (
             None
             if state.unfinished_inference is None
@@ -275,7 +260,7 @@ class ContextBuiltinRepin:
                     ),
                 )
             )
-        if not (upgrades or releases or inherited_configurations or runs or inference):
+        if not (upgrades or releases or inherited_configurations or inference):
             return state
         payload = UpgradeContextBuiltinPlugins(
             context_id=context_id,
@@ -284,7 +269,6 @@ class ContextBuiltinRepin:
             upgrades=tuple(upgrades),
             releases=tuple(releases),
             inherited_configurations=tuple(inherited_configurations),
-            runs=runs,
             inference=inference,
             message_id=message_id,
             occurred_at=self._catalog.command_time(),
@@ -304,39 +288,14 @@ class ContextBuiltinRepin:
         )
         logger.info(
             "Context Builtin pins follow the shipped Builtins: context_id={} "
-            "plugins={} inherited_configurations={} released={} runs={} "
-            "inference={}",
+            "plugins={} inherited_configurations={} released={} inference={}",
             context_id,
             [str(item.old_binding.name) for item in upgrades],
             [str(item.name) for item in inherited_configurations],
             [str(item.name) for item in releases],
-            [str(item.run_id) for item in runs],
             None if inference is None else str(inference.inference_id),
         )
         return await self._runtime.read_builtin_snapshot(context_id)
-
-    def _run_upgrade(
-        self,
-        run: RunRecord,
-        shipped: dict[PluginName, PluginPackageRegistration],
-        message_id: MessageId,
-        refused: dict[PluginName, str],
-    ) -> RunBuiltinPluginUpgrade | None:
-        """The shipped Builtins one unfinished Run goes on with."""
-
-        upgrades, releases = self._unfinished_builtins(
-            run.configuration,
-            run.invocation.context_id,
-            frozenset(pin.plugin_name for pin in run.execution_skills),
-            shipped,
-            message_id,
-            refused,
-        )
-        if not (upgrades or releases):
-            return None
-        return RunBuiltinPluginUpgrade(
-            run_id=run.invocation.run_id, upgrades=upgrades, releases=releases
-        )
 
     def _inference_upgrade(
         self,
@@ -481,72 +440,6 @@ class ContextBuiltinRepin:
             raise _ConfigurationNotAccepted(str(error)) from error
 
 
-def settled_run_configuration(
-    run: RunRecord, *, registry: PluginRegistry, catalog: InstancePluginState
-) -> ResolvedContext:
-    """What a settled Run ran with, over the Builtins this Host ships.
-
-    Its Handles, its deliveries and its configuration stay readable after a
-    release, while the stored Run keeps what it was admitted with. A saved value
-    the shipped Builtin does not accept is not in effect, as in its Context.
-    """
-
-    shipped = {item.manifest.name: item for item in registry.list_plugin_packages()}
-    stored = {item.name for item in (*catalog.packages, *catalog.refused_packages)}
-    configuration = run.configuration
-    replacements: dict[PluginBinding, PluginBinding] = {}
-    released: set[PluginName] = set()
-    for selected in configuration.plugins:
-        binding = selected.binding
-        if binding is None:
-            continue
-        package = shipped.get(binding.name)
-        if package is None:
-            if binding.name not in stored:
-                released.add(binding.name)
-        elif (binding.version, binding.content_digest) != (
-            package.manifest.version,
-            package.content_digest,
-        ):
-            replacements[binding] = binding.model_copy(
-                update={
-                    "version": package.manifest.version,
-                    "content_digest": package.content_digest,
-                }
-            )
-    if not (replacements or released):
-        return configuration
-    digests = {item.name: item.content_digest for item in replacements}
-    saved = (
-        *configuration.instance_configurations,
-        *(
-            item
-            for scope in configuration.configuration_scopes
-            for item in scope.configurations
-        ),
-    )
-    refused = frozenset(
-        item.name
-        for item in saved
-        if digests.get(item.name) == item.config.content_digest
-        and plugin_configuration_refusal(
-            registry,
-            shipped[item.name],
-            item.config,
-            provider_owner=instance_config_provider_owner(
-                registry, item.name, shipped[item.name].manifest.version
-            ),
-        )
-        is not None
-    )
-    return with_builtin_bindings(
-        configuration,
-        replacements=replacements,
-        released=frozenset(released),
-        refused=refused,
-    )
-
-
 def _saved_for_a_package(
     configured: ContextPluginConfiguration, catalog: InstancePluginState
 ) -> bool:
@@ -559,13 +452,14 @@ def _saved_for_a_package(
     )
 
 
-def _inherits_repin(
+def _inherits_shipped(
     parent_id: ContextId | None,
     name: PluginName,
-    previous_digest: PluginContentDigest,
     package: PluginPackageRegistration,
     owners: dict[ContextId, ContextBuiltinSnapshot],
 ) -> bool:
+    """Whether the nearest owner that binds `name` binds the shipped Builtin."""
+
     while parent_id is not None:
         owner = owners.get(parent_id)
         if owner is None:
@@ -580,10 +474,6 @@ def _inherits_repin(
             return (
                 binding.content_digest == package.content_digest
                 and binding.version == package.manifest.version
-                and any(
-                    pin.name == name and pin.content_digest == previous_digest
-                    for pin in owner.definition_pins
-                )
             )
         parent_id = owner.metadata.parent_context_id
     return False

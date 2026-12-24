@@ -33,7 +33,6 @@ from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.object_reference import OBJECT_GET
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.work.records import WorkPhase
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -129,7 +128,7 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
 
     assert recorded.result.error is None
     assert recorded.inference.request_count == len(programs) + 1
-    settlements = recorded.state.code_runs.settled
+    settlements = recorded.state.code_run_ends
     assert len(settlements) == len(programs)
     for settlement, streak in zip(settlements, streaks, strict=True):
         assert settlement.outcome is CodeRunOutcome.SUCCEEDED
@@ -140,9 +139,7 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
     payload = recorded.inference.received_payloads[-1]
     assert isinstance(payload, dict)
     assert bool(payload.get("tools")) is (streaks[-1] < 3)
-    assert [note.text for note in recorded.state.code_runs.notes] == [
-        "Finished observing."
-    ]
+    assert [note.text for note in recorded.state.notes] == ["Finished observing."]
 
 
 _OPEN_WORK = (
@@ -200,11 +197,11 @@ async def _native_workitem_progress(
     )
 
     assert recorded.result.error is None
-    assert len(inference_read_facts(recorded.state)) == 1
+    assert len(recorded.state.inference_facts) == 1
     assert recorded.inference.request_count == len(programs) + 1
-    (item,) = recorded.state.work.items
+    (item,) = recorded.state.work_items
     assert item.phase is WorkPhase.COMPLETED
-    settlements = recorded.state.code_runs.settled
+    settlements = recorded.state.code_run_ends
     assert len(settlements) == len(programs)
     assert len({settlement.progress_chain for settlement in settlements}) == 1
     for settlement, streak, state_changed in zip(
@@ -276,7 +273,7 @@ async def test_repeated_native_terminal_work_observation_is_no_progress(
         streaks=(0, 0, 1, 2, 3),
         changed=(True, False, False, False, False),
     )
-    created, *observed = recorded.state.code_runs.settled
+    created, *observed = recorded.state.code_run_ends
     assert [item.value_excerpt for item in observed] == ["'completed'"] * 4
     assert (
         len({item.progress.observation_digest for item in observed if item.progress})
@@ -301,7 +298,7 @@ async def test_a_native_work_completion_resets_the_local_observation_streak(
         streaks=(0, 0, 1, 2, 0, 0, 1),
         changed=(True, False, False, False, True, False, False),
     )
-    initial, *active, completed, after, repeated = recorded.state.code_runs.settled
+    initial, *active, completed, after, repeated = recorded.state.code_run_ends
     assert [item.value_excerpt for item in active] == ["'active'"] * 3
     assert [after.value_excerpt, repeated.value_excerpt] == ["'completed'"] * 2
     assert initial.progress_chain == completed.progress_chain
@@ -341,7 +338,7 @@ async def _native_failed_code_run(
 
     assert recorded.result.after_failed_program().error is None
     assert recorded.inference.request_count == len(programs) + 1
-    settlements = recorded.state.code_runs.settled
+    settlements = recorded.state.code_run_ends
     assert len(settlements) == len(programs)
     for settlement, streak in zip(settlements, expected_streaks, strict=True):
         assert settlement.outcome is CodeRunOutcome.FAILED
@@ -366,7 +363,7 @@ async def test_a_native_failed_code_run_with_changing_namespace_values_is_no_pro
     )
 
     commits = [
-        settlement.namespace_commit for settlement in recorded.state.code_runs.settled
+        settlement.namespace_commit for settlement in recorded.state.code_run_ends
     ]
     assert all(commit is not None for commit in commits)
     assert (
@@ -379,7 +376,7 @@ async def test_a_native_failed_code_run_with_changing_namespace_values_is_no_pro
         )
         == 4
     )
-    view = recorded.state.code_runs.namespace_view
+    view = recorded.state.namespace_view
     assert view is not None
     assert any(
         variable.public_path == "stamp" for variable in view.observed().variables
@@ -396,9 +393,7 @@ async def test_a_native_failed_code_run_with_changing_output_is_no_progress(
         ("import time\nprint(time.time_ns())\nraise ValueError('not ready')",) * 4,
         expected_streaks=(0, 1, 2, 3),
     )
-    printed = {
-        settlement.stdout_tail for settlement in recorded.state.code_runs.settled
-    }
+    printed = {settlement.stdout_tail for settlement in recorded.state.code_run_ends}
     assert len(printed) == 4
     assert all(text.strip().isdigit() for text in printed)
 
@@ -413,9 +408,7 @@ async def test_a_native_failed_code_run_with_changing_exception_message_is_no_pr
         ("import time\nraise ValueError(f'not ready at {time.time_ns()}')",) * 4,
         expected_streaks=(0, 1, 2, 3),
     )
-    tracebacks = {
-        settlement.traceback for settlement in recorded.state.code_runs.settled
-    }
+    tracebacks = {settlement.traceback for settlement in recorded.state.code_run_ends}
     assert len(tracebacks) == 4
     assert all(
         traceback is not None and "ValueError: not ready at " in traceback
@@ -433,7 +426,7 @@ async def test_a_native_inference_can_try_distinct_failed_code(
         tuple(turn.code for turn in _DIFFERENT_FAILURES),
         expected_streaks=(0, 0, 0, 0, 0),
     )
-    assert all(settlement.traceback for settlement in recorded.state.code_runs.settled)
+    assert all(settlement.traceback for settlement in recorded.state.code_run_ends)
 
 
 @pytest.mark.anyio
@@ -469,7 +462,7 @@ async def test_a_native_failed_code_run_that_changes_a_file_each_time_makes_prog
     assert written_contents == ["a", "b", "a", "b", "a", "b"]
     assert all(
         settlement.progress is not None and settlement.progress.state_changed
-        for settlement in recorded.state.code_runs.settled
+        for settlement in recorded.state.code_run_ends
     )
 
 
@@ -501,7 +494,7 @@ async def test_a_native_failed_code_run_that_leaves_file_bytes_unchanged_is_no_p
         # new; the next three repeat it and close the inference's code tool.
         expected_streaks=(0, 0, 1, 2, 3),
     )
-    first, *unchanged = recorded.state.code_runs.settled
+    first, *unchanged = recorded.state.code_run_ends
     assert first.progress is not None and first.progress.state_changed
     assert all(
         settlement.progress is not None and not settlement.progress.state_changed

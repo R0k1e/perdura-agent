@@ -22,8 +22,9 @@ admission.
 A package's admitted declarations are a revision-1, digest-bound document (its
 format revision and migration baseline are both 1, with no steps).
 For trusted executable Plugins, the admission child executes `register(ctx)` once and captures tool and Handle
-contracts, docs, configuration schemas, Message payload schemas and migration
-references, presentations, hooks and runtime factory descriptors. Every callable
+contracts, docs, configuration schemas, hooks and runtime factory descriptors. It
+also keeps any Message payload schemas, presentations and message guides a package
+still declares: the Plugin page lists them, and the Host runs none of them. Every callable
 leaf names a package-local `module:attribute` reference; initializer values are
 JSON data. The Instance cache's `plugin-declarations` area stores the
 completed document beside the package's digest identity, under a key derived from that
@@ -33,22 +34,10 @@ revision, so editing any of them or raising the revision
 regenerates the document. Builtin packages also
 ship that document with the installed code, keyed the same way, as a
 gitignored build output of checkout preparation, source install, and Runtime
-packaging; `PluginDeclarationStore` copies a matching shipped document into the
-Instance cache and does not run the admission child. Between the shipped
-documents and admission sits one more source: the user-level declaration cache
-(`UserDeclarationCache`, under `~/.local/share/perdura/plugin-declarations`,
-outside every Instance and outside the macOS Task cache write roots, because a
-document names the package-local code the Host calls). It is keyed by the same
-declaration key, holds each document as an immutable file published by one
-atomic directory rename (the first publisher wins), and is verified on every
-read like a shipped document: one that does not decode or names another digest
-is never used and is replaced by the next admission. A per-key admission lock
-orders the Hosts of one machine, so the first to miss a key admits it while the
-others wait and then read its document. The cache keeps the newest 400 keys. A
-fresh Instance whose key any earlier Instance of the user admitted takes that
-document and runs no admission child; an unusable directory only disables
-sharing. Concurrent readers join
-one admission attempt, including its result or failure. A rejected or interrupted
+packaging; `PluginDeclarationStore` reads a matching shipped document where it
+is installed and does not run the admission child. Every other document is
+admitted once per Instance. Concurrent readers join
+one admission attempt. A rejected or interrupted
 attempt publishes no document and later demand may retry. A missing, unsupported
 or mismatched cached or shipped document is regenerated through that same admission
 path, subject to the cache's held-corruption rule. Admission does not write the
@@ -108,7 +97,7 @@ Contexts retain the revision that identifies their close cascade. A Context
 configuration the shipped content refuses stays stored under the digest it was
 saved for; a configuration whose digest is not the bound one is in effect
 nowhere, so the Context works without it and its Plugin view states the cause.
-Definition loading resolves a Builtin pin by name. The same
+The same
 Command releases a local binding nothing in the running Host answers, a removed
 Builtin or a refused package, as a recorded fact. Old
 Builtins never enter the Catalog and history is not rewritten.
@@ -128,15 +117,16 @@ A stored Catalog package whose content the Instance Resource store cannot give
 back, because the bytes are missing or do not match their digest, makes only
 that package unavailable. The Host starts. The Catalog view lists the package
 with `refusal` set to the store's cause, and a binding to it reports a failed
-`package` load with the same cause. The package installs no Message
-definitions, so its history rows stay readable through the raw-history
-contract. Its bindings are kept, and the ordinary removal authority removes it
+`package` load with the same cause. Its bindings are kept, and the ordinary removal authority removes it
 once nothing holds it. A Builtin always runs from the content this Host ships,
 never from the Instance store, so a stored package of a Builtin's name that
 lost its content leaves the shipped Builtin bound.
 
 One store holds every package root that code is imported or served from:
-Builtins, Context-pinned packages and Instance activations. An entry,
+Builtins, Context-pinned packages and Instance activations. Its `open` is the
+one method that checks a package's bytes against its digest and manifest, holds
+its root and reads or admits its document. A Context view opens no Builtin: it
+registers the package the Host already holds. An entry,
 `<content_digest>/`, is written into a staging directory by
 `materialize_plugin_package_contents`, made read-only file by file, and
 renamed into place; the first publisher wins. Every use first proves that the
@@ -144,23 +134,18 @@ entry holds exactly the canonical members of its digest and no other file; an
 entry that fails is rebuilt when no other process holds it and otherwise
 refused with `CacheEntryCorrupt`. Holding and reclamation are the Instance
 cache's one rule (see [Startup and configuration](startup-and-configuration.md)).
-Identity, member and declaration-only readers use canonical bytes and the stored
-document; executable roots are acquired by their owning package scope.
-The Message registry's declaration reader explicitly retains source for its cache
-lifetime when it returns lazy executable references, including historical definitions
-whose binding has been removed. At first module execution the shared loader takes
+At first module execution the shared loader takes
 its own process lease, so cached code retains its source across Host lifetimes.
 
 `infra/plugin/module_loader.py` is the single loader for Plugin entrypoints,
-implementations, tools, hooks, kernel operations and Message behaviors. It loads
+implementations, tools, hooks and kernel operations. It loads
 source without bytecode and resolves names relative to the exact package's
 admitted members. Module identity is the content digest and package-local module
 name, shared by all Contexts and Hosts in the process. Concurrent first callers
 join one in-flight attempt. A module is published only after successful
 execution; a failed attempt publishes nothing and a later use can retry. The
 loader changes neither the process import search path nor its importer cache or
-environment. Every reference uses this owner, including Message payload decoding,
-reducers, presentations and migrations; there is no Context-specific module copy
+environment. Every reference uses this owner; there is no Context-specific module copy
 or installed-module fallback.
 
 Public Handle classes consumed nominally by multiple packages have one ABI type
@@ -298,9 +283,6 @@ ordinary packages.
   lineage, the Instance's shipped binding stands in.
 - A Context retains no definition pin for them. Pins stored by an earlier
   release stay as identity evidence of its records.
-- The Host holds their packages for its lifetime. A Context view registers that
-  loaded package and takes no hold, verification or declaration read of its
-  own.
 
 Their bindings still name a version and digest, which a Host start re-pins like
 any Builtin's, so after a release an unfinished execution goes on with the new
@@ -434,8 +416,7 @@ components it drops, classified from the archive authority's drop warnings. It
 admits nothing and leaves the Catalog untouched.
 
 The public ABI lives under `perdura.abi.plugin`. Plugins may declare tool, gateway,
-hook, provider configuration, port, filesystem, data plane, UI, and complete
-namespaced MessageDefinition surfaces. Tool callables and their execution
+hook, provider configuration, port, filesystem, data plane and UI surfaces. Tool callables and their execution
 providers are declared together. A tool surface declares how it presents
 itself in the static `[Capabilities]` block where it is registered: a root
 module's `PluginModuleDocsDeclaration.tier` (`ModuleTier.CONTRACT`,
@@ -450,11 +431,7 @@ and the catalog projection reads nothing else.
 A package states the plugin ABI it targets as `extensions.dev.perdura.abi`.
 The loader admits only the range `abi_validation` declares, ending at
 `perdura.abi.__abi__`; a package stating an ABI outside that range
-is refused before any of its code registers. Dynamic Message definitions are
-composed from the stored declarations of current exact pinned packages before
-Actor readiness. Payload schema projection and visibility-field validation read
-stored JSON schemas; the payload model, reducer, projector or migration resolves
-only when its runtime operation needs it.
+is refused before any of its code registers.
 
 Declared hooks bind the `tool.pre_use` and `tool.post_use` phases and name the
 tools they select. The registry answers one selection question per phase and
@@ -482,7 +459,7 @@ no hook cancellation scope or diagnostic record.
 
 The registry separately answers a per-owner enumeration question — every hook
 binding a given plugin registered, across every phase — for the Dashboard
-Plugin detail page (`PluginRegistry.list_plugin_hooks_for_owner`). This is a
+Plugin detail page (`RuntimeHookRegistry.bindings_for_owner`). This is a
 distinct read path from the phase-scoped selection above; it does not change
 which hooks a `tool.pre_use`/`tool.post_use` call consults.
 
@@ -709,9 +686,8 @@ package upgrades and removal. Reinstalling under the same name reuses it.
 `ArtifactCopyScope.CONTEXT` and `ArtifactCopyScope.RUN` files use
 package-relative sources and confined owner-relative targets.
 
-Agent-visible plugin data that answers a request is emitted as canonical
-Messages and projected by the `MessagePresentation` registered for the exact
-Message name.
+Agent-visible plugin data that answers a request is the value the tool call
+returns. The Host writes every Message; a Plugin emits none.
 
 Resident content is the other case, and the `data_plane` surface is the single
 way a Plugin contributes it: content the Agent Data Plane carries in every Inference
@@ -979,12 +955,10 @@ and an execution remains a blocker until its settlement is recorded.
 After those live references are gone, removal deletes the exact Catalog package
 and owned Resource. Context definition pins and settled execution configurations
 remain as immutable identity evidence but do not retain executable bytes.
-Recovery loads package definitions only for live Context bindings and
-nonterminal executions. A missing exact package remains a failure for current
+A missing exact package remains a failure for current
 execution; the Host does not load a substitute from history. Settled Plugin
 Messages remain available through definition-independent raw history after
-removal and restart. Their typed payload projection requires reinstalling and
-rebinding the exact package.
+removal and restart.
 
 Diagnosis starts from catalog, binding, registration, and validation evidence
 exposed by existing Plugin surfaces.

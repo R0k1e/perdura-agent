@@ -6,11 +6,9 @@ from collections.abc import Mapping
 from typing import Self
 
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_name import RUN_NAME_MAX_CHARS, RunNameSource
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.run_wait_reason import RunWaitReason
 from perdura.abi.execution.sandbox_policy import RequestFlags
-from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.unread_configuration import (
@@ -25,6 +23,7 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.execution.skill import ExecutionSkillPin
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import (
     ContextId,
     EndpointId,
@@ -44,7 +43,6 @@ from pydantic import (
     model_validator,
 )
 
-ANSWERABLE_RUN_PHASES = frozenset({RunPhase.RUNNING, RunPhase.PAUSING})
 # A Run that ended in one of these may be gone on with: recovered, retried
 # or resumed in a native Inference that reads its input.
 CONTINUABLE_RUN_PHASES = frozenset({RunPhase.FAILED, RunPhase.PAUSED})
@@ -78,27 +76,6 @@ class RunInvocation(BaseModel):
 
         origin = self.communication_origin
         return self.wake_message_id if origin is None else origin.message_id
-
-
-class RunNameRecord(BaseModel):
-    """The name recorded for a Run, by whom, and what an automatic one cost.
-
-    Display metadata only: no prompt section or Agent-facing read renders it.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str = Field(min_length=1, max_length=RUN_NAME_MAX_CHARS)
-    source: RunNameSource
-    # The model and usage of the one naming inference.
-    model_id: str
-    usage: UsageMetrics
-
-    @model_validator(mode="after")
-    def _require_source_facts(self) -> Self:
-        if self.name != self.name.strip():
-            raise ValueError("A Run name has no surrounding whitespace")
-        return self
 
 
 class RunNameEntry(BaseModel):

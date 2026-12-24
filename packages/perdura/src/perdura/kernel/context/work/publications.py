@@ -113,6 +113,14 @@ class StoredResultVersion(BaseModel):
     version: PublishedResult
 
 
+class ResultFigures(BaseModel):
+    """What a sum over results needs of each version, kept beside its row."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", from_attributes=True)
+
+    occurred_at: OccurredAt
+
+
 class StoredResultPublication(BaseModel):
     """One publication as its partition keeps it, numbered in Context order."""
 

@@ -10,6 +10,7 @@ from types import MethodType
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from helpers.context_sandbox_profile import CodeAuthority, compiled_for_code
 from helpers.host_environment import real_host_execution_snapshot
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.task_environment import (
@@ -18,7 +19,6 @@ from helpers.task_environment import (
     host_file_service_context,
 )
 from perdura.abi.execution.context import ExecutionSettings, StepKernelCtx
-from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import (
@@ -74,16 +74,11 @@ from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.models import AttemptOrdinal
-from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.plugins.builtin.primitives.package_provider import PackageExecutionProvider
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    EndpointId,
     InstanceId,
-    OperationId,
     RunId,
 )
 
@@ -186,30 +181,14 @@ def _execution_plan(
         plugin_packages=lambda _: (),
     )
     settings = ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE)
-    lineage = ContextLineage(nodes=(permissions.record,))
-    run = RunRecord(
-        permission_goal_epoch=permissions.record.permission_goal_epoch,
-        invocation=RunInvocation(
-            context_id=context.context_id,
-            run_id=context.run_id,
-            operation_id=OperationId("package-context-open"),
-        ),
-        responsible_endpoint_id=EndpointId(f"context:{context.context_id}"),
-        driver=LlmDriverSpec(
-            kind=DriverKind.LLM, model_id=None, description="Package command"
-        ),
-        configuration=resolve_context(lineage, defaults=settings),
-        system_recovery_ceiling=3,
+    configuration = resolve_context(
+        ContextLineage(nodes=(permissions.record,)), defaults=settings
     )
 
     def compile_current(policy: CurrentFilePolicy):
-        return compiler(
-            activation=RunActivation(
-                run=run,
-                attempt=AttemptOrdinal(1),
-                settings=settings,
-                file_policy=policy,
-            ),
+        return compiled_for_code(
+            compiler,
+            CodeAuthority(policy=policy, configuration=configuration),
             projection=projection,
             runtime_root=root / "runtime",
             environment_root=environment_root,

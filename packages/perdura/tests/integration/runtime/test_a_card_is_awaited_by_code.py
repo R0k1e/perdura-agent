@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -13,7 +14,6 @@ from perdura.abi.execution.syscall import OperationPhase
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChooseOneResponse,
@@ -36,19 +36,19 @@ _ASK_AND_AWAIT = (
 )
 
 
-def _cards(state: ContextState) -> tuple[str, ...]:
+def _cards(state: ContextView) -> tuple[str, ...]:
     return tuple(
         str(message.message_id)
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
     )
 
 
-def _awaiting_card(state: ContextState) -> bool:
+def _awaiting_card(state: ContextView) -> bool:
     return any(
         operation.request.name == InteractionOperation.GET.value
         and operation.phase is OperationPhase.EXECUTING
-        for operation in state.operations.operations
+        for operation in state.operations
     )
 
 
@@ -78,20 +78,20 @@ async def test_code_awaits_the_card_it_asked_and_the_work_item_wait_clears(
             waiting = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled)
+                predicate=lambda state: bool(state.code_run_ends)
                 or (
-                    any(item.waiting_for is not None for item in state.work.items)
+                    any(item.waiting_for is not None for item in state.work_items)
                     and _awaiting_card(state)
                 ),
                 what="the CodeRun to await the card its WorkItem waits for",
             )
-            assert not waiting.code_runs.settled, [
+            assert not waiting.code_run_ends, [
                 (run.outcome, run.detail, run.traceback)
-                for run in waiting.code_runs.settled
+                for run in waiting.code_run_ends
             ]
             (card,) = _cards(waiting)
             (item,) = (
-                item for item in waiting.work.items if item.waiting_for is not None
+                item for item in waiting.work_items if item.waiting_for is not None
             )
             assert item.waiting_for is not None
             assert item.waiting_for.target_id == card
@@ -110,13 +110,13 @@ async def test_code_awaits_the_card_it_asked_and_the_work_item_wait_clears(
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the answer to resume the CodeRun awaiting the card",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
             assert run.value_excerpt == "'red'"
-            assert settled.work.get(item.work_item_id).waiting_for is None
+            assert settled.find_work_item(item.work_item_id).waiting_for is None
 
 
 @pytest.mark.anyio
@@ -152,10 +152,10 @@ async def test_a_channel_without_a_person_refuses_a_card(
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the CodeRun asking on a channel without a person to settle",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
             assert run.value_excerpt == "('ChannelHandle', True, True, True)"
             assert _cards(settled) == ()

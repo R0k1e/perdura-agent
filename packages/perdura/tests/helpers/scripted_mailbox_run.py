@@ -26,9 +26,8 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.security.api_token import InstanceApiToken
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ContextId as RuntimeContextId,
 )
@@ -42,6 +41,7 @@ from perdura.sdk import (
 from returns.result import Success
 
 from helpers.context_completion import RunOutcome, wait_for_outcome
+from helpers.context_view import ContextView, view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.queued_inference import (
@@ -111,7 +111,7 @@ class Observed:
     """What one run left behind, read after it settled."""
 
     result: RunOutcome
-    snapshot: ContextState
+    snapshot: ContextView
     report: dict[str, object]
 
     @property
@@ -191,11 +191,9 @@ async def a_started_run(
 
                 async def observe() -> Observed:
                     completed = await wait_for_outcome(
-                        lambda: state.services.runtime.snapshot(
-                            RuntimeContextId(started.context_id)
-                        )
+                        lambda: view_context(state.services.runtime, started.context_id)
                     )
-                    settled = snapshot_of(state, started)
+                    settled = await snapshot_of(state, started)
                     report = await read_written_json_object(
                         store_root,
                         RuntimeContextId(started.context_id),
@@ -206,15 +204,17 @@ async def a_started_run(
                 yield state, started, observe, client
 
 
-def snapshot_of(state: HostServerState, started: MailboxContext) -> ContextState:
-    return state.services.runtime.resident_state(RuntimeContextId(started.context_id))
+async def snapshot_of(state: HostServerState, started: MailboxContext) -> ContextView:
+    return await view_context(
+        state.services.runtime, RuntimeContextId(started.context_id)
+    )
 
 
-def assert_default_mailbox_profile_admitted(snapshot: ContextState) -> None:
+def assert_default_mailbox_profile_admitted(snapshot: ContextView) -> None:
     """The latest admitted Inference froze the profile its Context committed."""
 
-    admission = snapshot.code_runs.admissions[-1]
-    configuration = snapshot.inference_configuration(admission.configuration_ref.sha256)
+    admission = snapshot.inferences[-1]
+    configuration = snapshot.configuration_of(admission)
     profiles = tuple(
         profile
         for scope in configuration.configuration_scopes

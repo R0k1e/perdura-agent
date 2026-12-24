@@ -8,8 +8,8 @@ from fastapi import FastAPI, Request
 from helpers.config_service import build_test_config_service
 from helpers.context_execution import read_responsible
 from helpers.context_plugin_services import _harness
-from helpers.declared_waker_fixtures import CONTEXT_ID
 from helpers.native_approval_contracts import resolve_native_approval
+from helpers.native_work import CONTEXT_ID
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.plugin.interaction_protocol import ApprovalDecision
 from perdura.abi.plugin.permission import (
@@ -24,13 +24,13 @@ from perdura.api.http.deps import get_application_services
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, OperationId
 
 pytestmark = pytest.mark.anyio

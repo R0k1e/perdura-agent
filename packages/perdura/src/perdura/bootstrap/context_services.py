@@ -20,7 +20,6 @@ from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_builtin_upgrade import settled_run_configuration
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
@@ -70,13 +69,7 @@ from perdura.infra.persistence.context.layout import (
     context_resources_root,
 )
 from perdura.infra.persistence.fs.backend_files import LocalBackendFileAccess
-from perdura.infra.persistence.instance.store_layout import instance_resources_root
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
@@ -91,18 +84,15 @@ from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.data_plane_resolution import (
-    register_host_data_plane_declarations,
-)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.task_environment_cache import protected_storage
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.runtime.local_file_opener import SystemLocalFileOpener
 from perdura.infra.runtime.plugin_ui import DashboardPluginUi
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.messages import ProviderTarget
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.core_plugins import CORE_PLUGINS
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.resource.definitions import ResourceCommandDependencies
 from perdura.kernel.resource.models import ResourceRecord, ResourceScope, ResourceState
@@ -202,23 +192,12 @@ async def compose_context_owners(
         return context_transports(provider, state=state, target=target)
 
     context_artifacts = NativeContextArtifactsFactory(
-        message_declarations=StoredPluginMessageDeclarationReader(host.package_roots),
         instance_state=lambda: runtime.state,
-        instance_package_reader=ResourcePluginPackageReader(
-            state_selector=instance_resource_state,
-            store=ContentAddressedResourceStore(
-                instance_resources_root(host.instance_root)
-            ),
-            scope=ResourceScope.INSTANCE,
-        ),
-        builtin_package_identities=host.builtin_identities,
-        builtin_definitions=host.builtin_context_artifacts.definitions,
-        builtin_presentations=host.builtin_context_artifacts.presentations,
+        builtin_names=frozenset(name for name, _, _ in host.builtin_identities),
         resource_dependencies=ResourceCommandDependencies(
             state_selector=_context_resource_state,
             integrity_validator=partial(_verify_context_resource, host.instance_root),
         ),
-        execution_config=host.bootstrap.runtime.execution,
         delivery_policies=delivery_policies,
         open_request=open_requests,
         skill_is_effective=lambda configuration, plugin, name: any(
@@ -260,9 +239,6 @@ async def compose_context_owners(
         security_stamp=lambda: runtime.state.settings,
         read_run=contexts.read_run,
         read_inference_configuration=contexts.read_inference_configuration,
-        settled_run=lambda run: settled_run_configuration(
-            run, registry=host.registry, catalog=runtime.state.plugins
-        ),
     )
 
     async def authorize_plugin_ui(
@@ -338,7 +314,6 @@ def compose_context_services(
     )
     folders = workspace_folder_policy(host.instance_root)
     observer_quarantine = ObserverQuarantine()
-    register_host_data_plane_declarations(host.registry, memory=memory_runtimes)
     context_reads = LocalOperatorContextReads(
         instance=runtime,
         contexts=owners.actors,
@@ -442,19 +417,13 @@ def compose_context_services(
             work_handoffs=library.conversations.personal_request_delegations,
             activity_queries=activity,
             read_operation=context_reads.read_operation,
-            read_step=context_reads.read_replay_step,
-            receipt_work=context_reads.read_receipt_work,
-            receipt_buckets=context_reads.read_receipt_buckets,
-            receipt_positions=context_reads.receipt_message_positions,
             observers_stopped=observer_quarantine.reason,
             redact_failure=partial(redact_instance_text, host.instance_root),
             dashboard_seen=lambda: runtime.state.dashboard_seen,
             read_model_prices=lambda: read_configured_model_prices(
                 runtime.state.settings, host.registry.resolve_provider_capability
             ),
-            inference_diagnostic=host.diagnostics.latest_inference_record,
-            native_inference_diagnostic=host.diagnostics.latest_native_inference_record,
-            read_run=owners.actors.read_run,
+            inference_diagnostic=host.diagnostics.latest_native_inference_record,
             read_inference_configuration=owners.actors.read_inference_configuration,
         ),
         runtime=context_access,

@@ -18,12 +18,15 @@ from perdura.abi.observability import InterruptedCallReason
 from perdura.abi.plugin.provider import ModelCompletion, ProviderAttempt
 from perdura.app.inference_prompt_record import inference_prompt_message_id
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.infra.runtime.python_value_repository import python_value_id
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     InferenceEnded,
     InferenceRequestRecorded,
 )
 from perdura.kernel.context.code_run_state import (
+    FAILED_REQUEST_FINISH_REASON,
     INFERENCE_CONTEXT_FULL,
     CodeRunRecord,
     InferenceContextFull,
@@ -35,8 +38,12 @@ from perdura.kernel.context.inference_prompt_record import (
     InferencePromptRecorded,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.kernel.execution.python_value import (
+    PythonValueProducer,
+    PythonValueProducerId,
+    PythonValueProducerKind,
+    PythonValueSlot,
+)
 from perdura.primitive.identities import LogPosition, MessageId, OperationId
 from pydantic import JsonValue
 
@@ -247,14 +254,69 @@ def _prompt_id(state: ContextState, turn: InferenceTurnRecord) -> str | None:
 
 
 def _maintenance(state: ContextState, turn: InferenceTurnRecord) -> bool:
-    """An admitted Inference states it; a retained Run turn reads its Run."""
+    admission = state.code_runs.inference_admission(turn.inference_id)
+    return admission is not None and admission.maintenance
+
+
+def _released(messages: NativeMessages, turn: InferenceTurnRecord) -> bool:
+    """A turn the upgrade made of a released Step's model call.
+
+    It names the call's own Message, which records no native request.
+    """
+
+    message = messages.by_id.get(turn.message_id)
+    return turn.run_id is not None and not (
+        message is not None
+        and isinstance(
+            message.data, CodeRunSubmitted | InferenceEnded | InferenceRequestRecorded
+        )
+    )
+
+
+def _released_row(state: ContextState, turn: InferenceTurnRecord) -> Row:
+    """The line of a released model call, from what its turn kept."""
 
     admission = state.code_runs.inference_admission(turn.inference_id)
-    if admission is not None:
-        return admission.maintenance
-    return turn.run_id is not None and is_idle_maintenance(
-        run_by_id(state, turn.run_id).invocation
-    )
+    failed = turn.finish_reason == FAILED_REQUEST_FINISH_REASON
+    answered = len(turn.usages) - (0 if failed else 1)
+    return {
+        "seq": turn.seq,
+        "message_id": str(turn.message_id),
+        "context_id": str(state.record.context_id),
+        "inference_id": str(turn.inference_id),
+        "run_id": None if turn.run_id is None else str(turn.run_id),
+        "turn": turn.turn,
+        "input_message_id": None
+        if admission is None
+        else str(admission.origin.input_message_id),
+        "prompt_message_id": None,
+        "maintenance": _maintenance(state, turn),
+        "model_id": turn.model_id,
+        "requested_at": turn.requested_at,
+        "completed_at": turn.completed_at,
+        "outcome": "failed"
+        if failed
+        else ("ended" if turn.code_run_id is None else "code"),
+        "finish_reason": turn.finish_reason,
+        "response": None,
+        "assistant_text": None,
+        "problem": None,
+        "failure": None,
+        "calls": [
+            {
+                "code": None
+                if index >= answered
+                else (
+                    str(turn.failure_codes[index])
+                    if index < len(turn.failure_codes)
+                    else None
+                ),
+                "usage": None if usage is None else usage.model_dump(mode="json"),
+            }
+            for index, usage in enumerate(turn.usages)
+        ],
+        "code_run_id": None if turn.code_run_id is None else str(turn.code_run_id),
+    }
 
 
 def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
@@ -263,6 +325,9 @@ def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
     rows: list[Row] = []
     prompts = {row["message_id"] for row in messages.prompts}
     for turn in state.code_runs.turns:
+        if _released(messages, turn):
+            rows.append(_released_row(state, turn))
+            continue
         prompt = _prompt_id(state, turn)
         request = _model_request(messages, turn)
         recorded, completion = request.recorded, request.completion
@@ -305,6 +370,9 @@ def request_deviations(state: ContextState, messages: NativeMessages) -> dict[st
 
     deviations: Counter[str] = Counter()
     for turn in state.code_runs.turns:
+        if _released(messages, turn):
+            deviations.update(str(code) for code in turn.failure_codes)
+            continue
         request = _model_request(messages, turn)
         deviations.update(
             call.cause or call.code.value for call in request.failed_calls
@@ -312,6 +380,25 @@ def request_deviations(state: ContextState, messages: NativeMessages) -> dict[st
         if request.outcome == "rejected":
             deviations[REJECTED_ANSWER] += 1
     return dict(deviations)
+
+
+def _archived(archived: ArchivedCodeRun) -> Row:
+    """What a released Step kept, naming the whole text of a shortened output.
+
+    The Step stored that text under its own identity.
+    """
+
+    whole = python_value_id(
+        PythonValueProducer(
+            kind=PythonValueProducerKind.STEP,
+            producer_id=PythonValueProducerId(archived.code_run_id),
+        ),
+        PythonValueSlot.STEP_TEXT_OUTPUT,
+    )
+    return {
+        **archived.model_dump(mode="json", exclude={"code"}),
+        "stdout_python_value_id": str(whole) if archived.stdout_omitted else None,
+    }
 
 
 def code_run_rows(
@@ -322,12 +409,23 @@ def code_run_rows(
     """One line per CodeRun, in submission order, with its settlement."""
 
     rows: list[Row] = []
+    archive = {item.code_run_id: item for item in state.archived_code_runs}
     for record in state.code_runs.records:
-        submission = messages.by_id[record.submitted_message_id].data
-        if not isinstance(submission, CodeRunSubmitted):
-            raise ValueError(
-                "A CodeRun names no submission; "
-                f"message_id={record.submitted_message_id!r}"
+        # A CodeRun a released build ran as a Step has no submission: its
+        # code and what it did are archived.
+        archived = archive.get(str(record.code_run_id))
+        if archived is not None:
+            code, notify = archived.code, None
+        else:
+            submission = messages.by_id[record.submitted_message_id].data
+            if not isinstance(submission, CodeRunSubmitted):
+                raise ValueError(
+                    "A CodeRun names no submission; "
+                    f"message_id={record.submitted_message_id!r}"
+                )
+            code, notify = (
+                submission.canonical_code,
+                submission.effective_notify.value,
             )
         turn = (
             None
@@ -350,8 +448,8 @@ def code_run_rows(
                 "submitted_at": record.submitted_at,
                 "started_at": record.started_at,
                 "settled_at": record.settled_at,
-                "code": submission.canonical_code,
-                "notify": submission.effective_notify.value,
+                "code": code,
+                "notify": notify,
                 "outcome": None if settlement is None else settlement.outcome.value,
                 "settlement": None
                 if settlement is None
@@ -362,6 +460,7 @@ def code_run_rows(
                 ],
                 "work_item_ids": [str(item) for item in record.work_item_ids],
                 "workspace_changed": str(record.code_run_id) in workspace_changed,
+                "archived": None if archived is None else _archived(archived),
             }
         )
     return rows

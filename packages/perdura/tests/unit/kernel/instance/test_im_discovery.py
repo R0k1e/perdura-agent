@@ -1,7 +1,9 @@
 """The Instance admits one bounded first-discovery source until explicit release."""
 
 import pytest
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.instance_rows import after_commands, with_views
 from helpers.instance_state import build_empty_instance_state
 from perdura.abi.context import ContextRevision
 from perdura.abi.plugin.gateway import GatewayProfile, gateway_profile_id
@@ -9,31 +11,18 @@ from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
-from perdura.kernel.instance.gateways import (
-    InstanceGatewayState,
-    RemoveGatewayProfile,
-    decide_remove_gateway_profile,
-    reduce_gateway_message,
-)
+from perdura.kernel.instance.gateways import InstanceGatewayState
 from perdura.kernel.instance.im_discovery import (
     ConsumeIMDiscovery,
     DiscardIMDiscovery,
     ReserveIMDiscovery,
     RetainIMDiscovery,
-    decide_consume_im_discovery,
-    decide_discard_im_discovery,
-    decide_reserve_im_discovery,
-    decide_retain_im_discovery,
-    reduce_im_discovery_message,
     require_im_discovery,
 )
 from perdura.kernel.instance.im_discovery_models import (
@@ -42,6 +31,7 @@ from perdura.kernel.instance.im_discovery_models import (
     IMDiscoveryRefused,
     im_discovery_source_key,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
@@ -109,7 +99,7 @@ def _header(
     )
 
 
-def _state(*headers: IMDiscoveryHeader) -> InstanceState:
+def _state(*headers: IMDiscoveryHeader) -> InstanceRows:
     profiles = {
         header.profile_id: GatewayProfile(
             profile_id=header.profile_id,
@@ -151,16 +141,16 @@ def _state(*headers: IMDiscoveryHeader) -> InstanceState:
         for profile in profiles.values()
         if profile.owner.scope is OwnerScopeKind.INSTANCE
     )
-    return build_empty_instance_state().model_copy(
-        update={
-            "gateways": InstanceGatewayState(profiles=instance_profiles),
-            "contexts": directory,
-        }
+    return with_views(
+        build_empty_instance_state(),
+        gateways=InstanceGatewayState(profiles=instance_profiles),
+        contexts=directory,
     )
 
 
-def _reserve(state: InstanceState, header: IMDiscoveryHeader) -> InstanceState:
-    message = decide_reserve_im_discovery(
+def _reserve(state: InstanceRows, header: IMDiscoveryHeader) -> InstanceRows:
+    return after_commands(
+        state,
         ReserveIMDiscovery(
             header=header,
             context_profile_revision=ContextRevision(
@@ -171,14 +161,10 @@ def _reserve(state: InstanceState, header: IMDiscoveryHeader) -> InstanceState:
             message_id=MessageId(f"reserve:{header.source_key}"),
             occurred_at=OccurredAt(2),
         ),
-        state,
-    )
-    return state.model_copy(
-        update={"gateways": reduce_im_discovery_message(state.gateways, message)}
     )
 
 
-def _resources(state: InstanceState) -> InstanceState:
+def _resources(state: InstanceRows) -> InstanceRows:
     records = tuple(
         ResourceRecord(
             resource_id=ResourceId(name),
@@ -189,15 +175,14 @@ def _resources(state: InstanceState) -> InstanceState:
         )
         for name, digest, size in (("packet", "a", 10), ("attachment", "b", 20))
     )
-    return state.model_copy(
-        update={
-            "resources": ResourceState(scope=ResourceScope.INSTANCE, records=records)
-        }
+    return with_views(
+        state, resources=ResourceState(scope=ResourceScope.INSTANCE, records=records)
     )
 
 
-def _retain(state: InstanceState, header: IMDiscoveryHeader) -> InstanceState:
-    message = decide_retain_im_discovery(
+def _retain(state: InstanceRows, header: IMDiscoveryHeader) -> InstanceRows:
+    return after_commands(
+        state,
         RetainIMDiscovery(
             source_key=header.source_key,
             packet_resource_id=ResourceId("packet"),
@@ -205,17 +190,13 @@ def _retain(state: InstanceState, header: IMDiscoveryHeader) -> InstanceState:
             message_id=MessageId("retained"),
             occurred_at=OccurredAt(3),
         ),
-        state,
-    )
-    return state.model_copy(
-        update={"gateways": reduce_im_discovery_message(state.gateways, message)}
     )
 
 
 @pytest.mark.parametrize(
     "owner", [IMProfileOwner.instance(), IMProfileOwner.context(ContextId("owner"))]
 )
-def test_reserved_input_survives_state_roundtrip_and_publishes_only_registered_refs(
+def test_reserved_input_publishes_only_registered_refs(
     owner,
 ) -> None:
     header = _header(owner=owner)
@@ -224,13 +205,10 @@ def test_reserved_input_survives_state_roundtrip_and_publishes_only_registered_r
     assert reserved.packet_resource_id is None
     with pytest.raises(ResourceNotRegistered):
         _retain(state, header)
-    resumed = InstanceState.model_validate_json(state.model_dump_json())
-    assert resumed.gateways.im_discoveries == state.gateways.im_discoveries
     assert (
-        _reserve(resumed, header).gateways.im_discoveries
-        == state.gateways.im_discoveries
+        _reserve(state, header).gateways.im_discoveries == state.gateways.im_discoveries
     )
-    retained = _retain(_resources(resumed), header)
+    retained = _retain(_resources(state), header)
     published = require_im_discovery(retained.gateways, header.source_key)
     assert published.packet_resource_id == ResourceId("packet")
     assert published.attachment_resource_ids == (ResourceId("attachment"),)
@@ -265,7 +243,7 @@ def test_context_profile_reservation_refuses_missing_or_foreign_revision(proof) 
         occurred_at=OccurredAt(2),
     )
     with pytest.raises(IMDiscoveryRefused) as error:
-        decide_reserve_im_discovery(command, state)
+        after_commands(state, command)
     assert error.value.kind is IMDiscoveryRefusalKind.PROFILE_UNAVAILABLE
     assert state.gateways.im_discoveries == ()
 
@@ -274,7 +252,7 @@ def test_context_profile_reservation_refuses_an_owner_without_a_ready_directory_
     None
 ):
     header = _header(owner=IMProfileOwner.context(ContextId("owner")))
-    state = _state(header).model_copy(update={"contexts": ContextDirectory()})
+    state = with_views(_state(header), contexts=ContextDirectory())
     with pytest.raises(IMDiscoveryRefused) as error:
         _reserve(state, header)
     assert error.value.kind is IMDiscoveryRefusalKind.PROFILE_UNAVAILABLE
@@ -363,38 +341,32 @@ def test_publication_cannot_escape_its_reserved_content_or_budget(change) -> Non
         resources = state.resources.model_copy(
             update={"records": (wrong, *state.resources.records[1:])}
         )
-        state = state.model_copy(update={"resources": resources})
+        state = with_views(state, resources=resources)
     elif change == "size":
         record = require_im_discovery(state.gateways, header.source_key)
         changed = IMDiscoveryHeader.model_validate(
             {**header.model_dump(), "reserved_bytes": 31}
         )
-        state = state.model_copy(
-            update={
-                "gateways": state.gateways.model_copy(
-                    update={
-                        "im_discoveries": (
-                            record.model_copy(update={"header": changed}),
-                        )
-                    }
-                )
-            }
+        state = with_views(
+            state,
+            gateways=state.gateways.model_copy(
+                update={
+                    "im_discoveries": (record.model_copy(update={"header": changed}),)
+                }
+            ),
         )
     else:
         record = require_im_discovery(state.gateways, header.source_key)
         changed = IMDiscoveryHeader.model_validate(
             {**header.model_dump(), "attachment_digests": ("c" * 64,)}
         )
-        state = state.model_copy(
-            update={
-                "gateways": state.gateways.model_copy(
-                    update={
-                        "im_discoveries": (
-                            record.model_copy(update={"header": changed}),
-                        )
-                    }
-                )
-            }
+        state = with_views(
+            state,
+            gateways=state.gateways.model_copy(
+                update={
+                    "im_discoveries": (record.model_copy(update={"header": changed}),)
+                }
+            ),
         )
     with pytest.raises(ValueError):
         _retain(state, header)
@@ -424,15 +396,12 @@ def test_consumption_requires_the_matching_context_ingress_receipt_and_releases_
         occurred_at=OccurredAt(4),
     )
     with pytest.raises(ValueError):
-        decide_consume_im_discovery(command, state)
+        after_commands(state, command)
     correct = receipt.model_copy(
         update={"message_ids": (derive_message_id(command_id, 0),)}
     )
-    consumed = decide_consume_im_discovery(
-        command.model_copy(update={"context_receipt": correct}), state
-    )
-    released = state.model_copy(
-        update={"gateways": reduce_im_discovery_message(state.gateways, consumed)}
+    released = after_commands(
+        state, command.model_copy(update={"context_receipt": correct})
     )
     assert released.gateways.im_discoveries == ()
     assert released.resources == state.resources
@@ -450,29 +419,12 @@ def test_only_the_actual_account_owner_can_discard_pending_input() -> None:
         occurred_at=OccurredAt(4),
     )
     with pytest.raises(PermissionError):
-        decide_discard_im_discovery(command, state)
-    discarded = decide_discard_im_discovery(
-        command.model_copy(update={"owner": header.account.owner}), state
+        after_commands(state, command)
+    released = after_commands(
+        state, command.model_copy(update={"owner": header.account.owner})
     )
-    released = reduce_im_discovery_message(state.gateways, discarded)
-    assert released.im_discoveries == ()
 
-
-def test_actual_profile_removal_releases_only_its_pending_references() -> None:
-    first, other = _header(), _header(1, name="other")
-    state = _reserve(_reserve(_state(first, other), first), other)
-    removed = decide_remove_gateway_profile(
-        RemoveGatewayProfile(
-            profile_id=first.profile_id,
-            message_id=MessageId("removed"),
-            occurred_at=OccurredAt(4),
-        ),
-        state.gateways,
-    )
-    after = reduce_gateway_message(state.gateways, removed)
-    assert tuple(row.header.source_key for row in after.im_discoveries) == (
-        other.source_key,
-    )
+    assert released.gateways.im_discoveries == ()
 
 
 @pytest.mark.parametrize("consume_first", (True, False))
@@ -500,18 +452,15 @@ def test_the_other_terminal_command_reports_an_ended_source(
         message_id=MessageId("discard"),
         occurred_at=OccurredAt(4),
     )
-    first = (
-        decide_consume_im_discovery(consume, state)
+    ended = (
+        after_commands(state, consume)
         if consume_first
-        else decide_discard_im_discovery(discard, state)
-    )
-    ended = state.model_copy(
-        update={"gateways": reduce_im_discovery_message(state.gateways, first)}
+        else after_commands(state, discard)
     )
     with pytest.raises(IMDiscoveryRefused) as caught:
         if consume_first:
-            decide_discard_im_discovery(discard, ended)
+            after_commands(ended, discard)
         else:
-            decide_consume_im_discovery(consume, ended)
+            after_commands(ended, consume)
     assert caught.value.kind is IMDiscoveryRefusalKind.SOURCE_ENDED
     assert ended.resources == state.resources

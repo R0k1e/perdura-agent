@@ -2,8 +2,8 @@
 
 from perdura.api.http.deps import HostServerState
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
 
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.queued_inference import (
     ProviderRequest,
@@ -23,14 +23,14 @@ class NativeCommunicationInference(QueuedInferenceServer):
 
 async def wait_for_communication_code(
     host: HostServerState, context_id: str, count: int
-) -> ContextState:
+) -> ContextView:
     state = await wait_for_context_state(
         host,
         context_id=context_id,
-        predicate=lambda current: len(current.code_runs.settled) >= count,
+        predicate=lambda current: len(current.code_run_ends) >= count,
         what=f"{count} communication CodeRuns to settle",
     )
-    for settled in state.code_runs.settled:
+    for settled in state.code_run_ends:
         assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
     return state
 

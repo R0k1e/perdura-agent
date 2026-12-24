@@ -50,6 +50,7 @@ from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
 )
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.message_log.current_state_record import (
     CurrentStateRecordMissing,
     read_current_state_partitions,
@@ -63,10 +64,9 @@ from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
 )
-from perdura.infra.plugin.message_definition_package import (
-    ContextDefinitionPinUnavailable,
-)
 from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.infra.runtime.context_packages import ContextPackagesUnavailable
+from perdura.infra.runtime.effects.unrecorded import unrecorded_call
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.infra.runtime.stored_messages import SupervisedStoredMessages
 from perdura.infra.runtime.value_adoption import adopt_legacy_values
@@ -83,7 +83,7 @@ from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.code_run_state import InferenceExecution, InferencePhase
-from perdura.kernel.context.commands import OpenContext
+from perdura.kernel.context.commands import OPEN_CONTEXT, OpenContext
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     assemble_current_context_state,
@@ -91,18 +91,17 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
     read_context_metadata,
 )
-from perdura.kernel.context.definitions import OPEN_CONTEXT
 from perdura.kernel.context.models import (
     ContextMetadata,
     ContextRecord,
     retain_definition_pins,
 )
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.partitions.configuration import (
     CONTEXT_RUN_CONFIGURATION,
     CONTEXT_RUN_CONFIGURATION_PART,
 )
 from perdura.kernel.context.partitions.declaration import (
-    CONTEXT_DEFINITION_PIN,
     CONTEXT_PERMISSION_RULE,
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
@@ -111,15 +110,11 @@ from perdura.kernel.context.partitions.declaration import (
     CONTEXT_SECRET_BINDING,
 )
 from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
-from perdura.kernel.context.partitions.legacy_execution import (
-    CONTEXT_RUN,
-    CONTEXT_STEP,
-    legacy_kinds_except,
-)
 from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.partitions.work import CONTEXT_WORK_ITEM
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
@@ -140,11 +135,7 @@ from perdura.kernel.messaging.command import (
     CommandDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    StartupMessageDefinitionLoader,
 )
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -161,14 +152,14 @@ from perdura.kernel.messaging.message_log import (
     MessageLogValidationFailed,
     MessageTimeKey,
     PositionedMessage,
+    StoredRowInvalid,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_parts import restored_configurations
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
-from perdura.kernel.run.projections import StepProjectionFacts
+from perdura.kernel.run.models import RunRecord
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
@@ -179,7 +170,6 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     RuntimeComponentId,
-    StepId,
     WorkItemId,
 )
 from pydantic import ValidationError
@@ -190,8 +180,7 @@ from returns.result import Failure
 class ContextActorArtifacts:
     commands: CommandDefinitionRegistry
     message_definitions: EffectiveMessageDefinitionRegistry
-    publication_loader: StartupMessageDefinitionLoader
-    publication_installer: CommittedMessageDefinitionInstaller
+    require_packages: Callable[[ContextState], None]
 
 
 class ContextActorArtifactsFactory(Protocol):
@@ -215,7 +204,6 @@ class _OpeningStep(StrEnum):
 
     STORE = "store"
     RECORDS = "records"
-    PLUGINS = "plugins"
     ACTOR = "actor"
 
 
@@ -242,7 +230,7 @@ def _owner_failure(
     """The kind of an owner's first failure, from its exception and its step.
 
     A record that fails validation while the owner opens is a records failure
-    whichever step read it, a Plugin's definition loader included.
+    whichever step read it.
     """
 
     chain = _failure_chain(error)
@@ -251,13 +239,24 @@ def _owner_failure(
             return ContextOwnerFailure.RECORDS_INVALID
         if step is _OpeningStep.RECORDS:
             return ContextOwnerFailure.RECORDS_INVALID
-        if step is _OpeningStep.PLUGINS:
-            return ContextOwnerFailure.PLUGIN_FAILED
         if step is _OpeningStep.STORE:
             return ContextOwnerFailure.STORE_FAILED
     if any(isinstance(item, MessageLogOperationFailed) for item in chain):
         return ContextOwnerFailure.STORE_FAILED
     return ContextOwnerFailure.OTHER
+
+
+def _as_its_call_reads(state: ContextState) -> ContextState:
+    call = unrecorded_call()
+    return state if call is None else call.view(state)
+
+
+def _unreadable(
+    context_id: ContextId, failure: ContextOwnerFailure
+) -> ContextRuntimeUnavailableError:
+    return ContextRuntimeUnavailableError(
+        context_id, cause=ContextUnavailableCause.OWNER_FAILED, failure=failure
+    )
 
 
 class ContextSupervisor:
@@ -368,11 +367,11 @@ class ContextSupervisor:
         seen: set[int] = set()
         while failure is not None and id(failure) not in seen:
             seen.add(id(failure))
-            if isinstance(failure, ContextDefinitionPinUnavailable):
+            if isinstance(failure, ContextPackagesUnavailable):
                 return ContextRuntimeUnavailableError(
                     context_id,
                     cause=ContextUnavailableCause.DEFINITION_PIN_UNAVAILABLE,
-                    plugins=tuple(sorted({str(name) for name, _ in failure.pins})),
+                    plugins=tuple(sorted({str(name) for name, _ in failure.packages})),
                 )
             failure = failure.__cause__ or failure.__context__
         return ContextRuntimeUnavailableError(
@@ -482,10 +481,55 @@ class ContextSupervisor:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error
 
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        """Answer one question from the Context's stored rows.
+
+        It asks no owner and opens none, so a Context that is closed, quiet or
+        whose owner failed answers like any other. Whoever submitted a Command
+        and got its receipt reads what that Command wrote. An unreadable store
+        fails this caller alone; what the question itself raises is its answer.
+        """
+
+        entry = self._entry(context_id)
+        if context_id in self._quiescing:
+            raise ContextRuntimeUnavailableError(context_id)
+
+        def asked(rows: ContextRows) -> AnswerT:
+            try:
+                require_context_metadata_owner(rows.context, entry)
+            except ValueError as error:
+                raise _unreadable(
+                    context_id, ContextOwnerFailure.RECORDS_INVALID
+                ) from error
+            return question(rows)
+
+        try:
+            return await to_thread.run_sync(
+                partial(
+                    read_context_rows,
+                    context_store_path(self._instance_root, context_id),
+                    context_id,
+                    asked,
+                )
+            )
+        except MessageLogOperationFailed as error:
+            raise _unreadable(context_id, ContextOwnerFailure.STORE_FAILED) from error
+        except (StoredRowInvalid, ActorCurrentStateInvalid) as error:
+            raise _unreadable(
+                context_id, ContextOwnerFailure.RECORDS_INVALID
+            ) from error
+
+    async def now(self, context_id: ContextId) -> ContextNow:
+        """Who the Context is and what it declares, read when it is asked."""
+
+        return await self.read(context_id, context_now)
+
     async def snapshot(self, context_id: ContextId) -> ContextState:
         """The complete state: loads the Context's history on its first read."""
         actor = await self._owner(self._entry(context_id))
-        return await actor.complete_state()
+        return _as_its_call_reads(await actor.complete_state())
 
     async def load_history(self, context_id: ContextId) -> None:
         """Hold the Context's history until it goes unused for the idle time."""
@@ -498,7 +542,7 @@ class ContextSupervisor:
         history: a Command loads it with only the held Messages, a read of
         every Message the complete state.
         """
-        return (await self._owner(self._entry(context_id))).state
+        return _as_its_call_reads((await self._owner(self._entry(context_id))).state)
 
     async def read_run(self, context_id: ContextId, run_id: RunId) -> RunRecord:
         """One Run with its configuration, which an ended Run holds unread."""
@@ -703,25 +747,6 @@ class ContextSupervisor:
             raise ValueError("Operation belongs to another Context")
         return operation
 
-    async def read_replay_step(
-        self, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        await self._owner(self._entry(context_id))
-        record = await to_thread.run_sync(
-            partial(
-                read_current_state_record,
-                context_store_path(self._instance_root, context_id),
-                scope=MessageScope.CONTEXT,
-                owner_id=ActorStateOwnerId(str(context_id)),
-                partition=CONTEXT_STEP.partition,
-                record_key=CONTEXT_STEP.key(str(step_id)),
-            )
-        )
-        step = CONTEXT_STEP.decode_record(record)
-        if step.context_id != context_id:
-            raise ValueError("Replay Step belongs to another Context")
-        return step
-
     def history_loads(self, context_id: ContextId) -> int:
         """How many times this Host loaded the Context's history.
 
@@ -794,13 +819,8 @@ class ContextSupervisor:
                     CONTEXT_PLUGIN_BINDING.partition,
                     CONTEXT_PLUGIN_CONFIGURATION.partition,
                     CONTEXT_PLUGIN_DISABLEMENT.partition,
-                    CONTEXT_DEFINITION_PIN.partition,
-                    CONTEXT_RUN.partition,
                     CONTEXT_INFERENCE_ADMISSION.partition,
                 ),
-                unread_kinds={
-                    CONTEXT_RUN.partition: legacy_kinds_except(CONTEXT_RUN.kind)
-                },
             )
         )
         metadata = read_context_metadata(materialization)
@@ -808,11 +828,6 @@ class ContextSupervisor:
         root = materialization.root
         if root is None:
             raise ValueError("Builtin snapshot requires a Context current-state root")
-        unfinished = tuple(
-            run
-            for run in CONTEXT_RUN.payloads(materialization)
-            if run.phase not in SETTLED_RUN_PHASES
-        )
         inference = next(
             (
                 admission
@@ -823,7 +838,7 @@ class ContextSupervisor:
             None,
         )
         configurations = await self._unfinished_configurations(
-            context_id, has_unfinished=bool(unfinished) or inference is not None
+            context_id, has_unfinished=inference is not None
         )
         return ContextBuiltinSnapshot(
             metadata=metadata,
@@ -833,11 +848,6 @@ class ContextSupervisor:
             disabled_plugins=tuple(
                 item.name
                 for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
-            ),
-            definition_pins=CONTEXT_DEFINITION_PIN.payloads(materialization),
-            unfinished_runs=tuple(
-                run.hydrate(configurations[run.configuration_ref.sha256])
-                for run in unfinished
             ),
             unfinished_inference=None
             if inference is None
@@ -857,17 +867,13 @@ class ContextSupervisor:
                 read_current_state_partitions,
                 context_store_path(self._instance_root, context_id),
                 scope=MessageScope.CONTEXT,
-                # The store reads the configurations the unfinished Runs and
-                # the unfinished Inference name, so it reads their records too.
+                # The store reads the configuration the unfinished Inference
+                # names, so it reads its record too.
                 partitions=(
-                    CONTEXT_RUN.partition,
                     CONTEXT_INFERENCE_ADMISSION.partition,
                     CONTEXT_RUN_CONFIGURATION.partition,
                     CONTEXT_RUN_CONFIGURATION_PART.partition,
                 ),
-                unread_kinds={
-                    CONTEXT_RUN.partition: legacy_kinds_except(CONTEXT_RUN.kind)
-                },
             )
         )
         return restored_configurations(
@@ -962,11 +968,6 @@ class ContextSupervisor:
                 try:
                     state = assemble_context_state(await log.read_complete_state())
                     require_context_store_owner(state, entry)
-                    current = await artifacts.publication_loader.load_current(state)
-                    artifacts.publication_installer.install_current(
-                        definitions=current.definitions,
-                        presentations=current.presentations,
-                    )
                     await log.validate_typed_history()
                     receipt, _batch = await _process_domain_command(
                         command=command,
@@ -977,8 +978,6 @@ class ContextSupervisor:
                         message_scope=MessageScope.CONTEXT,
                         commands=artifacts.commands,
                         message_definitions=artifacts.message_definitions,
-                        publication_loader=artifacts.publication_loader,
-                        publication_installer=artifacts.publication_installer,
                         message_log=log,
                         state_commit_planner=partial(
                             plan_context_state_commit, owner_id=log.owner_id
@@ -1001,7 +1000,7 @@ class ContextSupervisor:
         actor = self._actors.get(context_id)
         if actor is None or context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
-        return actor.state
+        return _as_its_call_reads(actor.state)
 
     def artifacts_for(self, context_id: ContextId) -> ContextActorArtifacts:
         self.resident_state(context_id)
@@ -1050,6 +1049,15 @@ class ContextSupervisor:
         return self._hubs[context_id].subscribe()
 
     async def submit(
+        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+    ) -> AppendReceipt:
+        if (call := unrecorded_call()) is not None:
+            await call.record_before(
+                command, partial(self._submit_to_owner, deadline=deadline)
+            )
+        return await self._submit_to_owner(context_id, command, deadline=deadline)
+
+    async def _submit_to_owner(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         actor = await self._owner(self._entry(context_id))
@@ -1335,15 +1343,7 @@ class ContextSupervisor:
                     reconciled = True
                 self._history_loads[context_id] = self.history_loads(context_id) + 1
 
-            self._opening_steps[context_id] = _OpeningStep.PLUGINS
-            current_artifacts = await artifacts.publication_loader.load_current(
-                recovered
-            )
-            artifacts.publication_installer.install_current(
-                definitions=current_artifacts.definitions,
-                presentations=current_artifacts.presentations,
-            )
-            self._opening_steps[context_id] = _OpeningStep.RECORDS
+            artifacts.require_packages(recovered)
             await log.validate_typed_history()
             self._opening_steps[context_id] = _OpeningStep.ACTOR
             actor = ContextActor(
@@ -1351,8 +1351,6 @@ class ContextSupervisor:
                 initial_state=recovered,
                 commands=artifacts.commands,
                 message_definitions=artifacts.message_definitions,
-                publication_loader=artifacts.publication_loader,
-                publication_installer=artifacts.publication_installer,
                 observer=CombinedLogAdvanceObserver(
                     hub, self._activity.scoped(context_id)
                 ),

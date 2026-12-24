@@ -216,11 +216,7 @@ def compose_context_lifecycle_services(
             raise ValueError(
                 "Committed Telegram ingress package differs from its binding"
             )
-        module_package = host.package_roots.module_package(
-            name=binding.name,
-            content_digest=binding.content_digest,
-            root=package.root,
-        )
+        module_package = package.module
         return load_committed_webhook_planner(
             module_package,
             package_module_reference(

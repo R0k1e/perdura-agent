@@ -17,6 +17,7 @@ from helpers.actor_deadline import actor_test_deadline
 from helpers.communication_state import operator_channel_state
 from helpers.context_definitions import context_commands
 from helpers.http_app import create_test_http_app, http_app_token, open_test_http_client
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from perdura.abi.execution.run_phase import RunPhase
@@ -109,7 +110,6 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
@@ -137,7 +137,6 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
     reduce_communication,
 )
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.permissions import (
@@ -429,9 +428,7 @@ class _ContextAccess:
         replay = self._receipts.get(str(command.command_id))
         if replay is not None:
             return replay
-        definitions = context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=30)
-        )
+        definitions = context_commands()
         definition = next(item for item in definitions if item.name == command.name)
         if not definition.authorizer(command.data, self.state):
             raise ContextCommandRefused(
@@ -469,7 +466,7 @@ class _IngressSessions:
 class _IngressRuntime:
     def __init__(self, access: _ContextAccess) -> None:
         self.access = access
-        self.state = InstanceState(settings=build_empty_instance_settings())
+        self.state = instance_rows(settings=build_empty_instance_settings())
 
     def context_ids(self) -> tuple[ContextId, ...]:
         return (_CONTEXT,)

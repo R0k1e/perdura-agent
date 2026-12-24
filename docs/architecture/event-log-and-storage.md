@@ -59,7 +59,16 @@ with the store, and nothing rebuilds it. A typed read restores the sections and
 checks each digest; raw history returns the digests. The request's `revision`
 is the digest of its whole content.
 
-Each accepted Command computes its frozen resulting state before persistence.
+An Instance Command is one function. It runs on the store's connection inside one
+`BEGIN IMMEDIATE` transaction that first answers a stored receipt and compares the
+log position with the one the owner holds. The function reads the rows it needs by
+key or by a declared lookup, puts and deletes rows, and appends its facts; the
+receipt, the facts and the rows commit together or not at all. A refusal leaves
+the store as it was. A lookup is indexed, so a Command's cost does not depend on
+how many rows the store holds. After the commit the owner replaces the changed
+rows in the copy its readers see; no Command reads that copy.
+
+Each accepted Context Command computes its frozen resulting state before persistence.
 One SQLite transaction:
 
 1. checks that each Message of one non-empty batch carries its current
@@ -94,8 +103,8 @@ only when they exceed SQLite's per-statement variable limit. A partition's
 record count and the root digest are derived from that read and the plan, not
 re-read after the writes.
 
-The Actor installs the already computed state only after commit. The durable
-invariant is:
+The Context Actor installs the already computed state only after commit. The
+durable invariant of a Context store is:
 
 ```text
 actor_state_root.position == message_log.high_water
@@ -105,8 +114,8 @@ Message rows and current-state rows have different roles. Message rows are
 immutable queryable evidence. Current-state rows are the sole Actor readiness
 authority. Neither is a duplicate display DTO.
 
-There is one exception to immutable Message rows. A Command definition may
-declare `tombstones`; only `instance.mark_contexts_deleted` does. In the
+There is one exception to immutable Message rows. A Command may
+hand over tombstones; only `instance.mark_contexts_deleted` does. In the
 transaction that commits it, each deleted Context's
 `instance.context_provisioning` row is rewritten in place to
 `instance.context_tombstone`, keeping its position, identity, command metadata,
@@ -151,12 +160,27 @@ scoped anchor IDs and validate the requested kind and ordinal. The views use
 the anchor's position, with idle at the command tail. Raw history exposes the
 compound payload and physical position. Command receipts remain physical.
 
-## Bounded current-state records
+## Instance rows
+
+An Instance store holds one row of the `object` table for each object: its kind,
+its key, its canonical JSON body, the position that last changed it, and the
+number it was first put in under, which orders a listing. `object_lookup` holds
+the values a kind declares for finding rows without their key. A kind names its
+model and derives the key from it, in
+`perdura.kernel.instance.rows.INSTANCE_KINDS`. A row of an unknown kind, a body
+its model refuses, a key its body does not derive, and rows that contradict one
+another refuse the store. Nothing is rebuilt from history. A checksum over the
+kind, key and body is written with each row and checked whenever the row is
+read; a row whose bytes no Command wrote is refused by its kind and key.
+
+## Bounded current-state records of a Context
+
+A Context store holds its state in three tables.
 
 `actor_state_root` owns scope, Actor identity, schema version, exact log
 position, the closed ordered partition manifest, and its digest.
 `actor_state_partition` owns record count, schema version, and last-changed
-position. `actor_state_record` owns a domain identity key, dense ordinal,
+position. `actor_state_record` owns a domain identity key, an ordinal,
 record schema version, canonical UTF-8 JSON payload, digest, and
 last-changed position.
 
@@ -165,11 +189,14 @@ before delegating compact sorted Unicode JSON to
 `perdura.primitive.json.canonical_json`. Command receipt fingerprints retain
 the RFC8785 encoding contract described below.
 
-Scope-specific codec registries are the single mapping between frozen
-`InstanceState` or `ContextState` and physical records. Collections persist
+One codec registry is the single mapping between the frozen `ContextState` and
+physical records. Collections persist
 one entity per record; no record may hide an unbounded peer collection.
 Ordinals preserve observable tuple order without creating a second domain
-identity.
+identity. They only order a partition's records and need not be dense: each
+kind of a partition holds its own band of ordinals (`kind_band`), its records
+numbered consecutively from the band's start, so a kind that grows writes its
+own records and moves none of another kind's.
 
 Current state holds no record per committed Message. A Message's identity and
 owner-log position are canonical only in `message_log` (`message_id` is unique,
@@ -198,12 +225,12 @@ history partitions on demand, by key.
 Host start admits a Context store from its sealed root and its metadata
 record alone, together with the schema, revision and root-digest checks; the
 other partitions are decoded when the Context's owner opens, and an owner whose
-records fail that check is unavailable by itself. Instance state is decoded
-whole at start.
+records fail that check is unavailable by itself. Instance rows are all read at
+start.
 
-Missing partitions, duplicate identities or ordinals, digest mismatches,
-and root/high-water divergence in the Instance store are readiness failures; in
-a Context store they make only that Context unavailable. An unknown version in
+Missing partitions, duplicate identities or ordinals, digest mismatches and
+root/high-water divergence make only that Context unavailable. An Instance store
+that does not read is a readiness failure. An unknown version in
 any store is a readiness failure. There is no whole-Actor snapshot fallback.
 
 The Instance directory records Context provisioning and opening acknowledgments.
@@ -248,8 +275,7 @@ identity/name/source/causality, stored schema version, and parsed JSON data.
 Reading raw history never imports a payload class, reducer, Plugin runtime,
 presentation model, or historical Tool implementation. After an external
 Plugin package is removed, its settled Messages remain available in this raw
-form; a typed payload projection requires reinstalling and rebinding the exact
-package. A retained Context definition pin preserves identity and provenance,
+form. A retained Context definition pin preserves identity and provenance,
 not package bytes or executable code.
 
 The Dashboard endpoint is:
@@ -315,25 +341,28 @@ The release format identifies every SQLite root with a stable `application_id`
 (`PERSISTENCE_FORMAT_ID`) and uses `PRAGMA user_version` as its sole root
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
-routes, and declared disposable projections. Revision 1 is the first release
-format and the upgrade baseline. Revision 6 is the current one, reached by five
-adjacent steps. The first (`settled_input_upgrade`, revision 2) does two things
-to a Context store. It
+routes, and declared disposable projections. Revision 1 is the format released builds wrote
+and the upgrade baseline. Revision 7 is the current one, reached by one step
+(`released_upgrade`); revisions 2 to 6 were development revisions, and a store
+at one of them is refused with the instruction to open a copy a released build
+left. Until a release ships the current revision, a change to the stored format
+moves the current revision and changes that one step; it adds no step.
+The step's first transforms bring a revision 1 Context store to the shapes the
+later ones read. The first (`settled_input_upgrade`) does two things. It
 releases the pending deliveries an ended execution carried and never read,
 keeping each unread Message's original delivery, by the rule the running
 Context applies when an execution settles. It also replaces each Step prompt
 record's full copy with a reference to the log position of the request Message
 that carries the same body (`prompt_reference`); readers resolve the reference
 to the exact recorded bytes and refuse a body whose digest differs. The log is
-never rewritten. The second (`packed_history_upgrade`, revision 3) stores each
+never rewritten. The second (`packed_history_upgrade`) stores each
 record payload of 512 bytes or more as a tagged zlib frame when that is
-clearly smaller, drops the execution of every current Step whose Run is not
-executing together with the current Operations of those Steps, and rebuilds the
-file so the pages earlier records left free are returned. A packed payload keeps
+clearly smaller and drops the execution of every current Step whose Run is not
+executing together with the current Operations of those Steps. A packed payload keeps
 the digest of its unpacked canonical text, and a reader unpacks it before the
 digest check, so every record reads back byte-identical; the log is again
 untouched. The writer packs a payload as it stores it. The third
-(`retired_waits_and_actions_upgrade`, revision 4) drops the admission-wait log
+(`retired_waits_and_actions_upgrade`) drops the admission-wait log
 index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
 timeouts and wait-boundary refusals lose those fields; work and suspend
 deadline schedules and Operations started by an event `spawn` action are
@@ -346,13 +375,13 @@ frame takes the current shape of its Message; a frame about a removed wait goes
 with its deliveries, and the settlement of an event `spawn` command is no longer
 a conversation input. The step reads each payload unpacked and writes it back
 packed, and the log is again untouched. The fourth
-(`grounded_write_upgrade`, revision 5) derives each Context's known canonical
+(`grounded_write_upgrade`) derives each Context's known canonical
 file path and byte digest versions from successful Operation records, with the
 measured size needed for the write capture bound. It materializes the version
-projection as part of store admission and reseals the current-state root without
-rewriting the log. The fifth (`revision6`, revision 6) is a directory of
+projection and reseals the current-state root without
+rewriting the log. The remaining transforms of `released_upgrade` are
 transforms, one module each, that run on the unpublished copy in one fixed
-order and leave the log as it was; the order also names transforms that change
+order and keep every log row as it was; the order also names transforms that change
 nothing yet. It first
 (`pending_event_firings`) materializes outstanding eligible callback
 occurrences from committed fire
@@ -375,14 +404,36 @@ Opening the Context does not assemble the historical terminals, and native
 waits and delegation settlement do not page the raw log to locate them.
 The migration preserves the source Message bytes and materializes the index
 on the unpublished copy.
-Next (`inference_admissions`), it
-materializes keyed authority for historical native requests whose original
-Run admission and first non-naming provider request prove their identity,
-configuration reference and explicit request flags. The current lifecycle is
-materialized only from the matching stored execution and its actual terminal
-Message. The original log is unchanged. Incomplete source histories retain
-their original read contract. Then (`message_index`) it packs each long Message
+Then (`message_index`) it packs each long Message
 record and rebuilds the `message_index` table from the Message records.
+Before the object merge (`active_work`) it stores each WorkItem a released
+build left created, which it recorded as `ready`, as active, since a WorkItem
+now starts when it is created.
+Next (`retired_work`) it turns each retired Run into the Inference admission
+it was, each Step into a CodeRun record numbered as the Step was and an
+archived CodeRun that keeps the code, its output, the calls it made and how
+it ended, without the prompt the Step was shown, and each model call into an
+Inference turn with the usage of every provider call. The converted model-call
+Operations, the Run and Step records and the conversation lineage go.
+Every existing log row stays byte-identical at its position. Work that was
+open when the Host stopped is settled as recovery at open would have settled
+it, and only that work appends rows: the terminal facts recovery would have
+written (an Inference ended paused, cancelled, or failed with "Execution
+stopped before it finished"; an Operation cancelled or with its outcome
+unknown), in the same transaction as the converted records, after the last
+row. They are current Messages the current reader decodes, and they wake no
+Agent and send nothing: the input such a Run answered stays for the Context.
+Work whose end a stored Message states, such as a Run that waited for input,
+points to that Message, and a store with no open work gains no row.
+A workspace or Agent a Step opened and that still works is not settled: it
+records its own end, as it does for a current build.
+What named a Run in current state names its Inference: an input the Run
+read or held for its prompt is claimed by that Inference, a pause or cancel
+asked of the Run controls it, and a subscription the Run registered is the
+Context's own. An Inference whose Run was stopped is marked: when the child
+opens, its creator is told the WorkItem results that Run published, under
+the identity the released build would have used, so one already told is not
+told again.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without
@@ -394,7 +445,7 @@ Each Host-produced asynchronous Handle retains its exact Host invoking operation
 Agent requests explicitly have no such source fact; public
 operation projections exclude it. File subscriptions retain their canonical filesystem
 source, and permission rules retain canonical objects and levels.
-The log keeps its rows, so the adjacent revision steps and the migration chain of
+The log keeps its rows, so the upgrade step and the migration chain of
 each `MessageDefinition` are the only readers of an old shape. A Message whose
 first version could state a removed mechanism has schema version 2, and its chain
 (`kernel/context/message_migrations.py`) reads a version 1 payload as version 2.
@@ -407,13 +458,13 @@ judged per record is a Catalog package's stored manifest, which is portable
 Agent Plugins JSON: a manifest the running build's model rejects refuses only
 that package, and the store opens (see [Plugin system](plugin-system.md)).
 
-The upgrade framework remains the authority for future adjacent steps. It plans
+The upgrade framework remains the authority for future steps. It plans
 all canonical Instance and Context stores under the Instance lock before
 writing, upgrades staged copies, validates each target generation and publishes
 atomically. Unknown/ahead revisions and failed staging leave canonical sources
 unchanged. Read-only trajectory export uses a leased upgraded scratch copy and
 leaves its source untouched. Source fixture provenance and chain
-registration/contiguity checks remain enforced.
+registration checks remain enforced.
 
 ### Release format and migrations
 
@@ -478,7 +529,7 @@ structural contracts and one current fixture per artifact owner. The repository
 check classifies core filesystem and SQLite write sites, validates current
 fixture provenance and SHA-256 coverage, and checks the declared current shapes.
 Fixtures use a placeholder home (`/Users/someone`) to keep developer paths out
-of fixture bytes. Adding an adjacent
+of fixture bytes. Adding an
 upgrade requires fixture coverage for its source version. MessageDefinition
 uses the shared JSON migration chain. Partition payload changes belong to the root upgrader.
 
@@ -491,9 +542,13 @@ uses the shared JSON migration chain. Partition payload changes belong to the ro
   defines typed history, raw-page, receipt, and atomic commit protocols.
 - [`perdura.kernel.messaging.actor_current_state`](../../packages/perdura/src/perdura/kernel/messaging/actor_current_state.py)
   defines the root, partition, record, and delta contracts.
-- [`perdura.kernel.actor.instance_current_state`](../../packages/perdura/src/perdura/kernel/actor/instance_current_state.py)
-  and [`perdura.kernel.context.current_state`](../../packages/perdura/src/perdura/kernel/context/current_state.py)
-  own scope codec registries.
+- [`perdura.kernel.messaging.rows`](../../packages/perdura/src/perdura/kernel/messaging/rows.py)
+  and [`perdura.kernel.messaging.row_commands`](../../packages/perdura/src/perdura/kernel/messaging/row_commands.py)
+  define kinds, the transaction and Commands that write rows;
+  [`perdura.kernel.instance.rows`](../../packages/perdura/src/perdura/kernel/instance/rows.py)
+  declares the Instance's kinds.
+- [`perdura.kernel.context.current_state`](../../packages/perdura/src/perdura/kernel/context/current_state.py)
+  owns the Context codec registry.
 - [`perdura.infra.persistence.message_log.sqlite`](../../packages/perdura/src/perdura/infra/persistence/message_log/sqlite.py)
   is the sole SQLite implementation.
 - [`perdura.infra.persistence.instance.generation_gate`](../../packages/perdura/src/perdura/infra/persistence/instance/generation_gate.py)

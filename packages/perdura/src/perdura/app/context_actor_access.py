@@ -147,7 +147,6 @@ class ContextRuntimeUnavailableError(RuntimeError):
         if self.cause is ContextUnavailableCause.OWNER_FAILED:
             reason = {
                 ContextOwnerFailure.RECORDS_INVALID: "its stored records failed validation when it opened",
-                ContextOwnerFailure.PLUGIN_FAILED: "a Plugin bound to it failed to load when it opened",
                 ContextOwnerFailure.STORE_FAILED: "its store could not be read or written",
                 ContextOwnerFailure.OTHER: "its owner stopped with an error",
                 None: "its owner stopped with an error",

@@ -8,9 +8,9 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
+from helpers.context_view import view_context
 from helpers.host_context_observation import (
     PARK_PROGRAM,
-    latest_inference_phase,
     parked,
     wait_for_context_state,
 )
@@ -36,8 +36,7 @@ from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
 from perdura.contracts.dashboard.contexts import DashboardPersonalContextView
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.weixin.adapter import DEFAULT_WEIXIN_CDN_BASE_URL
 from perdura.plugins.builtin.weixin.permission_identity import (
     weixin_permission_identity,
@@ -220,16 +219,16 @@ except Exception as error:
                         state,
                         context_id=str(context_id),
                         predicate=lambda observed: (
-                            len(facts := inference_read_facts(observed))
+                            len(facts := observed.inference_facts)
                             == (2 if source == "agent_none" else 1)
                             and facts[-1].phase is RunPhase.SUCCEEDED
                             and parked(observed)
                         ),
                         what="manual setup refusal and report completion",
                     )
-                    completed = state.services.runtime.resident_state(context_id)
+                    completed = await view_context(state.services.runtime, context_id)
                     assert completed is not None
-                    assert latest_inference_phase(completed) is RunPhase.SUCCEEDED
+                    assert completed.latest_phase is RunPhase.SUCCEEDED
                     report = await read_written_json_object(
                         root, context_id, context="manual provenance"
                     )
@@ -237,7 +236,7 @@ except Exception as error:
                     # completes, the same way it does without that rule.
                     assert report["refused"] is False, report
                     assert report["status"]["status"] == "completed", report
-                snapshot = state.services.runtime.resident_state(context_id)
+                snapshot = await view_context(state.services.runtime, context_id)
                 assert snapshot is not None
                 configs = tuple(
                     item

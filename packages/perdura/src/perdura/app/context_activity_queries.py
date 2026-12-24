@@ -26,6 +26,7 @@ from perdura.app.code_run_facts import (
     code_run_facts,
     code_run_operations,
     find_code_run,
+    require_inference,
 )
 from perdura.app.context_activity_cursor import (
     ActivityCursor,
@@ -85,7 +86,6 @@ from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
 )
-from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import (
     WORK_CANCELLED,
@@ -109,14 +109,11 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.display_name import inference_displays, run_displays
+from perdura.kernel.run.display_name import inference_displays
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, STEP_STARTED
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.primitive.identities import (
     ContextId,
@@ -126,7 +123,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     ResourceId,
-    RunId,
     WorkItemId,
 )
 
@@ -170,31 +166,6 @@ class ContextActivityQueries:
             raise RuntimeError("Activity candidate budget must be a positive integer")
         self._port = port
         self._candidate_budget = candidate_budget
-
-    async def receipt_work_facts(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> tuple[PositionedMessage, ...]:
-        """Read Work and goal history by their registered names."""
-        names = (*activity_work_message_names(), CONTEXT_METADATA_CHANGED)
-        facts: list[PositionedMessage] = []
-        for name in names:
-            before = None
-            while True:
-                page = await self._port.named_time_page(
-                    call,
-                    state.record.context_id,
-                    name=name,
-                    high_water=state.log_position,
-                    before=before,
-                    not_before=None,
-                    limit=self._candidate_budget,
-                )
-                facts.extend(page)
-                if len(page) < self._candidate_budget:
-                    break
-                position, _, message = page[-1]
-                before = (message.meta.at, position)
-        return tuple(sorted(facts, key=lambda fact: fact[0]))
 
     async def receipt_fact_position(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
@@ -707,10 +678,13 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
     related: dict[InferenceAddress, dict[WorkItemId, None]] = {}
     for item in state.work.items:
         for step_id in item.activity_step_ids:
-            if (step := legacy_steps.find_step(state, step_id)) is not None:
-                related.setdefault(InferenceAddress(str(step.run_id)), {})[
-                    item.work_item_id
-                ] = None
+            # A Step a released build ran is a CodeRun of its Context now.
+            record = state.code_runs.record(CodeRunId(step_id))
+            if (
+                record is not None
+                and (run_id := code_run_public_execution_id(record)) is not None
+            ):
+                related.setdefault(run_id, {})[item.work_item_id] = None
     completions: dict[InferenceAddress, list[MessageId]] = {}
     for record in state.code_runs.records:
         if (
@@ -742,14 +716,8 @@ def _index_returned_facts(state: ContextState) -> _ReturnedFacts:
             )
     return _ReturnedFacts(
         {
-            **{
-                InferenceAddress(str(run.invocation.run_id)): display.name
-                for run, display in run_displays(state)
-            },
-            **{
-                inference_public_id(admission.origin): display.name
-                for admission, display in inference_displays(state)
-            },
+            inference_public_id(admission.origin): display.name
+            for admission, display in inference_displays(state)
         },
         work,
         versions,
@@ -777,7 +745,6 @@ class _ScopedFacts:
     work_results: dict[
         WorkItemId, dict[InferenceAddress, list[tuple[LogPosition, MessageId]]]
     ] = field(default_factory=dict, init=False)
-    original: dict[RunId, RunInvocation] = field(default_factory=dict, init=False)
 
     async def message(
         self, context_id: ContextId, message_id: MessageId
@@ -791,15 +758,10 @@ class _ScopedFacts:
         return None if record is None else record.goal
 
     def inference_wake_message_id(self, run_id: InferenceAddress) -> MessageId | None:
-        # The frozen state can predate the Run a later Step belongs to; such a
-        # Step has no wake to fold with yet.
+        # The frozen state can predate the Inference a later CodeRun belongs to;
+        # such a CodeRun has no wake to fold with yet.
         admission = self.state.code_runs.inference_for_public_id(run_id)
-        if admission is not None:
-            return admission.origin.input_message_id
-        try:
-            return run_by_id(self.state, RunId(str(run_id))).invocation.wake_message_id
-        except ValueError:
-            return None
+        return None if admission is None else admission.origin.input_message_id
 
     def code_run(self, code_run_id: str) -> CodeRunFact | None:
         return find_code_run(self.state, code_run_id)
@@ -850,21 +812,16 @@ class _ScopedFacts:
     def request_handling(
         self, message_id: MessageId, run_id: InferenceAddress | None
     ) -> InteractionRequestLifecycleState:
-        try:
-            admission = (
-                None
-                if run_id is None
-                else self.state.code_runs.inference_for_public_id(run_id)
-            )
-            phase = (
-                RunPhase(admission.lifecycle.phase.value)
-                if admission is not None and admission.lifecycle is not None
-                else None
-                if run_id is None
-                else run_by_id(self.state, RunId(str(run_id))).phase
-            )
-        except (LookupError, ValueError):
-            phase = None
+        admission = (
+            None
+            if run_id is None
+            else self.state.code_runs.inference_for_public_id(run_id)
+        )
+        phase = (
+            None
+            if admission is None or admission.lifecycle is None
+            else RunPhase(admission.lifecycle.phase.value)
+        )
         return interaction_request_lifecycle(
             communication=self.state.communication,
             delivery=self.state.delivery,
@@ -889,7 +846,7 @@ class _ScopedFacts:
         if self.returned is None:
             self.returned = await to_thread.run_sync(_index_returned_facts, self.state)
         returned = self.returned
-        trigger = await self._trigger(self._original_invocation(run_id))
+        trigger = await self._trigger(require_inference(self.state, run_id))
         result_ids: set[MessageId] = set()
         for result in returned.versions.get(run_id, ()):
             published = await self.message(self.context_id, result.ref.version_id)
@@ -925,47 +882,30 @@ class _ScopedFacts:
         )
 
     async def _trigger(
-        self, origin: RunInvocation | InferenceAdmission
+        self, origin: InferenceAdmission
     ) -> DashboardWorkActivityTrigger:
         """What first asked for an Inference, through the CodeRuns that woke it."""
 
-        if isinstance(origin, InferenceAdmission) and origin.maintenance:
+        if origin.maintenance:
             return DashboardWorkActivityTrigger.MAINTENANCE
-        seen: set[tuple[bool, str]] = set()
-        while True:
-            identity = (
-                (True, str(origin.origin.operation_id))
-                if isinstance(origin, InferenceAdmission)
-                else (False, str(origin.run_id))
-            )
-            if identity in seen:
-                break
-            seen.add(identity)
+        seen: set[OperationId] = set()
+        while origin.origin.operation_id not in seen:
+            seen.add(origin.origin.operation_id)
             if origin.communication_origin is not None:
                 return DashboardWorkActivityTrigger.MESSAGE
-            wake_id = (
-                origin.origin.input_message_id
-                if isinstance(origin, InferenceAdmission)
-                else origin.wake_message_id
-            )
-            if wake_id is None:
-                break
-            wake = await self.message(self.context_id, wake_id)
+            wake = await self.message(self.context_id, origin.origin.input_message_id)
             payload = None if wake is None else wake[2].data
             if isinstance(payload, MessagePosted):
                 return DashboardWorkActivityTrigger.MESSAGE
             if isinstance(payload, EventFired):
                 return _EVENT_TRIGGERS[payload.source.kind]
             if isinstance(payload, InferenceContextFull):
-                direct = self.state.code_runs.inference_admission(
+                full = self.state.code_runs.inference_admission(
                     payload.inference_origin.operation_id
                 )
-                if direct is not None:
-                    origin = direct
-                elif payload.inference_origin.run_id is not None:
-                    origin = self._original_invocation(payload.inference_origin.run_id)
-                else:
+                if full is None:
                     break
+                origin = full
                 continue
             if not isinstance(payload, CodeRunSettlement | CodeRunStillRunning):
                 break
@@ -988,29 +928,10 @@ class _ScopedFacts:
             direct = self.state.code_runs.admitted_inference_for_code_run(
                 CodeRunId(str(fact.code_run_id))
             )
-            if direct is not None:
-                origin = direct
-            elif fact.inference_id is not None:
-                origin = self._original_invocation(fact.inference_id)
-            else:
+            if direct is None:
                 break
+            origin = direct
         return DashboardWorkActivityTrigger.WORK_ITEM
-
-    def _original_invocation(
-        self, run_id: InferenceAddress | RunId
-    ) -> RunInvocation | InferenceAdmission:
-        admission = self.state.code_runs.inference_for_public_id(run_id)
-        if admission is not None and admission.lifecycle is not None:
-            return admission
-        path = []
-        origin = run_by_id(self.state, RunId(str(run_id))).invocation
-        while origin.recovery_of is not None and origin.run_id not in self.original:
-            path.append(origin.run_id)
-            origin = run_by_id(self.state, origin.recovery_of).invocation
-        original = self.original.get(origin.run_id, origin)
-        for identity in path:
-            self.original[identity] = original
-        return original
 
     async def _work_results(
         self, item: WorkItemRecord
@@ -1038,7 +959,7 @@ class _ScopedFacts:
     ) -> tuple[WorkItemId, ...]:
         """The WorkItems a CodeRun served, and those it changed by high water."""
 
-        identities = [] if fact.step is not None else list(fact.work_item_ids)
+        identities = list(fact.work_item_ids)
         for operation in code_run_operations(self.state, fact):
             identity = operation_work_item_id(operation)
             if identity is None or identity in identities:

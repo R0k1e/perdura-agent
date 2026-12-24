@@ -41,8 +41,6 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run, resolve_run_configuration
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
@@ -51,6 +49,7 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, ErrorCategory
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.legacy.runs import original_invocation, run_by_id
 from perdura.kernel.messaging.command import Command
@@ -238,12 +237,7 @@ def _admit(state: ContextState, invocation: RunInvocation) -> ContextState:
 
 
 def test_live_context_registry_cannot_admit_historical_steps() -> None:
-    names = {
-        definition.name
-        for definition in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-    }
+    names = {definition.name for definition in context_commands()}
     assert START_RUN not in names
     assert START_STEP not in names
 
@@ -263,11 +257,7 @@ def test_an_unopened_context_cannot_authorize_a_run_before_its_opening() -> None
         system_recovery_ceiling=3,
     )
     definition = next(
-        definition
-        for definition in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if definition.name == ADMIT_RUN
+        definition for definition in context_commands() if definition.name == ADMIT_RUN
     )
 
     assert not definition.authorizer(request, state)

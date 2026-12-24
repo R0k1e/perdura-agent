@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness
+from helpers.instance_rows import instance_receipt, run_command, with_views
 from helpers.instance_state import build_empty_instance_state
+from helpers.native_work import INFERENCE
 from helpers.runtime_registries import (
     build_test_provider_registry,
     probe_builtin_plugin_registry,
@@ -48,18 +50,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.context.settings_commands import ChangeContextSettings
 from perdura.kernel.execution.profile_config import RetryConfig
-from perdura.kernel.instance.settings import (
-    decide_instance_secret_binding_removal,
-    decide_instance_secret_binding_set,
-    reduce_instance_secret_binding_removed,
-    reduce_instance_secret_binding_set,
-    reduce_instance_settings_changed,
-)
 from perdura.kernel.instance.settings_models import (
     ChangeInstanceSettings,
     InstanceSettingField,
-    InstanceSettingsChanged,
-    RemoveInstanceSecretBinding,
     SetInstanceSecretBinding,
 )
 from perdura.kernel.messaging.command import Command
@@ -67,11 +60,10 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
-    LogPosition,
+    InferenceAddress,
     OccurredAt,
     PrincipalId,
     RequestId,
-    RunId,
     SecretName,
 )
 from returns.result import Failure, Success
@@ -86,36 +78,9 @@ class _Runtime:
         return OccurredAt(10.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
+        self.state, facts = run_command(self.state, command.data)
         self.instance_commands.append(command)
-        if isinstance(command.data, ChangeInstanceSettings):
-            settings = reduce_instance_settings_changed(
-                self.state.settings,
-                InstanceSettingsChanged(patch=command.data.patch),
-                message_id=command.data.message_id,
-            )
-        elif isinstance(command.data, SetInstanceSecretBinding):
-            settings = reduce_instance_secret_binding_set(
-                self.state.settings,
-                decide_instance_secret_binding_set(command.data, self.state.settings),
-            )
-        elif isinstance(command.data, RemoveInstanceSecretBinding):
-            settings = reduce_instance_secret_binding_removed(
-                self.state.settings,
-                decide_instance_secret_binding_removal(
-                    command.data, self.state.settings
-                ),
-            )
-        else:
-            raise TypeError(
-                "_Runtime.submit_instance: unexpected command data="
-                f"{type(command.data)!r}"
-            )
-        self.state = self.state.model_copy(update={"settings": settings})
-        return AppendReceipt(
-            first_position=LogPosition(len(self.instance_commands)),
-            last_position=LogPosition(len(self.instance_commands)),
-            message_ids=(command.data.message_id,),
-        )
+        return instance_receipt(self.state, facts)
 
 
 def _backend(tmp_path: Path) -> SecretOperationBackend:
@@ -291,7 +256,9 @@ async def test_run_settings_read_retains_frozen_lineage_after_live_edit(
         runtime, config, settings=SettingsUseCases(backend, config)
     )
     context_id = ContextId("leaf")
-    frozen_before = await service.read(_call().call, context_id, RunId("agent"))
+    frozen_before = await service.read(
+        _call().call, context_id, InferenceAddress(str(INFERENCE))
+    )
     assert not isinstance(frozen_before, Failure)
     patched = await service.patch(
         _call("change-live"),
@@ -309,7 +276,9 @@ async def test_run_settings_read_retains_frozen_lineage_after_live_edit(
     assert timezone.effective_value == "Asia/Tokyo"
     assert timezone.origin == live.lineage[-1]
     assert timezone.origin.revision == live.revision
-    frozen_after = await service.read(_call().call, context_id, RunId("agent"))
+    frozen_after = await service.read(
+        _call().call, context_id, InferenceAddress(str(INFERENCE))
+    )
     assert not isinstance(frozen_after, Failure)
     assert frozen_after.unwrap() == frozen_before.unwrap()
     assert frozen_after.unwrap().read_only
@@ -384,15 +353,14 @@ async def test_global_patch_commits_models_and_execution_only_as_instance_messag
 
 async def test_global_timezone_null_resets_explicit_ownership(tmp_path: Path) -> None:
     runtime = _Runtime()
-    runtime.state = runtime.state.model_copy(
-        update={
-            "settings": runtime.state.settings.model_copy(
-                update={
-                    "user_timezone": "Asia/Shanghai",
-                    "explicit_fields": (InstanceSettingField.USER_TIMEZONE,),
-                }
-            )
-        }
+    runtime.state = with_views(
+        runtime.state,
+        settings=runtime.state.settings.model_copy(
+            update={
+                "user_timezone": "Asia/Shanghai",
+                "explicit_fields": (InstanceSettingField.USER_TIMEZONE,),
+            }
+        ),
     )
     config = _config(tmp_path)
     use_cases = SettingsUseCases(_backend(tmp_path), config)
@@ -602,12 +570,11 @@ async def test_revoking_always_allow_replaces_the_stored_list(tmp_path: Path) ->
     kept = AlwaysAllowEntry(kind=EscalationKind.NETWORK, target="example.com")
     dropped = AlwaysAllowEntry(kind=EscalationKind.SHELL_EXTERNAL, target="*")
     runtime = _Runtime()
-    runtime.state = runtime.state.model_copy(
-        update={
-            "settings": runtime.state.settings.model_copy(
-                update={"always_allow": (kept, dropped)}
-            )
-        }
+    runtime.state = with_views(
+        runtime.state,
+        settings=runtime.state.settings.model_copy(
+            update={"always_allow": (kept, dropped)}
+        ),
     )
     result = await SettingsUseCases(
         _backend(tmp_path), _config(tmp_path)

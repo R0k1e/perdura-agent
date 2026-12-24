@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -17,7 +18,6 @@ from helpers.queued_inference import (
 )
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -94,12 +94,12 @@ async def test_a_skill_is_listed_in_each_prompt_until_it_is_active(
         context_id = str(created.unwrap().context_id)
         await converse(host, context_id, "Go on.")
         await converse(host, context_id, "And now?")
-        state = host_server_state(host.app).services.runtime.resident_state(
-            ContextId(context_id)
+        state = await view_context(
+            host_server_state(host.app).services.runtime, context_id
         )
         payloads = list(inference.received_payloads)
 
-    (activation,) = state.code_runs.settled
+    (activation,) = state.code_run_ends
     assert activation.outcome is CodeRunOutcome.SUCCEEDED, activation.traceback
     before, left_out = _listed(payloads[0])
     # Both the package's Skills and the one this Host ships are named before

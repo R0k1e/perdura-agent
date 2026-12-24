@@ -17,10 +17,10 @@ from perdura.app.context_transport_preparation import ContextTransportPreparatio
 from perdura.app.plugin.catalog import PluginInstanceRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.webhooks import InstanceWebhookState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import (
@@ -54,7 +54,7 @@ class ContextHostRuntime:
     conversations: ContextConversationDispatcher
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance.state
 
     def command_time(self) -> OccurredAt:

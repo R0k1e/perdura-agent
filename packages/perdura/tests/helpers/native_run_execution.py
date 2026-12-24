@@ -16,7 +16,6 @@ from perdura.infra.inbox.scheduler import (
     ExecuteContextInference,
     ExecutionConfigurations,
     ExecutionContexts,
-    RetiredRunCompletion,
     SettleCodeRunCallback,
 )
 from perdura.infra.runtime.context_observer_supervisor import (
@@ -25,7 +24,6 @@ from perdura.infra.runtime.context_observer_supervisor import (
 )
 from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunLoopBlock
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import ExecutionConfig, ResidencyConfig
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
@@ -42,11 +40,12 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     InterruptedOperationRecovery,
 )
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
+from perdura.primitive.identities import ContextId, OccurredAt, OperationId
 
 NATIVE_EXECUTION_CONFIG = ExecutionConfig(runtime_operation_timeout_seconds=2)
 
@@ -66,12 +65,6 @@ class NativeExecutionConfigurationChecks:
         state = await self.contexts.snapshot(context_id)
         if state.record.lifecycle is not ContextLifecycle.OPEN:
             raise PermissionError("Context is closed to new execution")
-
-    async def with_request_configuration(
-        self, state: ContextState, run_id: RunId | None
-    ) -> ContextState:
-        del run_id
-        return state
 
     async def prepare_configuration(self, configuration: ResolvedContext) -> None:
         """This fixture's runtime loads no Plugin package."""
@@ -160,7 +153,6 @@ class CallbackCodeRuns:
 def build_native_scheduler(
     contexts: ExecutionContexts,
     instance_root: Path,
-    complete_retired_runs: RetiredRunCompletion | None = None,
     *,
     owner: ContextId,
     clock: Callable[[], OccurredAt] = _now,
@@ -207,7 +199,6 @@ def build_native_scheduler(
         configurations=NativeExecutionConfigurationChecks(contexts, owner)
         if configurations is None
         else configurations,
-        complete_retired_runs=complete_retired_runs,
         instance_root=instance_root,
         clock=clock,
         execution_config=execution_config,

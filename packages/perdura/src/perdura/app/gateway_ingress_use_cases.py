@@ -63,7 +63,6 @@ from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.reclaimed_workspace_reopening import deliver_to_workspace, reaching
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.source_supervision import state_source_failure
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.channel_commands import ADD_MEMBER, AddChannelMember
 from perdura.kernel.communication.command_support import (
     activation_owned_message_command_id,
@@ -123,6 +122,7 @@ from perdura.kernel.instance.im_discovery_models import (
     IMDiscoveryRefused,
     im_discovery_source_key,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,

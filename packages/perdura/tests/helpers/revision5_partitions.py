@@ -17,16 +17,16 @@ from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
 )
-from perdura.infra.persistence.message_log.retired_partitions import RetiredPartition
-from perdura.infra.persistence.message_log.revision6.inbox import (
+from perdura.infra.persistence.message_log.released_upgrade.inbox import (
     ContextConversationInput,
 )
-from perdura.infra.persistence.message_log.revision6.object_merge import kinds_of
-from perdura.infra.persistence.message_log.revision6.retired import (
+from perdura.infra.persistence.message_log.released_upgrade.object_merge import kinds_of
+from perdura.infra.persistence.message_log.released_upgrade.retired import (
     captured_payload,
     drop_retired,
     stored_under,
 )
+from perdura.infra.persistence.message_log.retired_partitions import RetiredPartition
 from perdura.kernel.context.partitions.catalog import CONTEXT_PARTITION_CONTRACTS
 from perdura.kernel.context.partitions.inbox import (
     CONTEXT_INBOX_ENTRY,

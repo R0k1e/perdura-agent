@@ -1,18 +1,11 @@
-"""Whether a Run is final: failed for good, or the end of an Agent's Steps."""
+"""Whether a Run failed for good."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.execution.models import ErrorCategory
-from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunRecord
-
-if TYPE_CHECKING:
-    from perdura.kernel.context.state import ContextState
 
 
 def awaits_system_recovery(run: RunRecord) -> bool:
@@ -50,28 +43,4 @@ def run_finally_failed(run: RunRecord) -> bool:
     return run.phase is RunPhase.FAILED and not awaits_system_recovery(run)
 
 
-def steps_ended(state: ContextState) -> bool:
-    """Whether a Workspace or child Agent's latest Run ended in Steps.
-
-    Such a Run returned or finally failed: the Agent is done, and what its own
-    calls still report waits for the next input that asks something of it.
-    Personal, a parked Run and a Run that answers with code are never done
-    this way.
-    """
-
-    if state.record.layer is AgentRole.PERSONAL or not legacy_runs.retained_runs(state):
-        return False
-    latest = legacy_runs.retained_runs(state)[-1]
-    if state.code_runs.admissions and (
-        latest.admitted_at is None
-        or state.code_runs.admissions[-1].admitted_at >= latest.admitted_at
-    ):
-        return False
-    return (
-        bool(latest.step_ids)
-        and not is_idle_maintenance(latest.invocation)
-        and (latest.phase is RunPhase.SUCCEEDED or run_finally_failed(latest))
-    )
-
-
-__all__ = ["awaits_system_recovery", "run_finally_failed", "steps_ended"]
+__all__ = ["awaits_system_recovery", "run_finally_failed"]

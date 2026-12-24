@@ -63,11 +63,7 @@ from perdura.kernel.messaging.command_refusal import (
     CommandRefusal,
 )
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    MessageDefinitionPublicationLoader,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -96,8 +92,6 @@ class ContextActor:
         initial_state: ContextState,
         commands: CommandDefinitionRegistry,
         message_definitions: EffectiveMessageDefinitionRegistry,
-        publication_loader: MessageDefinitionPublicationLoader,
-        publication_installer: CommittedMessageDefinitionInstaller,
         observer: LogAdvanceObserver,
         on_fault: Callable[[BaseException], None],
         mailbox_capacity: int,
@@ -142,8 +136,6 @@ class ContextActor:
         self._message_log = message_log
         self._commands = commands
         self._message_definitions = message_definitions
-        self._publication_loader = publication_loader
-        self._publication_installer = publication_installer
         self._observer = observer
         self._on_fault = on_fault
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
@@ -475,8 +467,6 @@ class ContextActor:
             message_scope=MessageScope.CONTEXT,
             commands=self._commands,
             message_definitions=self._message_definitions,
-            publication_loader=self._publication_loader,
-            publication_installer=self._publication_installer,
             message_log=self._message_log,
             state_commit_planner=partial(
                 plan_context_state_commit,

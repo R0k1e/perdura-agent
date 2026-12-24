@@ -11,6 +11,7 @@ import anyio
 import pytest
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness
+from helpers.instance_rows import instance_receipt, run_command
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextRevision
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
@@ -97,14 +98,6 @@ from perdura.kernel.context.lifecycle_commands import (
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.instance.gateways import (
-    RegisterEmailConnection,
-    RemoveEmailConnection,
-    decide_register_email_connection,
-    decide_remove_email_connection,
-    reduce_gateway_message,
-)
-from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.email.execution_provider import (
     EmailOperationContext,
@@ -115,7 +108,6 @@ from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    LogPosition,
     OccurredAt,
     OperationId,
     PluginName,
@@ -443,25 +435,12 @@ async def test_owned_email_read_cannot_reconnect_after_its_live_proof_expires(
     )
 
     async def submit_instance(command):
-        data = command.data
-        if isinstance(data, RegisterEmailConnection):
-            fact = decide_register_email_connection(data, runtime.state.gateways)
-        elif isinstance(data, RemoveEmailConnection):
-            fact = decide_remove_email_connection(data, runtime.state.gateways)
-        else:
-            raise AssertionError("Unexpected Instance command")
-        gateways = reduce_gateway_message(runtime.state.gateways, fact)
-        position = LogPosition(runtime.state.log_position + 1)
-        runtime.state = runtime.state.model_copy(
-            update={"gateways": gateways, "log_position": position}
-        )
-        return AppendReceipt(
-            first_position=position, last_position=position, message_ids=(fact.meta.id,)
-        )
+        runtime.state, facts = run_command(runtime.state, command.data)
+        return instance_receipt(runtime.state, facts)
 
     runtime.submit_instance = submit_instance
     connections = EmailConnectionUseCases(runtime)
-    execution = EmailExecutionOwner(context_id=context_id, run_id=RunId("agent"))
+    execution = EmailExecutionOwner(context_id=context_id, run_id=None)
     acquired = EmailConnection(
         connection_id=email_connection_identity(
             admission.account.owner,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from dataclasses import dataclass, field
@@ -26,6 +27,7 @@ from perdura.abi.execution.context import (
 from perdura.abi.execution.context_operations import ContextOperationPort
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.handle_work import HandleWork, PreparedHandleWork
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
@@ -42,6 +44,7 @@ from perdura.abi.execution.sandbox_policy import (
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     RecordedSyscallFailure,
+    RecordedSyscallOutcome,
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
@@ -87,10 +90,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.persistence.context.layout import context_runtime_root
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    BoundVfsSyscallExecutor,
-)
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.infra.runtime.effects.driver_call import DriverCall
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
@@ -99,6 +99,7 @@ from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.work.models import WorkPhase
 from perdura.kernel.context.work.state import WorkTransitionError
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
 from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
@@ -685,6 +686,82 @@ async def test_a_provider_that_bounds_itself_is_not_cancelled_by_the_guard() -> 
     assert result.value == {"completed": True}
 
 
+class _Entry:
+    """Takes the work of a Handle over, as the runner does."""
+
+    def __init__(self) -> None:
+        self.handed_over = False
+
+    async def start(self, work: object) -> None:
+        del work
+
+    async def queue(self, work: object) -> None:
+        raise AssertionError("This work begins at once")
+
+    def hand_over(self, work: object) -> None:
+        del work
+        self.handed_over = True
+
+    def measured(self, interval: object) -> None:
+        raise AssertionError("This work is no shell command")
+
+
+async def test_a_cancel_while_the_driver_returns_its_work_still_stops_the_work() -> (
+    None
+):
+    """What `begin` took is released by `run`, however early the cancel comes."""
+
+    held: list[str] = []
+    entry = _Entry()
+
+    async def run() -> object:
+        try:
+            return await anyio.sleep_forever()
+        finally:
+            held.clear()
+
+    async def begin(ctx: object) -> HandleWork:
+        del ctx
+        held.append("queued command")
+        task = asyncio.current_task()
+        assert task is not None
+        # Delivered at the next await, which must already belong to `run`.
+        task.cancel()
+        return HandleWork(handle={}, run=run)
+
+    async def prepare(arguments: JsonObject, ctx: object) -> PreparedHandleWork:
+        return PreparedHandleWork(
+            provider_input=_FrozenArguments(arguments_json="{}"),
+            begin=begin,
+            requirements=(),
+        )
+
+    dispatcher = VFSDispatcher()
+    dispatcher.register_kernel_op(
+        kernel_op("tool.long", _never, prepare=prepare), owner=_OWNER
+    )
+    call = asyncio.create_task(
+        dispatcher.dispatch(
+            SyscallRequest(
+                name=SyscallName("tool.long"),
+                result_authority=MessageAuthority.RUNTIME,
+                arguments={},
+            ),
+            _Context(),
+            entry,
+        )
+    )
+    await asyncio.wait({call})
+
+    assert call.cancelled()
+    assert entry.handed_over
+    assert held == []
+
+
+async def _never(arguments: object, context: object) -> object:
+    raise AssertionError("Handle work has no direct provider call")
+
+
 async def test_recorded_boundary_adapter_binds_each_request_to_its_step(
     tmp_path: Path,
 ) -> None:
@@ -785,43 +862,44 @@ async def test_recorded_boundary_adapter_binds_each_request_to_its_step(
         email_operations=MagicMock(),
         im_operations=MagicMock(),
     )
-    executor = BoundVfsSyscallExecutor(
-        dispatcher=dispatcher,
-        context_factory=context_factory,
-    )
 
-    first = await executor.execute(
+    async def execute(request: SyscallRequest, number: int) -> RecordedSyscallOutcome:
+        step_id = StepId(f"step-{number}")
+        operation_id = OperationId(f"operation-{number}")
+        context = context_factory(
+            request=request,
+            operation_id=operation_id,
+            operation_origin=StepOperationOrigin(step_id=step_id),
+            step_id=step_id,
+            deadline=LocalDeadline(anyio.current_time() + 30.0),
+        )
+        return await DriverCall(dispatcher, context).run(
+            request, operation_id=operation_id
+        )
+
+    first = await execute(
         SyscallRequest(
             name=SyscallName("tool.bound"),
             result_authority=MessageAuthority.RUNTIME,
             arguments={"value": 1},
         ),
-        operation_id=OperationId("operation-1"),
-        step_id=StepId("step-1"),
-        origin=StepOperationOrigin(step_id=StepId("step-1")),
-        deadline=LocalDeadline(anyio.current_time() + 30.0),
+        1,
     )
-    second = await executor.execute(
+    second = await execute(
         SyscallRequest(
             name=SyscallName("tool.bound"),
             result_authority=MessageAuthority.RUNTIME,
             arguments={"value": 2},
         ),
-        operation_id=OperationId("operation-2"),
-        step_id=StepId("step-2"),
-        origin=StepOperationOrigin(step_id=StepId("step-2")),
-        deadline=LocalDeadline(anyio.current_time() + 30.0),
+        2,
     )
-    refusal = await executor.execute(
+    refusal = await execute(
         SyscallRequest(
             name=SyscallName("tool.refuse_transition"),
             result_authority=MessageAuthority.RUNTIME,
             arguments={},
         ),
-        operation_id=OperationId("operation-3"),
-        step_id=StepId("step-3"),
-        origin=StepOperationOrigin(step_id=StepId("step-3")),
-        deadline=LocalDeadline(anyio.current_time() + 30.0),
+        3,
     )
 
     assert first.result.value == {

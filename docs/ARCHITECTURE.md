@@ -135,14 +135,17 @@ current state and its high-water position; it never rebuilds state by replaying
 history. Context state retains exact Plugin definition pins as immutable
 identity evidence for committed records; the core capabilities are Host code and
 have none. Those historical pins do
-not retain executable package artifacts: recovery loads exact packages only for
+not retain executable package artifacts: recovery requires exact packages only for
 current live bindings and nonterminal execution snapshots. Settled Plugin Message
 history remains readable through the definition-independent raw-history path.
 
-Each persisted format carries an explicit revision. Revision 1 is the first release format: the SQLite upgrade baseline is 1 and its current revision is 3, reached by two
-registered adjacent steps. Exact current shape validation refuses incompatible
+Each persisted format carries an explicit revision. Revision 1 is the format
+released builds wrote: the SQLite upgrade baseline is 1 and its current revision
+is 7, reached by one registered step. Revisions 2 to 6 were never released; a
+store at one of them is refused with the instruction to open a copy a released
+build left. Exact current shape validation refuses incompatible
 sources even at the same revision; a Catalog package whose stored manifest the
-running build rejects refuses only that package. The adjacent-step framework remains for
+running build rejects refuses only that package. The step framework remains for
 future upgrades; unsupported revisions are refused without modifying source. A release
 ships the format of its exported tree. Incompatible changes after publication require
 an explicit decision with a migration.

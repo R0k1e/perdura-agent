@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import anyio
 import pytest
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.tool.availability import AgentRole
@@ -19,8 +20,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectoryEntry,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 

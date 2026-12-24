@@ -21,7 +21,7 @@ ancestry lives in the Instance Context directory and Context metadata; it does
 not select nested storage roots. Stores outside the declared format and revision chain are refused without
 modification. The current SQLite revision is declared by `format_identity.py`
 and the admission baseline is 1, the first release format;
-[Event log and storage](event-log-and-storage.md) owns the adjacent steps.
+[Event log and storage](event-log-and-storage.md) owns the upgrade step.
 A store carrying another revision is refused unchanged; startup does not infer
 missing filesystem identity, Host Handle source provenance, or an older permission policy.
 
@@ -31,7 +31,8 @@ their observed owner snapshot. It commits with the terminal Message and never
 requires assembling past terminal observations at Context open. An interrupted
 CodeRun's recorded wait cannot acquire a new position during restart.
 
-Instance recovery assembles `InstanceState` from bounded current-state records.
+Instance recovery reads every row of the Instance store into `InstanceRows`, the
+copy its readers see.
 `ContextSupervisor` opens a declared Context lazily and:
 
 1. creates its initial store only for a recorded provisioning intent, or opens
@@ -40,9 +41,8 @@ Instance recovery assembles `InstanceState` from bounded current-state records.
    partitions, without reading the records of its history partitions;
 3. checks Context identity, parent identity, provisioning identity and, for a
    ready directory entry, the exact opening acknowledgment;
-4. loads definitions for current live bindings and nonterminal CodeRuns,
-   validates rows with those definitions, and validates unavailable settled
-   Plugin rows through the definition-independent history contract;
+4. requires the Catalog packages that current live bindings and nonterminal
+   CodeRuns name, and validates rows with the definitions this Host ships;
 5. starts `ContextActor` on that validated current state.
 
 A Context opens with current state only, so opening costs the same however long
@@ -176,8 +176,8 @@ the stored body and refuses any other read. Loading history follows the same
 rule.
 
 A native query asks `ContextRuntimeQueries.inference_execution` for the exact
-admitted configuration. A historical query asks `ContextRuntimeQueries.run_configuration`, which
-also resolves its Builtins, or `run_with_configuration` for it as admitted; the
+admitted configuration. A historical query asks
+`ContextRuntimeQueries.run_with_configuration` for it as admitted; the
 Context's owner then reads that one record and its parts and keeps them. A
 Command decision is pure and cannot read the store, so one that needs the
 configuration of an ended Run stops before anything is written, and the owner
@@ -213,9 +213,8 @@ Builtin pins and retags compatible declarations of local or inherited
 configuration with unchanged values, removals and credential admissions,
 including their verified secret revisions. A closing or closed Context keeps
 its close-cascade revision. History, Messages, settled executions,
-permissions and Context identity are unchanged. The Command also gives each
-unfinished Run and the unfinished Inference the Builtins this Host ships, in
-its saved configuration, and releases one the Host no longer ships unless an
+permissions and Context identity are unchanged. The Command also gives the
+unfinished Inference the Builtins this Host ships, in its saved configuration, and releases one the Host no longer ships unless an
 active Skill of it needs it; its third-party Plugins keep their exact pin. The
 Inference then names the new stored configuration. The configuration a
 recorded fact names stays stored, so history reads back as it was written. It
@@ -224,21 +223,18 @@ the configuration it was claimed with. A configuration the shipped Builtin does
 not accept stays stored for its old digest and out of effect, and each start
 records a `context.builtin_pin_retained` diagnostic with the cause until a
 person configures the Plugin again or a release accepts the values. The
-Context works without it; an unfinished Run that was admitted with it ends
-with the cause. Otherwise the next start finds nothing to change.
+Context works without it; an unfinished Inference that was admitted with it
+ends with the cause. Otherwise the next start finds nothing to change.
 
-A settled Run, a waiting one included, keeps its saved configuration as it was
-admitted. Reads that need its Plugins, such as a Handle it produced, an email
-delivery it routed or its configuration view, resolve its Builtin pins to the
-shipped Builtins (`settled_run_configuration`).
+A released Run keeps its saved configuration as it was admitted. An email
+delivery it routed is sent under the Context's own configuration.
 
 A pin nothing in the running Host answers resolves to no package: no shipped
 Builtin and no stored Catalog package answers its name, which means a Builtin
 the Host no longer ships, because Catalog removal is refused while a binding
-holds a package; or its exact package is held refused. Step 4 installs no
-definitions for such a pin, whether a binding or a nonterminal CodeRun's
-configuration holds it, and its Plugin's history rows stay readable through the
-raw-history contract. The same start Command releases such local bindings with
+holds a package; or its exact package is held refused. Step 4 requires nothing for
+such a pin, whether a binding or a nonterminal CodeRun's configuration holds it.
+The same start Command releases such local bindings with
 their configuration and names each in the fact's `releases`, so a removed
 Builtin or a refused package never locks a Context. A Catalog pin whose name the
 Catalog holds only at another version stays a loud
@@ -254,7 +250,6 @@ diagnostic and every 503 refusal carry its typed cause instead of exception
 text: `definition_pin_unavailable` with the Plugin names when a Catalog pin is
 gone, otherwise `owner_failed` with the kind of its first failure:
 `records_invalid` when a record failed validation while the owner opened,
-`plugin_failed` when loading a bound Plugin's definitions failed,
 `store_failed` when the store could not be opened, read or written, and
 `other`. The refusal detail names the Context whose owner
 cannot open, which for a lineage read is the ancestor. The Dashboard directory
@@ -303,7 +298,8 @@ for these reads.
 
 ## Bounded records and incremental validation
 
-Partition ordinals preserve the order of each state's tuples. The Context
+Partition ordinals preserve the order of each state's tuples; each kind holds
+its own band of them, so they need not be dense. The Context
 partition catalog is organized by the seven objects (Context, Message,
 Inference, CodeRun, Operation, WorkItem, Subscription), the Inbox partition,
 communication and resources. There is no display-order partition or
@@ -598,9 +594,9 @@ an orphan, never an alternative recovery authority.
 SQLite roots, namespace generations, Python values and secret-operation
 formats each carry an explicit revision owned by their format declaration.
 Current data opens directly; known older revisions upgrade through registered
-adjacent steps, and unknown revisions receive typed refusals without source
+steps, and unknown revisions receive typed refusals without source
 mutation. Format changes use the containing artifact's upgrade authority and
-retained source fixtures for its adjacent steps.
+retained source fixtures for its steps.
 
 Actor-state partitions own payload annotations and record keys; their shapes
 advance with the store root, without independent partition migration chains.

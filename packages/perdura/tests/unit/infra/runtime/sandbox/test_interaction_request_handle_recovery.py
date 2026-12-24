@@ -38,7 +38,6 @@ from perdura.kernel.context.current_state import (
 )
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
     plan_handle_recovery,
@@ -60,7 +59,7 @@ from perdura.kernel.execution.namespace_transport import (
 from perdura.kernel.execution.namespace_value_graph import load_value_graph
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.plugins.builtin.shell.driver import ShellSessionHandle
@@ -86,7 +85,7 @@ class _Sandbox:
                 workdir=str(root),
                 context_id=_CONTEXT_ID,
                 run_id=_RUN_ID,
-                runtime_identity=derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1),
+                runtime_identity="interaction-recovery",
             ),
         )
 
@@ -202,7 +201,7 @@ async def test_replacement_restores_the_intents_handle_without_dropping_values(
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     path = tmp_path / "interaction.db"
     created = await SQLiteMessageLog.create_exclusive(
         path,

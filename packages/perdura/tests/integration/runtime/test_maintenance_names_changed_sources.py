@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -18,7 +19,6 @@ from helpers.queued_inference import (
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.context_sections import ContextEntry
-from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -38,7 +38,7 @@ def _reword(text: str) -> str:
     return f"me.context.standing[-1]['text'] = {text!r}\nme.context.tail[:] = []\nNone"
 
 
-async def _maintain(host: LaneHost, context: str, count: int) -> ContextState:
+async def _maintain(host: LaneHost, context: str, count: int) -> ContextView:
     await converse(host, context, f"Tidy up, round {count}")
     state = await wait_for_context_state(
         host_server_state(host.app),
@@ -47,12 +47,12 @@ async def _maintain(host: LaneHost, context: str, count: int) -> ContextState:
             item.maintenance
             and item.lifecycle is not None
             and item.lifecycle.phase is not InferencePhase.QUEUED
-            for item in snapshot.code_runs.admissions
+            for item in snapshot.inferences
         )
         >= count,
         what=f"Maintenance {count} to end",
     )
-    for settled in state.code_runs.settled:
+    for settled in state.code_run_ends:
         assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
     return state
 
@@ -74,8 +74,8 @@ def _changed_sources(inference: QueuedInferenceServer) -> list[dict[str, object]
     raise AssertionError("no Maintenance inference was sent")
 
 
-def _standing(state: ContextState) -> ContextEntry:
-    (entry,) = state.context_sections.standing
+def _standing(state: ContextView) -> ContextEntry:
+    (entry,) = state.sections.standing
     return entry
 
 
@@ -143,7 +143,7 @@ async def test_rewrites_keep_the_source_and_its_change_is_named(
             assert named["entries"] == [kept.id]
             assert named["read"] == str(original.version)
             assert named["now"] != named["read"]
-            paged = corrected.code_runs.settled[-1]
+            paged = corrected.code_run_ends[-1]
             assert named["read_by"] in kept.sources
             assert "total 100" in (paged.value_excerpt or "")
             entry = _standing(corrected)
@@ -193,7 +193,7 @@ async def test_an_entry_rewritten_without_reading_again_stays_named(
             context = await personal_context_id(host)
             await converse(host, context, "Read the bill")
             state = await _maintain(host, context, 1)
-            (entry,) = state.context_sections.history
+            (entry,) = state.sections.history
             (read,) = entry.reads
             Path(read.source).unlink()
             for round_number in (2, 3):

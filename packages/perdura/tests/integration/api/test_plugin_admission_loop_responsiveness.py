@@ -49,7 +49,7 @@ async def test_package_preparation_does_not_block_host_health(
     package = build_canonical_source_package(source)
     entered, release = Event(), Event()
     validate_source = CanonicalPluginArchiveAdapter.validate_source
-    declaration_document = PluginPackageRootStore.declaration_document
+    open_package = PluginPackageRootStore.open
     loop_thread = get_ident()
 
     def held(self, package, **admission):
@@ -69,7 +69,7 @@ async def test_package_preparation_does_not_block_host_health(
                 raise TimeoutError(
                     "Host did not serve health while declaration recovery was held"
                 )
-        return declaration_document(self, package, **admission)
+        return open_package(self, package, **admission)
 
     app = create_test_http_app(tmp_path / "instance")
     async with app.router.lifespan_context(app):
@@ -91,9 +91,7 @@ async def test_package_preparation_does_not_block_host_health(
                     headers={"Idempotency-Key": "loop-responsive-install"},
                 )
                 assert installed.status_code == 200, installed.text
-                monkeypatch.setattr(
-                    PluginPackageRootStore, "declaration_document", held_document
-                )
+                monkeypatch.setattr(PluginPackageRootStore, "open", held_document)
             else:
                 monkeypatch.setattr(
                     CanonicalPluginArchiveAdapter, "validate_source", held

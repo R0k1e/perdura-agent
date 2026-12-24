@@ -27,7 +27,6 @@ from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationPhase,
-    OperationRecord,
 )
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
@@ -141,9 +140,6 @@ from perdura.kernel.context.python_value_retention import (
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.context.unread_configuration import (
-    StoredRunConfigurationInvalid,
-)
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import (
@@ -155,8 +151,6 @@ from perdura.kernel.execution.sandbox_errors import (
     WorkspaceFolderMissing,
     error_category,
 )
-from perdura.kernel.legacy.closure import legacy_closure, needs_closure
-from perdura.kernel.legacy.runs import open_runs
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -177,17 +171,14 @@ from perdura.kernel.run.generation_recovery import (
     retained_generation_references,
 )
 from perdura.kernel.run.runtime_projection import (
-    calling_request,
     code_run_security,
     instance_flags,
     limit_beside_running_code,
     narrower_sandbox,
-    submitting_request,
     with_run_security,
 )
 from perdura.kernel.syscall.interrupted_operation_recovery import (
     InterruptedOperationRecovery,
-    cancel_unstarted_call,
     settle_interrupted_operation,
 )
 from perdura.primitive.identities import (
@@ -197,17 +188,11 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     RuntimeComponentId,
 )
 from returns.result import Failure, Result, Success
 
-# Each pass ends at least one retired Run or Step, or the closure is done.
-_CLOSURE_PASSES = 16
 # The Agent reads this as the cause of what could not go on.
-_FLAGS_LOST = (
-    "The stored settings of its request cannot be read, so what it may do is unknown"
-)
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -278,15 +263,6 @@ class ExecutionConfigurations(Protocol):
     async def require_context_access(self, context_id: ContextId) -> None: ...
 
     async def prepare_configuration(self, configuration: ResolvedContext) -> None: ...
-
-    async def with_request_configuration(
-        self, state: ContextState, run_id: RunId | None
-    ) -> ContextState:
-        """The state with what states the flags of a retired Run's request.
-
-        Raises `StoredRunConfigurationInvalid` when that record is lost.
-        """
-        ...
 
     async def inference_execution(
         self, state: ContextState, inference_id: OperationId
@@ -398,10 +374,10 @@ class AdmissionHold(Protocol):
     ) -> None: ...
 
 
-class RetiredRunCompletion(Protocol):
-    """Release the retired Runs this open ended, and tell what they delivered."""
+class ReleasedResults(Protocol):
+    """Tell a creator what a released build's child delivered before it stopped."""
 
-    async def __call__(self, state: ContextState, ended: frozenset[RunId]) -> None: ...
+    async def __call__(self, child: ContextState) -> None: ...
 
 
 @dataclass
@@ -434,7 +410,7 @@ class ContextLanes:
         context_id: ContextId,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
-        complete_retired_runs: RetiredRunCompletion | None = None,
+        released_results: ReleasedResults | None = None,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: ExecutionConfig,
@@ -453,7 +429,7 @@ class ContextLanes:
         self._code_windows = code_windows
         self._admission = admission
         self._configurations = configurations
-        self._complete_retired_runs = complete_retired_runs
+        self._released_results = released_results
         self._instance_root = instance_root
         self._generations = FilesystemNamespaceGenerationStore(instance_root)
         self._clock = clock
@@ -622,37 +598,6 @@ class ContextLanes:
                 RuntimeError(
                     "The Host stopped during this Maintenance; its edits were discarded"
                 ),
-            )
-
-    async def _close_retired_runs(self) -> None:
-        """End what retired Runs left open, then tell what those delivered.
-
-        Each pass commits what committed state still needs, so the closure
-        finishes after any stop; a Context whose retired Runs have all ended
-        reads nothing more. Only the Runs this open ended are told, once.
-        """
-
-        current = await self._contexts.current(self.context_id)
-        if not needs_closure(current):
-            return
-        unended = frozenset(run.invocation.run_id for run in open_runs(current))
-        for _ in range(_CLOSURE_PASSES):
-            if not needs_closure(await self._contexts.current(self.context_id)):
-                break
-            commands = legacy_closure(
-                await self._snapshot(),
-                occurred_at=self._clock(),
-                operation_recovery=self._operation_recovery,
-            )
-            if not commands:
-                break
-            for command in commands:
-                await self._submit_retry(command)
-        else:
-            raise RuntimeError("Retired Runs did not close")
-        if self._complete_retired_runs is not None and unended:
-            await self._complete_retired_runs(
-                await self._contexts.current(self.context_id), unended
             )
 
     async def _with_carried_steps(self, state: ContextState) -> ContextState:
@@ -944,10 +889,8 @@ class ContextLanes:
                 state = await self._contexts.current(self.context_id)
                 if state.record.lifecycle is not ContextLifecycle.OPEN:
                     return
-                if left := calls_left_by_code(state):
+                if calls_left_by_code(state):
                     try:
-                        if await self._end_calls_without_flags(state, left):
-                            continue
                         await continue_calls(self.context_id)
                     except Exception:
                         # The call is durable: the next change tries it again.
@@ -959,33 +902,6 @@ class ContextLanes:
         finally:
             with anyio.CancelScope(shield=True):
                 await subscription.aclose()
-
-    async def _end_calls_without_flags(
-        self, state: ContextState, left: tuple[OperationRecord, ...]
-    ) -> bool:
-        """Read the flags each call goes on under, and end those without any.
-
-        Returns whether a call ended. No later answer could let it go on.
-        """
-
-        ended = False
-        for operation in left:
-            try:
-                await self._configurations.with_request_configuration(
-                    state, calling_request(state, operation)
-                )
-            except StoredRunConfigurationInvalid:
-                logger.exception(
-                    "A call of ended code lost its flags; operation_id={}",
-                    operation.operation_id,
-                )
-                await self._submit_retry(
-                    cancel_unstarted_call(
-                        operation, cause=_FLAGS_LOST, occurred_at=self._clock()
-                    )
-                )
-                ended = True
-        return ended
 
     async def _release_code_work(self) -> None:
         """Stop the Handles code left running, and settle what they leave open."""
@@ -1000,7 +916,13 @@ class ContextLanes:
                 if (
                     isinstance(operation, NativeOperationRecord)
                     and isinstance(operation.origin, CodeRunOperationOrigin)
-                    and operation.host_handle_source_operation_id is not None
+                    and (
+                        operation.outlives_its_code
+                        or (
+                            operation.phase is OperationPhase.EXECUTING
+                            and outlived_its_code(state, operation)
+                        )
+                    )
                     # A setup outlives this Host while its Context stays open;
                     # the next start of the Context ends it.
                     and not (context_open and is_code_setup_call(operation))
@@ -1319,24 +1241,9 @@ class ContextLanes:
                             await subscription.receive()
                             continue
                         submission = unclaimed[0]
-                        # Code may outlive the Run whose flags it runs under.
-                        security: RequestFlags | None
-                        try:
-                            state = (
-                                await self._configurations.with_request_configuration(
-                                    state, submitting_request(state, submission)
-                                )
-                            )
-                        except StoredRunConfigurationInvalid:
-                            logger.exception(
-                                "Code lost its flags; code_run_id={}",
-                                submission.code_run_id,
-                            )
-                            security = None
-                        else:
-                            security = code_run_security(state, submission)
+                        security = code_run_security(state, submission)
                         limit: CodeRunLimit | None = None
-                        if security is not None and self._code_running:
+                        if self._code_running:
                             self._code_ended = anyio.Event()
                             instance = await self._current_instance_flags(state)
                             if instance is not None:
@@ -1362,15 +1269,6 @@ class ContextLanes:
                                 continue
                             raise
                         if await self._cancel_obsolete_code_claim(claim):
-                            continue
-                        if security is None:
-                            await self._settle_code_run(
-                                CodeRunSettlement(
-                                    claim=claim,
-                                    outcome=CodeRunOutcome.INTERRUPTED,
-                                    detail=f"This code did not start. {_FLAGS_LOST}",
-                                )
-                            )
                             continue
                         opened: ExecuteCodeRun | None = None
                         while opened is None:
@@ -1820,8 +1718,9 @@ class ContextLanes:
     async def _recover(self) -> None:
         """Settle everything the last lifetime of these lanes left running."""
 
-        await self._close_retired_runs()
         state = await self._supervised_state()
+        if self._released_results is not None:
+            await self._released_results(state)
         if state.code_runs.running:
             positions = read_code_run_positions(
                 context_runtime_artifacts_root(self._instance_root, self.context_id)
@@ -1955,7 +1854,7 @@ class ContextScheduler:
         *,
         contexts: ExecutionContexts,
         configurations: ExecutionConfigurations,
-        complete_retired_runs: RetiredRunCompletion | None = None,
+        released_results: ReleasedResults | None = None,
         instance_root: Path,
         clock: Callable[[], OccurredAt],
         execution_config: ExecutionConfig,
@@ -1978,7 +1877,7 @@ class ContextScheduler:
         self._diagnostics = diagnostics
         self._restart_policy = restart_policy
         self._configurations = configurations
-        self._complete_retired_runs = complete_retired_runs
+        self._released_results = released_results
         self._instance_root = instance_root
         self._clock = clock
         self._execution = execution_config
@@ -2052,7 +1951,7 @@ class ContextScheduler:
             context_id=context_id,
             contexts=self._contexts,
             configurations=self._configurations,
-            complete_retired_runs=self._complete_retired_runs,
+            released_results=self._released_results,
             instance_root=self._instance_root,
             clock=self._clock,
             execution_config=self._execution,

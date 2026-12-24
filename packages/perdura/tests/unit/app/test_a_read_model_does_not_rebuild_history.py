@@ -10,12 +10,14 @@ from time import perf_counter
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.dashboard_queries import dashboard_queries
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.long_context_reads import (
     LongContextObservabilityReads,
     LongContextStepReads,
     call_context,
 )
+from helpers.upgraded_history import upgraded
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -59,7 +61,7 @@ async def test_context_summary_reads_one_diagnostic_batch(
         steps_per_run=steps,
         messages_per_run=12,
     )
-    reads = LongContextObservabilityReads(fixture)
+    reads = LongContextObservabilityReads(upgraded(fixture))
     view = await ObservabilityQueryProvider(reads).context_summary(LONG_CONTEXT_ID)
     assert (reads.snapshots, reads.diagnostic_reads) == (1, 1)
     assert (view.context_id, view.inference_count, view.code_run_count) == (
@@ -111,7 +113,7 @@ def test_one_diagnostic_batch_matches_exact_context_run_reads(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("steps", (12, 40))
-async def test_dashboard_run_list_uses_current_state_without_prompt_or_wake_reads(
+async def test_dashboard_inference_list_uses_current_state_without_prompt_or_wake_reads(
     steps: int,
 ) -> None:
     fixture = long_context(
@@ -119,8 +121,8 @@ async def test_dashboard_run_list_uses_current_state_without_prompt_or_wake_read
         steps_per_run=steps,
         messages_per_run=13,
     )
-    reads = LongContextStepReads(fixture)
-    queries = ContextDashboardQueries(
+    reads = LongContextStepReads(upgraded(fixture))
+    queries = dashboard_queries(
         reads,
         clock=lambda: OccurredAt(1000),
         result_queries=ContextResultQueries(reads, clock=lambda: OccurredAt(1000)),
@@ -136,7 +138,7 @@ async def test_dashboard_run_list_uses_current_state_without_prompt_or_wake_read
 async def test_home_reads_thirty_aged_workspaces_from_the_directory(
     record_property: Callable[[str, float], None],
 ) -> None:
-    fixture = long_context(runs=6, steps_per_run=40, messages_per_run=40)
+    fixture = upgraded(long_context(runs=6, steps_per_run=40, messages_per_run=40))
     personal = ContextId("home-personal")
     owners = tuple(ContextId(f"aged-workspace-{index}") for index in range(30))
     snapshots = {
@@ -251,7 +253,7 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
         def clock() -> OccurredAt:
             return OccurredAt(1_000_000)
 
-        return ContextDashboardQueries(
+        return dashboard_queries(
             reads,
             clock=clock,
             result_queries=ContextResultQueries(reads, clock=clock),
@@ -274,7 +276,7 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
     home = await current.workspaces(call, include_home=True)
     await current.attention(call)
     after = perf_counter() - started
-    assert {row.context_id for row in home.home if row.working} == set(owners)
+    assert {row.context_id for row in home.home} == set(owners)
     assert all(row.totals.code_run_count > 0 for row in home.home)
     record_property("home_before_ms", round(before * 1000, 2))
     record_property("home_after_ms", round(after * 1000, 2))

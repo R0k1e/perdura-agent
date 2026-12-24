@@ -56,6 +56,22 @@ class CapturedFileOperations(BaseModel):
         anchor: MessageMeta,
     ) -> NativeOperationState:
         return operations.append_many(
+            self.records(
+                context_id=context_id, run_id=run_id, origin=origin, anchor=anchor
+            )
+        )
+
+    def records(
+        self,
+        *,
+        context_id: ContextId,
+        run_id: RunId | None,
+        origin: OperationOrigin,
+        anchor: MessageMeta,
+    ) -> tuple[NativeOperationRecord, ...]:
+        """One finished Operation for each captured file."""
+
+        return tuple(
             _settled_record(
                 capture.operation_id,
                 SyscallRequest(
@@ -125,16 +141,30 @@ def with_source_reads(
 
     return operations.append_many(
         (
-            _settled_record(
-                captured.operation_id,
-                source_reads_request(captured),
-                context_id=context_id,
-                run_id=None,
-                origin=origin,
-                anchor=anchor,
-                sources=captured.reads,
+            source_reads_record(
+                captured, context_id=context_id, origin=origin, anchor=anchor
             ),
         )
+    )
+
+
+def source_reads_record(
+    captured: CapturedSourceReads,
+    *,
+    context_id: ContextId,
+    origin: OperationOrigin,
+    anchor: MessageMeta,
+) -> NativeOperationRecord:
+    """The Operation that records one CodeRun's file reads."""
+
+    return _settled_record(
+        captured.operation_id,
+        source_reads_request(captured),
+        context_id=context_id,
+        run_id=None,
+        origin=origin,
+        anchor=anchor,
+        sources=captured.reads,
     )
 
 

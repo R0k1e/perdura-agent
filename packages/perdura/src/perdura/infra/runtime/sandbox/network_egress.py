@@ -78,7 +78,7 @@ from perdura.infra.runtime.sandbox.upstream_proxy import (
     HTTPProxyTransport,
     connect_tcp_via_proxy,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import InstanceId
 
 _NO_DECLARED_TRUST_ANCHORS: Mapping[str, str] = MappingProxyType({})

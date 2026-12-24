@@ -24,7 +24,6 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport, card_values
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -35,13 +34,11 @@ from perdura.abi.plugin.permission import (
     MessagingCounterpartPermissionObject,
     PermissionLevel,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -245,43 +242,29 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         # The bound conversation's discovered message reaches
                         # the Context once; its inference ends before the
                         # requester asks, so the request starts its own.
-                        initialized = await wait_for_context_state(
+                        await wait_for_context_state(
                             state,
                             context_id=owner,
                             predicate=lambda current: any(
                                 isinstance(item.content, TextMessageContent)
                                 and item.content.text == "Discover this conversation"
-                                for item in current.communication.all_messages()
+                                for item in current.messages
                             )
-                            and current.code_runs.active_inference() is None
+                            and current.active_inference is None
                             and all(
-                                item.claimed_by is not None
-                                for item in current.inbox.all_entries()
+                                item.claimed_by is not None for item in current.inputs
                             ),
                             what="the discovered message's inference to end",
                         )
                     else:
                         inference.release_first_response()
-                        initialized = await wait_for_context_state(
+                        await wait_for_context_state(
                             state,
                             context_id=owner,
                             predicate=lambda current: run_outcome(current).status
-                            is not RunOutcomeStatus.PENDING
-                            or any(run.phase is RunPhase.FAILED for run in current.runs)
-                            or any(
-                                step.terminal is not None
-                                and step.terminal.error is not None
-                                for step in current.steps
-                            ),
+                            is not RunOutcomeStatus.PENDING,
                             what="initial conversation binding completes before an IM task",
                         )
-                    assert all(
-                        run.phase is not RunPhase.FAILED for run in initialized.runs
-                    ), [(run.phase, run.error) for run in initialized.runs]
-                    assert all(
-                        step.terminal is None or step.terminal.error is None
-                        for step in initialized.steps
-                    ), [(step.step_id, step.terminal) for step in initialized.steps]
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await transport.message(
                             "file-request",
@@ -293,22 +276,22 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                             predicate=lambda current: any(
                                 isinstance(item.content, InteractionRequestContent)
                                 and isinstance(item.content.request, ApprovalRequest)
-                                for item in current.communication.all_messages()
+                                for item in current.messages
                             )
                             or any(
                                 item.request.name == "file.python_io"
                                 and item.error is not None
-                                for item in current.operations.operations
+                                for item in current.operations
                             ),
                             what="the native authorization card or its exact preparation refusal",
                         )
                         assert any(
                             isinstance(item.content, InteractionRequestContent)
                             and isinstance(item.content.request, ApprovalRequest)
-                            for item in admitted.communication.all_messages()
+                            for item in admitted.messages
                         ), [
                             item.error.developer.summary
-                            for item in admitted.operations.operations
+                            for item in admitted.operations
                             if item.request.name == "file.python_io"
                             and item.error is not None
                         ]
@@ -332,12 +315,12 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         context_id=owner,
                         predicate=lambda current: any(
                             isinstance(item.content, InteractionRequestContent)
-                            for item in current.communication.all_messages()
+                            for item in current.messages
                         ),
                         what="the exact automatic File request is committed",
                     )
                     request_id = value["request_message_id"]
-                    request = before.communication.posted_message(request_id)
+                    request = before.message(request_id)
                     assert isinstance(request.content, InteractionRequestContent)
                     approval = request.content.request
                     assert isinstance(approval, ApprovalRequest)
@@ -355,22 +338,17 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     if isinstance(inference, NativeCommunicationInference):
                         [incoming] = [
                             message
-                            for message in before.communication.all_messages()
+                            for message in before.messages
                             if isinstance(message.content, TextMessageContent)
                             and message.content.text == file_request
                         ]
                         assert request.content.from_code
                         assert request.channel_id == incoming.channel_id
                     else:
-                        assert (
-                            request.channel_id
-                            == run_by_id(
-                                before, request.content.run_id
-                            ).invocation.communication_origin.channel_id
-                        )
+                        raise AssertionError("The requester's file work runs as code")
                     pending = tuple(
                         item
-                        for item in before.operations.operations
+                        for item in before.operations
                         if item.outcome is None
                         and item.run_id == request.content.run_id
                         and item.request.name == "file.python_io"
@@ -381,10 +359,12 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         assert isinstance(original.origin, CodeRunOperationOrigin)
                         [record] = [
                             record
-                            for record in before.code_runs.records
+                            for record in before.code_runs
                             if record.claim_id == original.origin.claim_message_id
                         ]
-                        submission = before.code_runs.submission(record.code_run_id)
+                        submission = before.running_code_run(
+                            original.origin.claim_message_id
+                        )
                         assert submission is not None
                         assert submission.inference_origin is not None
                         assert (
@@ -398,39 +378,28 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     after = await wait_for_context_state(
                         state,
                         context_id=owner,
-                        predicate=lambda current: interaction_response_for(
-                            current.communication, request.message_id
-                        )
+                        predicate=lambda current: current.answer_to(request.message_id)
                         is not None,
                         what="the SDK click commits through the sole interaction writer",
                     )
                     after = await wait_for_context_state(
                         state,
                         context_id=owner,
-                        predicate=lambda current: current.operations.require(
+                        predicate=lambda current: current.operation(
                             original.operation_id
                         ).outcome
                         is not None
                         and (
-                            len(current.code_runs.settled) >= 2
+                            len(current.code_run_ends) >= 2
                             if isinstance(inference, NativeCommunicationInference)
                             else run_outcome(current).status
                             is not RunOutcomeStatus.PENDING
-                            or any(
-                                step.terminal is not None
-                                and step.terminal.error is not None
-                                for step in current.steps
-                            )
                         ),
                         what="the original outside write resumes after its IM answer",
                     )
-                    assert all(
-                        step.terminal is None or step.terminal.error is None
-                        for step in after.steps
-                    ), [(step.step_id, step.terminal) for step in after.steps]
                     if isinstance(inference, NativeCommunicationInference):
                         await wait_for_communication_code(state, owner, 2)
-                    settled = after.operations.require(original.operation_id)
+                    settled = after.operation(original.operation_id)
                     allowed = decision != "deny"
                     assert (settled.outcome is OperationOutcome.SUCCEEDED) is allowed
                     assert source.read_text() == (

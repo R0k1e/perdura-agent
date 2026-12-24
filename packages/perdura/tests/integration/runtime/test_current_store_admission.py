@@ -11,6 +11,8 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import open_test_http_client, read_test_context_state
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.instance_actor import committed_rows
+from helpers.instance_rows import views
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     scripted_inference,
@@ -24,6 +26,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.instance.generation_gate import (
     InstanceStoreGenerationRejected,
+    InstanceWrittenByDevelopmentBuild,
     inspect_instance_store_generation,
 )
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
@@ -45,6 +48,7 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
     GenerationMigrator,
     build_generation_migrator_chain,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     PERSISTENCE_FORMAT_ID,
@@ -54,23 +58,20 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.process_scratch import ProcessScratch
-from perdura.kernel.actor.instance_state_contracts import (
-    INSTANCE_PLUGIN_PACKAGE,
-    INSTANCE_RESOURCE,
-)
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     plan_initial_context_state,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, LogPosition
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -83,7 +84,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 def _definitions():
     registry = MessageDefinitionRegistry()
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     return definitions
 
 
@@ -143,6 +144,27 @@ async def test_a_revision_other_than_the_release_is_refused_without_a_source_wri
     assert _user_version(store) == revision
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("revision", tuple(range(2, CURRENT_MESSAGE_LOG_GENERATION)))
+async def test_a_store_a_development_build_left_is_refused_with_how_to_upgrade(
+    tmp_path: Path,
+    revision: int,
+) -> None:
+    instance_root = tmp_path / "instance"
+    store = instance_root / "_instance" / "db" / "domain.db"
+    _write_revisioned_placeholder(store, revision=revision)
+    before = store.read_bytes()
+
+    with pytest.raises(InstanceWrittenByDevelopmentBuild) as refused:
+        await inspect_instance_store_generation(instance_root)
+    with pytest.raises(InstanceWrittenByDevelopmentBuild):
+        await run_message_log_generation_upgrades(instance_root, (store,))
+
+    assert "released Perdura version" in str(refused.value)
+    assert store.read_bytes() == before
+    assert _user_version(store) == revision
+
+
 pytestmark = [
     pytest.mark.contract_family("runtime.storage"),
     pytest.mark.no_dashboard_release_input,
@@ -177,9 +199,7 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(owner),
-                predicate=lambda state: any(
-                    note.text == turn for note in state.code_runs.notes
-                ),
+                predicate=lambda state: any(note.text == turn for note in state.notes),
                 what="the current Host retaining a completed inference",
             )
         assert inference.request_count == 1
@@ -199,13 +219,22 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
         with sqlite3.connect(
             f"file:{path}?mode=ro&immutable=1", uri=True
         ) as connection:
-            materialization = read_current_state_on(connection, path=path, scope=scope)
+            if scope is MessageScope.INSTANCE:
+                stored = InstanceRows.read(
+                    SQLiteRows(connection, LogPosition(0)),
+                    LogPosition(0),
+                    host_timezone=None,
+                )
+            else:
+                materialization = read_current_state_on(
+                    connection, path=path, scope=scope
+                )
         if scope is MessageScope.INSTANCE:
-            resources = INSTANCE_RESOURCE.payloads(materialization)
+            resources = stored.resources.records
             registered_ids = {record.resource_id for record in resources}
             assert all(
                 package.package_id in registered_ids
-                for package in INSTANCE_PLUGIN_PACKAGE.payloads(materialization)
+                for package in stored.plugins.packages
             )
             content = ContentAddressedResourceStore(instance_resources_root(root))
         else:
@@ -231,8 +260,8 @@ async def test_frozen_current_context_is_admitted_and_survives_restart(
     assert retained.record.instructions == (
         "Retain the current Context conversation shape"
     )
-    assert [note.text for note in retained.code_runs.notes] == [turn]
-    assert not retained.code_runs.pending
+    assert [note.text for note in retained.notes] == [turn]
+    assert not retained.open_code_runs
 
 
 @pytest.mark.anyio
@@ -248,7 +277,7 @@ async def test_runner_applies_a_registered_adjacent_step_and_preserves_state(
         scope=MessageScope.INSTANCE,
         owner_id=ActorStateOwnerId("local"),
     )
-    original_state = await log.read_current_state()
+    original_state = views(await committed_rows(log))
     await log.close()
     source = CURRENT_MESSAGE_LOG_GENERATION
     target = source + 1
@@ -281,7 +310,7 @@ async def test_runner_applies_a_registered_adjacent_step_and_preserves_state(
         owner_id=ActorStateOwnerId("local"),
     )
     try:
-        assert await reopened.read_current_state() == original_state
+        assert views(await committed_rows(reopened)) == original_state
     finally:
         await reopened.close()
 
@@ -347,7 +376,7 @@ async def test_readiness_upgrades_both_instance_and_context_stores(
         lambda *args, **kwargs: chain,
     )
     monkeypatch.setattr(schema, "CURRENT_MESSAGE_LOG_GENERATION", target)
-    _target_structure(monkeypatch, target)
+    _target_structure(monkeypatch, target, schema.CURRENT_EXPECTED_TABLES)
     holder = InstanceLockHolder(
         pid=os.getpid(), started_at=0, runtime_id="test-upgrade"
     )
@@ -430,7 +459,7 @@ async def test_runner_never_publishes_an_invalid_upgrade(
     target = source + 1
 
     def break_structure(connection: sqlite3.Connection) -> None:
-        connection.execute("DROP TABLE actor_state_record")
+        connection.execute("DROP TABLE object_lookup")
         connection.execute(f"PRAGMA user_version = {target}")
 
     chain = build_generation_migrator_chain(
@@ -449,12 +478,16 @@ async def test_runner_never_publishes_an_invalid_upgrade(
     validate_existing_store(store)
 
 
-def _target_structure(monkeypatch: pytest.MonkeyPatch, target: int) -> None:
+def _target_structure(
+    monkeypatch: pytest.MonkeyPatch,
+    target: int,
+    expected: tuple[str, ...] = schema.ROW_TABLES,
+) -> None:
     tables = schema.generation_tables
 
     def resolve(generation: int) -> tuple[str, ...]:
         if generation == target:
-            return schema.CURRENT_EXPECTED_TABLES
+            return expected
         return tables(generation)
 
     monkeypatch.setattr(schema, "generation_tables", resolve)

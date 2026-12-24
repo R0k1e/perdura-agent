@@ -57,7 +57,6 @@ from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy.runs import (
     conversation_origin_run,
-    open_runs,
     run_by_id,
     run_position,
 )
@@ -65,8 +64,6 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
-from perdura.kernel.run.models import RunRecord
 from perdura.kernel.syscall.messages import (
     SYSCALL_OUTCOME_UNKNOWN,
     SyscallRequested,
@@ -393,35 +390,6 @@ def _replace_inputs(
     if not replacements:
         return state
     return state.model_copy(update={"inbox": state.inbox.replaced(replacements)})
-
-
-def conversation_candidate_runs(
-    state: ContextState, posted: PostedCommunicationMessage
-) -> tuple[RunRecord, ...]:
-    if (
-        isinstance(posted.content, InteractionResponseContent)
-        and posted.reply_to is not None
-    ):
-        request = message_by_id(state.communication, posted.reply_to)
-        if (
-            request is not None
-            and isinstance(request.content, InteractionRequestContent)
-            and request.content.run_id is not None
-        ):
-            owner = run_by_id(state, request.content.run_id)
-            if owner.phase in {
-                RunPhase.QUEUED,
-                RunPhase.RUNNING,
-                RunPhase.PAUSING,
-            }:
-                return (owner,)
-    return tuple(
-        run
-        for run in open_runs(state)
-        if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
-        and not is_idle_maintenance(run.invocation)
-        and run.responsible_endpoint_id == state.record.responsible_endpoint_id
-    )
 
 
 def _consume_awaited_input(state: ContextState, fact: SyscallSucceeded) -> ContextState:

@@ -11,7 +11,8 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from perdura.abi.context import ContextRevision
+from helpers.plugin_validation import admit_declarations
+from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.config_provider import PluginConfigProvider
 from perdura.abi.plugin.data_plane import (
@@ -39,11 +40,7 @@ from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
     PluginModulePackage,
 )
-from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.port import PluginPort, PluginPortAuth
-from perdura.abi.plugin.sandbox_bindings import (
-    ToolClassSpec,
-)
 from perdura.abi.plugin.surfaces import PluginSurface, plugin_surfaces_from_manifest
 from perdura.abi.plugin.ui import UiView
 from perdura.abi.tool.definition import Tool, tool_contract
@@ -53,18 +50,18 @@ from perdura.abi.tool.specification import (
     ToolReturnKind,
     ToolTier,
 )
-from perdura.app.plugin_host.activation import PluginActivationRuntimeContext
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.status import PluginLoadPhase, PluginLoadStatus
-from perdura.app.plugin_host.validation.model import ValidationTarget
-from perdura.infra.plugin.manager import PluginManager, PluginPackage
+from perdura.app.plugin_host.status import (
+    PluginLoadPhase,
+    PluginLoadStatus,
+    PluginStatus,
+)
+from perdura.infra.plugin.manager import PluginPackage, load_plugins
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.infra.plugin.validator import validate_plugin_declarations
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.primitive.identities import (
-    ContextId,
     PluginContentDigest,
     PluginName,
     PluginVersion,
@@ -116,16 +113,7 @@ def _package(
     extension_root.mkdir()
     (extension_root / "plugin.py").write_text(register_module, encoding="utf-8")
     canonical = build_canonical_plugin_package(root)
-    result = validate_plugin_declarations(
-        ValidationTarget(
-            plugin_dir=root,
-            available_plugins=frozenset(
-                (dependency.name, dependency.version)
-                for dependency in manifest.plugin_dependencies
-            ),
-        ),
-        content_digest=canonical.content_digest,
-    )
+    result = admit_declarations(root)
     assert result.declarations is not None, result.violations
     return PluginPackage(
         manifest=manifest,
@@ -136,17 +124,17 @@ def _package(
     )
 
 
-def _manager(
+def _load(
     packages: tuple[PluginPackage, ...],
     registry: PluginRegistry,
-) -> PluginManager:
-    return PluginManager(
+) -> tuple[PluginStatus, ...]:
+    return load_plugins(
         PluginContext(
             plugin_name="host",
             egress=host_configured_egress,
             registry=registry,
         ),
-        package_loader=lambda: packages,
+        packages,
     )
 
 
@@ -162,9 +150,9 @@ def test_plugin_dependencies_load_before_dependents(tmp_path: Path) -> None:
     )
     registry = PluginRegistry()
 
-    statuses = _manager(
+    statuses = _load(
         (_package(tmp_path, dependent), _package(tmp_path, dependency)), registry
-    ).load_plugins()
+    )
 
     assert all(status.status is PluginLoadStatus.LOADED for status in statuses)
     assert tuple(
@@ -184,7 +172,7 @@ def test_missing_dependency_is_a_typed_load_failure(tmp_path: Path) -> None:
             ),
         ),
     )
-    statuses = _manager((_package(tmp_path, missing),), PluginRegistry()).load_plugins()
+    statuses = _load((_package(tmp_path, missing),), PluginRegistry())
 
     assert statuses[0].status is PluginLoadStatus.FAILED
     assert any(
@@ -227,32 +215,6 @@ def test_owner_scope_controls_tool_visibility_and_unload() -> None:
 
     assert registry.visible_tool_specs() == ()
     assert registry.iter_tool_specs() == ()
-
-
-@pytest.mark.anyio
-async def test_activation_and_shutdown_are_owner_scoped() -> None:
-    registry = PluginRegistry()
-    events: list[str] = []
-    registry.register_activation_callback(
-        lambda ctx: events.append(f"activate:{ctx.owner_id}"),
-        owner="owner-a",
-    )
-    registry.register_shutdown_callback(
-        lambda: events.append("shutdown"), owner="owner-a"
-    )
-    activation = PluginActivationRuntimeContext(
-        owner_kind=OwnerScopeKind.CONTEXT,
-        owner_id="context-1",
-        name="owner-a",
-        plugin_version="1.0.0",
-        context_origin=ContextRevision(context_id=ContextId("context-1"), revision=0),
-    )
-
-    await registry.activate_owner("owner-a", activation)
-    diagnostics = await registry.shutdown_owner("owner-a")
-
-    assert diagnostics == ()
-    assert events == ["activate:context-1", "shutdown"]
 
 
 class _SecondTool(Tool):
@@ -355,18 +317,7 @@ def _declare_tools(
     module: str,
     tools: tuple[type[Tool], ...],
 ) -> None:
-    for tool in tools:
-        registry.register_tool_spec(
-            ToolClassSpec(
-                module=tool.__module__,
-                cls=tool.__name__,
-                contract=tool.contract,
-                is_async=False,
-                pass_context=False,
-            ),
-            module=module,
-            owner=owner,
-        )
+    register_tool_classes(registry, module, tools=tools, owner=owner)
 
 
 def _declare_full_surface(registry: PluginRegistry, context: PluginContext) -> None:
@@ -420,7 +371,6 @@ def test_every_declared_surface_is_discoverable_under_its_plugin_owner() -> None
         (owned.owner, owned.declaration.section_kind) for owned in declared
     ) == (("surface-owner", "alpha_guide"),)
     assert registry.require_gateway_spec("alphagram").platform == "alphagram"
-    assert registry.list_owned_gateway_providers("surface-owner") == ("alphagram",)
     assert (
         registry.plugin_config_provider_for_owner(
             "surface-owner",
@@ -469,7 +419,10 @@ def test_multiple_contributions_of_one_supported_family_stay_visible() -> None:
         owner=context.plugin_name,
     )
 
-    assert sorted(registry.discover_modules()) == ["alpha", "beta"]
+    assert sorted({spec.module for spec in registry.iter_tool_specs()}) == [
+        "alpha",
+        "beta",
+    ]
     assert sorted(spec.qualified_name for spec in registry.iter_tool_specs()) == [
         "alpha.visible",
         "beta.second",
@@ -508,7 +461,6 @@ def test_duplicate_public_gateway_name_fails_before_second_owner_is_visible() ->
             ),
         )
 
-    assert registry.list_owned_gateway_providers("owner-second") == ()
     assert registry.require_gateway_spec("shared").connect_tool_name == "shared_connect"
 
 
@@ -549,7 +501,7 @@ def test_manifest_declared_config_and_probed_surfaces_agree(tmp_path: Path) -> N
             "    )\n"
         ),
     )
-    statuses = _manager((package,), registry).load_plugins()
+    statuses = _load((package,), registry)
 
     assert statuses[0].status is PluginLoadStatus.LOADED
     assert PluginSurface.CONFIG in statuses[0].provided_surfaces
@@ -623,7 +575,7 @@ async def test_unload_removes_only_the_closed_owner_contributions() -> None:
     ) == ("gamma.query",)
     assert registry.list_plugin_ui_contributions() == ()
     assert registry.list_data_plane_surface_declarations(("closing-owner",)) == ()
-    assert registry.list_owned_gateway_providers("closing-owner") == ()
+    assert tuple(registry.gateway_providers) == ("gammagram",)
     assert registry.require_gateway_spec("gammagram").platform == "gammagram"
 
 
@@ -661,6 +613,6 @@ async def test_no_closed_owner_surface_remains_callable_after_unload() -> None:
         is None
     )
     assert registry.resolve_callable_owner("alpha.visible") is None
-    assert registry.list_plugin_port_names() == ()
+    assert registry.list_plugin_ports_for_owner("closing-owner") == ()
     with pytest.raises(ValueError, match="unknown platform"):
         registry.require_gateway_spec("alphagram")

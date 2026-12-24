@@ -58,6 +58,7 @@ from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
 )
+from perdura.kernel.context.code_run_state import CodeRunRecord
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.messages import EVENT_SUBSCRIPTION_REGISTERED
 from perdura.kernel.context.events.models import EventSubscriptionRecord
@@ -78,11 +79,9 @@ from perdura.kernel.instance.webhooks import (
     InstanceWebhookState,
     WebhookEventTarget,
 )
-from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import MessageLogPage
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.identities import (
     CommandId,
@@ -877,21 +876,19 @@ class _FileNotification:
 
 
 # What a Context log advance must differ in for a filesystem change to have
-# had a moment to originate, or for what is watched to differ: each live Run's
-# identity, phase and last transition (a Run starting, a Step exiting after
-# Agent code ran, a Run settling), the active subscriptions (a registration or
-# withdrawal), and the current file policy of the Context and its ancestors
-# (any grant, rule or goal epoch). `None` for a Context with nothing to watch.
-type _FilesystemMoment = tuple[
-    tuple[object, ...], frozenset[SubscriptionId], CurrentFilePolicy | None
-]
+# had a moment to originate, or for what is watched to differ: how many of the
+# Context's CodeRuns have settled (Agent code ran), the active subscriptions (a
+# registration or withdrawal), and the current file policy of the Context and
+# its ancestors (any grant, rule or goal epoch). `None` for a Context with
+# nothing to watch.
+type _FilesystemMoment = tuple[int, frozenset[SubscriptionId], CurrentFilePolicy | None]
 
 
-# The facts a file source's root depends on: which root it names, whose Run it
-# resolves for, and the directory it names instead of a root. None changes for a
+# The facts a file source's root depends on: which root it names and the
+# directory it names instead of a root. None changes for a
 # subscription's lifetime, so a root resolved once for this key is the root for
 # every later advance.
-_RootKey = tuple[DataPlaneContentRoot, RunId | None, str | None]
+_RootKey = tuple[DataPlaneContentRoot, str | None]
 
 
 def _root_key(record: EventSubscriptionRecord) -> _RootKey | None:
@@ -906,7 +903,7 @@ def _root_key(record: EventSubscriptionRecord) -> _RootKey | None:
         record.subscription.subscription_id
     ).startswith(RUNTIME_INSTRUCTION_WATCH_ID_PREFIX):
         return None
-    return (source.root, record.subscription.registered_by_run_id, source.directory)
+    return (source.root, source.directory)
 
 
 class _Binding:
@@ -1027,9 +1024,7 @@ class _Binding:
         # it started is still owed: a watcher with no nursery yet or a
         # subscription whose root is not there.
         self._moment: _FilesystemMoment | None = None
-        self._moment_runs: tuple[tuple[RunRecord, ...], tuple[object, ...]] | None = (
-            None
-        )
+        self._moment_code_runs: tuple[tuple[CodeRunRecord, ...], int] | None = None
         self._moment_subscriptions: (
             tuple[tuple[EventSubscriptionRecord, ...], frozenset[SubscriptionId]] | None
         ) = None
@@ -1077,9 +1072,9 @@ class _Binding:
     async def filesystem_moment(self) -> bool:
         """Whether this advance is a moment a watched file can have changed at.
 
-        A Run starting, a Step exiting after Agent code ran, a Run settling, a
-        file subscription registered or withdrawn, and a change of the file
-        policy of this Context or an ancestor are such moments; the
+        A CodeRun settling after Agent code ran, a file subscription
+        registered or withdrawn, and a change of the file policy of this
+        Context or an ancestor are such moments; the
         bookkeeping advances between them are not, and reconcile nothing.
         Notifications and watcher starts run the comparison themselves. Work a
         previous moment started and could not finish -- a watcher with no
@@ -1088,15 +1083,13 @@ class _Binding:
         """
 
         state = await self.runtime.current(self.context_id)
-        runs = self._moment_runs
-        if runs is None or runs[0] is not legacy_runs.retained_runs(state):
-            live = tuple(
-                (run.invocation.run_id, run.phase, run.transition_message_id)
-                for run in legacy_runs.retained_runs(state)
-                if run.phase not in SETTLED_RUN_PHASES
+        code_runs = self._moment_code_runs
+        if code_runs is None or code_runs[0] is not state.code_runs.records:
+            settled = sum(
+                1 for record in state.code_runs.records if record.settled_at is not None
             )
-            runs = (legacy_runs.retained_runs(state), live)
-            self._moment_runs = runs
+            code_runs = (state.code_runs.records, settled)
+            self._moment_code_runs = code_runs
         subscriptions = self._moment_subscriptions
         if subscriptions is None or subscriptions[0] is not state.events.subscriptions:
             active = frozenset(
@@ -1116,7 +1109,7 @@ class _Binding:
                 self._moment = None
                 return True
         moment: _FilesystemMoment = (
-            runs[1] if subscriptions[1] else (),
+            code_runs[1] if subscriptions[1] else 0,
             subscriptions[1],
             policy,
         )

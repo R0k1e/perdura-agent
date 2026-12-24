@@ -6,6 +6,7 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -16,7 +17,6 @@ from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
     ContextCreateRequest,
@@ -50,19 +50,19 @@ class _HeldClock:
         previous.set()
 
 
-def _timer(state: ContextState):
+def _timer(state: ContextView):
     (event,) = [
         item
-        for item in state.events.subscriptions
+        for item in state.subscriptions
         if item.subscription.origin.value == "agent"
     ]
     return event
 
 
-def _next_due(state: ContextState) -> float:
+def _next_due(state: ContextView) -> float:
     (pending,) = [
         schedule
-        for schedule in state.schedules.pending()
+        for schedule in state.pending_schedules
         if getattr(schedule.target, "subscription_id", None)
         == _timer(state).subscription.subscription_id
     ]
@@ -119,12 +119,12 @@ async def test_each_fired_timer_wakes_an_idle_agent(
             assert isinstance(created, Success), created
             context = str(created.unwrap().context_id)
 
-            async def ended(note: str) -> ContextState:
+            async def ended(note: str) -> ContextView:
                 return await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context,
                     predicate=lambda state: any(
-                        item.text == note for item in state.code_runs.notes
+                        item.text == note for item in state.notes
                     ),
                     what=f"the inference to end with {note!r}",
                 )
@@ -139,11 +139,10 @@ async def test_each_fired_timer_wakes_an_idle_agent(
                 assert _timer(state).fire_count == ordinal
 
             assert all(
-                run.outcome is CodeRunOutcome.SUCCEEDED
-                for run in state.code_runs.settled
+                run.outcome is CodeRunOutcome.SUCCEEDED for run in state.code_run_ends
             )
             observed = [
-                literal_eval(run.value_excerpt) for run in state.code_runs.settled[2:]
+                literal_eval(run.value_excerpt) for run in state.code_run_ends[2:]
             ]
             assert [row[0] for row in observed] == list(range(1, _TIMER_FIRES + 1))
             assert [row[1] for row in observed] == ["active"] * (_TIMER_FIRES - 1) + [

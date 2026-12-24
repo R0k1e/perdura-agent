@@ -42,7 +42,7 @@ from perdura.abi.plugin.permission import (
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import OperationId
 
 # The sandbox temporary root is writable in every sandbox mode; the other

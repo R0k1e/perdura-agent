@@ -11,12 +11,11 @@ from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
-from perdura.app.workspace_result_delivery import WorkspaceResultDelivery
+from perdura.app.released_result_delivery import ReleasedResultDelivery
 from perdura.bootstrap.code_page_versions import page_reader
 from perdura.bootstrap.code_run_downloads import CodeRunDownloads
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
 from perdura.bootstrap.context_inference_facts import ContextInferenceFacts
-from perdura.bootstrap.context_run_completion import CompleteRetiredRuns
 from perdura.bootstrap.context_services import ContextServices
 from perdura.bootstrap.host_services import HostServices
 from perdura.bootstrap.instance_plugin_services import InstancePluginServices
@@ -127,7 +126,7 @@ def compose_context_scheduler(
         admission=context.runtime.conversations,
         configurations=context.configurations,
         code_runtime_factory=code_runtime_factory,
-        code_work=code_runtime_factory.downloads,
+        code_work=code_runtime_factory,
         continue_code_calls=code_runtime_factory.continue_calls,
         execute_inference=ContextCodeInferenceExecutor(
             configurations=context.configurations,
@@ -147,15 +146,12 @@ def compose_context_scheduler(
             code_windows=code_windows,
             open_requests=context.open_requests,
         ),
-        complete_retired_runs=CompleteRetiredRuns(
-            context.configurations,
-            WorkspaceResultDelivery(
-                contexts=context.actors,
-                commands=context.execution_authorities.commands,
-                coordinator=context.admission,
-                directory=lambda: runtime.state.contexts,
-                deadline=runtime.new_deadline,
-            ),
+        released_results=ReleasedResultDelivery(
+            contexts=context.actors,
+            commands=context.execution_authorities.commands,
+            coordinator=context.admission,
+            directory=lambda: runtime.state.contexts,
+            deadline=runtime.new_deadline,
         ),
         instance_root=host.instance_root,
         clock=runtime.command_time,

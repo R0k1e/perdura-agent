@@ -22,13 +22,10 @@ from perdura.infra.plugin.external_catalog.github_marketplace_source import (
     GithubMarketplaceCatalogSource,
 )
 from perdura.infra.plugin.install import PluginContextFactory
-from perdura.infra.plugin.message_definition_package import (
-    BuiltinPluginPackageIdentity,
-    LoadedPluginMessageArtifacts,
-)
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.process.managed_process import ProcessRegistry
+from perdura.infra.runtime.builtin_plugin_packages import BuiltinPluginPackageIdentity
 from perdura.infra.runtime.execution.network_routes import SessionNetworkRouteResolver
 from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
@@ -66,7 +63,6 @@ class HostServices:
     marketplace: GithubMarketplaceCatalogSource
     asset_grants: SignedPluginAssetGrantAuthority
     builtin_identities: frozenset[BuiltinPluginPackageIdentity]
-    builtin_context_artifacts: LoadedPluginMessageArtifacts
 
     environment: HostExecutionSnapshot
     process_boundary: ResolvedProcessBoundary

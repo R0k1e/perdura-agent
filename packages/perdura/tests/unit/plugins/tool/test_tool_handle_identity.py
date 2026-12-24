@@ -108,7 +108,6 @@ from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.shell_runtime_ports import detect_boundary_violation
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
@@ -317,7 +316,7 @@ class _ShellSandbox(SandboxCtxBus):
             workdir=str(workdir),
             context_id=context_id,
             run_id=run_id,
-            runtime_identity=derive_run_runtime_identity(context_id, run_id, 1),
+            runtime_identity=f"{context_id}-{run_id}",
         )
         process.reports = []
         step_id = (

@@ -55,7 +55,7 @@ from pydantic import BaseModel, ConfigDict
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
 
-_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/step_era_work_1"
+_RETAINED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 
 
 @pytest.mark.parametrize("damage", ["absent", "old-digest"])
@@ -258,8 +258,7 @@ async def _killed_before_receipt(instance: Path, cut: str) -> _ReceiptCut:
         return _ReceiptCut.model_validate_json(
             await kill_host_at_cut(_crash_between_fact_and_receipt, instance, cut)
         )
-    # A Step completed the item; the Step runtime wrote this store at the
-    # commit its provenance names.
+    # A Step completed the item in a store the released v0.1.4 wrote.
     retained = _RETAINED / "work_fact_before_receipt"
     shutil.copytree(retained / "instance", instance)
     for context in (instance / "contexts").iterdir():
@@ -345,9 +344,10 @@ async def test_receipt_edges_clip_active_time_and_keep_event_clocks(
     async with AsyncExitStack() as stack:
         reads = await seed(tmp_path, stack, 3, owners=(WORKSPACES[0],))
         query = queries(reads)
-        start = FIRST + 3600
+        # The first CodeRun is active from its model request, 1 s after its Step.
+        start = FIRST + 3601
         cut = start + 0.75
-        terminal = start + 50
+        terminal = FIRST + 3650
         bounds = ((start, cut), (cut, terminal), (terminal, terminal + 1))
         results = [await receipts(query, window) for window in bounds]
         full, (workspace,) = await receipts(query, (start, terminal + 1))
@@ -444,9 +444,9 @@ async def _aged_buckets(
     if not shared:
         return await reads.logs[owner].read_receipt_buckets(state.log_position)
     facts = tuple(
-        ReceiptCodeRunFact.from_step(state, step)
-        for step in state.steps
-        if step.terminal_at is not None
+        ReceiptCodeRunFact.from_record(state, record)
+        for record in state.code_runs.records
+        if record.settled_at is not None
     )
     return ReceiptBuckets.from_rows(ReceiptBuckets().adding(_with_shared_steps(facts)))
 
@@ -497,9 +497,9 @@ async def test_receipts_kept_step_by_step_equal_a_rebuild(
         state = reads.states[owner]
         kept = ReceiptBuckets()
         facts = tuple(
-            ReceiptCodeRunFact.from_step(state, step)
-            for step in state.steps
-            if step.terminal_at is not None
+            ReceiptCodeRunFact.from_record(state, record)
+            for record in state.code_runs.records
+            if record.settled_at is not None
         )
         if shared:
             facts = _with_shared_steps(facts)

@@ -17,9 +17,8 @@ from perdura.abi.plugin.permission import (
     MessagingCounterpartPermissionObject,
 )
 from perdura.app.im_session_attachment import im_session_channel_id
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ChannelId, ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -179,13 +178,11 @@ async def attach_chat(
         # A workspace stays open after its goal; the code that bound the chat
         # has ended and so has the inference that ran it.
         predicate=lambda current: (
-            bool(current.code_runs.settled)
-            and not current.code_runs.pending
-            and all(run.phase in SETTLED_RUN_PHASES for run in current.runs)
+            bool(current.code_run_ends) and not current.open_code_runs
         ),
         what="the workspace to finish with the chat attached",
     )
-    (bound,) = attached.code_runs.settled
+    (bound,) = attached.code_run_ends
     assert bound.outcome is CodeRunOutcome.SUCCEEDED, bound.traceback
     return AttachedChat(
         context_id=workspace,

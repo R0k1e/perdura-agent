@@ -34,7 +34,7 @@ from perdura.abi.plugin.sandbox_bindings import (
 from perdura.abi.tool.definition import Tool
 from perdura.app.plugin_host.declaration_document import PluginDeclarationCollector
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.tool_contract_binder import (
+from perdura.app.plugin_host.tool_admission import (
     handle_class_spec,
     validated_tool_class_spec,
 )
@@ -43,7 +43,6 @@ from perdura.app.plugin_host.validation.model import (
     Remediation,
     RuleId,
     RuleSeverity,
-    ValidationTarget,
     Violation,
 )
 from perdura.infra.plugin.message_declarations import capture_message_declarations
@@ -66,17 +65,12 @@ class _WorkerPhase(StrEnum):
 
 
 def run_sandbox_checks(
-    target: ValidationTarget,
+    plugin_dir: Path,
     manifest: PluginManifest,
     *,
     content_digest: PluginContentDigest,
 ) -> PluginValidationResult:
     """Validate and capture declarations after a distinct bounded child startup."""
-    allowed = (
-        None
-        if target.allowed_surfaces is None
-        else tuple(sorted(target.allowed_surfaces))
-    )
     # A clean interpreter and anonymous pipes avoid a forkserver's TMPDIR-bound
     # Unix socket without inheriting the Host's threads or event loop.
     mp_context = multiprocessing.get_context("spawn")
@@ -85,11 +79,9 @@ def run_sandbox_checks(
     process: BaseProcess = mp_context.Process(
         target=_sandbox_worker,
         args=(
-            str(target.plugin_dir),
+            str(plugin_dir),
             manifest,
             content_digest,
-            allowed,
-            tuple(sorted(target.existing_tools)),
             ready_sender,
             result_sender,
         ),
@@ -231,17 +223,13 @@ def _sandbox_worker(
     plugin_dir: str,
     manifest: PluginManifest,
     content_digest: PluginContentDigest,
-    allowed: tuple[str, ...] | None,
-    existing_tools: tuple[str, ...],
     ready_sender: Connection,
     result_sender: Connection,
 ) -> None:
     ready_sender.send(_WorkerPhase.READY)
     ready_sender.close()
     try:
-        result = _collect_declarations(
-            plugin_dir, manifest, content_digest, allowed, existing_tools
-        )
+        result = _collect_declarations(plugin_dir, manifest, content_digest)
         payload = result.model_dump_json()
     except BaseException as exc:
         result = PluginValidationResult(
@@ -256,8 +244,6 @@ def _collect_declarations(
     plugin_dir: str,
     manifest: PluginManifest,
     content_digest: PluginContentDigest,
-    allowed: tuple[str, ...] | None,
-    existing_tools: tuple[str, ...],
 ) -> PluginValidationResult:
     package = PluginModulePackage(
         name=PluginName(manifest.name),
@@ -308,20 +294,10 @@ def _collect_declarations(
     )
     violations: list[Violation] = []
     provided = document.provided_surfaces()
-    if allowed is not None:
-        for surface in sorted(provided.difference(allowed)):
-            violations.append(_not_allowed(surface))
     registry = PluginRegistry()
     try:
         for declaration in document.tools:
-            for handle in declaration.handles:
-                registry.register_handle_spec(
-                    handle, owner=manifest.name, declaring_module=declaration.module
-                )
-            for tool in declaration.tools:
-                registry.register_tool_spec(
-                    tool, owner=manifest.name, module=declaration.module
-                )
+            registry.register_tool_surface(declaration, owner=manifest.name)
         registry.validate_contract_references()
     except (ValueError, TypeError) as exc:
         violations.append(_dangling_reference(exc, plugin_dir))
@@ -337,12 +313,6 @@ def _collect_declarations(
             )
         except ValueError as exc:
             violations.append(_ui_ports_failure(exc))
-    for tool_name in sorted(
-        frozenset(
-            spec.qualified_name for spec in registry.iter_tool_specs()
-        ).intersection(existing_tools)
-    ):
-        violations.append(_tool_conflict(tool_name))
     for reference in _references(document):
         try:
             resolved = PLUGIN_MODULE_LOADER.resolve(package, reference)
@@ -626,24 +596,6 @@ def _not_callable(module_name: str, function_name: str) -> Violation:
     )
 
 
-def _not_allowed(surface_name: str) -> Violation:
-    return Violation(
-        severity=RuleSeverity.ERROR,
-        rule_id=RuleId.SURFACE_NOT_ALLOWED,
-        remediation=Remediation(
-            problem=(
-                f"plugin declares the {surface_name!r} surface, which is outside "
-                "its allowed-surfaces grant"
-            ),
-            fix=(
-                f"Remove the {surface_name!r} surface declaration, or request a "
-                "grant that permits it"
-            ),
-            location=f"register:{surface_name}",
-        ),
-    )
-
-
 def _dangling_reference(exc: BaseException, plugin_dir: str) -> Violation:
     location = _plugin_location(exc, plugin_dir)
     return Violation(
@@ -668,24 +620,6 @@ def _ui_ports_failure(exc: ValueError) -> Violation:
                 "declared ports in plugin.json:extensions.dev.perdura.ui.ports"
             ),
             location="plugin.json:extensions.dev.perdura.ui.ports",
-        ),
-    )
-
-
-def _tool_conflict(tool_name: str) -> Violation:
-    return Violation(
-        severity=RuleSeverity.ERROR,
-        rule_id=RuleId.ENABLE_TOOL_CONFLICT,
-        remediation=Remediation(
-            problem=(
-                f"tool {tool_name!r} is already registered by another enabled "
-                "plugin; enabling this plugin would collide"
-            ),
-            fix=(
-                f"Rename the tool so {tool_name!r} is unique, or disable the "
-                "plugin that already owns that name"
-            ),
-            location=f"register:{tool_name}",
         ),
     )
 

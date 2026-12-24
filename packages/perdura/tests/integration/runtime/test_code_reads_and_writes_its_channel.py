@@ -4,6 +4,7 @@ from ast import literal_eval
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -15,11 +16,10 @@ from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.host_egress import http_destination
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
 from perdura.abi.plugin.permission import NetworkNamespace, PermissionLevel
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -65,10 +65,10 @@ async def test_code_sends_a_file_and_reads_its_conversation(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.settled),
+                predicate=lambda state: bool(state.code_run_ends),
                 what="the code to send its report",
             )
-            (run,) = settled.code_runs.settled
+            (run,) = settled.code_run_ends
             assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
             assert run.value_excerpt is not None
             *read, started_at = literal_eval(run.value_excerpt)
@@ -82,13 +82,13 @@ async def test_code_sends_a_file_and_reads_its_conversation(
             ]
             (asked,) = (
                 message.occurred_at
-                for message in settled.communication.all_messages()
+                for message in settled.messages
                 if getattr(message.content, "text", None) == "Send me the report"
             )
             assert started_at >= int(asked)
             sent = next(
                 message
-                for message in settled.communication.all_messages()
+                for message in settled.messages
                 if getattr(message.content, "text", None) == "The report is ready"
             )
             assert sent.alert
@@ -107,17 +107,17 @@ async def test_code_sends_a_file_and_reads_its_conversation(
             ]
 
 
-def _awaits_an_answer(state: ContextState) -> bool:
+def _awaits_an_answer(state: ContextView) -> bool:
     return any(
         operation.request.name == InteractionOperation.GET.value
-        for operation in state.unsettled_operations()
+        for operation in state.open_operations
     )
 
 
-def _approvals(state: ContextState) -> tuple[str, ...]:
+def _approvals(state: ContextView) -> tuple[str, ...]:
     return tuple(
         str(message.message_id)
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
     )
 
@@ -215,12 +215,11 @@ async def test_code_asks_for_a_permission_and_uses_the_answer(
                     predicate=lambda state: (
                         bool(_approvals(state)) and _awaits_an_answer(state)
                     )
-                    or bool(state.code_runs.settled),
+                    or bool(state.code_run_ends),
                     what="the code to wait for the approval",
                 )
-                assert not asked.code_runs.settled, [
-                    run.traceback or run.value_excerpt
-                    for run in asked.code_runs.settled
+                assert not asked.code_run_ends, [
+                    run.traceback or run.value_excerpt for run in asked.code_run_ends
                 ]
                 (card,) = _approvals(asked)
                 await _answer(host, context, card, decision)
@@ -230,15 +229,15 @@ async def test_code_asks_for_a_permission_and_uses_the_answer(
                     settled = await wait_for_context_state(
                         server,
                         context_id=context,
-                        predicate=lambda state: bool(state.code_runs.settled)
+                        predicate=lambda state: bool(state.code_run_ends)
                         or len(_approvals(state)) > len(answered),
                         what="the code to end or to ask again",
                     )
-                    if settled.code_runs.settled:
+                    if settled.code_run_ends:
                         break
                     answered.append(_approvals(settled)[-1])
                     await _answer(host, context, answered[-1], "deny")
-                (run,) = settled.code_runs.settled
+                (run,) = settled.code_run_ends
                 assert run.outcome is CodeRunOutcome.SUCCEEDED, run.traceback
                 assert run.value_excerpt is not None
                 assert literal_eval(run.value_excerpt) == read

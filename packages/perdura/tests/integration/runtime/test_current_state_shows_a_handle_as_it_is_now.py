@@ -10,13 +10,13 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -84,17 +84,15 @@ async def test_a_wake_reads_the_firing_of_a_timer_handle(
             context = str(created.unwrap().context_id)
 
             def ended(note: str):
-                return lambda state: any(
-                    item.text == note for item in state.code_runs.notes
-                )
+                return lambda state: any(item.text == note for item in state.notes)
 
-            state: ContextState = await wait_for_context_state(
+            state: ContextView = await wait_for_context_state(
                 server,
                 context_id=context,
                 predicate=ended("The timer is ready."),
                 what="the timer to be registered",
             )
-            (pending,) = state.schedules.pending()
+            (pending,) = state.pending_schedules
             clock.move_to(float(pending.due_at))
             await wait_for_context_state(
                 server,

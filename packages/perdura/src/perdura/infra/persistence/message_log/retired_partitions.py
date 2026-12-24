@@ -1,6 +1,6 @@
 """Context partition names as the revision 1 to 5 upgrade steps read them.
 
-Those steps rewrite stores written before revision 6, whose partitions keep
+Those steps rewrite stores written before the current revision, whose partitions keep
 these names whatever the current partition catalog calls them.
 """
 

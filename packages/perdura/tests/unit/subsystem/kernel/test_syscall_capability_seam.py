@@ -42,7 +42,7 @@ from perdura.infra.runtime.sandbox import process_ipc
 from perdura.infra.runtime.sandbox.process import SandboxProcess
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import OccurredAt, StepId
 from pydantic import BaseModel, ConfigDict, TypeAdapter

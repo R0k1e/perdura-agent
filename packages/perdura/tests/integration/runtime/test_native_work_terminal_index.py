@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     permitted_personal_context,
     permitted_workspace_context,
@@ -16,7 +17,6 @@ from helpers.conversation_runs import (
     post_directed_message,
 )
 from helpers.delegated_work import DelegatedWorkInference
-from helpers.first_version_store import remove_pending_event_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -48,10 +48,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
 
-def _work_waits(state: ContextState):
+def _work_waits(state: ContextView):
     return tuple(
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if operation.request.name == "work.await_completion"
     )
 
@@ -132,11 +132,11 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
             created = await wait_for_context_state(
                 server,
                 context_id=owner,
-                predicate=lambda state: len(state.code_runs.settled) == 1,
+                predicate=lambda state: len(state.code_run_ends) == 1,
                 what="the WorkItem creation to settle",
             )
-            assert created.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED
-            (item,) = created.work.items
+            assert created.code_run_ends[0].outcome is CodeRunOutcome.SUCCEEDED
+            (item,) = created.work_items
             inference.answer_when("await-terminal-race", wait)
             await post_directed_message(host, owner, "await-terminal-race")
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -157,26 +157,24 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
             completed = await wait_for_context_state(
                 server,
                 context_id=owner,
-                predicate=lambda state: len(
-                    state.results.work_completions(item.work_item_id)
-                )
+                predicate=lambda state: len(state.publications_of(item.work_item_id))
                 == 2,
                 what="both immutable Work publications to commit before the waiter observes",
             )
-            current_item = completed.work.require(item.work_item_id)
+            current_item = completed.work_item(item.work_item_id)
             assert current_item.phase is WorkPhase.COMPLETED
             assert (
                 current_item.returned is not None
                 and current_item.returned.value == "second"
             )
-            first_publication, second_publication = completed.results.work_completions(
+            first_publication, second_publication = completed.publications_of(
                 item.work_item_id
             )
             release.set()
             settled = await wait_for_context_state(
                 server,
                 context_id=owner,
-                predicate=lambda state: len(state.code_runs.settled) == 3,
+                predicate=lambda state: len(state.code_run_ends) == 3,
                 what="the waiter and completing CodeRun to settle",
             )
             (observed,) = _work_waits(settled)
@@ -195,10 +193,6 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
                 f"result:{ref.version_id}" for ref in first_publication.refs
             ]
             assert first_publication.refs != second_publication.refs
-        database = context_store_path(tmp_path, ContextId(owner))
-        with sqlite3.connect(database) as connection:
-            remove_pending_event_projection(connection)
-            connection.execute("PRAGMA user_version = 5")
         async with open_lane_host(tmp_path) as restarted:
             server = host_server_state(restarted.app)
             assert await personal_context_id(restarted) == owner
@@ -211,7 +205,7 @@ async def test_wait_takes_first_terminal_after_request_even_when_owner_reopens(
             observed_again = await wait_for_context_state(
                 server,
                 context_id=owner,
-                predicate=lambda state: len(state.code_runs.settled) == 4,
+                predicate=lambda state: len(state.code_run_ends) == 4,
                 what="the already-terminal wait after Host restart",
             )
             (latest,) = (
@@ -277,15 +271,15 @@ async def test_delegation_refuses_a_missing_committed_owner_terminal(
                 server,
                 context_id=str(workspace),
                 predicate=lambda state: any(
-                    item.phase.is_terminal for item in state.work.items
+                    item.phase.is_terminal for item in state.work_items
                 ),
                 what="the actual delegated WorkItem terminal to commit",
             )
-            (item,) = completed.work.items
+            (item,) = completed.work_items
             assert item.phase is WorkPhase.COMPLETED
             assert item.terminal_message_id is not None
             assert item.returned is not None and item.returned.value == "committed"
-            delegator = await runtime.current(personal)
+            delegator = await view_context(runtime, personal)
             (record,) = delegator.delegations
             assert record.work_item_id == item.work_item_id
             assert record.outcome is None
@@ -316,9 +310,9 @@ async def test_delegation_refuses_a_missing_committed_owner_terminal(
                 observing.reset(token)
 
             assert (
-                await runtime.current(personal)
+                await view_context(runtime, personal)
             ).delegations == delegator.delegations
-            assert (await runtime.current(workspace)).work.require(
+            assert (await view_context(runtime, workspace)).work_item(
                 item.work_item_id
             ) == item
             with closing(sqlite3.connect(database)) as connection:

@@ -41,6 +41,7 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
     GenerationRejectionReason,
     GenerationUpgradeRejection,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.schema import (
     readonly_uri,
     validate_store_at_generation,
@@ -49,13 +50,17 @@ from perdura.infra.telemetry.runtime_diagnostics import (
     LEGACY_RUNTIME_DIAGNOSTIC_DATABASE_NAME,
     LEGACY_TRACE_DATABASE_NAME,
 )
-from perdura.kernel.actor.instance_state_contracts import INSTANCE_PARTITION_CONTRACTS
 from perdura.kernel.context.current_state import (
     admit_context_metadata,
     metadata_only_partitions,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
-from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
+from perdura.kernel.messaging.message_log import (
+    LegacyRuntimeStateDetected,
+    StoredRowInvalid,
+)
+from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, ConfigDict
 
 _INSTANCE_LOG_RELATIVE_PATH = instance_message_log_path(Path())
@@ -158,13 +163,18 @@ class SupersededStore(BaseModel):
     relative_path: Path
     revision: int
     expected_revision: int
+    # Written at a revision no release wrote, by a development build.
+    unreleased: bool = False
 
     def violation(self) -> InstanceStoreViolation:
         return InstanceStoreViolation(
             relative_path=self.relative_path,
             kind=InstanceStoreViolationKind.SUPERSEDED_FORMAT,
             reason=(
-                f"store format revision {self.revision} predates this "
+                f"store format revision {self.revision} was written by a "
+                "development build"
+                if self.unreleased
+                else f"store format revision {self.revision} predates this "
                 f"release's revision {self.expected_revision}"
             ),
         )
@@ -203,20 +213,54 @@ class InstanceStoreMustBeRecreated(InstanceStoreGenerationRejected):
         )
 
 
+class InstanceWrittenByDevelopmentBuild(InstanceStoreGenerationRejected):
+    """A refused store was written at a revision no release wrote.
+
+    Released builds wrote revision 1 and this release upgrades it in one step;
+    a development build left the store between them. The operator upgrades
+    again from a copy a released build wrote. The files are left as they were.
+    """
+
+    def __init__(
+        self, *, instance_root: Path, stores: tuple[SupersededStore, ...]
+    ) -> None:
+        self.stores = stores
+        super().__init__(
+            instance_root=instance_root,
+            violations=tuple(store.violation() for store in stores),
+        )
+        self.args = (
+            "This instance was written by a development build of Perdura and "
+            "cannot be opened by this release. Open a copy of the instance as a "
+            "released Perdura version left it; this release upgrades that copy. "
+            f"The existing files were not modified; instance_root={str(instance_root)!r} "
+            "stores="
+            + repr(
+                tuple(
+                    (store.relative_path.as_posix(), store.revision) for store in stores
+                )
+            ),
+        )
+
+
 def superseded_store(
     *,
     instance_root: Path,
     database_path: Path,
     rejection: GenerationUpgradeRejection,
 ) -> SupersededStore | None:
-    """The superseded-format fact a pre-baseline refusal states, if it is one."""
+    """The superseded-format fact a refusal states, if it is one."""
 
-    if rejection.reason is not GenerationRejectionReason.PRE_BASELINE:
+    if rejection.reason not in {
+        GenerationRejectionReason.PRE_BASELINE,
+        GenerationRejectionReason.UNRELEASED,
+    }:
         return None
     return SupersededStore(
         relative_path=database_path.relative_to(instance_root),
         revision=rejection.from_generation,
         expected_revision=rejection.to_generation,
+        unreleased=rejection.reason is GenerationRejectionReason.UNRELEASED,
     )
 
 
@@ -228,12 +272,14 @@ def raise_store_refusal(
     """Raise the one refusal that states why these stores cannot be opened."""
 
     if superseded and not violations:
-        raise InstanceStoreMustBeRecreated(
-            instance_root=instance_root,
-            stores=tuple(
-                sorted(superseded, key=lambda store: store.relative_path.as_posix())
-            ),
+        stores = tuple(
+            sorted(superseded, key=lambda store: store.relative_path.as_posix())
         )
+        if any(store.unreleased for store in stores):
+            raise InstanceWrittenByDevelopmentBuild(
+                instance_root=instance_root, stores=stores
+            )
+        raise InstanceStoreMustBeRecreated(instance_root=instance_root, stores=stores)
     _raise_rejected(
         instance_root,
         [*violations, *(store.violation() for store in superseded)],
@@ -631,30 +677,23 @@ def _validate_domain_database(
             sqlite3.connect(readonly_uri(database_path), uri=True)
         ) as connection:
             connection.execute("BEGIN")
-            scope = (
-                MessageScope.INSTANCE
-                if relative_path == _INSTANCE_LOG_RELATIVE_PATH
-                else MessageScope.CONTEXT
-            )
+            if relative_path == _INSTANCE_LOG_RELATIVE_PATH:
+                _ = InstanceRows.read(
+                    SQLiteRows(connection, LogPosition(0)),
+                    LogPosition(0),
+                    host_timezone=None,
+                )
+                return
             # A Context store is admitted by its sealed root and its metadata;
             # its other partitions are decoded when its owner opens.
-            materialization = read_current_state_on(
-                connection,
-                path=database_path,
-                scope=scope,
-                omitted_partitions=metadata_only_partitions()
-                if scope is MessageScope.CONTEXT
-                else (),
+            admit_context_metadata(
+                read_current_state_on(
+                    connection,
+                    path=database_path,
+                    scope=MessageScope.CONTEXT,
+                    omitted_partitions=metadata_only_partitions(),
+                )
             )
-            if scope is MessageScope.INSTANCE:
-                declarations = {
-                    contract.partition: contract
-                    for contract in INSTANCE_PARTITION_CONTRACTS
-                }
-                for record in materialization.records:
-                    declarations[record.partition].decode_record(record)
-            else:
-                admit_context_metadata(materialization)
     except MessageLogGenerationMaterializationRejected as error:
         store = superseded_store(
             instance_root=instance_root,
@@ -676,7 +715,12 @@ def _validate_domain_database(
         (damaged if is_context and unreadable else violations).append(
             _invalid_message_log(relative_path, str(error))
         )
-    except (ActorStateUpgradeFailed, ValueError, sqlite3.DatabaseError) as error:
+    except (
+        ActorStateUpgradeFailed,
+        StoredRowInvalid,
+        ValueError,
+        sqlite3.DatabaseError,
+    ) as error:
         (damaged if is_context else violations).append(
             _invalid_message_log(relative_path, str(error))
         )
@@ -725,6 +769,7 @@ __all__ = [
     "InstanceStoreMustBeRecreated",
     "InstanceStoreViolation",
     "InstanceStoreViolationKind",
+    "InstanceWrittenByDevelopmentBuild",
     "SupersededStore",
     "inspect_instance_store_generation",
     "inspect_instance_store_generation_sync",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.historical_step_commands import (
     RunOpeningFacts,
@@ -38,13 +38,11 @@ from perdura.abi.notice.message import (
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.results import ToolCallRecord
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import (
     context_message_definitions,
 )
-from perdura.kernel.context.lifecycle_commands import RequestContextClose
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextRecord,
@@ -99,7 +97,6 @@ from perdura.kernel.run.context_budget_unrelievable import (
 from perdura.kernel.run.definitions import FAIL_RUN
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.final_failure import awaits_system_recovery
-from perdura.kernel.run.interrupted_step_recovery import plan_interrupted_step_recovery
 from perdura.kernel.run.messages import RunChanged, StepExitRecorded
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.special_requests import (
@@ -175,16 +172,7 @@ def _state(
 def _apply(state: ContextState, name: str, data) -> ContextState:
     # Steps applied here are identical filler; the no-progress limit is not
     # what these cases are about.
-    definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(
-                runtime_operation_timeout_seconds=5,
-                max_code_runs_without_progress=1_000,
-            )
-        )
-        if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     for message in definition.decision(data, state):
         reducer = next(
             item.reducer
@@ -455,84 +443,6 @@ def test_runtime_replacement_requires_closed_step_and_commits_a_new_attempt() ->
     assert current.started_at != previous.started_at
 
 
-def test_a_step_interrupted_before_its_code_began_continues_its_run() -> None:
-    opened = _step(_running())
-    (command,) = plan_interrupted_step_recovery(
-        opened, recovered_by=SOURCE.component_id, occurred_at=OccurredAt(3)
-    )
-    recovered = _apply(opened, str(command.name), command.data)
-    run = run_by_id(recovered, RunId("first"))
-    assert run.phase is RunPhase.RUNNING
-    assert run.error is None
-    assert recovered.active_step(RunId("first")) is None
-    terminal = recovered.step(StepId("step")).terminal
-    assert terminal is not None
-    assert terminal.interrupted_before_code
-
-
-@pytest.mark.parametrize("stop_kind", ("close", "cancel"))
-def test_a_recovery_planned_before_a_stop_preserves_the_later_request(
-    stop_kind: str,
-) -> None:
-    initial = _state()
-    opened = _step(
-        _running(
-            initial.model_copy(
-                update={
-                    "record": initial.record.model_copy(
-                        update={"opened_message_id": MessageId("opened")}
-                    )
-                }
-            )
-        )
-    )
-    planned = plan_interrupted_step_recovery(
-        opened, recovered_by=SOURCE.component_id, occurred_at=OccurredAt(4)
-    )
-    if stop_kind == "close":
-        stopped = _apply(
-            opened,
-            "context.request_close",
-            RequestContextClose(
-                context_id=opened.record.context_id,
-                expected_revision=opened.record.revision,
-                message_id=MessageId("close"),
-                occurred_at=OccurredAt(3),
-                source=SOURCE,
-            ),
-        )
-        expected_reason = CancellationReason.USER_REQUESTED
-    else:
-        expected_reason = CancellationReason.PARENT_CANCELLED
-        stopped = _apply(
-            opened,
-            "run.cancel",
-            CancelRun(
-                context_id=opened.record.context_id,
-                run_id=RunId("first"),
-                reason=expected_reason,
-                mode=CancellationMode.GRACEFUL,
-                mode_origin=CancellationModeOrigin.REQUESTED,
-                message_id=MessageId("cancel"),
-                occurred_at=OccurredAt(3),
-                source=SOURCE,
-            ),
-        )
-    for command in planned:
-        stopped = _apply(stopped, str(command.name), command.data)
-    terminal = stopped.step(StepId("step")).terminal
-    assert terminal is not None
-    assert terminal.kind is StepTerminalKind.CANCELLED
-    assert terminal.cancellation_reason is expected_reason
-    assert terminal.cancellation_mode is CancellationMode.GRACEFUL
-    assert terminal.cancellation_mode_origin is CancellationModeOrigin.REQUESTED
-    assert terminal.execution == StepExecutionEvidence(
-        code_began=False, outcome_unknown_operation_ids=()
-    )
-    assert terminal.progress is None
-    assert run_by_id(stopped, RunId("first")).phase is RunPhase.CANCELLED
-
-
 def test_hard_cancel_settles_exact_open_step_with_execution_evidence() -> None:
     opened = _step(_running())
     cancelled = _apply(
@@ -681,9 +591,7 @@ def test_system_failure_command_refuses_an_agent_claim() -> None:
 
 def test_context_command_registry_refuses_an_unvalidated_agent_failure_claim() -> None:
     registry = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         registry.register(definition)
     registry.close()
     unvalidated = _system_failure().model_copy(
@@ -701,13 +609,7 @@ def test_context_command_registry_refuses_an_unvalidated_agent_failure_claim() -
 
 
 def _execution_decision(name: str, data, state: ContextState):
-    definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     return definition.decision(data, state)
 
 
@@ -799,9 +701,7 @@ def test_native_failure_fingerprint_distinguishes_only_an_explicit_step_requirem
     None
 ):
     registry = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         registry.register(definition)
     registry.close()
     absent = _system_failure()

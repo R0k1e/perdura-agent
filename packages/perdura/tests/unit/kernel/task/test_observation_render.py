@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -12,7 +10,6 @@ from perdura.kernel.execution import observation_render
 from perdura.kernel.execution.observation_render import (
     build_value_excerpt,
     executed_line_count,
-    failure_boundary_statement,
     to_single_line,
     trunc_repr,
 )
@@ -132,10 +129,6 @@ def test_deep_containers_do_not_require_a_recursive_projection() -> None:
     assert len(excerpt.splitlines()) == 1
 
 
-# -- executed_line_count / failure_boundary_statement: the sole shared
-# -- authority Code History and the failure notice both read.
-
-
 def test_executed_line_count_reads_the_agent_code_line() -> None:
     assert executed_line_count(failure_location="agent_code:12") == 11
 
@@ -162,29 +155,6 @@ def test_executed_line_count_is_none_without_an_agent_code_line() -> None:
     )
     assert executed_line_count(failure_location="store.py:123:helper") is None
     assert executed_line_count(failure_location="commands.py:agent_code:12") is None
-
-
-def test_failure_boundary_statement_names_location_without_claiming_a_frontier() -> (
-    None
-):
-    statement = failure_boundary_statement(failure_location="agent_code:3")
-
-    assert "line 3" in statement
-    assert "source location" in statement
-    assert "recorded effects" in statement
-    assert "unknown" in statement
-
-
-def test_failure_boundary_statement_claims_no_boundary_without_an_agent_code_line() -> (
-    None
-):
-    """The regression guard for the regex hardening: a kernel refusal states
-    itself without inventing an executed-line boundary."""
-    location = "llm_wiki/store.py:LLMWikiStore._require_bundle"
-    statement = failure_boundary_statement(failure_location=location)
-
-    assert location in statement
-    assert re.search(r"line\s+\d", statement, re.IGNORECASE) is None
 
 
 def test_internal_clipping_faults_are_not_object_rendering_failures(

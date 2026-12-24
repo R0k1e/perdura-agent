@@ -137,11 +137,7 @@ def compose_email_services(
             raise ValueError(
                 "The Host Email adapter requires its admitted Builtin package"
             )
-        module_package = host.package_roots.module_package(
-            name=email_package.manifest.name,
-            content_digest=email_package.content_digest,
-            root=email_package.root,
-        )
+        module_package = email_package.module
         constructor = PLUGIN_MODULE_LOADER.resolve(
             module_package,
             package_module_reference(
@@ -306,11 +302,7 @@ def compose_im_services(
             raise ValueError(
                 "Committed Telegram enrichment requires its admitted package"
             )
-        module_package = host.package_roots.module_package(
-            name=package.manifest.name,
-            content_digest=package.content_digest,
-            root=package.root,
-        )
+        module_package = package.module
         enrich = PLUGIN_MODULE_LOADER.resolve(
             module_package,
             package_module_reference(
@@ -385,18 +377,16 @@ def compose_delivery_context_callbacks(
     email: StandardEmailOperationPort,
     residencies: Callable[[], ContextResidencyCoordinator],
 ) -> tuple[
-    Callable[[ContextState, RunId | None], Awaitable[SecretResolverPort]],
+    Callable[[ContextState], Awaitable[SecretResolverPort]],
     Callable[[EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]],
 ]:
-    async def delivery_secrets(
-        state: ContextState, run_id: RunId | None
-    ) -> SecretResolverPort:
-        configuration = await context.configurations.configuration_for(state, run_id)
+    async def delivery_secrets(state: ContextState) -> SecretResolverPort:
+        configuration = await context.configurations.configuration_for(state)
         return ConfiguredContextSecretResolvers(
             configuration,
             host.secret_backend,
             SameRunSecretWrites(context.actors.resident_state, host.secret_backend),
-        )(context_id=state.record.context_id, run_id=run_id)
+        )(context_id=state.record.context_id, run_id=None)
 
     async def prepare_email_lease(
         connection: EmailConnection, operation: EmailOperationContext

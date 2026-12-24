@@ -6,7 +6,7 @@ from pathlib import Path
 
 import anyio
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import (
     bind_responsible,
     read_responsible,
@@ -18,16 +18,14 @@ from helpers.historical_step_commands import (
     StartRun,
     opening_brief_message_ids,
 )
-from helpers.instance_state import build_empty_instance_state
+from helpers.instance_actor import running_instance
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_transform import MessagePresentationRegistration
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
@@ -36,11 +34,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
-from perdura.kernel.actor.instance import InstanceActor
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.current_state import plan_initial_context_state
@@ -68,21 +62,16 @@ from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.execution.step_interruption import StepExecutionEvidence
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     ACKNOWLEDGE_CONTEXT,
     PROVISION_CONTEXT,
     AcknowledgeContext,
     ProvisionContext,
 )
-from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
-    build_instance_message_definitions,
-)
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.resource.commands import (
@@ -105,7 +94,6 @@ from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -115,21 +103,6 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 from pydantic import BaseModel
-from returns.result import Result, Success
-
-
-@dataclass(frozen=True)
-class Publication:
-    message: Message
-    definitions: tuple[MessageDefinition, ...] = ()
-    presentations: tuple[MessagePresentationRegistration, ...] = ()
-
-
-class Publications:
-    async def load(self, message: Message, state: BaseModel) -> Publication:
-        if not isinstance(state, ContextState) or state.definition_pins:
-            raise ValueError("Diagnostic fixture admits no pinned package definitions")
-        return Publication(message=message)
 
 
 def seed_message_log(
@@ -202,11 +175,9 @@ async def _seed(
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     commands = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         commands.register(definition)
     for definition in resource_command_definitions(
         ResourceScope.CONTEXT,
@@ -233,8 +204,6 @@ async def _seed(
         initial_state=state,
         commands=commands,
         message_definitions=definitions,
-        publication_installer=installer,
-        publication_loader=Publications(),
         observer=LogAdvanceHub(location="Diagnostic fixture"),
         on_fault=faults.append,
         mailbox_capacity=8,
@@ -453,25 +422,6 @@ def _resource_is_valid(record: ResourceRecord, state: BaseModel) -> bool:
     return False
 
 
-class _NoDirectoryPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "diagnostic directory fixture received an unexpected publication "
-            f"message_id={message.meta.id!r}"
-        )
-
-
-class _DirectoryObserver:
-    def publish(
-        self, through_position: LogPosition
-    ) -> Result[None, ObserverPublishFailure]:
-        del through_position
-        return Success(None)
-
-
 def _provision_command(
     context_id: str,
     parent_id: str | None,
@@ -522,28 +472,8 @@ async def _seed_directory(
 ) -> None:
     path = instance_message_log_path(store_root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    bootstrap = build_instance_message_definitions()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
-    message_log = await SQLiteMessageLog.open(
-        path,
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
-    )
     occurred_at = 1.0
-    async with InstanceActor.running(
-        message_log=message_log,
-        commands=build_instance_command_definitions(
-            message_definitions=definitions,
-            resource_integrity_validator=_resource_is_valid,
-        ),
-        message_definitions=definitions,
-        publication_loader=_NoDirectoryPublications(),
-        publication_installer=installer,
-        initial_state=build_empty_instance_state(),
-        observer=_DirectoryObserver(),
-        mailbox_capacity=8,
-    ) as actor:
+    async with running_instance(path) as actor:
         for context_id, parent_id, layer in specs:
             await actor.ref.ask(
                 _provision_command(context_id, parent_id, layer, occurred_at),

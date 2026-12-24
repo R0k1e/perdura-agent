@@ -10,16 +10,14 @@ from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.messages import (
     EmailDeliveryTarget,
     ImDeliveryTarget,
     ProviderTarget,
     delivery_provider_name,
 )
-from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId, DeliveryId, PluginName
 from pydantic import BaseModel
 
@@ -46,7 +44,7 @@ class ContextTransportPreparation:
     def __init__(
         self,
         *,
-        instance_state: Callable[[], InstanceState],
+        instance_state: Callable[[], InstanceRows],
         instance_policies: Callable[[str], DeliveryPolicy],
         targets: ContextDeliveryTargetPort,
         configurations: ContextRuntimeQueries,
@@ -88,34 +86,16 @@ class ContextTransportPreparation:
         if isinstance(target, EmailDeliveryTarget):
             if target.route.execution.context_id != state.record.context_id:
                 raise ValueError("Email delivery belongs to another Context")
-            if target.route.execution.run_id is not None:
-                run_by_id(state, target.route.execution.run_id)
             return target.route.owner
         raise ValueError("Unknown canonical delivery target")
-
-    def _email_configuration(
-        self, state: ContextState, target: EmailDeliveryTarget
-    ) -> ResolvedContext:
-        """The configuration an Email is sent under: its Run's, or the Context's now."""
-
-        run_id = target.route.execution.run_id
-        if run_id is None:
-            return self._configurations.resident_configuration(state.record.context_id)
-        return self._configurations.resident_run_configuration(run_by_id(state, run_id))
 
     async def prepare_held(self, state: ContextState, target: ProviderTarget) -> None:
         self._coordinator.require_held()
         owner = self._owner(state, target)
         if isinstance(target, EmailDeliveryTarget):
-            run_id = target.route.execution.run_id
-            configuration = (
+            await self._configurations.prepare_configuration(
                 self._configurations.resident_configuration(state.record.context_id)
-                if run_id is None
-                else await self._configurations.run_configuration(
-                    run_by_id(state, run_id)
-                )
             )
-            await self._configurations.prepare_configuration(configuration)
             return
         if owner is not None and owner.scope is OwnerScopeKind.CONTEXT:
             context_id = ContextId(owner.owner_id)
@@ -150,7 +130,9 @@ class ContextTransportPreparation:
             raise ValueError("Delivery policy requires its exact Context and target")
         owner = self._owner(state, target)
         if isinstance(target, EmailDeliveryTarget):
-            configuration = self._email_configuration(state, target)
+            configuration = self._configurations.resident_configuration(
+                state.record.context_id
+            )
             return self._configurations.runtime_for(
                 configuration
             ).registry.resolve_delivery_policy(provider)

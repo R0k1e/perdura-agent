@@ -20,6 +20,7 @@ from pathlib import Path
 
 import perdura.infra.runtime.value_adoption as value_adoption
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -74,7 +75,8 @@ _FIXTURE = (
     Path(__file__).resolve().parents[2]
     / "fixtures"
     / "persisted"
-    / "native_inference_pre_authority_1"
+    / "released_step_work_1"
+    / "three_steps"
 )
 
 
@@ -94,24 +96,20 @@ async def test_values_and_long_text_survive_two_restarts(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda current: len(current.code_runs.settled) == 1
+                predicate=lambda current: len(current.code_run_ends) == 1
                 and parked(current),
                 what="the keeping CodeRun to settle",
             )
             context_id = ContextId(context)
-            state = await host_server_state(host.app).services.runtime.context_snapshot(
-                context_id
+            state = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
         stored = _stored(tmp_path, context_id)
         text_digest = sha256(_LONG_TEXT.encode()).hexdigest()
         assert stored[text_digest] == _LONG_TEXT.encode()
-        kinds = {
-            entry.kind
-            for entry in state.value_index.entries
-            if isinstance(entry, StoredValue)
-        }
+        kinds = {entry.kind for entry in state.values if isinstance(entry, StoredValue)}
         assert kinds == {ValueKind.LONG_TEXT, ValueKind.PYTHON_VALUE}
-        assert all(entry.digest in stored for entry in state.value_index.entries)
+        assert all(entry.digest in stored for entry in state.values)
         assert not legacy_values_root(context_store_root(tmp_path, context_id)).exists()
 
         async with open_lane_host(tmp_path):
@@ -121,21 +119,21 @@ async def test_values_and_long_text_survive_two_restarts(
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda current: len(current.code_runs.settled) == 2
+                predicate=lambda current: len(current.code_run_ends) == 2
                 and parked(current),
                 what="the reading CodeRun to settle",
             )
             assert all(
                 item.outcome is CodeRunOutcome.SUCCEEDED
-                for item in settled.code_runs.settled
-            ), [(item.outcome, item.detail) for item in settled.code_runs.settled]
+                for item in settled.code_run_ends
+            ), [(item.outcome, item.detail) for item in settled.code_run_ends]
             report = await read_written_json_object(
                 tmp_path, context_id, context="values read back"
             )
     assert report["rows"] == 60000
     assert _LONG_TEXT in json.dumps(report["kept"])
     values = FilesystemPythonValueRepository(context_store_root(tmp_path, context_id))
-    for entry in state.value_index.entries:
+    for entry in state.values:
         if isinstance(entry, StoredValue) and entry.kind is ValueKind.LONG_TEXT:
             assert values.read_text(entry.ref) == _LONG_TEXT
 
@@ -224,8 +222,8 @@ def _adopting_host(root: Path, connection: Connection, cut: str) -> None:
         async def run() -> None:
             app = create_test_http_app(root)
             async with app.router.lifespan_context(app):
-                await host_server_state(app).services.runtime.contexts.current(
-                    context_id
+                await view_context(
+                    host_server_state(app).services.runtime.contexts, context_id
                 )
                 raise AssertionError("The Host never reached its adoption cut")
 
@@ -249,8 +247,8 @@ async def test_old_values_are_adopted_once_whatever_a_kill_interrupts(
     for _ in range(2):
         app = create_test_http_app(root)
         async with app.router.lifespan_context(app):
-            state = await host_server_state(app).services.runtime.contexts.current(
-                context_id
+            state = await view_context(
+                host_server_state(app).services.runtime.contexts, context_id
             )
             assert state.record.context_id == context_id
         assert not legacy_values_root(owner).exists()

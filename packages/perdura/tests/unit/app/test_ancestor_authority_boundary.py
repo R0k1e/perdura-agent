@@ -60,7 +60,6 @@ from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.im_ingress_envelope import NormalizedIngressEnvelope
 from perdura.app.interaction_use_cases import InteractionUseCases
 from perdura.contracts.public.interaction.responses import InteractionReply
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
@@ -70,7 +69,6 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
@@ -79,6 +77,7 @@ from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, CancellationReason
 from perdura.kernel.instance.gateways import GatewayProfile, GatewayProfileId
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandFingerprint
@@ -137,9 +136,7 @@ class _Store:
 
     def _command_definition(self, name):
         if self._definitions is None:
-            self._definitions = context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=30)
-            )
+            self._definitions = context_commands()
             self._reducers = {
                 item.name: item.reducer for item in context_message_definitions()
             }

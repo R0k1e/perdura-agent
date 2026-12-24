@@ -111,10 +111,9 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             failed = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
-                and snapshot.code_runs.admissions[-1].lifecycle is not None
-                and snapshot.code_runs.admissions[-1].lifecycle.phase
-                is InferencePhase.FAILED,
+                predicate=lambda snapshot: bool(snapshot.inferences)
+                and snapshot.inferences[-1].lifecycle is not None
+                and snapshot.inferences[-1].lifecycle.phase is InferencePhase.FAILED,
                 what="the model request to fail the work",
             )
             progress = await host.http.get(f"/ui-api/v1/contexts/{context_id}/progress")
@@ -122,15 +121,14 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             assert progress.json()["inferences"][0]["failure_cause"] == (
                 "model_request_failed"
             )
-            (failed_admission,) = failed.code_runs.admissions
+            (failed_admission,) = failed.inferences
             assert failed_admission.lifecycle is not None
             assert failed_admission.lifecycle.failure is not None
-            (failed_turn,) = failed.code_runs.turns
+            (failed_turn,) = failed.turns
             assert failed_turn.inference_id == failed_admission.origin.operation_id
             assert failed_turn.finish_reason == "error"
             assert failed_turn.code_run_id is None
-            assert not failed.runs
-            assert not failed.code_runs.records
+            assert not failed.code_runs
             before = await _conversation(host, context_id)
             revision = await _revision(host, context_id)
 
@@ -139,14 +137,13 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             retried = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 2
-                and snapshot.code_runs.admissions[-1].lifecycle is not None
-                and snapshot.code_runs.admissions[-1].lifecycle.phase
-                is InferencePhase.SUCCEEDED,
+                predicate=lambda snapshot: len(snapshot.inferences) == 2
+                and snapshot.inferences[-1].lifecycle is not None
+                and snapshot.inferences[-1].lifecycle.phase is InferencePhase.SUCCEEDED,
                 what="the retried work to complete",
             )
             assert await _conversation(host, context_id) == before
-            original, replacement = retried.code_runs.admissions
+            original, replacement = retried.inferences
             assert original == failed_admission
             assert replacement.origin.operation_id != original.origin.operation_id
             assert replacement.continued_from == original.origin.operation_id
@@ -156,16 +153,14 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             assert replacement.request_message_id == retried.record.control_message_id
             assert retried.record.control_inference_id == original.origin.operation_id
             assert retried.record.control_execution_id is None
-            assert retried.code_runs.turns[0] == failed_turn
-            (code,) = retried.code_runs.records
+            assert retried.turns[0] == failed_turn
+            (code,) = retried.code_runs
             assert code.inference_id == replacement.origin.operation_id
             assert code.run_id is None
             assert replacement.origin.run_id is None
-            (settlement,) = retried.code_runs.settled
+            (settlement,) = retried.code_run_ends
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED
             assert settlement.value_excerpt == "True"
-            assert not retried.runs
-            assert not retried.steps
             failed_request, retry_request = (
                 _messages(payload) for payload in inference.received_payloads[:2]
             )
@@ -195,13 +190,12 @@ async def test_try_again_retries_the_failed_request_without_a_message(
             reported_state = await wait_for_context_state(
                 server,
                 context_id=reported,
-                predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
-                and snapshot.code_runs.admissions[-1].lifecycle is not None
-                and snapshot.code_runs.admissions[-1].lifecycle.phase
-                is InferencePhase.SUCCEEDED,
+                predicate=lambda snapshot: bool(snapshot.inferences)
+                and snapshot.inferences[-1].lifecycle is not None
+                and snapshot.inferences[-1].lifecycle.phase is InferencePhase.SUCCEEDED,
                 what="the Agent to report the failed WorkItem and finish inference",
             )
-            (item,) = reported_state.work.items
+            (item,) = reported_state.work_items
             assert item.cancellation_outcome is WorkCancellationOutcome.FAILED
             reported_revision = await _revision(host, reported)
             assert (

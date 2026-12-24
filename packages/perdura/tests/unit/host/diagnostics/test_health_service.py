@@ -416,7 +416,7 @@ def test_health_startup_profile_reports_a_faulted_control_plane(
 
     `runtime_state` alone cannot tell a faulted control plane apart from a
     healthy one with no committed state yet: both are ordinary
-    ``InstanceState`` values. This proves the health item actually reads a
+    ``InstanceRows`` values. This proves the health item actually reads a
     distinct fault-observing source, and that a fault there overrides an
     otherwise-successful ``runtime_state()`` read rather than being ignored.
     """

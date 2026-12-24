@@ -54,7 +54,7 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
 from perdura.abi.plugin.runtime_settings import MCPServerConfig as NativeMCPServerConfig
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import (
     Client,
@@ -226,12 +226,12 @@ async def test_a_stalled_mcp_call_times_out_and_its_session_takes_the_next_call(
         report = json_object(run.output, context="MCP call deadline run output")
         operation_id = report["operation_id"]
         assert isinstance(operation_id, str)
-        stalled = run.state.operations.require(OperationId(operation_id))
+        stalled = run.state.operation(OperationId(operation_id))
 
         # The readiness of the timed-out call woke a later inference, whose
         # first CodeRun read it.
         assert stalled.outcome is OperationOutcome.TIMED_OUT
-        assert len(run.state.code_runs.admissions) >= 2
+        assert len(run.state.inferences) >= 2
         assert len(steps) > _WOKEN_STEP
         assert report["outcome"] == {
             "raised": "OperationTimedOut",

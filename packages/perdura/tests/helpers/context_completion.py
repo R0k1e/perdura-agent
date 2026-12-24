@@ -1,15 +1,14 @@
 """Wait until a Context's work stops, and read how its latest Run ended.
 
 A Context has no goal outcome. Tests that start work and need its end read
-committed state: the work stops when nothing runs or is queued and the latest
-Run settled, or waits non-interactively on an interaction or approval, or the
-Context is paused. The returned value is the public projection a Step recorded
-for its return. On the native path an inference returns nothing: the value is
-that of the last expression its last succeeded CodeRun evaluated, read back
-from the recorded excerpt. An inference whose last program raised, was
-interrupted or was cancelled did not do its work, whatever the model answered:
-it reads as failed, with what the program's settlement says. A test whose last
-program fails on purpose reads `RunOutcome.after_failed_program`.
+committed state: the work stops when an inference ended and neither one nor
+any code is left, or when the Context is paused. An inference returns nothing,
+so the value is that of the last expression its last succeeded CodeRun
+evaluated, read back from the recorded excerpt. An inference whose last program
+raised, was interrupted or was cancelled did not do its work, whatever the
+model answered: it reads as failed, with what the program's settlement says. A
+test whose last program fails on purpose reads
+`RunOutcome.after_failed_program`.
 """
 
 from __future__ import annotations
@@ -21,21 +20,16 @@ from enum import StrEnum, unique
 from pathlib import Path
 
 import anyio
-from perdura.abi.execution.interaction_mode import RunInteractionMode
-from perdura.abi.execution.run_wait_reason import RunWaitReasonKind
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.failure import RunFailureClaimOrigin
-from perdura.kernel.run.final_failure import run_finally_failed
-from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunPhase, RunRecord
-from perdura.primitive.identities import ContextId, InferenceAddress, RunId
+from perdura.kernel.run.models import RunPhase
+from perdura.primitive.identities import ContextId, InferenceAddress
 from perdura.primitive.json import JsonValue
 from perdura.sdk import Client
 from perdura.sdk import ContextId as RemoteContextId
 from perdura.sdk.errors import RemoteFailure
 from returns.result import Result, Success
 
+from helpers.context_view import ContextView
 from helpers.http_app import read_client_context_state, read_test_context_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
@@ -55,14 +49,20 @@ class RunOutcomeStatus(StrEnum):
     PENDING = "pending"
 
 
+_ENDED = {
+    RunPhase.SUCCEEDED: RunOutcomeStatus.RETURNED,
+    RunPhase.CANCELLED: RunOutcomeStatus.CANCELLED,
+    RunPhase.FAILED: RunOutcomeStatus.FAILED,
+}
+
+
 @dataclass(frozen=True)
 class RunOutcome:
     context_id: ContextId
     status: RunOutcomeStatus
     output: JsonValue | None
     error: str | None
-    failure_origin: RunFailureClaimOrigin | None
-    state: ContextState
+    state: ContextView
     # How the inference itself ended, when its last program did not finish.
     _answered: RunOutcome | None = field(default=None, repr=False)
 
@@ -77,67 +77,23 @@ class RunOutcome:
 
     @property
     def step_count(self) -> int:
-        """Count the executions of the live Context or its retained Step-format fixture."""
+        """How many pieces of code the Context ran."""
 
-        if self.state.runs and self.state.runs[-1].step_ids:
-            return len(self.state.steps)
-        return len(self.state.code_runs.records)
+        return len(self.state.code_runs)
 
 
-def _work_stopped(state: ContextState) -> bool:
-    native = tuple(
-        item for item in state.code_runs.admissions if item.lifecycle is not None
-    )
-    if native:
-        if state.record.paused:
-            return True
-        return (
-            state.code_runs.active_inference() is None and not state.code_runs.pending
-        )
-    if state.record.paused:
+def _work_stopped(view: ContextView) -> bool:
+    if view.record.paused:
         return True
-    if not state.runs:
-        return False
-    if any(run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED} for run in state.runs):
-        return False
-    latest = state.runs[-1]
-    if latest.phase in {RunPhase.SUCCEEDED, RunPhase.CANCELLED} or run_finally_failed(
-        latest
-    ):
-        return True
-    # The configuration comes last: an ended Run may hold it unread.
     return (
-        latest.phase is RunPhase.WAITING
-        and latest.wait_reason is not None
-        and latest.wait_reason.kind is RunWaitReasonKind.APPROVAL_PENDING
-        and latest.configuration.settings.interaction_mode
-        is RunInteractionMode.NON_INTERACTIVE
+        bool(view.inference_facts)
+        and view.active_inference is None
+        and not view.open_code_runs
     )
-
-
-def _returned_output(state: ContextState, run: RunRecord) -> JsonValue | None:
-    if run.step_ids:
-        for step in reversed(state.steps):
-            if step.run_id != run.invocation.run_id:
-                continue
-            terminal = step.terminal
-            if (
-                terminal is None
-                or terminal.output is None
-                or terminal.output.value is None
-            ):
-                continue
-            projection = terminal.output.public_projection
-            return (
-                step.terminal.output.value_excerpt
-                if projection is None
-                else projection.value
-            )
-    return _last_code_run_value(state, run.invocation.run_id)
 
 
 def _last_code_run_value(
-    state: ContextState, run_id: RunId | InferenceAddress
+    view: ContextView, address: InferenceAddress
 ) -> JsonValue | None:
     """The value the Run's last succeeded CodeRun ended with, when it had one.
 
@@ -145,8 +101,8 @@ def _last_code_run_value(
     value, any other `repr` as its text.
     """
 
-    for record in reversed(state.code_runs.records_of(run_id)):
-        settlement = state.code_runs.settlement(record.code_run_id)
+    for record in reversed(view.code_runs_of(address)):
+        settlement = view.code_run_end(record.code_run_id)
         if settlement is None or settlement.outcome is not CodeRunOutcome.SUCCEEDED:
             continue
         excerpt = settlement.value_excerpt
@@ -170,13 +126,9 @@ def _json_value(value: object, excerpt: str) -> JsonValue:
     return excerpt
 
 
-def _last_program_failure(
-    state: ContextState, run_id: RunId | InferenceAddress
-) -> str | None:
-    records = state.code_runs.records_of(run_id)
-    settlement = (
-        state.code_runs.settlement(records[-1].code_run_id) if records else None
-    )
+def _last_program_failure(view: ContextView, address: InferenceAddress) -> str | None:
+    records = view.code_runs_of(address)
+    settlement = view.code_run_end(records[-1].code_run_id) if records else None
     if settlement is None or settlement.outcome not in _UNFINISHED_PROGRAM:
         return None
     return "\n".join(
@@ -191,33 +143,14 @@ def _last_program_failure(
     )
 
 
-def run_outcome(state: ContextState) -> RunOutcome:
+def run_outcome(view: ContextView) -> RunOutcome:
     """How the latest Run of a Context ended, read from committed state."""
 
-    facts = inference_read_facts(state)
-    latest = facts[-1] if facts else None
-    if latest is None:
-        status = RunOutcomeStatus.PENDING
-    elif latest.phase is RunPhase.SUCCEEDED:
-        status = RunOutcomeStatus.RETURNED
-    elif latest.phase is RunPhase.CANCELLED:
-        status = RunOutcomeStatus.CANCELLED
-    elif latest.phase is RunPhase.FAILED:
-        status = RunOutcomeStatus.FAILED
-    else:
-        status = RunOutcomeStatus.PENDING
-    admission = (
-        None
+    latest = view.inference_facts[-1] if view.inference_facts else None
+    status = (
+        RunOutcomeStatus.PENDING
         if latest is None
-        else state.code_runs.inference_for_public_id(latest.inference_id)
-    )
-    historical = next(
-        (
-            run
-            for run in state.runs
-            if latest is not None and run.invocation.run_id == latest.inference_id
-        ),
-        None,
+        else _ENDED.get(latest.phase, RunOutcomeStatus.PENDING)
     )
     output = None
     failure = None
@@ -227,18 +160,14 @@ def run_outcome(state: ContextState) -> RunOutcome:
         else latest.error.developer.summary
     )
     if latest is not None and status is RunOutcomeStatus.RETURNED:
-        failure = _last_program_failure(state, latest.inference_id)
-        if admission is not None and admission.lifecycle is not None:
-            output = _last_code_run_value(state, latest.inference_id)
-        elif historical is not None:
-            output = _returned_output(state, historical)
+        failure = _last_program_failure(view, latest.inference_id)
+        output = _last_code_run_value(view, latest.inference_id)
     outcome = RunOutcome(
-        context_id=state.record.context_id,
+        context_id=view.record.context_id,
         status=status,
         output=output,
         error=error,
-        failure_origin=None if historical is None else historical.failure_claim_origin,
-        state=state,
+        state=view,
     )
     if failure is None:
         return outcome
@@ -251,7 +180,7 @@ def run_outcome(state: ContextState) -> RunOutcome:
     )
 
 
-async def observe_outcome(read: Callable[[], Awaitable[ContextState]]) -> RunOutcome:
+async def observe_outcome(read: Callable[[], Awaitable[ContextView]]) -> RunOutcome:
     """Wait until the read Context's work stops, with no bound of its own."""
 
     while True:
@@ -267,14 +196,14 @@ async def observe_store_outcome(store_root: Path, context_id: ContextId) -> RunO
     )
 
 
-async def wait_for_outcome(read: Callable[[], Awaitable[ContextState]]) -> RunOutcome:
+async def wait_for_outcome(read: Callable[[], Awaitable[ContextView]]) -> RunOutcome:
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         return await observe_outcome(read)
 
 
 def context_family(
-    states: tuple[ContextState, ...], context_id: ContextId
-) -> tuple[ContextState, ...]:
+    states: tuple[ContextView, ...], context_id: ContextId
+) -> tuple[ContextView, ...]:
     """The Context first, then every Context below it, in creation order."""
 
     family = [state for state in states if state.record.context_id == context_id]

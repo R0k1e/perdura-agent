@@ -37,10 +37,9 @@ from perdura.abi.plugin.shell_denial import (
     shell_boundary_denial,
 )
 from perdura.app.interaction_use_cases import interaction_request_lifecycle
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.attention_queries import (
     attention_summary,
     pending_attention,
@@ -48,6 +47,7 @@ from perdura.kernel.communication.attention_queries import (
     pending_requests_for_reader,
 )
 from perdura.kernel.communication.queries import channel_dashboard_reader_endpoint
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import OperationId
 
 _OUTSIDE = "/srv/perdura-outside/notes.txt"

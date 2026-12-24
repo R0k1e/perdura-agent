@@ -1,18 +1,13 @@
 """Native Python writes compare the file's bytes with the Context's observations."""
 
-import sqlite3
-from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     permitted_personal_context,
     post_directed_message,
-)
-from helpers.first_version_store import (
-    remove_grounded_write_projection,
-    remove_pending_event_projection,
 )
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -82,11 +77,11 @@ async def _run_code(
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=owner,
-        predicate=lambda snapshot: len(snapshot.code_runs.settled) == count
-        and any(record.text == note for record in snapshot.code_runs.notes),
+        predicate=lambda snapshot: len(snapshot.code_run_ends) == count
+        and any(record.text == note for record in snapshot.notes),
         what=f"the CodeRun for {request!r} and its answer to settle",
     )
-    return state.code_runs.settled[-1]
+    return state.code_run_ends[-1]
 
 
 def _assert_succeeded(settled: CodeRunSettlement) -> None:
@@ -147,18 +142,8 @@ async def test_native_python_refuses_an_unread_existing_file_without_mutating_it
             _assert_succeeded(checked)
 
 
-def _as_revision_four(database: Path) -> None:
-    """Revision four held the same Operations but no derived version partition."""
-    with closing(sqlite3.connect(database)) as connection, connection:
-        remove_pending_event_projection(connection)
-        remove_grounded_write_projection(connection)
-        connection.execute("PRAGMA user_version = 4")
-    assert read_store_generation(database) == 4
-
-
-@pytest.mark.parametrize("upgrade_from_v4", [False, True], ids=["restart", "upgrade"])
 async def test_native_python_keeps_known_byte_versions_across_host_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upgrade_from_v4: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     turns = (
         code_tool_turn("Read the file and edit the version read.", _READ_WRITE_BINARY),
@@ -180,26 +165,23 @@ async def test_native_python_keeps_known_byte_versions_across_host_restart(
             assert existing.read_bytes() == b"observed"
         database = context_store_path(tmp_path, ContextId(owner))
         instance_database = instance_message_log_path(tmp_path)
-        if upgrade_from_v4:
-            _as_revision_four(database)
-            with closing(sqlite3.connect(instance_database)) as connection, connection:
-                connection.execute("PRAGMA user_version = 4")
         async with open_lane_host(tmp_path) as host:
             assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
             assert (
                 read_store_generation(instance_database)
                 == CURRENT_MESSAGE_LOG_GENERATION
             )
-            await host_server_state(host.app).services.runtime.current(ContextId(owner))
+            await view_context(
+                host_server_state(host.app).services.runtime, ContextId(owner)
+            )
             restored = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=owner,
-                predicate=lambda state: len(state.code_runs.settled) == 1,
+                predicate=lambda state: len(state.code_run_ends) == 1,
                 what="the committed CodeRun to survive store admission",
             )
             versions = {
-                (version.path, version.sha256)
-                for version in restored.grounded_write_versions
+                (version.path, version.sha256) for version in restored.grounded_writes
             }
             assert {
                 (str(existing.resolve()), sha256(content).hexdigest())

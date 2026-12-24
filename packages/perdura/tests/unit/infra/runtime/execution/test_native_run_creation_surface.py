@@ -35,9 +35,6 @@ from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_workspace_root,
 )
-from perdura.infra.runtime.execution.python_value_syscall import (
-    IdentitySandboxSyscallArgumentNormalizer,
-)
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
@@ -155,7 +152,6 @@ class _InputSandbox(SandboxCtxBus):
             first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
         )
         super().__init__(process)
-        self.normalizer = IdentitySandboxSyscallArgumentNormalizer()
 
     async def sys_call(self, op: str, args=None):
         operation_id = OperationId(f"tool:{self.scenario.counter + 1}")
@@ -169,10 +165,9 @@ class _InputSandbox(SandboxCtxBus):
             name=SyscallName(op),
             arguments=args or {},
         )
-        normalized = await self.normalizer.normalize(raw, admit=True)
-        assert isinstance(normalized.arguments, dict)
+        assert isinstance(raw.arguments, dict)
         caller = await self.scenario.record(
-            op, normalized.arguments, operation_id=operation_id
+            op, raw.arguments, operation_id=operation_id
         )
         bound = caller.model_copy(
             update={"context_id": self.context_id, "run_id": self.run_id}
@@ -180,10 +175,10 @@ class _InputSandbox(SandboxCtxBus):
         if op == ContextHostOperation.CANCEL.value:
             return await self.scenario.control.control(
                 bound,
-                context_id=ContextId(normalized.arguments["context_id"]),
+                context_id=ContextId(raw.arguments["context_id"]),
                 action=ContextControlAction.CANCEL,
             )
-        requested = ContextCreateOptions.model_validate(normalized.arguments)
+        requested = ContextCreateOptions.model_validate(raw.arguments)
         return (
             await self.scenario.admission(bound, requested, ContextHostOperation.CREATE)
         ).model_dump(mode="json")

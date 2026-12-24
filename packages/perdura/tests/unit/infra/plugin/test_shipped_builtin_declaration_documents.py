@@ -20,7 +20,6 @@ from perdura.abi.plugin.declaration_document import (
 )
 from perdura.app.plugin_host.validation.model import (
     PluginValidationResult,
-    ValidationTarget,
 )
 from perdura.infra.plugin import builtin_declaration_documents
 from perdura.infra.plugin.builtin_declaration_documents import (
@@ -225,15 +224,13 @@ def test_documents_written_without_a_declared_package_are_written_again_with_it(
     destination = tmp_path / "documents"
     written: list[str] = []
 
-    def declare(target: ValidationTarget, *, content_digest: PluginContentDigest):
-        written.append(target.plugin_dir.name)
+    def declare(plugin_dir: Path, manifest, *, content_digest: PluginContentDigest):
+        written.append(plugin_dir.name)
         return PluginValidationResult(
             declarations=PluginDeclarationDocument(content_digest=content_digest)
         )
 
-    monkeypatch.setattr(
-        builtin_declaration_documents, "validate_plugin_declaration_shape", declare
-    )
+    monkeypatch.setattr(builtin_declaration_documents, "run_sandbox_checks", declare)
     with monkeypatch.context() as absent:
         absent.setattr(
             builtin_declaration_documents,

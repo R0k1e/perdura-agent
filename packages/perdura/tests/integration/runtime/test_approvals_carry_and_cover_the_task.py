@@ -21,13 +21,10 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.grounded_work_prelude import grounded_programs
-from helpers.host_context_observation import (
-    latest_inference_phase,
-    parked,
-    wait_for_context_state,
-)
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
@@ -54,9 +51,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.infra.config.paths import instance_runtime_status_path
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -176,29 +170,28 @@ def _turn(summary: str, code: str) -> ExecutePythonTurn:
 _DONE = "Done."
 
 
-def _cards(state: ContextState) -> list[str]:
+def _cards(state: ContextView) -> list[str]:
     return [
         str(message.message_id)
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
 
 
-def _waiting_on_cards(count: int) -> Callable[[ContextState], bool]:
-    def waiting(state: ContextState) -> bool:
+def _waiting_on_cards(count: int) -> Callable[[ContextView], bool]:
+    def waiting(state: ContextView) -> bool:
         return len(_cards(state)) == count and any(
             message.content.kind.value == "interaction_request"
-            and interaction_response_for(state.communication, message.message_id)
-            is None
-            for message in state.communication.all_messages()
+            and state.answer_to(message.message_id) is None
+            for message in state.messages
         )
 
     return waiting
 
 
-def _settled_or_asking(cards: int) -> Callable[[ContextState], bool]:
-    def settled(state: ContextState) -> bool:
+def _settled_or_asking(cards: int) -> Callable[[ContextView], bool]:
+    def settled(state: ContextView) -> bool:
         # A turn ends when its inference ends.
         return (
             run_outcome(state).status is not RunOutcomeStatus.PENDING
@@ -208,21 +201,21 @@ def _settled_or_asking(cards: int) -> Callable[[ContextState], bool]:
     return settled
 
 
-def _code_run_open(state: ContextState) -> bool:
+def _code_run_open(state: ContextView) -> bool:
     """Whether the latest CodeRun has not settled yet."""
 
-    records = state.code_runs.records
-    return bool(records) and state.code_runs.settlement(records[-1].code_run_id) is None
+    records = state.code_runs
+    return bool(records) and state.code_run_end(records[-1].code_run_id) is None
 
 
-def _failures(state: ContextState) -> list[object]:
-    return [fact.error for fact in inference_read_facts(state) if fact.error]
+def _failures(state: ContextView) -> list[object]:
+    return [fact.error for fact in state.inference_facts if fact.error]
 
 
 async def _answer(
     host: LaneHost,
     context_id: str,
-    state: ContextState,
+    state: ContextView,
     body: dict[str, object],
     *,
     port: int,
@@ -230,10 +223,10 @@ async def _answer(
 ) -> None:
     card = next(
         message
-        for message in reversed(state.communication.all_messages())
+        for message in reversed(state.messages)
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
-        and interaction_response_for(state.communication, message.message_id) is None
+        and state.answer_to(message.message_id) is None
     )
     assert any(
         isinstance(requirement.object, NetworkEndpointPermissionObject)
@@ -312,9 +305,7 @@ async def test_a_host_personal_allowed_for_good_is_not_asked_again_in_its_worksp
                     predicate=_settled_or_asking(1),
                     what="Personal opening the workspace",
                 )
-                assert latest_inference_phase(personal) is RunPhase.SUCCEEDED, (
-                    _failures(personal)
-                )
+                assert personal.latest_phase is RunPhase.SUCCEEDED, _failures(personal)
                 directory = state.services.runtime.state.contexts
                 [workspace_id] = [
                     str(entry.intent.context_id)
@@ -383,7 +374,7 @@ async def test_a_watch_allowed_for_its_task_reaches_its_host_on_every_tick(
                 )
                 assert origin.paths == []
                 assert _code_run_open(asked)
-                first_code_run_id = asked.code_runs.records[-1].code_run_id
+                first_code_run_id = asked.code_runs[-1].code_run_id
                 await _answer(host, workspace_id, asked, _FOR_TASK, port=origin.port)
                 finished = await wait_for_context_state(
                     state,
@@ -393,8 +384,8 @@ async def test_a_watch_allowed_for_its_task_reaches_its_host_on_every_tick(
                     what="the watch finishing the current goal without another approval",
                 )
                 assert len(_cards(finished)) == 1, origin.paths
-                assert finished.code_runs.records[0].code_run_id == first_code_run_id
-                assert finished.code_runs.settlement(first_code_run_id) is not None
+                assert finished.code_runs[0].code_run_id == first_code_run_id
+                assert finished.code_run_end(first_code_run_id) is not None
                 assert run_outcome(finished).status is not RunOutcomeStatus.PENDING, (
                     origin.paths,
                     _failures(finished),
@@ -430,28 +421,28 @@ def _subscribe(folder: Path) -> str:
     )
 
 
-def _watches(state: ContextState) -> list[tuple[str, EventSubscriptionStatus, int]]:
+def _watches(state: ContextView) -> list[tuple[str, EventSubscriptionStatus, int]]:
     return [
         (
             str(record.subscription.subscription_id),
             record.status,
             record.fire_count,
         )
-        for record in state.events.subscriptions
+        for record in state.subscriptions
         if isinstance(record.subscription.source, FileEventSource)
         and record.subscription.origin is EventSubscriptionOrigin.AGENT
     ]
 
 
-def _parked_on_watch(fired: int) -> Callable[[ContextState], bool]:
-    def parked_on_it(state: ContextState) -> bool:
+def _parked_on_watch(fired: int) -> Callable[[ContextView], bool]:
+    def parked_on_it(state: ContextView) -> bool:
         watches = _watches(state)
         return bool(watches) and watches[-1][2] >= fired and parked(state)
 
     return parked_on_it
 
 
-def _watch_ended(state: ContextState) -> bool:
+def _watch_ended(state: ContextView) -> bool:
     watches = _watches(state)
     return (
         bool(watches)
@@ -463,7 +454,7 @@ def _watch_ended(state: ContextState) -> bool:
 async def _answer_watch(
     host: LaneHost,
     context_id: str,
-    state: ContextState,
+    state: ContextView,
     folder: Path,
     body: dict[str, object],
 ) -> None:
@@ -471,10 +462,10 @@ async def _answer_watch(
 
     card = next(
         message
-        for message in reversed(state.communication.all_messages())
+        for message in reversed(state.messages)
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
-        and interaction_response_for(state.communication, message.message_id) is None
+        and state.answer_to(message.message_id) is None
     )
     request = card.content.request
     [item] = request.always_allow
@@ -770,15 +761,13 @@ async def test_an_approval_for_the_task_serves_the_next_request(
                     predicate=_settled_or_asking(1),
                     what="the first request ending",
                 )
-                assert latest_inference_phase(done) is RunPhase.SUCCEEDED, _failures(
-                    done
-                )
+                assert done.latest_phase is RunPhase.SUCCEEDED, _failures(done)
                 await post_directed_message(host, personal_id, "Read it again.")
                 again = await wait_for_context_state(
                     state,
                     context_id=personal_id,
-                    predicate=lambda snapshot: len(inference_read_facts(snapshot))
-                    > len(inference_read_facts(done))
+                    predicate=lambda snapshot: len(snapshot.inference_facts)
+                    > len(done.inference_facts)
                     and _settled_or_asking(1)(snapshot),
                     what="the next request ending",
                 )
@@ -860,7 +849,7 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                 assert origin.paths == []
                 (original,) = tuple(
                     operation
-                    for operation in asked.operations.operations
+                    for operation in asked.operations
                     if str(operation.request.name) == "shell.invocation"
                 )
                 assert original.phase is OperationPhase.EXECUTING
@@ -884,7 +873,7 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                 assert _failures(finished) == []
                 (completed,) = tuple(
                     operation
-                    for operation in finished.operations.operations
+                    for operation in finished.operations
                     if str(operation.request.name) == "shell.invocation"
                 )
                 assert completed.operation_id == original.operation_id

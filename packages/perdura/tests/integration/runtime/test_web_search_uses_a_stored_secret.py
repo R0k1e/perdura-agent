@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -28,11 +29,10 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.app.configured_search_service import select_configured_search_service
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.plugins.builtin.web.config_provider import WebSearchPluginConfigProvider
 from perdura.primitive.identities import ContextId, MessageId
@@ -143,7 +143,7 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
                 rules = PermissionRulesDraft()
                 if key_enabled:
                     runtime = state.services.runtime
-                    owner = await runtime.snapshot(context_id)
+                    owner = await view_context(runtime, context_id)
                     lineage = ContextLineage(nodes=(owner.record,))
                     instance = runtime.state
                     selected = select_configured_search_service(
@@ -201,13 +201,11 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
                     state,
                     context_id=context_id,
                     predicate=lambda snapshot: bool(
-                        snapshot.code_runs.admissions_reading(MessageId(message_id))
+                        snapshot.inferences_reading(MessageId(message_id))
                     ),
                     what="the configured search inference to be admitted",
                 )
-                (inference,) = admitted.code_runs.admissions_reading(
-                    MessageId(message_id)
-                )
+                (inference,) = admitted.inferences_reading(MessageId(message_id))
                 # The search handle is awaited by the inference's next code.
                 await wait_for_run_phase(
                     state,
@@ -218,9 +216,8 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
                 await wait_for_context_state(
                     state,
                     context_id=context_id,
-                    predicate=lambda snapshot: len(snapshot.code_runs.settled) >= 2
-                    and context_execution_status(snapshot)
-                    is ContextExecutionStatus.IDLE,
+                    predicate=lambda snapshot: len(snapshot.code_run_ends) >= 2
+                    and snapshot.status is ContextExecutionStatus.IDLE,
                     what="the Context to finish reading its search outcome",
                 )
                 report = await read_written_json_object(

@@ -10,15 +10,15 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.runtime.context_external_creation import creation_profile_binding
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.primitive.identities import ContextId, SecretRevision
 
 
 class InstanceStatePort(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
 
 class ContextSecretBindingsPort(Protocol):

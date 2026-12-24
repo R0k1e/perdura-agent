@@ -17,12 +17,17 @@ import httpx
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_definitions import context_message_registry
-from helpers.context_execution import read_responsible
+from helpers.instance_rows import (
+    after_commands,
+    instance_receipt,
+    instance_rows,
+    run_command,
+)
 from helpers.instance_state import build_empty_instance_settings
+from helpers.native_work import with_code, with_inference
 from helpers.network_egress import configured_transport_egress
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -85,7 +90,6 @@ from perdura.app.gateway_ingress_use_cases import (
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.webhook_ingress_saga import CommittedWebhookIngressSaga
 from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.attention_queries import pending_attention
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
@@ -133,10 +137,8 @@ from perdura.kernel.communication.reducer import (
     CommunicationTransitionError,
     reduce_communication,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
     DeliveryPhase,
@@ -148,9 +150,8 @@ from perdura.kernel.delivery.reducer import reduce_delivery_requested
 from perdura.kernel.instance.gateways import (
     InstanceGatewayState,
     RegisterGatewaySession,
-    decide_register_gateway_session,
-    reduce_gateway_message,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.webhooks import (
     WEBHOOK_DELIVERY_RECEIVED,
     RegisterWebhookEndpoint,
@@ -159,14 +160,10 @@ from perdura.kernel.instance.webhooks import (
     WebhookEndpointConfig,
     WebhookEndpointId,
     WebhookSecretRef,
-    decide_register_webhook_endpoint,
-    reduce_webhook_message,
 )
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
-from perdura.kernel.run.models import RunInvocation
 from perdura.plugins.builtin.telegram.adapter import (
     enrich_telegram_webhook_event,
     parse_telegram_update,
@@ -185,9 +182,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
-    RunId,
     RuntimeComponentId,
     SecretBindingId,
 )
@@ -199,7 +194,6 @@ _CHAT = "chat-1"
 _CHANNEL = ChannelId("channel-1")
 _CONTEXT = ContextId("context-1")
 _OTHER_CONTEXT = ContextId("context-2")
-_RUN = RunId("run-1")
 _INTERACTION_REQUEST = TypeAdapter(InteractionRequest)
 
 
@@ -437,8 +431,8 @@ class _GatewayRuntime:
     """CommunicationIngressRuntime backed by Instance and Context owner ports."""
 
     contexts: dict[ContextId, ContextState]
-    instance_state: InstanceState = field(
-        default_factory=lambda: InstanceState(
+    instance_state: InstanceRows = field(
+        default_factory=lambda: instance_rows(
             settings=build_empty_instance_settings(),
             gateways=InstanceGatewayState(profiles=(_profile(),)),
         )
@@ -450,7 +444,7 @@ class _GatewayRuntime:
     posts_reached: anyio.Event | None = None
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance_state
 
     def command_time(self) -> OccurredAt:
@@ -479,19 +473,10 @@ class _GatewayRuntime:
         return None
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        if not isinstance(data, RegisterGatewaySession):
-            raise AssertionError(f"unexpected instance command; name={command.name!r}")
-        message = decide_register_gateway_session(data, self.instance_state.gateways)
-        self.instance_state = self.instance_state.model_copy(
-            update={
-                "gateways": reduce_gateway_message(
-                    self.instance_state.gateways, message
-                )
-            }
-        )
-        self.effects.append(f"session-registered:{data.session.session_id}")
-        return _receipt(str(message.meta.id))
+        self.instance_state, facts = run_command(self.instance_state, command.data)
+        assert isinstance(command.data, RegisterGatewaySession)
+        self.effects.append(f"session-registered:{command.data.session.session_id}")
+        return instance_receipt(self.instance_state, facts)
 
     def new_deadline(self) -> LocalDeadline:
         return actor_test_deadline()
@@ -574,24 +559,7 @@ def _context_state(
         communication=communication,
         delivery=delivery or DeliveryState(),
     )
-    lineage = ContextLineage(nodes=(state.record,))
-    admitted = admit_run(
-        state,
-        RunInvocation(
-            context_id=context_id,
-            run_id=_RUN,
-            operation_id=OperationId(f"{context_id}-run"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
-    # An approval card belongs to a Run that is executing, not one still queued.
-    running = run_by_id(admitted, _RUN).model_copy(update={"phase": RunPhase.RUNNING})
-    started = admitted.with_execution(running)
-    assert isinstance(started, ContextState)
-    return started
+    return with_code(with_inference(state))
 
 
 def _bound_runtime() -> _GatewayRuntime:
@@ -881,16 +849,13 @@ async def test_committed_telegram_webhook_keeps_supported_media_before_posting()
         public_base_url="https://perdura.example",
         enabled_mechanisms=frozenset({IMIngressMechanism.WEBHOOK}),
     )
-    registered = decide_register_webhook_endpoint(
+    runtime.instance_state = after_commands(
+        runtime.state,
         RegisterWebhookEndpoint(
             config=endpoint,
             message_id=MessageId("webhook-endpoint"),
             occurred_at=OccurredAt(1.0),
         ),
-        runtime.state.webhooks,
-    )
-    runtime.instance_state = runtime.state.model_copy(
-        update={"webhooks": reduce_webhook_message(runtime.state.webhooks, registered)}
     )
     committed = _runtime_message(
         "media-webhook",
@@ -1151,7 +1116,7 @@ def _with_interaction_request(
                 content=InteractionRequestContent(
                     kind=MessageContentKind.INTERACTION_REQUEST,
                     context_id=_CONTEXT,
-                    run_id=_RUN,
+                    run_id=None,
                     request=request,
                 ),
                 attachments=(),

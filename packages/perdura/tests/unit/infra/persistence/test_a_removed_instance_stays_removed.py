@@ -52,12 +52,12 @@ from perdura.infra.runtime.shutdown_debt import (
 )
 from perdura.infra.telemetry.otel import LocalTraceCapture, build_tracer_provider
 from perdura.infra.telemetry.span_file import resolve_span_file_path
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 from perdura.kernel.instance.definitions import build_instance_message_definitions
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.primitive.identities import ContextId
 
@@ -66,7 +66,7 @@ type Write = Callable[[], Awaitable[object]]
 
 def _instance_message_log(root: Path) -> Write:
     async def write() -> object:
-        definitions, _ = compose_effective_message_definition_registry(
+        definitions = EffectiveMessageDefinitionRegistry(
             build_instance_message_definitions()
         )
         log = await SQLiteMessageLog.create_exclusive(
