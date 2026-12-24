@@ -16,9 +16,10 @@ import base64
 import hashlib
 import re
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import Future
 from pathlib import Path
-from threading import RLock
+from threading import Lock
 
 import pypdfium2 as pdfium
 from perdura.abi.execution.workdir import runtime_media_presentations_root
@@ -42,27 +43,61 @@ class PreparedMediaBytes(BaseModel):
     base64: str
 
 
+class MediaArtifactRef(BaseModel):
+    """One materialized media presentation artifact."""
+
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    media_type: str
+
+
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _PREPARED_BYTES_LIMIT = 32 * 1024 * 1024
-_prepared_bytes: OrderedDict[
-    tuple[str, int, int, int, int, int], PreparedMediaBytes
-] = OrderedDict()
-_preparation_lock = RLock()
-# PDFium forbids concurrent calls even when they address different documents. A
-# second request for the same plan waits here and then finds it retained.
-_render_lock = RLock()
-_preparing_bytes: dict[
-    tuple[str, int, int, int, int, int], Future[PreparedMediaBytes]
-] = {}
+
+type _FileIdentity = tuple[str, int, int, int, int, int]
+
+
+class _JoinedAttempts[Result]:
+    """Concurrent callers of one key join one attempt and see how it ended."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._running: dict[object, Future[Result]] = {}
+
+    def join(self, key: object, attempt: Callable[[], Result]) -> Result:
+        with self._lock:
+            running = self._running.get(key)
+            if running is None:
+                own: Future[Result] = Future()
+                self._running[key] = own
+        if running is not None:
+            return running.result()
+        try:
+            result = attempt()
+            own.set_result(result)
+            return result
+        except BaseException as exc:
+            own.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                del self._running[key]
+
+
+_preparations = _JoinedAttempts[PreparedMediaBytes]()
+_prepared_bytes: OrderedDict[_FileIdentity, PreparedMediaBytes] = OrderedDict()
+_prepared_bytes_lock = Lock()
+_renderings = _JoinedAttempts[tuple[MediaArtifactRef, ...]]()
+# PDFium forbids concurrent calls even when they address different documents. The
+# lock also guards the retained presentations.
+_render_lock = Lock()
 _rendered_plans: OrderedDict[
-    str,
-    tuple[
-        tuple[MediaArtifactRef, ...], tuple[tuple[str, int, int, int, int, int], ...]
-    ],
+    str, tuple[tuple[MediaArtifactRef, ...], tuple[_FileIdentity, ...]]
 ] = OrderedDict()
 
 
-def _file_identity(path: Path) -> tuple[str, int, int, int, int, int]:
+def _file_identity(path: Path) -> _FileIdentity:
     metadata = path.stat()
     return (
         str(path.resolve()),
@@ -78,48 +113,37 @@ def prepare_media_bytes(path: str) -> PreparedMediaBytes:
     """Join preparation of an unchanged file; failures never enter the bounded cache."""
     source_path = Path(path)
     identity = _file_identity(source_path)
-    with _preparation_lock:
+    return _preparations.join(identity, lambda: _prepared(source_path, identity))
+
+
+def _prepared(source_path: Path, identity: _FileIdentity) -> PreparedMediaBytes:
+    with _prepared_bytes_lock:
         cached = _prepared_bytes.get(identity)
         if cached is not None:
             _prepared_bytes.move_to_end(identity)
             return cached
-        existing = _preparing_bytes.get(identity)
-        if existing is None:
-            preparation: Future[PreparedMediaBytes] = Future()
-            _preparing_bytes[identity] = preparation
-        else:
-            preparation = existing
-    if existing is not None:
-        return preparation.result()
-    try:
-        raw = source_path.read_bytes()
-        prepared = PreparedMediaBytes(
-            raw=raw,
-            sha256=hashlib.sha256(raw).hexdigest(),
-            base64=base64.b64encode(raw).decode("ascii"),
-        )
-        weight = len(prepared.raw) + len(prepared.base64)
-        unchanged = _file_identity(source_path) == identity
-        with _preparation_lock:
-            if weight <= _PREPARED_BYTES_LIMIT and unchanged:
-                _prepared_bytes[identity] = prepared
-                while (
-                    len(_prepared_bytes) > 128
-                    or sum(
-                        len(value.raw) + len(value.base64)
-                        for value in _prepared_bytes.values()
-                    )
-                    > _PREPARED_BYTES_LIMIT
-                ):
-                    _prepared_bytes.popitem(last=False)
-            preparation.set_result(prepared)
-        return prepared
-    except BaseException as exc:
-        preparation.set_exception(exc)
-        raise
-    finally:
-        with _preparation_lock:
-            del _preparing_bytes[identity]
+    raw = source_path.read_bytes()
+    prepared = PreparedMediaBytes(
+        raw=raw,
+        sha256=hashlib.sha256(raw).hexdigest(),
+        base64=base64.b64encode(raw).decode("ascii"),
+    )
+    if (
+        _weight(prepared) <= _PREPARED_BYTES_LIMIT
+        and _file_identity(source_path) == identity
+    ):
+        with _prepared_bytes_lock:
+            _prepared_bytes[identity] = prepared
+            while (
+                len(_prepared_bytes) > 128
+                or sum(map(_weight, _prepared_bytes.values())) > _PREPARED_BYTES_LIMIT
+            ):
+                _prepared_bytes.popitem(last=False)
+    return prepared
+
+
+def _weight(prepared: PreparedMediaBytes) -> int:
+    return len(prepared.raw) + len(prepared.base64)
 
 
 def media_input_ref(block: dict[str, object]) -> MediaInputRef:
@@ -152,15 +176,6 @@ def selects_the_whole_pdf(plan: MediaPresentationPlan) -> bool:
     return page_count is not None and plan.pages == tuple(range(1, page_count + 1))
 
 
-class MediaArtifactRef(BaseModel):
-    """One materialized media presentation artifact."""
-
-    model_config = ConfigDict(frozen=True)
-
-    path: str
-    media_type: str
-
-
 def _retained_artifacts(cache_key: str) -> tuple[MediaArtifactRef, ...] | None:
     """The artifacts of an earlier rendering, while every file is still that one."""
     cached = _rendered_plans.get(cache_key)
@@ -179,7 +194,7 @@ def _retained_artifacts(cache_key: str) -> tuple[MediaArtifactRef, ...] | None:
 
 def _artifact_identities(
     artifacts: tuple[MediaArtifactRef, ...],
-) -> tuple[tuple[str, int, int, int, int, int], ...]:
+) -> tuple[_FileIdentity, ...]:
     return tuple(_file_identity(Path(artifact.path)) for artifact in artifacts)
 
 
@@ -302,19 +317,24 @@ def render_presentation_artifacts(
                 plan.model_dump_json(),
             )
         )
-        with _render_lock:
-            artifacts = _retained_artifacts(cache_key)
-            if artifacts is None:
-                artifacts = _render(plan, artifact_root)
-                _rendered_plans[cache_key] = (
-                    artifacts,
-                    _artifact_identities(artifacts),
-                )
-                while len(_rendered_plans) > 128:
-                    _rendered_plans.popitem(last=False)
+        return _renderings.join(
+            cache_key, lambda: _rendered(cache_key, plan, artifact_root)
+        )
     except (FileNotFoundError, pdfium.PdfiumError) as exc:
         raise _refusal(plan, str(exc)) from exc
-    return artifacts
+
+
+def _rendered(
+    cache_key: str, plan: MediaPresentationPlan, artifact_root: Path
+) -> tuple[MediaArtifactRef, ...]:
+    with _render_lock:
+        artifacts = _retained_artifacts(cache_key)
+        if artifacts is None:
+            artifacts = _render(plan, artifact_root)
+            _rendered_plans[cache_key] = (artifacts, _artifact_identities(artifacts))
+            while len(_rendered_plans) > 128:
+                _rendered_plans.popitem(last=False)
+        return artifacts
 
 
 def _task_runtime_artifacts_root_for_media_path(path: str) -> Path:

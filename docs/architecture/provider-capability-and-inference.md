@@ -183,8 +183,7 @@ inode, size, modification and change timestamps. Concurrent preparation joins
 one attempt per identity, while unrelated files progress independently. PDF
 presentations are reused by artifact root, source identity and presentation
 parameters, with at most 128 completed entries and artifact identity checks.
-Native PDF work is serialized because the PDF library is not thread safe, so a
-second request for one presentation waits for the first and reuses its result.
+Native PDF work is serialized because the PDF library is not thread safe.
 
 Provider adapters (for example
 `perdura.plugins.builtin.openai_codex_provider.media_inputs`) consume the registry
