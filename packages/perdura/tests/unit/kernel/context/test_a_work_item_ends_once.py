@@ -49,6 +49,10 @@ from perdura.kernel.context.work.commands import (
     START_WORK,
     UPDATE_WORK,
 )
+from perdura.kernel.context.work.handle_rows import (
+    work_handle_data,
+    work_terminal_data,
+)
 from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
@@ -68,6 +72,7 @@ from perdura.kernel.context.work.records import (
     WorkWaitKind,
 )
 from perdura.kernel.context.work.state import WorkRefusal, WorkTransitionError
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.work.wait_rows import end_waits, wait_ended, wait_for
 from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.row_commands import row_command
@@ -395,6 +400,81 @@ async def test_each_delivery_of_a_path_is_its_next_version(tmp_path: Path) -> No
         error=CommandDecisionRefused,
         match="Resource is not registered",
     )
+    await store.log.close()
+
+
+async def test_a_handle_shows_the_last_delivery_and_what_the_item_cites(
+    tmp_path: Path,
+) -> None:
+    first, second = resource("r1", body="one"), resource("r2", body="two")
+    store = await open_context_store(
+        tmp_path / "domain.db", first, second, *CONVERSATION_ROWS
+    )
+    await store.step(lambda tx: write_post(tx, post("asked")))
+    await store.run(
+        WORK_COMMANDS,
+        CREATE_WORK,
+        _creates("plan", "created", "asked", "elsewhere"),
+        command_id="create",
+    )
+    plan = WorkItemId("plan")
+    created = await store.read(lambda rows: work_handle_data(rows, plan))
+    assert (created["phase"], created["result"]) == ("active", None)
+    assert created["ref_displays"] == [
+        "ref asked",
+        "ref (not in this Context)",
+    ]
+
+    for message, at, path, record in (
+        ("one", 3.0, "draft.md", first),
+        ("two", 5.0, "report.md", second),
+    ):
+        await store.run(
+            WORK_COMMANDS,
+            COMPLETE_WORK,
+            completes("plan", message, at=at, files=(delivered(path, record),)),
+            command_id=message,
+        )
+        await store.run(
+            WORK_COMMANDS,
+            START_WORK,
+            _reopens("plan", f"after-{message}"),
+            command_id=f"after-{message}",
+        )
+
+    draft, report = await store.read(lambda rows: rows.all(RESULT_PUBLICATION))
+    shown = await store.read(lambda rows: work_handle_data(rows, plan))
+    assert shown["result"] == {
+        "version": 1,
+        "title": "Do plan",
+        "files": ["report.md"],
+        "attachments": [f"result:{report.publication.refs[0].version_id}"],
+        "at": 5.0,
+    }
+
+    # An earlier end still reads as it was.
+    end = WorkTerminal(
+        context_id=CONTEXT,
+        work_item_id=plan,
+        terminal_message_id=MessageId("one"),
+        position=LogPosition(1),
+        occurred_at=OccurredAt(3.0),
+        phase=WorkPhase.COMPLETED,
+        publication=draft.publication,
+    )
+    assert await store.read(lambda rows: work_terminal_data(rows, end)) == {
+        "phase": "completed",
+        "goal": "Do plan",
+        "done_when": [],
+        "result": {
+            "version": 1,
+            "title": "Do plan",
+            "files": ["draft.md"],
+            "attachments": [f"result:{draft.publication.refs[0].version_id}"],
+            "at": 3.0,
+        },
+        "terminal_message_id": "one",
+    }
     await store.log.close()
 
 
