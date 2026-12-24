@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -187,6 +188,9 @@ def _release_slow_command(store_root: Path, context_id: ContextId) -> None:
         os.close(descriptor)
 
 
+_ENTRY_ID = re.compile(r"^\[[^\]\n]+\] ", flags=re.MULTILINE)
+
+
 def _current_state(payload: object) -> str:
     assert isinstance(payload, dict)
     texts: list[str] = []
@@ -205,7 +209,9 @@ def _current_state(payload: object) -> str:
         for text in texts
         if "[Current state]\n" in text
     ]
-    return sections[-1].split("\n\n[", 1)[0] if sections else ""
+    section = sections[-1].split("\n\n[", 1)[0] if sections else ""
+    # A one-line entry leads with its id; the row follows it.
+    return _ENTRY_ID.sub("", section)
 
 
 def _opening_request(payloads: Sequence[object], request: str) -> object:
@@ -373,8 +379,11 @@ async def test_a_handle_row_follows_its_operation_through_a_run(
         assert rows[label]["slow_job"]["status"] == "running", (label, rows[label])
     for label in _labels("untouched-3", "finish"):
         assert rows[label]["slow_job"]["status"] == "succeeded", (label, rows[label])
-    for label in _LABELS:
-        assert rows[label]["slow_job"]["read"] == "false", (label, rows[label])
+    # A settled result nobody awaited says so; a running one has no result.
+    for label in _labels("untouched-1", "wait"):
+        assert "result" not in rows[label]["slow_job"], (label, rows[label])
+    for label in _labels("untouched-3", "finish"):
+        assert rows[label]["slow_job"]["result"] == "unread", (label, rows[label])
 
     # The quick command has ended in every row; its row says it was read once
     # the code read its result.
@@ -382,7 +391,7 @@ async def test_a_handle_row_follows_its_operation_through_a_run(
     for label in _labels("untouched-1", "unbind-quick"):
         quick = rows[label]["quick_job"]
         assert quick["status"] == "succeeded", (label, quick)
-        assert quick["read"] == ("true" if label in read_after else "false"), (
+        assert quick.get("result") == (None if label in read_after else "unread"), (
             label,
             quick,
         )
@@ -393,8 +402,13 @@ async def test_a_handle_row_follows_its_operation_through_a_run(
         for name, public_path in (("quick", "quick_job"), ("slow", "slow_job")):
             reported = json_field(probe, name, context=f"handle row probes.{key}")
             row = rows[f"probe-{key}"][public_path]
-            assert reported["reference"] == row["reference"], (key, name)
-            assert str(reported["read"]).lower() == row["read"], (key, name)
+            # A present reference is not stated in the row.
+            assert reported["reference"] == row.get("reference", "present"), (
+                key,
+                name,
+            )
+            unread = row["status"] != "running" and not reported["read"]
+            assert (row.get("result") == "unread") is unread, (key, name)
 
     assert probes["quick_value"] is not None
 

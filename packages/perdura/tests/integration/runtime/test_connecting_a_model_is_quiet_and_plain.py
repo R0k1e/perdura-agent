@@ -154,6 +154,9 @@ async def test_connection_probes_offer_the_code_tool(tmp_path: Path) -> None:
             (tool,) = payload["tools"]
             function = tool["function"]
             assert function["name"] == "code"
-            assert function["parameters"]["required"] == ["code"]
+            # Code is optional so a call can only cancel; the probe still
+            # offers it as the first parameter.
+            assert "required" not in function["parameters"]
+            assert next(iter(function["parameters"]["properties"])) == "code"
             assert "title" in function["parameters"]["properties"]
             assert payload.get("tool_choice") in (None, "auto")

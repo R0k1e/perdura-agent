@@ -29,6 +29,8 @@ from perdura.primitive.identities import OperationId
 
 _OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
 
+_ENTRY_ID = re.compile(r"^\[[^\]\n]+\] ", flags=re.MULTILINE)
+
 
 def _current_state(payload: object) -> str:
     """The current state section of one Provider request."""
@@ -50,7 +52,9 @@ def _current_state(payload: object) -> str:
         for text in texts
         if "[Current state]\n" in text
     ]
-    return sections[-1].split("\n\n[", 1)[0] if sections else ""
+    section = sections[-1].split("\n\n[", 1)[0] if sections else ""
+    # A one-line entry leads with its id; the row follows it.
+    return _ENTRY_ID.sub("", section)
 
 
 pytestmark = [
@@ -121,9 +125,11 @@ async def test_a_handles_id_is_the_same_in_agent_code_its_row_and_its_ready_item
         assert declaration == "slow_job: ShellInvocationHandle"
         fields = dict(field.split("=", 1) for field in state.split() if "=" in field)
         assert fields["status"] in {"running", "succeeded"}
-        assert re.fullmatch(r"[0-9.]+s", fields["elapsed"])
-        assert fields["read"] == "false"
-        assert fields["reference"] == "present"
+        # Its result is never awaited, and a present reference goes unstated.
+        assert fields.get("result") == (
+            "unread" if fields["status"] == "succeeded" else None
+        )
+        assert "reference" not in fields
 
     state = await host.read(read_test_context_state, run.context_id)
     held = state.operations.require(OperationId(operation_id))

@@ -128,5 +128,5 @@ def test_a_finished_work_item_keeps_its_callable_name_and_phase(phase: str) -> N
         {}, handle_type="WorkItemHandle", details={"phase": phase, **detail}
     )
     assert _stated(active)["goal"] == '"Ship the result"'
-    assert _stated(finished) == {"phase": phase, "reference": "present"}
+    assert _stated(finished) == {"phase": phase}
     assert finished.state.details["done_when"] == ["Acceptance passed"]

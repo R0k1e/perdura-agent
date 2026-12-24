@@ -65,7 +65,8 @@ def _code_tool() -> dict[str, object]:
                     ),
                 },
             },
-            "required": [],
+            # No field is required: a call that only cancels omits code, and
+            # a call with neither is refused with a sentence that says so.
             "additionalProperties": False,
         },
     }
