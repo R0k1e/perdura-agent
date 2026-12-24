@@ -1,5 +1,6 @@
 """Rows of one Context's conversations, for tests of the Commands on them."""
 
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -37,6 +38,10 @@ from perdura.kernel.context.code_run_state import (
     CodeRunRecord,
     CodeRunSubmission,
 )
+from perdura.kernel.context.settings_commands import (
+    CONTEXT_SETTINGS_CHANGED,
+    ContextSettingsChanged,
+)
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
@@ -48,7 +53,7 @@ from perdura.primitive.identities import (
     OperationId,
 )
 
-from helpers.context_store import CONTEXT
+from helpers.context_store import CONTEXT, SOURCE, ContextStore
 from helpers.python_values import encoded_python_value
 
 AGENT = context_endpoint_id(CONTEXT)
@@ -174,6 +179,25 @@ def code_call(
             "host_handle_source_operation_id": None,
         }
     )
+
+
+async def state_facts(store: ContextStore, *names: str) -> None:
+    """Put facts with these ids in the log, for rows that name them as a cause."""
+
+    for name in names:
+        await store.step(
+            lambda tx, name=name: tx.fact(
+                MessageId(name),
+                CONTEXT_SETTINGS_CHANGED,
+                ContextSettingsChanged(
+                    context_id=CONTEXT,
+                    expected_revision=0,
+                    settings=ExecutionSettings(),
+                ),
+                at=OccurredAt(1.0),
+                source=SOURCE,
+            )
+        )
 
 
 def running_code(name: str) -> tuple[CodeRunSubmission, CodeRunClaim, CodeRunRecord]:

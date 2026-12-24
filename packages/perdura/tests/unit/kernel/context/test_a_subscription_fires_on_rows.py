@@ -1,7 +1,13 @@
 """A subscription fires once for what it watches, and one consumer gets the firing."""
 
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
-from helpers.conversation_rows import CONVERSATION, CONVERSATION_ROWS, PERSON, post
+from helpers.conversation_rows import (
+    CONVERSATION,
+    CONVERSATION_ROWS,
+    PERSON,
+    post,
+    state_facts,
+)
 from helpers.python_values import encoded_python_value
 from helpers.row_commands import commit, refuse
 from perdura.abi.context import ContextLifecycle
@@ -517,6 +523,7 @@ async def test_a_finished_work_item_fires_its_subscription_once(tmp_path) -> Non
     store = await _registered(
         tmp_path, WorkItemEventSource(work_item_id=WorkItemId("work-1"))
     )
+    await state_facts(store, "completed", "again")
     for ended in ("completed", "again"):
         value = WorkItemEventValue(
             work_item_id=WorkItemId("work-1"),

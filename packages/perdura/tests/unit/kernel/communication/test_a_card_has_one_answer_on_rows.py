@@ -10,11 +10,19 @@ from helpers.conversation_rows import (
     code_call,
     post,
     running_code,
+    state_facts,
 )
 from helpers.row_commands import commit, refuse
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
+)
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
@@ -171,7 +179,8 @@ def _answer(
 async def _store(tmp_path, *calls: str) -> ContextStore:
     """A Context whose code `a` made these calls, none of which has started."""
 
-    return await open_context_store(
+    names = calls or ("call-a",)
+    store = await open_context_store(
         tmp_path / "domain.db",
         *CONVERSATION_ROWS,
         *running_code("a"),
@@ -184,9 +193,11 @@ async def _store(tmp_path, *calls: str) -> ContextStore:
                     "request_message_id": MessageId(f"{call}:requested"),
                 }
             )
-            for call in (calls or ("call-a",))
+            for call in names
         ),
     )
+    await state_facts(store, *(f"{call}:requested" for call in names))
+    return store
 
 
 async def _ask(store: ContextStore, name: str, data: AdmitPermissionApproval):
@@ -446,6 +457,13 @@ async def test_a_card_nobody_waits_on_any_more_is_not_allowed(tmp_path) -> None:
             "outcome": OperationOutcome.CANCELLED,
             "terminal_message_id": MessageId("call-a:ended"),
             "terminal_at": OccurredAt(2.5),
+            "error": SyscallError(
+                category=SyscallErrorCategory.VALIDATION,
+                code=SyscallErrorCode("cancelled"),
+                developer=DeveloperDiagnostic(summary="cancelled"),
+                agent_sentence="cancelled",
+                details={},
+            ),
         }
     )
 

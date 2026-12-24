@@ -314,20 +314,18 @@ async def test_a_new_context_talks_with_its_person_and_its_parent(tmp_path) -> N
         occurred_at=_AT,
         source=SOURCE,
     )
-    commands = {
-        CommandName("context.open"): row_command(OpenContext, open_own_channels)
-    }
+    # Only the conversations: the rest of `context.open` is not written here.
+    opens = CommandName("test.open_channels")
+    commands = {opens: row_command(OpenContext, open_own_channels)}
     await refuse(
         store,
         commands,
-        CommandName("context.open"),
+        opens,
         opening.model_copy(update={"parent_endpoint": None}),
         error=ContextCommandRefused,
         match="required exactly for a child Context",
     )
-    result = await store.run(
-        commands, CommandName("context.open"), opening, command_id="open"
-    )
+    result = await store.run(commands, opens, opening, command_id="open")
     assert result.transaction is not None
     # The facts are the ones a Context has always opened with.
     assert tuple(result.transaction.facts) == opening_communication_facts(
