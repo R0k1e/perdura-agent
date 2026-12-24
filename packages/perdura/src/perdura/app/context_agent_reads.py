@@ -239,7 +239,7 @@ def _archived_history_item(
         "step": record.seq,
         "code": archived.code,
         "output": archived.stdout,
-        "result": None,
+        "result": archived.value,
         "error": outcome.detail or None,
         "status": outcome.outcome.value,
     }

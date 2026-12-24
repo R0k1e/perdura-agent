@@ -149,7 +149,7 @@ def _archived_item(
         "terminal_message_id": str(record.settled_message_id),
         "intent": record.title,
         "code": archived.code or "",
-        "result": None,
+        "result": archived.value,
         "error": outcome.detail or None,
         "status": outcome.outcome.value,
     }

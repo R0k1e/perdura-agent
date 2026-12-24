@@ -209,10 +209,6 @@ def _exported_json_object(value: object) -> dict[str, object]:
     return mapping
 
 
-def _code_run_id(record: CodeRunRecord | None) -> str | None:
-    return None if record is None else str(record.code_run_id)
-
-
 def _operation_error(operation: OperationRecord) -> dict[str, object] | None:
     error = operation.error
     if error is None:

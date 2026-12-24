@@ -269,53 +269,50 @@ def requester_approval_source(
     context_id = state.record.context_id
     communication = state.communication
     admission = state.code_runs.inference_admission(asker.operation_id)
-    if admission is not None:
-        if admission.origin != asker:
+    if admission is None or admission.origin != asker:
+        return None
+    origin = admission.communication_origin
+    if origin is None or origin.source_context_id != context_id:
+        return None
+    answering = admission.responsible_endpoint_id
+    message = message_by_id(communication, origin.message_id)
+    channel_id = origin.channel_id
+    predecessors = {str(admission.origin.operation_id)}
+    previous = admission.continued_from
+    while previous is not None:
+        prior = state.code_runs.inference_admission(previous)
+        if (
+            prior is None
+            or str(previous) in predecessors
+            or prior.origin.input_message_id != admission.origin.input_message_id
+            or prior.communication_origin != origin
+        ):
             return None
-        origin = admission.communication_origin
-        if origin is None or origin.source_context_id != context_id:
-            return None
-        answering = admission.responsible_endpoint_id
-        message = message_by_id(communication, origin.message_id)
-        channel_id = origin.channel_id
-        predecessors = {str(admission.origin.operation_id)}
-        previous = admission.continued_from
-        while previous is not None:
-            prior = state.code_runs.inference_admission(previous)
-            if (
-                prior is None
-                or str(previous) in predecessors
-                or prior.origin.input_message_id != admission.origin.input_message_id
-                or prior.communication_origin != origin
-            ):
-                return None
-            predecessors.add(str(previous))
-            previous = prior.continued_from
+        predecessors.add(str(previous))
+        previous = prior.continued_from
+    inputs = tuple(
+        item
+        for item in state.inbox.all_entries()
+        if item.claimed_by is not None
+        and item.claimed_by.kind is InputClaimKind.INFERENCE
+        and item.claimed_by.consumer_id in predecessors
+    )
+    if (
+        not inputs
+        and admission.legacy_proof_message_id is not None
+        and admission.origin.run_id is not None
+    ):
         inputs = tuple(
             item
             for item in state.inbox.all_entries()
-            if item.claimed_by is not None
-            and item.claimed_by.kind is InputClaimKind.INFERENCE
-            and item.claimed_by.consumer_id in predecessors
+            if _read_by_run(item, admission.origin.run_id)
         )
-        if (
-            not inputs
-            and admission.legacy_proof_message_id is not None
-            and admission.origin.run_id is not None
-        ):
-            inputs = tuple(
-                item
-                for item in state.inbox.all_entries()
-                if _read_by_run(item, admission.origin.run_id)
-            )
-        elif not any(
-            item.source_message_id == origin.message_id
-            and item.source_context_id == context_id
-            and item.channel_id == channel_id
-            for item in inputs
-        ):
-            return None
-    else:
+    elif not any(
+        item.source_message_id == origin.message_id
+        and item.source_context_id == context_id
+        and item.channel_id == channel_id
+        for item in inputs
+    ):
         return None
     if (
         message is None
