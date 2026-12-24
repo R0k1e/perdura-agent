@@ -162,7 +162,7 @@ class ContextCapabilitiesQuery:
             lineage=configuration.lineage,
             plugins=tuple(plugins),
             disabled_plugins=tuple(disabled),
-            tools=registry.build_context_tool_docs_snapshot(configuration),
+            tools=registry.context_tool_docs(configuration),
         )
 
 

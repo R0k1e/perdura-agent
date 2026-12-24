@@ -14,6 +14,7 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.contracts.config.models import RuntimeCheckResult, RuntimeCheckStatus
 from perdura.infra.config.paths import (
     PerduraPaths,
@@ -33,7 +34,6 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.python_dependencies import activate_plugin_python_site
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker

@@ -171,6 +171,9 @@ class _MessageLogAccess:
     state: ContextState = field(default_factory=_initial_state)
     commit_lock: anyio.Lock = field(default_factory=anyio.Lock)
 
+    async def load_history(self, context_id: ContextId) -> None:
+        """This Context always holds its history."""
+
     def resident_state(self, context_id: ContextId) -> ContextState:
         if context_id != _CONTEXT_ID:
             raise ValueError(f"Unexpected Context: {context_id!r}")
@@ -492,12 +495,14 @@ def _refusal(code: str, summary: str, details: dict[str, str]) -> HookRefusal:
     )
 
 
-def _root_context(registry: PluginRegistry) -> PluginContext:
+def _root_context(
+    registry: PluginRegistry, allowed_surfaces: frozenset[PluginSurface]
+) -> PluginContext:
     return PluginContext(
         plugin_name="host",
         egress=host_configured_egress,
         registry=registry,
-        allowed_surfaces=frozenset({PluginSurface.HOOK}),
+        allowed_surfaces=allowed_surfaces,
     )
 
 
@@ -513,14 +518,11 @@ def _register_hook_plugin(
     *,
     plugin_name: str,
     bindings: tuple[_HookBinding, ...],
-    allowed_surfaces: frozenset[PluginSurface] | None = None,
+    allowed_surfaces: frozenset[PluginSurface] = frozenset({PluginSurface.HOOK}),
 ) -> PluginContext:
     """Apply hook declaration data through the Host document boundary."""
 
-    context = _root_context(registry).for_plugin(
-        plugin_name,
-        allowed_surfaces=allowed_surfaces,
-    )
+    context = _root_context(registry, allowed_surfaces).for_plugin(plugin_name)
 
     hook_registry = registry.hook_registry
     assert isinstance(hook_registry, _CountingHookRegistry)

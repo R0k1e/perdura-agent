@@ -6,8 +6,6 @@ from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.config.owner_scoped_secrets import ScopedSecretFieldState
 from perdura.app.config.scoped_settings import (
-    ScopedModelsSettingsPatch,
-    ScopedProfileSettingsPatch,
     ScopedSettingsPatch,
 )
 from perdura.app.config.scoped_settings_document import (
@@ -67,14 +65,12 @@ def test_frozen_document_uses_exact_owner_revision_and_same_field_controls():
 
 def test_context_patch_preserves_explicit_null_and_rejects_instance_model_registry():
     values, fields = context_settings_intent(
-        ScopedSettingsPatch(profile=ScopedProfileSettingsPatch(user_timezone=None))
+        ScopedSettingsPatch.of({"user_timezone": None})
     )
     assert fields == ("user_timezone",)
     assert values.user_timezone is None
     with pytest.raises(ValueError, match="unsupported"):
-        context_settings_intent(
-            ScopedSettingsPatch(models=ScopedModelsSettingsPatch(models=()))
-        )
+        context_settings_intent(ScopedSettingsPatch.of({"models": ()}))
 
 
 def test_secret_decision_validates_without_disclosing_plaintext_in_repr():

@@ -13,8 +13,6 @@ from perdura.abi.execution.context import (
     StepKernelCtx,
 )
 from perdura.abi.execution.workdir import (
-    PRIVATE_PACKAGES_ROOT_RELATIVE,
-    PRIVATE_PLUGINS_ROOT_RELATIVE,
     FileAccess,
 )
 from perdura.abi.json import JsonObject
@@ -25,10 +23,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.app.plugin.package import PluginArchiveWrite
-from perdura.app.plugin_scaffold import PluginScaffold
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.primitive.durable_io import make_directories
-from perdura.primitive.identities import PluginName, PluginVersion
 
 
 async def prepare_plugin_archive_write(
@@ -278,110 +272,6 @@ async def prepare_plugin_archive_write(
         raise
 
 
-def checkout_plugin_package_draft(
-    *,
-    entries: tuple[tuple[str, bytes], ...],
-    private_root: Path,
-    name: PluginName,
-    version: PluginVersion,
-) -> JsonObject:
-    destination = (
-        private_root.resolve()
-        / PRIVATE_PLUGINS_ROOT_RELATIVE
-        / _normalized_name(str(name))
-    )
-    make_directories(destination.parent)
-    if destination.exists():
-        raise ValueError(
-            "Plugin checkout destination already exists; refusing to overwrite "
-            f"local edits path={destination!s} name={str(name)!r} version={str(version)!r}"
-        )
-    destination.mkdir()
-    for member, content in entries:
-        relative = PurePosixPath(member)
-        output = destination.joinpath(*relative.parts)
-        make_directories(output.parent)
-        output.write_bytes(content)
-    return _workspace_result(name, version, destination)
-
-
-def initialize_plugin_draft(
-    *,
-    private_root: Path,
-    scaffold: PluginScaffold,
-) -> JsonObject:
-    normalized_name = _normalized_name(str(scaffold.name))
-    destination = (
-        private_root.resolve() / PRIVATE_PLUGINS_ROOT_RELATIVE / normalized_name
-    )
-    if destination.exists():
-        raise ValueError(_existing_draft_message(destination))
-    output_paths: list[tuple[Path, str]] = []
-    for scaffold_file in scaffold.files:
-        relative_path = PurePosixPath(scaffold_file.relative_path)
-        if relative_path.is_absolute() or ".." in relative_path.parts:
-            raise ValueError(
-                "Plugin scaffold file must remain inside its private root; "
-                f"path={scaffold_file.relative_path!r}"
-            )
-        output_paths.append(
-            (destination.joinpath(*relative_path.parts), scaffold_file.content)
-        )
-    make_directories(destination)
-    for output_path, content in output_paths:
-        make_directories(output_path.parent)
-        output_path.write_text(content, encoding="utf-8")
-    return _workspace_result(scaffold.name, scaffold.version, destination)
-
-
-def resolve_plugin_draft_path(
-    filesystem_projection: ContextFilesystemProjection,
-    raw_path: str,
-) -> Path:
-    """Resolve one Agent-supplied absolute capability path to an existing draft.
-
-    The sole read-side resolver for `workspace.plugins.dev.pack`'s source directory: the Task
-    filesystem projection already owns confinement, symlink resolution, and
-    capability-root refusal for every Agent-supplied absolute path, so this only adds
-    the postcondition specific to a Plugin draft -- that the resolved path is an
-    existing directory.
-    """
-
-    resolved = filesystem_projection.resolve_path(Path(raw_path))
-    if not resolved.is_dir():
-        raise ValueError(
-            "Plugin draft path must be an existing directory under a declared "
-            "Task filesystem capability; "
-            f"path={raw_path!r} resolved={resolved!s}"
-        )
-    return resolved
-
-
-def resolve_plugin_install_source(
-    filesystem_projection: ContextFilesystemProjection,
-    raw_path: str,
-) -> tuple[Path, bool]:
-    """Resolve one Agent-supplied absolute capability path to an install source.
-
-    Returns the resolved path and whether it is a source directory (``True``)
-    or a canonical ZIP (``False``).
-    """
-
-    resolved = filesystem_projection.resolve_path(Path(raw_path))
-    if resolved.is_dir():
-        return resolved, True
-    if resolved.is_file() and resolved.suffix == ".zip":
-        return resolved, False
-    raise ValueError(
-        "Plugin install source must be a source directory or .zip file under a "
-        f"declared Task filesystem capability; path={raw_path!r} resolved={resolved!s}"
-    )
-
-
-def task_package_root(private_root: Path) -> Path:
-    return private_root.resolve() / PRIVATE_PACKAGES_ROOT_RELATIVE
-
-
 def _normalized_name(name: str) -> str:
     normalized = name.strip()
     if not normalized:
@@ -407,24 +297,3 @@ def _existing_draft_message(destination: Path | PurePosixPath) -> str:
         "the app, or create a reference draft under a temporary name and delete "
         "it when finished."
     )
-
-
-def _workspace_result(
-    name: PluginName,
-    version: PluginVersion,
-    destination: Path,
-) -> JsonObject:
-    return {
-        "name": name,
-        "version": version,
-        "path": str(destination.resolve()),
-    }
-
-
-__all__ = [
-    "checkout_plugin_package_draft",
-    "initialize_plugin_draft",
-    "resolve_plugin_draft_path",
-    "resolve_plugin_install_source",
-    "task_package_root",
-]

@@ -52,10 +52,10 @@ closed Contexts, workspace reclaim and Context filesystem projections decide fro
 current state; a Context loads its history only for a Command, a retained
 interrupted Step to settle, or input whose wake cannot be decided from bounded evidence.
 A loaded history is dropped again once its owner has served nothing for a minute
-and the Context holds no active Inference, no running CodeRun, no executing
-Operation, no unsettled historical Run and no retained active Step. A call of
-running code, and one that outlived its code, reads the Operations it belongs
-to, which are history.
+and the Context holds no active Inference, no unsettled historical Run and no
+retained active Step. Code may still run then: each of its calls loads the
+history first (`ContextActor.load_history`), and a call that runs on finds its
+own unsettled Operation in current state.
 Current partitions hold snapshots: each object's current
 state, the latest namespace commit, the unclaimed Inbox, subscriptions,
 WorkItems, running CodeRuns and routing counts. A snapshot holds current
@@ -73,7 +73,8 @@ the stored one,
 prepare the writer indexes and discard interrupted Resource preparation before
 the first write. Reads use `ContextSupervisor.current`; a
 `CurrentContextState` refuses every read of history with
-`ContextHistoryNotLoaded`, and runtime paths do not import the raw-record query
+`ContextHistoryNotLoaded` except that of an Operation it holds, by id, and
+runtime paths do not import the raw-record query
 interface. An import contract keeps them from naming the record of a model
 request, which changes no state. The current partitions are derived in the same commit as the raw
 records, so a crash leaves both or neither, and a rebuild from history gives
@@ -175,8 +176,8 @@ the stored body and refuses any other read. Loading history follows the same
 rule.
 
 A native query asks `ContextRuntimeQueries.inference_execution` for the exact
-admitted configuration. A historical query asks `ContextRuntimeQueries.run_configuration`, which
-also resolves its Builtins, or `run_with_configuration` for it as admitted; the
+admitted configuration. A historical query asks
+`ContextRuntimeQueries.run_with_configuration` for it as admitted; the
 Context's owner then reads that one record and its parts and keeps them. A
 Command decision is pure and cannot read the store, so one that needs the
 configuration of an ended Run stops before anything is written, and the owner
@@ -212,9 +213,8 @@ Builtin pins and retags compatible declarations of local or inherited
 configuration with unchanged values, removals and credential admissions,
 including their verified secret revisions. A closing or closed Context keeps
 its close-cascade revision. History, Messages, settled executions,
-permissions and Context identity are unchanged. The Command also gives each
-unfinished Run and the unfinished Inference the Builtins this Host ships, in
-its saved configuration, and releases one the Host no longer ships unless an
+permissions and Context identity are unchanged. The Command also gives the
+unfinished Inference the Builtins this Host ships, in its saved configuration, and releases one the Host no longer ships unless an
 active Skill of it needs it; its third-party Plugins keep their exact pin. The
 Inference then names the new stored configuration. The configuration a
 recorded fact names stays stored, so history reads back as it was written. It
@@ -223,13 +223,11 @@ the configuration it was claimed with. A configuration the shipped Builtin does
 not accept stays stored for its old digest and out of effect, and each start
 records a `context.builtin_pin_retained` diagnostic with the cause until a
 person configures the Plugin again or a release accepts the values. The
-Context works without it; an unfinished Run that was admitted with it ends
-with the cause. Otherwise the next start finds nothing to change.
+Context works without it; an unfinished Inference that was admitted with it
+ends with the cause. Otherwise the next start finds nothing to change.
 
-A settled Run, a waiting one included, keeps its saved configuration as it was
-admitted. Reads that need its Plugins, such as a Handle it produced, an email
-delivery it routed or its configuration view, resolve its Builtin pins to the
-shipped Builtins (`settled_run_configuration`).
+A released Run keeps its saved configuration as it was admitted. An email
+delivery it routed is sent under the Context's own configuration.
 
 A pin nothing in the running Host answers resolves to no package: no shipped
 Builtin and no stored Catalog package answers its name, which means a Builtin
@@ -373,8 +371,12 @@ in-process monitor's periodic record, or the `faulthandler` stack written
 before a kill), the committed Operations and those with unknown outcome (from
 the Operation ledger, not the process), and the time of the latest namespace
 commit. Python from an interrupted CodeRun is never resumed or executed again;
-the call stack is not restored. Its settlement is an Inbox input and wakes the
-model by the ordinary wake table.
+the call stack is not restored. When the inference that submitted it is still
+open, the next start replays that inference, and the settlement is its call's
+result: it wakes nothing. Otherwise the settlement is an Inbox input and wakes
+the model by the ordinary wake table. No inference is admitted for a Context
+until all that the last Host left running there is settled, so one inference
+reads the settlements together with any message that waited.
 
 A Host that runs CodeRuns also settles what an earlier Host left in a Step, and
 runs no Step for it. A call that never began, one awaiting an approval

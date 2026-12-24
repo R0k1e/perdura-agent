@@ -131,17 +131,15 @@ class ResourceSampleFile:
         self._samples += 1
 
 
-def _file_bytes(path: Path) -> int:
+def _file_bytes(path: str) -> int:
     try:
-        return path.stat().st_size
+        return os.stat(path).st_size
     except OSError:
         return 0
 
 
-def _store_bytes(database: Path) -> int:
-    return sum(
-        _file_bytes(Path(f"{database}{suffix}")) for suffix in ("", "-wal", "-shm")
-    )
+def _store_bytes(database: Path | str) -> int:
+    return sum(_file_bytes(f"{database}{suffix}") for suffix in ("", "-wal", "-shm"))
 
 
 def _record_count(database: Path) -> int | None:
@@ -224,6 +222,17 @@ class _Open:
     context_tokens: int
 
 
+@dataclass(frozen=True)
+class _Measured:
+    """The figures of an open Context at one log position."""
+
+    position: int
+    context_tokens: int
+    database: str
+    cas_bytes: int
+    records: int | None
+
+
 class ResourceSampler:
     def __init__(
         self,
@@ -240,7 +249,7 @@ class ResourceSampler:
         self._process_rss = process_rss
         self._clock = clock
         self._content = _ContentSizes()
-        self._measured: dict[ContextId, tuple[int, int, int | None]] = {}
+        self._measured: dict[ContextId, _Measured] = {}
         self._closed_sampled_at: dict[ContextId, float] = {}
 
     async def sample(self, *, include_closed: bool = True) -> ResourceSample:
@@ -258,13 +267,14 @@ class ResourceSampler:
                     self._closed_sampled_at[context_id] = at
                     closed.append(context_id)
                 continue
-            opened.append(
-                _Open(
-                    context_id,
-                    int(state.log_position),
-                    context_tokens(state.context_sections),
-                )
+            position = int(state.log_position)
+            known = self._measured.get(context_id)
+            tokens = (
+                known.context_tokens
+                if known is not None and known.position == position
+                else context_tokens(state.context_sections)
             )
+            opened.append(_Open(context_id, position, tokens))
         return await to_thread.run_sync(
             partial(self._measure, at, tuple(opened), tuple(closed))
         )
@@ -274,23 +284,25 @@ class ResourceSampler:
     ) -> ResourceSample:
         contexts: dict[ContextId, ContextResourceSample] = {}
         for item in opened:
-            database = context_store_path(self._instance_root, item.context_id)
             known = self._measured.get(item.context_id)
-            if known is None or known[0] != item.position:
+            if known is None or known.position != item.position:
+                database = context_store_path(self._instance_root, item.context_id)
                 content = (
                     context_resources_root(self._instance_root, item.context_id)
                     / "sha256"
                 )
-                known = (
+                known = _Measured(
                     item.position,
+                    item.context_tokens,
+                    str(database),
                     self._content.measure(content),
                     _record_count(database),
                 )
                 self._measured[item.context_id] = known
             contexts[item.context_id] = ContextResourceSample(
-                db_bytes=_store_bytes(database),
-                cas_bytes=known[1],
-                records=known[2],
+                db_bytes=_store_bytes(known.database),
+                cas_bytes=known.cas_bytes,
+                records=known.records,
                 context_tokens=item.context_tokens,
             )
         for context_id in closed:

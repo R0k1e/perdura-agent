@@ -843,9 +843,7 @@ class ContextCodeEffects:
         # disabled are read here and not from the drivers it has.
         if request.name == _DOWNLOAD and not any(
             tool.qualified_name == _DOWNLOAD
-            for tool in selected.registry.build_context_tool_docs_snapshot(
-                configuration
-            ).tool_specs
+            for tool in selected.registry.context_tool_docs(configuration).tool_specs
         ):
             raise PermissionError(
                 "Web download is outside the current tool availability"

@@ -81,10 +81,8 @@ from perdura.infra.persistence.context.layout import (
     ContextDirectories,
     context_environment_root,
     context_media_inputs_root,
-    context_runtime_artifacts_root,
     context_runtime_cache_key,
     context_runtime_root,
-    writable_artifact_roots,
 )
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
@@ -357,11 +355,6 @@ async def _prepared_shell_context(root: Path, operations):
         projection.reference_inputs_root,
         context.runtime_root,
         context.media_inputs_root,
-        *writable_artifact_roots(
-            context_runtime_artifacts_root(root, context.context_id),
-            context.media_inputs_root,
-            is_symlink=Path.is_symlink,
-        ),
     ):
         directory.mkdir(parents=True, exist_ok=True)
     context.process_boundary = SHARED_LOOPBACK_BOUNDARY

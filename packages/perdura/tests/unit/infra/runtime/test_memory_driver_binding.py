@@ -113,7 +113,7 @@ class _View:
 
 @dataclass(frozen=True)
 class _SelectedRegistry:
-    """Provider materialization edge; real PluginManager loaded this exact registry."""
+    """Provider materialization edge; the real loader filled this exact registry."""
 
     registry: PluginRegistry
 

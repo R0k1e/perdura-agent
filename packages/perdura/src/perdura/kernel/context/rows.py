@@ -24,7 +24,11 @@ from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfig
 from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
+    InteractionResponseContent,
+    MessageAddressing,
+    MessageFigures,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
 from perdura.kernel.communication.reducer import (
     ChannelMembership,
@@ -36,6 +40,7 @@ from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     CodeGoalRevision,
     CodeRunClaim,
+    CodeRunFigures,
     CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
@@ -44,6 +49,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     InferenceTurnRecord,
     NamespaceView,
+    TurnFigures,
 )
 from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
@@ -84,6 +90,7 @@ from perdura.kernel.context.value_index import (
     value_record_key,
 )
 from perdura.kernel.context.work.publications import (
+    ResultFigures,
     StoredResultPublication,
     StoredResultVersion,
 )
@@ -129,6 +136,23 @@ def _content(row: BaseModel) -> tuple[str, ...]:
 
 def _text(value: object) -> str | None:
     return None if value is None else str(value)
+
+
+def _figures(model: type[BaseModel], row: BaseModel) -> str:
+    return model.model_validate(row).model_dump_json(exclude_defaults=True)
+
+
+def _message_figures(row: PostedCommunicationMessage) -> str | None:
+    """A card, and an answer the Host gave from saved rules, count as neither."""
+
+    answers = isinstance(row.content, InteractionResponseContent)
+    if isinstance(row.content, InteractionRequestContent) or (
+        isinstance(row.content, InteractionResponseContent)
+        and row.content.answered_by_policy
+    ):
+        return None
+    figures = MessageFigures.model_validate(row).model_copy(update={"answers": answers})
+    return figures.model_dump_json(exclude_defaults=True)
 
 
 def _when(holds: bool) -> str | None:
@@ -236,6 +260,14 @@ MESSAGE = RowKind(
     lookups={
         "channel": lambda row: str(row.channel_id),
         "reply_to": lambda row: _text(row.reply_to),
+        "figures": _message_figures,
+        # Who wrote a text to the Agent, not beside the conversation.
+        "writer": lambda row: (
+            str(row.sender_endpoint_id)
+            if row.addressing is MessageAddressing.DIRECTED
+            and isinstance(row.content, TextMessageContent)
+            else None
+        ),
         "request": lambda row: _when(
             isinstance(row.content, InteractionRequestContent)
         ),
@@ -313,6 +345,7 @@ TURN = RowKind(
         "inference": lambda row: str(row.inference_id),
         "legacy_run": lambda row: _text(row.run_id),
         "chain": lambda row: _text(row.progress_chain),
+        "figures": lambda row: _figures(TurnFigures, row),
     },
 )
 
@@ -358,6 +391,7 @@ CODE_RUN_RECORD = RowKind(
         "claim": lambda row: _text(row.claim_id),
         "inference": lambda row: _text(row.inference_id),
         "settled": lambda row: _text(row.settled_message_id),
+        "figures": lambda row: _figures(CodeRunFigures, row),
     },
 )
 CODE_RUN_ARCHIVE = RowKind(
@@ -409,6 +443,7 @@ RESULT_VERSION = RowKind(
     lookups={
         "work_item": lambda row: _text(row.version.work_item_id),
         "path": lambda row: row.version.file.path,
+        "figures": lambda row: _figures(ResultFigures, row.version),
     },
 )
 RESULT_PUBLICATION = RowKind(

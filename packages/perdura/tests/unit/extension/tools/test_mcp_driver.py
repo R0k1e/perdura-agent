@@ -18,6 +18,7 @@ from helpers.mcp_sessions import (
     invoke_prepared_mcp,
     unrecorded_departure,
 )
+from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.current_context import set_sandbox_ctx
@@ -51,7 +52,6 @@ from perdura.app.plugin_host.runtime_config_binding import (
 )
 from perdura.app.plugin_host.secret_resolver import (
     SecretResolver,
-    secret_resolver_from_mapping,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
