@@ -68,6 +68,7 @@ from perdura.kernel.context.inference_admission import (
 )
 from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN_NAME
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.execution.conversation_model import previous_conversation_model
 from perdura.kernel.execution.usage import job_spend, recorded_requests, turn_calls
 from perdura.kernel.legacy.steps import retained_steps
 from perdura.kernel.messaging.actor_current_state import KIND_BAND_BITS
@@ -618,6 +619,26 @@ async def test_every_reader_finds_the_name_of_a_released_run(tmp_path: Path) -> 
         if call.model_id == "scripted-model"
     ]
     assert calls == [(named, ended, admission.name.usage)]
+
+
+async def test_a_released_turn_that_names_no_model_leaves_it_unknown(
+    tmp_path: Path,
+) -> None:
+    """The next prompt asks which model the last turn ran on."""
+
+    (store,) = await _upgraded(tmp_path, "three_steps")
+    state = _state(store)
+    assert previous_conversation_model(state) == "fake-model"
+
+    *earlier, last = state.code_runs.turns
+    unnamed = state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={"turns": (*earlier, last.model_copy(update={"model_id": None}))}
+            )
+        }
+    )
+    assert previous_conversation_model(unnamed) is None
 
 
 def _current(store: Path) -> CurrentContextState:
