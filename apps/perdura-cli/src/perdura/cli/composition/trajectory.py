@@ -425,8 +425,8 @@ def _run_manifests_in_effect(
 
     A manifest holds from when its Host recorded it until the next one. The
     Context ran under the one holding at its creation and the one holding
-    when each of its Inferences started; a manifest recorded after
-    the last of them configured nothing it did.
+    when each of its CodeRuns and Inferences started; a manifest recorded
+    after the last of them configured nothing it did.
     """
 
     ordered = sorted(recorded, key=lambda item: float(item.recorded_at))
@@ -434,6 +434,7 @@ def _run_manifests_in_effect(
         float(instant)
         for instant in (
             state.record.creation_occurred_at,
+            *(record.submitted_at for record in state.code_runs.records),
             *(
                 turn.requested_at or turn.completed_at
                 for turn in state.code_runs.turns
