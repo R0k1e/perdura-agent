@@ -20,7 +20,7 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.app.im_ingress_envelope import NormalizedIngressEnvelope
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.im_discovery import (
     CONSUME_IM_DISCOVERY,
@@ -66,7 +66,7 @@ class IMDiscoverySourceRuntime(Protocol):
     @property
     def state(self) -> InstanceRows: ...
 
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
 
     async def submit_instance(self, command: Command) -> AppendReceipt: ...
 

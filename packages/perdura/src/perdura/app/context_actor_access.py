@@ -15,10 +15,10 @@ from perdura.abi.tool.handle_status import ReferenceState
 from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.resource_access import context_resource_access
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -221,7 +221,7 @@ def ready_context_entry(
 
 
 def require_context_store_owner(
-    state: ContextState, entry: ContextDirectoryEntry
+    state: ContextNow, entry: ContextDirectoryEntry
 ) -> None:
     require_context_metadata_owner(state.record, entry)
 
@@ -290,9 +290,9 @@ class ContextChangeSubscription(Protocol):
 class ContextActorAccess(Protocol):
     """Internal capability for already-admitted execution, never an ingress grant."""
 
-    def resident_state(self, context_id: ContextId) -> ContextState: ...
+    def resident_state(self, context_id: ContextId) -> ContextNow: ...
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    async def snapshot(self, context_id: ContextId) -> ContextNow:
         """The complete state, loading the history a reopened Context has not."""
         ...
 

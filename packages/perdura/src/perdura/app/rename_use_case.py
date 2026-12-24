@@ -34,7 +34,7 @@ from perdura.kernel.context.metadata_commands import (
     ChangeContextMetadata,
     ContextMetadataChanged,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -61,7 +61,7 @@ class RenameRuntime(Protocol):
     def command_time(self) -> OccurredAt: ...
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def submit(
         self, call_context: MutationCallContext, context_id: ContextId, command: Command
     ) -> AppendReceipt: ...
@@ -119,7 +119,7 @@ class RenameUseCases:
             message_id = derive_message_id(command_id, 0)
 
             async def change(
-                restored: ContextState | None,
+                restored: ContextNow | None,
             ) -> tuple[PositionedMessage | None, AgentRole]:
                 # A person who renames or revises a workspace Perdura reclaimed
                 # reopens it, as a message does. A revision they read just before

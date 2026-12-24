@@ -35,6 +35,7 @@ from perdura.app.context_creation import (
 )
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_provisioning import ContextProvisioningService
+from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
 from perdura.app.reclaimed_workspace_reopening import OperatorWorkspaceSenders
 from perdura.app.rename_use_case import RenameApplicationService, RenameUseCases
@@ -50,8 +51,10 @@ from perdura.contracts.dashboard.contexts import (
     DashboardMarkSeenRequest,
     DashboardSeenView,
 )
+from perdura.kernel.communication.channel_rows import endpoint_row
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
+from perdura.kernel.context.rows import context_of
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.instance.dashboard_seen import (
     RECORD_DASHBOARD_SEEN,
@@ -64,6 +67,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -74,9 +78,30 @@ from perdura.primitive.identities import (
 from returns.result import Failure, Result, Success
 
 
-class ContextResultRuntime(ContextSettingsRuntime, Protocol):
+class ContextResultRuntime(ContextSettingsRuntime, OperatorRowReads, Protocol):
     def new_deadline(self) -> LocalDeadline: ...
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
+
+
+def _scheduling(rows: RowReader) -> ContextSchedulingView:
+    context = context_of(rows)
+    return ContextSchedulingView(
+        context_id=context.context_id,
+        control_revision=context.control_revision,
+        status=context_execution_status(rows),
+    )
+
+
+def _responsible_endpoint(rows: RowReader) -> ContextEndpointDescriptor:
+    """The endpoint of the personal Context that answers for its workspaces."""
+
+    endpoint_id = context_of(rows).responsible_endpoint_id
+    if endpoint_id is None:
+        raise ValueError("Personal Context has no responsible endpoint")
+    descriptor = endpoint_row(rows, endpoint_id).endpoint.descriptor
+    if not isinstance(descriptor, ContextEndpointDescriptor):
+        raise ValueError("Personal Context responsibility has another endpoint kind")
+    return descriptor
 
 
 class ContextUseCases:
@@ -120,12 +145,7 @@ class ContextUseCases:
     ) -> Result[ContextSchedulingView, BoundaryError]:
         async def read() -> ContextSchedulingView:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
-                return ContextSchedulingView(
-                    context_id=context_id,
-                    control_revision=state.record.control_revision,
-                    status=context_execution_status(state),
-                )
+                return await self._runtime.read(call, context_id, _scheduling)
 
         return await boundary_result(read)
 
@@ -166,12 +186,7 @@ class ContextUseCases:
                         ),
                     ),
                 )
-                state = await self._runtime.snapshot(call.call, context_id)
-                return ContextSchedulingView(
-                    context_id=context_id,
-                    control_revision=state.record.control_revision,
-                    status=context_execution_status(state),
-                )
+                return await self._runtime.read(call.call, context_id, _scheduling)
 
         return await boundary_result(write)
 
@@ -231,17 +246,9 @@ class ContextUseCases:
                     parent_id = directory.personal_context_id
                     if parent_id is None:
                         raise LookupError("Personal Context has not been provisioned")
-                    parent = await self._runtime.snapshot(call.call, parent_id)
-                    endpoint_id = parent.record.responsible_endpoint_id
-                    if endpoint_id is None:
-                        raise ValueError("Personal Context has no responsible endpoint")
-                    responsible = parent.communication.endpoint(
-                        endpoint_id
-                    ).endpoint.descriptor
-                    if not isinstance(responsible, ContextEndpointDescriptor):
-                        raise ValueError(
-                            "Personal Context responsibility has another endpoint kind"
-                        )
+                    responsible = await self._runtime.read(
+                        call.call, parent_id, _responsible_endpoint
+                    )
                     # An untitled Context shows its clipped instructions.
                     intent = context_creation_intent(
                         ContextCreateOptions(

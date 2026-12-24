@@ -18,8 +18,8 @@ from perdura.app.plugin_host.runtime_config_binding import (
     disclose_config_value,
     effective_context_plugin_configuration,
 )
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.plugin_configuration import (
     addressable_entries,
     validate_plugin_config_payload,
@@ -91,12 +91,12 @@ class ContextCapabilitiesQuery:
         return self.project(configuration, context_id=context_id)
 
     async def read_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: RunId | None = None
     ) -> ContextCapabilitiesView:
         configuration = await self._runtime.configuration_for_held(state, run_id)
         return self.project(configuration, context_id=state.record.context_id)
 
-    async def app_link_held(self, state: ContextState, name: PluginName) -> str | None:
+    async def app_link_held(self, state: ContextNow, name: PluginName) -> str | None:
         """The Dashboard link of the Context's app from this Plugin, if it has one."""
         configuration = await self._runtime.configuration_for_held(state)
         return next(

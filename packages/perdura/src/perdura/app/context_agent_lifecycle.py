@@ -10,6 +10,7 @@ from perdura.abi.notice.message import (
     EndpointMessageSource,
     MessageSourceKind,
 )
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
@@ -23,9 +24,8 @@ from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
-from perdura.kernel.context.operation_source import caller_endpoint
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -36,7 +36,7 @@ from perdura.kernel.messaging.message_log import CommandCommitReceipt
 from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 
-def _reading(state: ContextState) -> JsonObject:
+def _reading(state: ContextNow) -> JsonObject:
     return {
         "context_id": state.record.context_id,
         "lifecycle": state.record.lifecycle.value,
@@ -80,7 +80,7 @@ class ContextAgentLifecycle:
         """
 
         async with self._coordinator.hold():
-            source = await self._access.validate_call(
+            await self._access.validate_call(
                 caller, ContextHostOperation.CLOSE, {"context_id": context_id}
             )
             directory = self._directory()
@@ -113,7 +113,7 @@ class ContextAgentLifecycle:
                 occurred_at=self._clock(),
                 source=EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=caller_endpoint(source, caller),
+                    endpoint_id=context_endpoint_id(caller.context_id),
                 ),
             )
             await self._access.submit_target(
@@ -145,7 +145,7 @@ class ContextAgentLifecycle:
         """Restore a closed Context below the caller, or any workspace for Personal."""
 
         async with self._coordinator.hold():
-            source = await self._access.validate_call(
+            await self._access.validate_call(
                 caller, ContextHostOperation.REOPEN, {"context_id": context_id}
             )
             directory = self._directory()
@@ -179,7 +179,7 @@ class ContextAgentLifecycle:
                 ports,
                 source=EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=caller_endpoint(source, caller),
+                    endpoint_id=context_endpoint_id(caller.context_id),
                 ),
                 clock=self._clock,
             ).restore_held(directory, context_id, observed.record.revision, command_id)
@@ -200,7 +200,7 @@ class _AgentRestorePorts:
         self._workspace_id = workspace_id
         self._preparation = preparation
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    async def snapshot(self, context_id: ContextId) -> ContextNow:
         state, _ = await self._access.lifecycle_target(
             self._caller, self._workspace_id, context_id, preparation=self._preparation
         )
@@ -217,7 +217,7 @@ class _AgentRestorePorts:
             preparation=self._preparation,
         )
 
-    async def lineage(self, state: ContextState) -> ContextLineage:
+    async def lineage(self, state: ContextNow) -> ContextLineage:
         _, lineage = await self._access.lifecycle_target(
             self._caller,
             self._workspace_id,

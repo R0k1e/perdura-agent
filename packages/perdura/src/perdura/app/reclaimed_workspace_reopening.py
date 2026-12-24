@@ -24,7 +24,7 @@ from perdura.app.application_boundary import MutationCallContext
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.workspace_restore import WorkspaceRestore, WorkspaceRestorePorts
 from perdura.kernel.context.lifecycle_commands import close_open_revision
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
@@ -63,13 +63,13 @@ def reclaimed_reopen_command_id(
 
 
 async def was_reclaimed(
-    state: ContextState,
+    state: ContextNow,
     receipt: Callable[[ContextId, CommandId], Awaitable[CommandCommitReceipt | None]],
 ) -> bool:
     """Whether this close cascade is still owned by automatic reclaim."""
 
     open_revision = close_open_revision(state.record)
-    if open_revision is None or state.reclaimed_close_archived:
+    if open_revision is None or state.reclaim_archived:
         return False
     command_id = reclaim_close_command_id(state.record.context_id, open_revision)
     return await receipt(state.record.context_id, command_id) is not None
@@ -113,7 +113,7 @@ async def deliver_to_workspace[A, T](
     hold: Callable[[], AbstractAsyncContextManager[None]],
     sender: ReclaimedWorkspaceSender | None,
     admit: Callable[[], Awaitable[tuple[A, ContextId | None]]],
-    deliver: Callable[[A, ContextState | None], Awaitable[T]],
+    deliver: Callable[[A, ContextNow | None], Awaitable[T]],
 ) -> T:
     """Admit, wait out a reclaim, restore a reclaimed workspace, then deliver.
 
@@ -149,7 +149,7 @@ async def deliver_to_workspace[A, T](
 
 async def _restore_held(
     sender: ReclaimedWorkspaceSender, target: ContextId, *, waiting: bool
-) -> tuple[ContextId | None, ContextState | None]:
+) -> tuple[ContextId | None, ContextNow | None]:
     """The Context to wait for, or the target's state after a restore.
 
     Each Context from the workspace down to the target may have been closed by
@@ -158,7 +158,7 @@ async def _restore_held(
     """
 
     directory = await sender.directory_held()
-    restored: ContextState | None = None
+    restored: ContextNow | None = None
     for context_id in recorded_lineage(directory, target):
         if not sender.may_restore(directory, context_id):
             continue

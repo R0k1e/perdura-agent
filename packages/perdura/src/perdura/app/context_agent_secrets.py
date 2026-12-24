@@ -7,6 +7,7 @@ from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
@@ -23,7 +24,6 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.settings_use_cases import SettingsUseCases
-from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import Command
@@ -104,7 +104,7 @@ class ContextAgentSecrets:
             )
         )
         async with self._coordinator.hold():
-            source = await self._access.validate_call(
+            await self._access.validate_call(
                 caller,
                 ContextHostOperation.DELETE_SECRET,
                 {"context_id": context_id, "name": name},
@@ -144,7 +144,7 @@ class ContextAgentSecrets:
                         occurred_at=self._clock(),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=caller_endpoint(source, caller),
+                            endpoint_id=context_endpoint_id(caller.context_id),
                         ),
                     ),
                 ),
@@ -163,7 +163,7 @@ class ContextAgentSecrets:
     ) -> OpaqueSecretRef:
         command_id = context_secret_write_command_id(caller, context_id)
         async with self._coordinator.hold():
-            source = await self._access.validate_call(
+            await self._access.validate_call(
                 caller,
                 ContextHostOperation.STORE_SECRET,
                 {"context_id": context_id, "name": name, "secret_value": secret_value},
@@ -251,7 +251,7 @@ class ContextAgentSecrets:
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(
                                 kind=MessageSourceKind.ENDPOINT,
-                                endpoint_id=caller_endpoint(source, caller),
+                                endpoint_id=context_endpoint_id(caller.context_id),
                             ),
                         ),
                     ),

@@ -14,6 +14,7 @@ from perdura.abi.execution.context_operations import ContextCaller, ContextHostO
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -28,8 +29,7 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.operation_source import caller_endpoint
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -61,7 +61,7 @@ def _command_id(kind: str, caller: ContextCaller, context_id: ContextId) -> Comm
     )
 
 
-def _title(state: ContextState) -> str:
+def _title(state: ContextNow) -> str:
     record = state.record
     return project_context_title(
         record.context_id,
@@ -72,7 +72,7 @@ def _title(state: ContextState) -> str:
     )
 
 
-def _reading(state: ContextState) -> JsonObject:
+def _reading(state: ContextNow) -> JsonObject:
     return {
         "context_id": state.record.context_id,
         "title": _title(state),
@@ -139,9 +139,7 @@ class ContextAgentWorkspaces:
 
         command_id = _command_id(f"context.agent.{operation.value}", caller, context_id)
 
-        async def deliver(
-            source: ContextState, restored: ContextState | None
-        ) -> JsonObject:
+        async def deliver(_admitted: None, restored: ContextNow | None) -> JsonObject:
             state = (
                 restored
                 if restored is not None
@@ -167,7 +165,7 @@ class ContextAgentWorkspaces:
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(
                                 kind=MessageSourceKind.ENDPOINT,
-                                endpoint_id=caller_endpoint(source, caller),
+                                endpoint_id=context_endpoint_id(caller.context_id),
                             ),
                         ),
                     ),
@@ -176,10 +174,10 @@ class ContextAgentWorkspaces:
                 await self._access.target(caller, context_id, FileAccess.READ_ONLY)
             )
 
-        async def admit() -> tuple[ContextState, ContextId]:
-            source = await self._access.validate_call(caller, operation, arguments)
+        async def admit() -> tuple[None, ContextId]:
+            await self._access.validate_call(caller, operation, arguments)
             require_personal_workspace(self._directory(), caller, context_id)
-            return await reaching(source, context_id)
+            return await reaching(None, context_id)
 
         return await deliver_to_workspace(
             self._coordinator.hold, self._senders(caller), admit, deliver

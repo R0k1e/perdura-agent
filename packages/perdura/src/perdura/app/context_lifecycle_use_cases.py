@@ -36,8 +36,8 @@ from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -62,12 +62,12 @@ class ContextLifecycleRuntime(Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def snapshot_directory(
         self, call_context: BoundaryCallContext
     ) -> ContextDirectory: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
-    async def lineage_for_held(self, state: ContextState) -> ContextLineage: ...
+    async def lineage_for_held(self, state: ContextNow) -> ContextLineage: ...
     async def read_command_receipt(
         self,
         call_context: BoundaryCallContext,
@@ -105,13 +105,13 @@ class ContextLifecycleReading(BaseModel):
     cursor: MessageLogCursor
 
 
-def _lifecycle_reading(state: ContextState) -> ContextLifecycleReading:
+def _lifecycle_reading(state: ContextNow) -> ContextLifecycleReading:
     return ContextLifecycleReading(
         context_id=state.record.context_id,
         revision=state.record.revision,
         lifecycle=state.record.lifecycle,
         cursor=encode_message_log_cursor(
-            state.log_position, context_id=state.record.context_id
+            state.position, context_id=state.record.context_id
         ),
     )
 
@@ -261,7 +261,7 @@ class ContextLifecycleUseCases:
         wait_for_closed: bool = False,
         archive_workspace: bool = False,
     ) -> Result[ContextLifecycleReading, BoundaryError]:
-        async def request() -> ContextState:
+        async def request() -> ContextNow:
             async with self._runtime.hold():
                 if archive_workspace:
                     await self._require_workspace(call.call, context_id)
@@ -301,7 +301,7 @@ class ContextLifecycleUseCases:
                 )
                 return await self._snapshot(call.call, context_id)
 
-        async def request_and_notify() -> ContextState:
+        async def request_and_notify() -> ContextNow:
             state = await request()
             await self._runtime.request_close_reconciliation(context_id)
             return state
@@ -330,7 +330,7 @@ class ContextLifecycleUseCases:
     async def reopen(
         self, call: MutationCallContext, context_id: ContextId, expected_revision: int
     ) -> Result[ContextLifecycleReading, BoundaryError]:
-        async def transition() -> ContextState:
+        async def transition() -> ContextNow:
             async with self._runtime.hold():
                 return await self._restore(call).reopen_held(
                     context_id,
@@ -346,7 +346,7 @@ class ContextLifecycleUseCases:
         workspace_id: ContextId,
         expected_revision: int,
     ) -> Result[ContextLifecycleReading, BoundaryError]:
-        async def transition() -> ContextState:
+        async def transition() -> ContextNow:
             async with self._runtime.hold():
                 directory = await self._runtime.snapshot_directory(call.call)
                 require_workspace_target(directory, workspace_id)
@@ -379,8 +379,8 @@ class ContextLifecycleUseCases:
 
     async def _wait_result(
         self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[ContextState, BoundaryError]:
-        waited: Result[ContextState, BoundaryError] | None = None
+    ) -> Result[ContextNow, BoundaryError]:
+        waited: Result[ContextNow, BoundaryError] | None = None
         with anyio.move_on_after(self._wait_timeout_seconds):
             waited = await boundary_result(lambda: self._wait_closed(call, context_id))
         if waited is None:
@@ -395,7 +395,7 @@ class ContextLifecycleUseCases:
 
     async def _snapshot(
         self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
+    ) -> ContextNow:
         state = await self._runtime.snapshot(call, context_id)
         if state.record.context_id != context_id:
             raise ValueError("Context lifecycle read returned another owner")
@@ -403,7 +403,7 @@ class ContextLifecycleUseCases:
 
     async def _wait_closed(
         self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
+    ) -> ContextNow:
         subscription = self._runtime.subscribe(context_id)
         try:
             while True:
@@ -425,7 +425,7 @@ class _OperatorRestorePorts:
         self._runtime = runtime
         self._call = call
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    async def snapshot(self, context_id: ContextId) -> ContextNow:
         state = await self._runtime.snapshot(self._call.call, context_id)
         if state.record.context_id != context_id:
             raise ValueError("Context lifecycle read returned another owner")
@@ -438,7 +438,7 @@ class _OperatorRestorePorts:
             self._call.call, context_id, command_id
         )
 
-    async def lineage(self, state: ContextState) -> ContextLineage:
+    async def lineage(self, state: ContextNow) -> ContextLineage:
         return await self._runtime.lineage_for_held(state)
 
     async def submit(self, context_id: ContextId, command: Command) -> None:

@@ -7,11 +7,11 @@ from perdura.abi.execution.context_operations import ContextCaller, ContextHostO
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
-from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.primitive.identities import (
@@ -49,7 +49,7 @@ class ContextAgentRunControl:
                 "execution with return, or raise RunFailed"
             )
         async with self._coordinator.hold():
-            source = await self._access.validate_call(
+            await self._access.validate_call(
                 caller,
                 operation,
                 {"context_id": context_id},
@@ -73,7 +73,7 @@ class ContextAgentRunControl:
                         occurred_at=self._clock(),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=caller_endpoint(source, caller),
+                            endpoint_id=context_endpoint_id(caller.context_id),
                         ),
                     ),
                 ),

@@ -92,7 +92,7 @@ from perdura.app.personal_instance_administration import (
 from perdura.app.reclaimed_workspace_reopening import ReclaimedWorkspaceSender
 from perdura.app.work_result_files import AgentSubmissionFiles
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import (
     ContextId,
@@ -216,7 +216,7 @@ class ContextHostOperations:
         workspaces: ContextAgentWorkspaces,
         instance: PersonalInstanceAdministration,
         execution_secrets: Callable[
-            [ContextState, RunId | None], Awaitable[SecretResolverPort]
+            [ContextNow, RunId | None], Awaitable[SecretResolverPort]
         ]
         | None = None,
     ) -> None:

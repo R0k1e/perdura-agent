@@ -240,7 +240,9 @@ def compose_context_execution_authorities(
         lifecycle=agent_lifecycle,
     )
     references = ContextReferenceDelivery(
-        exports=exports, inputs=ContextReferenceInputs(instance_root)
+        contexts=contexts,
+        exports=exports,
+        inputs=ContextReferenceInputs(instance_root),
     )
     return ContextExecutionAuthorities(
         access=access,

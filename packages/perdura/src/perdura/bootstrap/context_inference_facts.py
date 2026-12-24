@@ -184,7 +184,7 @@ class ContextInferenceFacts:
                 runtime, current, security=security
             )
             references = await runtime.authorities.references.deliver_held(
-                current, delivery=version_delivery
+                current.record.context_id, delivery=version_delivery
             )
         registry = runtime.configurations.runtime_for(authority.configuration).registry
         tool_docs = code_run_tool_docs(registry, authority.configuration)

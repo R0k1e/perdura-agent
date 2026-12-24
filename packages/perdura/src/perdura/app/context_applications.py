@@ -17,8 +17,8 @@ from perdura.abi.plugin.ui import PluginUiRegistration, plugin_display_name
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.contracts.dashboard.contexts import DashboardContextApplicationView
 from perdura.contracts.dashboard.descriptors import DashboardBridgeSpecView
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext, ResolvedPlugin
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ContextId,
     DashboardDescriptorId,
@@ -151,7 +151,7 @@ class _ApplicationRuntimeView(Protocol):
 
 class ContextApplicationConfigurations(Protocol):
     async def configuration_for_held(
-        self, state: ContextState, run_id: InferenceAddress | None = None
+        self, state: ContextNow, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
 
     def runtime_for(
@@ -165,7 +165,7 @@ class ContextOwnedApplications:
     def __init__(self, configurations: ContextApplicationConfigurations) -> None:
         self._configurations = configurations
 
-    async def owned_held(self, state: ContextState) -> tuple[PluginName, ...]:
+    async def owned_held(self, state: ContextNow) -> tuple[PluginName, ...]:
         configuration = await self._configurations.configuration_for_held(state)
         return owned_context_applications(
             self._configurations.runtime_for(configuration).registry,

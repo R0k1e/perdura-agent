@@ -15,17 +15,17 @@ from perdura.abi.execution.settings_fields import (
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.kernel.context.operation_source import caller_endpoint
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
 )
 from perdura.kernel.context.settings_reading import read_context_settings
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
@@ -99,7 +99,7 @@ class ContextAgentSettings:
             state = await self._access.target(caller, context_id, FileAccess.READ_ONLY)
             return await self._read_held(state)
 
-    async def _read_held(self, state: ContextState) -> dict[str, SettingReading]:
+    async def _read_held(self, state: ContextNow) -> dict[str, SettingReading]:
         lineage = await self._configurations.lineage_for_held(state)
         return read_context_settings(
             instance=self._instance().settings,
@@ -125,7 +125,7 @@ class ContextAgentSettings:
             )
         )
         async with self._coordinator.hold():
-            source = await self._access.validate_call(
+            await self._access.validate_call(
                 caller,
                 ContextHostOperation.CONFIGURE,
                 {
@@ -166,7 +166,7 @@ class ContextAgentSettings:
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(
                                 kind=MessageSourceKind.ENDPOINT,
-                                endpoint_id=caller_endpoint(source, caller),
+                                endpoint_id=context_endpoint_id(caller.context_id),
                             ),
                         ),
                     ),

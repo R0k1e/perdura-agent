@@ -17,20 +17,44 @@ from perdura.kernel.context.export_commands import (
     CONTEXT_RESOURCE_EXPORTED,
     ContextResourceExported,
 )
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resource_access import context_resource_access
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import RESOURCE_EXPORT, context_record
 from perdura.kernel.messaging.message_log import PositionedMessage
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.resource.context_rows import registered_resource
+from perdura.kernel.resource.models import ResourceExportHead
 from perdura.primitive.identities import ContextId, ExportId, MessageId
 
 
-class ContextExportReadPort(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+class ContextExportReadPort(ContextReads, Protocol):
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
     def context_resource_service(
         self, context_id: ContextId
     ) -> ResourceApplicationService: ...
+
+
+def granted_export(
+    rows: RowReader, source: ContextId, export_id: ExportId, *, grantee: ContextId
+) -> ResourceExportHead:
+    """The current version of one export, for a Context its source lets read it."""
+
+    record = context_record(rows)
+    if record.context_id != source:
+        raise ValueError("Export source returned another Context")
+    if (
+        context_resource_access(
+            record, grantee, SharedContextResource.EXPORT, export_id=export_id
+        )
+        is None
+    ):
+        raise ContextAccessDenied("Export requires a current explicit source grant")
+    head = rows.get(RESOURCE_EXPORT, str(export_id))
+    if head is None:
+        raise LookupError("Export selector is not published by its source Context")
+    return head
 
 
 class ContextExportReads:
@@ -49,26 +73,12 @@ class ContextExportReads:
         grantee: ContextId,
     ) -> ExportedResource:
         self._coordinator.require_held()
-        state = await self._port.snapshot(source_context_id)
-        if state.record.context_id != source_context_id:
-            raise ValueError("Export source returned another Context")
-        if (
-            context_resource_access(
-                state.record, grantee, SharedContextResource.EXPORT, export_id=export_id
-            )
-            is None
-        ):
-            raise ContextAccessDenied("Export requires a current explicit source grant")
-        head = next(
-            (
-                item
-                for item in state.resources.export_heads
-                if item.export_id == export_id
+        head = await self._port.read(
+            source_context_id,
+            lambda rows: granted_export(
+                rows, source_context_id, export_id, grantee=grantee
             ),
-            None,
         )
-        if head is None:
-            raise LookupError("Export selector is not published by its source Context")
         selected = head.version if version is None else version
         positioned = await self._port.get_message(source_context_id, selected)
         if positioned is None or positioned[2].meta.name != CONTEXT_RESOURCE_EXPORTED:
@@ -83,7 +93,10 @@ class ContextExportReads:
             or publication.export_id != export_id
         ):
             raise ValueError("Export version belongs to another selector or Context")
-        record = state.resources.require(publication.resource_id)
+        record = await self._port.read(
+            source_context_id,
+            lambda rows: registered_resource(rows, publication.resource_id),
+        )
         return ExportedResource(
             context_id=source_context_id,
             export_id=export_id,

@@ -15,7 +15,8 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_export_reads import ContextExportReads
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.context.rows import REFERENCE
 from perdura.kernel.resource.errors import ResourceNotRegistered
 from perdura.primitive.identities import ContextId
 
@@ -42,13 +43,18 @@ def version_delivery(reference: ResolvedReference) -> str:
 
 class ContextReferenceDelivery:
     def __init__(
-        self, *, exports: ContextExportReads, inputs: ReferenceMaterializer
+        self,
+        *,
+        contexts: ContextReads,
+        exports: ContextExportReads,
+        inputs: ReferenceMaterializer,
     ) -> None:
+        self._contexts = contexts
         self._exports = exports
         self._inputs = inputs
 
     async def deliver_held(
-        self, state: ContextState, *, delivery: Callable[[ResolvedReference], str]
+        self, context_id: ContextId, *, delivery: Callable[[ResolvedReference], str]
     ) -> tuple[StepReferenceInput, ...]:
         """Write each reference the Context may read now; name each it may not.
 
@@ -56,10 +62,13 @@ class ContextReferenceDelivery:
         changes. The caller holds the admission coordinator.
         """
 
+        references = await self._contexts.read(
+            context_id, lambda rows: rows.all(REFERENCE)
+        )
         return tuple(
             [
-                await self._deliver(state.record.context_id, reference, delivery)
-                for reference in state.references
+                await self._deliver(context_id, reference, delivery)
+                for reference in references
             ]
         )
 

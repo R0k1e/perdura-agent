@@ -12,8 +12,8 @@ from perdura.abi.notice.message import MessageSource
 from perdura.app.context_run_closing import cascade_close_command_id
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.lifecycle_commands import REOPEN_CONTEXT, ReopenContext
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
@@ -24,11 +24,11 @@ from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 class WorkspaceRestorePorts(Protocol):
     """Held reads and writes one restore caller is authorized to make."""
 
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
     async def receipt(
         self, context_id: ContextId, command_id: CommandId
     ) -> CommandCommitReceipt | None: ...
-    async def lineage(self, state: ContextState) -> ContextLineage: ...
+    async def lineage(self, state: ContextNow) -> ContextLineage: ...
     async def submit(self, context_id: ContextId, command: Command) -> None: ...
 
 
@@ -82,7 +82,7 @@ class WorkspaceRestore:
 
     async def reopen_held(
         self, context_id: ContextId, expected_revision: int, command_id: CommandId
-    ) -> ContextState:
+    ) -> ContextNow:
         """Reopen one closed Context whose ancestors are open."""
 
         current = await self._ports.snapshot(context_id)
@@ -112,7 +112,7 @@ class WorkspaceRestore:
         workspace_id: ContextId,
         expected_revision: int,
         command_id: CommandId,
-    ) -> ContextState:
+    ) -> ContextNow:
         """Reopen the workspace, then each agent its archive cascade closed.
 
         A retry of a committed restore finishes the cascade; an agent closed

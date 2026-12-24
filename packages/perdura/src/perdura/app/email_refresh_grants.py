@@ -31,8 +31,8 @@ from perdura.app.secret_operations import (
     SecretOperationPort,
 )
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.security_commands import ChangeContextSecret
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import Command
@@ -50,7 +50,7 @@ from pydantic import ValidationError
 
 
 class EmailRefreshContextRuntime(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def snapshot(self, context_id: ContextId) -> ContextNow: ...
 
     def new_deadline(self) -> LocalDeadline: ...
 
@@ -94,7 +94,7 @@ class EmailRefreshGrants:
                 missing_permission=MICROSOFT_MAIL_SEND_PERMISSION
             )
 
-        async def current() -> tuple[ContextState | None, str]:
+        async def current() -> tuple[ContextNow | None, str]:
             state = (
                 None
                 if sign_in_binding.owner.scope is OwnerScopeKind.INSTANCE
@@ -147,7 +147,7 @@ class EmailRefreshGrants:
     def _sign_in_revision(
         self,
         account: MessagingAccountPermissionObject,
-        state: ContextState | None,
+        state: ContextNow | None,
         credentials: MicrosoftEmailCredentials,
     ) -> SecretRevision:
         configurations = (
@@ -182,7 +182,7 @@ class EmailRefreshGrants:
     def _value(
         self,
         binding: SecretBindingMetadata,
-        state: ContextState | None,
+        state: ContextNow | None,
         expected_revision: SecretRevision | None = None,
     ) -> str:
         records = (
@@ -220,7 +220,7 @@ class EmailRefreshGrants:
 
     async def _change_context(
         self,
-        state: ContextState,
+        state: ContextNow,
         binding: SecretBindingMetadata,
         replacement: str | None,
         command_id: CommandId,

@@ -15,7 +15,7 @@ from perdura.kernel.context.lifecycle_commands import (
     FINALIZE_CONTEXT_CLOSE,
     FinalizeContextClose,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -38,7 +38,7 @@ class ContextCloseCommandPort(Protocol):
 
 
 class ClosedContextSnapshots(Protocol):
-    async def current(self, context_id: ContextId) -> ContextState: ...
+    async def current(self, context_id: ContextId) -> ContextNow: ...
 
 
 class ContextCloseCompletion:
