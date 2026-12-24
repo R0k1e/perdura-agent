@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-killed-commit-of-code-is-whole-or-absent"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of the consolidation plan: the crash cuts of Run and Step commits left with the deleted Commands, and the same rule holds for the commits of code."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "5c628ef23a578364fea27b1c1128f4336de20042" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Host killed at a commit of its Agent's code is proven to go on from what was committed, and the tests that share the ported fixtures pass."
+acceptance = ["The commits that admit an Inference and submit, claim and settle its code are each cut on both sides.", "The code ends once after the restart.", "The product does not change."]
+
+[change.contract.autonomy]
+allowed = ["Add crash tests for the commits of code", "Correct tests that use the ported fixtures"]
+requires_confirmation = ["The product changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Kill the Host before and after each commit and read the store and the restarted Context."
