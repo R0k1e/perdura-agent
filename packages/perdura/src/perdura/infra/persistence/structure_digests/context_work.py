@@ -25,9 +25,6 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     MessageName("work.idle_reminded"): PersistedStructure(
         digest="0253a25cd925d9a2c5dc19ca7364b916cd97fb82e593ad73ea1a7072a20ebf77"  # pragma: allowlist secret
     ),
-    MessageName("workspace.handoff"): PersistedStructure(
-        digest="9aea765403a5567ca69216e68219db10e7882fcea3c823e303c7b713d86d2568"  # pragma: allowlist secret
-    ),
     MessageName("result.version_published"): PersistedStructure(
         digest="572af82f8dad9d0724f63acec7d4ece0aa4c9e8fd270306fe5d661b9da064c7e"  # pragma: allowlist secret
     ),
