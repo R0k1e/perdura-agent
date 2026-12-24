@@ -273,7 +273,6 @@ ticks = await events.subscribe(
     source=events.source.timer.at({fire_at!r}),
 )
 item = await work.create("Wait for the hour", refs=[], done_when="the hour has come")
-await item.start()
 await finished.wait()""",
         background=True,
         notify="never",

@@ -46,7 +46,6 @@ pending = await work.create(
     refs=[],
     done_when=["the Requester answered"],
 )
-await pending.start()
 await pending.cancel()
 (resolved, sent)""",
     )
@@ -107,7 +106,6 @@ pending = await work.create(
     refs=[inbound],
     done_when=["the Requester replied again"],
 )
-await pending.start()
 await pending.cancel()
 receipt.message_id""",
 )

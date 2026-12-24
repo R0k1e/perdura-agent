@@ -62,14 +62,14 @@ class ContextHistorySearch:
         items: list[JsonValue] = []
         sources = (
             legacy_steps.retained_steps(state)
-            if plane is SearchPlane.MAILBOX
+            if plane is SearchPlane.MESSAGES
             else code_run_sources(state)
         )
         for source in sources:
             if isinstance(source, StepProjection):
                 prompt = legacy_steps.step_prompt(state, source.step_id)
                 record = _step_record(source, prompt)
-                if plane is SearchPlane.OBSERVATION:
+                if plane is SearchPlane.RESULTS:
                     item = _observation_item(record, prompt, needle=needle)
                 else:
                     haystack = _plane_text(record, plane=plane)
@@ -83,7 +83,7 @@ class ContextHistorySearch:
             items.append(item)
             if limit is not None and len(items) >= limit:
                 break
-        if plane is SearchPlane.MAILBOX and (limit is None or len(items) < limit):
+        if plane is SearchPlane.MESSAGES and (limit is None or len(items) < limit):
             for posted in state.communication.all_messages():
                 if needle not in message_entry(state, posted).text.casefold():
                     continue
@@ -122,10 +122,10 @@ class ContextHistorySearch:
             return None
         excerpts = (
             _observation_excerpts(settlement_text(outcome), needle=needle)
-            if plane is SearchPlane.OBSERVATION
+            if plane is SearchPlane.RESULTS
             else []
         )
-        if plane is SearchPlane.OBSERVATION and not excerpts:
+        if plane is SearchPlane.RESULTS and not excerpts:
             return None
         source = await read_code_run_submission(
             self._history,
@@ -137,7 +137,7 @@ class ContextHistorySearch:
             source, outcome, record.submitted_message_id, record.settled_message_id
         )
         item.update(context_id=str(state.record.context_id), intent=source.title)
-        if plane is SearchPlane.OBSERVATION:
+        if plane is SearchPlane.RESULTS:
             item["observation"] = excerpts
         elif needle not in _plane_text(item, plane=plane).casefold():
             return None

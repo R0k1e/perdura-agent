@@ -1861,7 +1861,7 @@ def build_system_namespace(
     # next is a type decision, so the exception set has to be nameable in
     # Agent-authored `except` clauses without importing a runtime module path.
     # InteractionDeliveryFailed is raised by awaiting an interaction Handle;
-    # CheckFailed stays verify.CheckFailed; KernelError is not
+    # KernelError is not
     # a catch-all. RunFailed is the one type the Agent raises rather than
     # catches: as a Step's last top-level statement it ends the Task as
     # failed, and raised anywhere else it is a correctable Step failure.
@@ -1871,10 +1871,6 @@ def build_system_namespace(
         RunFailed,
     ):
         system_ns[failure_type.__name__] = failure_type
-
-    # `verify` is a root primitive (`module=""`), injected with the other
-    # top-level tools by `_inject_top_level_tools`. `verify.CheckFailed` is an
-    # attribute of that binding, not a second module.
 
     builtin_specs = parse_builtin_module_specs(
         list(ctx.patch.get("builtin_module_specs", []))

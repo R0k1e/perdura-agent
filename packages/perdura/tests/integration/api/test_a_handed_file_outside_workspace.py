@@ -41,10 +41,9 @@ async def test_a_private_file_is_delivered_and_survives_source_removal(
         'done_when="The inventory is handed over")\n'
         f'report.with_name("second.md").write_text({body!r})\n'
         'report.with_name("subdir").mkdir()\n'
-        "await item.start()\n"
         'first = await item.complete(title="Downloads inventory", files=[report, report.with_name("second.md")])\n'
         'report.write_text("Revised inventory.")\n'
-        "await item.start()\n"
+        "await item.reopen()\n"
         'second = await item.complete(title="Downloads inventory", files=[report])\n'
         'await me.dashboard.send("The original inventory.", files=first["result"]["attachments"])\n'
         'await me.dashboard.send("Inventory revised.", files=second["result"]["attachments"])\n'

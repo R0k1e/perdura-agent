@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pprint
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -7,9 +8,14 @@ from typing import Protocol, runtime_checkable
 
 from perdura.abi.plugin.security import OpaqueSecretRef, agent_json_of_secret_ref
 from perdura.kernel.execution.handle_introspection import is_handle_value
-from perdura.primitive.text import clip_cell, clip_list
+from perdura.primitive.text import Keep, clip_cell, clip_list, fold_text, next_call
 
 VALUE_EXCERPT_CHARS = 400
+# What a CodeRun's last expression shows the Agent: the stdout budget, so a
+# value is read as fully as printed output is.
+RESULT_TEXT_CHARS = 4_000
+# A repr up to this long stays on one line.
+_ONE_LINE_CHARS = 160
 VARIABLES_TABLE_COLUMN_LIMIT = 8
 
 
@@ -309,6 +315,38 @@ def build_value_excerpt(value: object, max_len: int) -> str:
     return trunc_repr(to_single_line(_bounded_value_text(value, max_len)), max_len)
 
 
+def build_result_text(value: object, max_len: int = RESULT_TEXT_CHARS) -> str:
+    """The value a CodeRun's last expression returned, as the Agent reads it.
+
+    A value whose repr fits one line reads as that repr. A longer text is
+    shown as itself and a longer list, tuple or dict as its repr laid out one
+    item per line; anything else is its bounded value text. A value past the
+    budget keeps its start and one omission line.
+    """
+
+    try:
+        projected = _agent_json_secret_refs(value)
+        full = repr(projected)
+    except Exception:
+        return f"<{type(value).__name__}>"
+    if len(full) <= _ONE_LINE_CHARS:
+        text = _bounded_value_text(value, max_len)
+    elif isinstance(projected, str):
+        text = projected
+    elif isinstance(projected, dict | list | tuple) and not (
+        _is_flat_handle_container(projected) and _iter_handle_values(projected)
+    ):
+        text = pprint.pformat(projected, width=_ONE_LINE_CHARS, sort_dicts=False)
+    else:
+        text = _bounded_value_text(value, max_len)
+    return fold_text(
+        text,
+        limit=max_len,
+        keep=Keep.START,
+        where=next_call("show() on a name bound to the value"),
+    ).text
+
+
 def _agent_json_secret_refs(value: object) -> object:
     """Replace each OpaqueSecretRef with the placeholder the Agent reads.
 
@@ -404,6 +442,8 @@ def _bounded_value_text(value: object, max_len: int) -> str:
 
 
 __all__ = [
+    "RESULT_TEXT_CHARS",
+    "build_result_text",
     "build_value_excerpt",
     "executed_line_count",
     "failure_boundary_statement",

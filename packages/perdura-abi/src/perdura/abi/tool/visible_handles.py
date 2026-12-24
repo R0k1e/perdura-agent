@@ -605,7 +605,9 @@ async def _create_interaction_request[RequestHandleT: _InteractionRequestHandle]
     return handle_class(message_id=request_message_id)
 
 
-def _encode_input_field(field: InteractionInputField) -> JsonValue:
+def _encode_input_field(field: InteractionInputField | str) -> JsonValue:
+    if isinstance(field, str):
+        return {"key": field, "label": field}
     encoded: dict[str, JsonValue] = {}
     for key in ("key", "label", "description", "required", "multiline", "default"):
         value = field.get(key)
@@ -625,7 +627,9 @@ def _encode_secret_field(field: InteractionSecretField | str) -> JsonValue:
     return encoded
 
 
-def _encode_choice_option(option: InteractionChoiceOption) -> JsonValue:
+def _encode_choice_option(option: InteractionChoiceOption | str) -> JsonValue:
+    if isinstance(option, str):
+        return {"value": option, "label": option}
     encoded: dict[str, JsonValue] = {"value": option["value"], "label": option["label"]}
     description = option.get("description")
     if description is not None:
@@ -793,10 +797,7 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
         else ""
     )
     send_alert = (
-        "Use alert=True for news needing attention without an answer "
-        "(a met condition, problem or conclusion): it notifies the user and stays "
-        "on Home until seen; progress needs no alert, and decisions use interaction "
-        "requests. alert needs person_present."
+        "alert=True notifies the person and stays on Home until seen. "
         if is_user_channel
         else ""
     )
@@ -805,7 +806,7 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
         handle_method_contract(
             "send",
             description=(
-                "Send one message to this conversation. Attach files with files=. For a Work delivery, pass the completed result's attachments list to files=. "
+                "Send one message to this conversation; files= attaches files. "
                 f"{_EXTERNAL_SEND_OUTCOME}{send_rendering}{send_alert}"
             ),
             signature=(
@@ -825,14 +826,7 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
         ),
         handle_method_contract(
             "messages",
-            description=(
-                "Return recent persisted messages for this communication channel"
-                + (
-                    "; a reply you have not read yet still counts: check here before concluding the person has not answered."
-                    if is_user_channel
-                    else "."
-                )
-            ),
+            description=("Return recent messages of this channel."),
             signature=(
                 "async def messages(*, limit: int = 50, "
                 "cursor: str | None = None) -> MessagesPageDict"
@@ -1036,9 +1030,9 @@ class ChannelHandle(BaseHandle):
     class request_confirmation(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
+            question: str,
             *,
+            body: str = "",
             comment_placeholder: str = "",
         ) -> ConfirmationRequestHandle:
             handle = _require_person_present(self._handle, "request_confirmation")
@@ -1049,7 +1043,7 @@ class ChannelHandle(BaseHandle):
                 channel_id=channel_id,
                 op_name="communication.request_confirmation",
                 data={
-                    "title": title,
+                    "title": question,
                     "body": body,
                     "comment_placeholder": comment_placeholder,
                 },
@@ -1059,9 +1053,10 @@ class ChannelHandle(BaseHandle):
     class request_input(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
-            fields: list[InteractionInputField],
+            question: str,
+            fields: list[InteractionInputField | str],
+            *,
+            body: str = "",
         ) -> InputRequestHandle:
             handle = _require_person_present(self._handle, "request_input")
             channel_id = await handle._addressed_channel_id(method_name="request_input")
@@ -1071,18 +1066,17 @@ class ChannelHandle(BaseHandle):
             return await _create_interaction_request(
                 channel_id=channel_id,
                 op_name=InteractionOperation.COLLECT_INPUT.value,
-                data={"title": title, "body": body, "fields": encoded_fields},
+                data={"title": question, "body": body, "fields": encoded_fields},
                 handle_class=InputRequestHandle,
             )
 
     class request_secret(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
+            question: str,
             fields: list[InteractionSecretField | str],
             *,
-            scope: str,
+            body: str = "",
         ) -> SecretRequestHandle:
             handle = _require_person_present(self._handle, "request_secret")
             channel_id = await handle._addressed_channel_id(
@@ -1095,10 +1089,11 @@ class ChannelHandle(BaseHandle):
                 channel_id=channel_id,
                 op_name=InteractionOperation.COLLECT_SECRET.value,
                 data={
-                    "title": title,
+                    "title": question,
                     "body": body,
                     "fields": encoded_fields,
-                    "scope": scope,
+                    # A secret the Agent asks for is always its own Context's.
+                    "scope": "context",
                 },
                 handle_class=SecretRequestHandle,
             )
@@ -1106,10 +1101,10 @@ class ChannelHandle(BaseHandle):
     class request_choice(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
             question: str,
-            options: list[InteractionChoiceOption],
+            options: list[InteractionChoiceOption | str],
+            *,
+            body: str = "",
         ) -> ChooseOneRequestHandle:
             handle = _require_person_present(self._handle, "request_choice")
             channel_id = await handle._addressed_channel_id(
@@ -1122,7 +1117,7 @@ class ChannelHandle(BaseHandle):
                 channel_id=channel_id,
                 op_name=InteractionOperation.CHOOSE_ONE.value,
                 data={
-                    "title": title,
+                    "title": question,
                     "body": body,
                     "question": question,
                     "options": encoded_options,
@@ -1133,10 +1128,10 @@ class ChannelHandle(BaseHandle):
     class request_choices(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
             question: str,
-            options: list[InteractionChoiceOption],
+            options: list[InteractionChoiceOption | str],
+            *,
+            body: str = "",
         ) -> ChooseManyRequestHandle:
             handle = _require_person_present(self._handle, "request_choices")
             channel_id = await handle._addressed_channel_id(
@@ -1149,7 +1144,7 @@ class ChannelHandle(BaseHandle):
                 channel_id=channel_id,
                 op_name=InteractionOperation.CHOOSE_MANY.value,
                 data={
-                    "title": title,
+                    "title": question,
                     "body": body,
                     "question": question,
                     "options": encoded_options,

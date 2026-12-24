@@ -32,8 +32,7 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 
 _WAIT_FOR_A_CHOICE = """await item.update(progress="3 of 5 entries read")
 card = me.dashboard.request_choice(
-    "Choose a book", "Pick one.", question="Which book?",
-    options=[{"value": "main", "label": "Main"}, {"value": "side", "label": "Side"}],
+    "Choose a book", body="Pick one.", options=[{"value": "main", "label": "Main"}, {"value": "side", "label": "Side"}],
 )
 await item.update(waiting_for=card)
 await item.complete(result=(await card)["value"])"""

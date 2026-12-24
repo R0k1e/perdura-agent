@@ -31,12 +31,12 @@ from perdura.plugins.builtin.events.events import (
 # A wake is the work lifecycle's: below it nothing an event delivers wakes the
 # Agent, so each passage promising one is replaced by what happens there.
 _TIMER_WAKES = (
-    "wakes you at every firing, and each wake is at least one turn of the "
-    "model, whether or not anything changed"
+    "wakes you at every firing, and each wake is at least one inference, "
+    "whether or not anything changed"
 )
 _EDGE_WAKES = (
     "wakes you only when the file changes, a delivery arrives or the WorkItem "
-    "ends, at least one turn each"
+    "ends, at least one inference each"
 )
 EVENTS_TAUGHT_PASSAGES = (
     TaughtPassage(
@@ -143,14 +143,14 @@ def get_module_docs() -> ModuleDocs:
             "registered by name and definition: define it with async def at "
             "the top level of your code. notify says when the end of a firing's "
             "run wakes you: on_failure (the default), always or never. A firing "
-            "costs no model turn unless it wakes you.",
+            "costs no inference unless it wakes you.",
             f"With action=None, a timer {_TIMER_WAKES}; a file watch, a "
             f"webhook or a WorkItem source {_EDGE_WAKES}.",
-            "Completing a WorkItem or returning cancels no subscription.",
+            "Completing a WorkItem cancels no subscription.",
             "A subscription whose firings keep failing to make progress pauses: "
             "it stops firing until subscription.resume().",
-            "events.list_subscriptions() states each subscription's status; "
-            "await man('EventSubscriptionDict') lists the statuses.",
+            "events.list_subscriptions() lists each subscription's status; "
+            "me.get(subscription_id).unsubscribe() cancels one.",
             "Items a subscription delivers, each described by await "
             "man('<name>'): event.fired, event.timer_missed, "
             "event.source_unavailable and event.source_restored.",
@@ -176,8 +176,9 @@ def get_source_module_docs() -> ModuleDocs:
 def get_timer_module_docs() -> ModuleDocs:
     """Return the timer builders' shared rules."""
     info_doc = (
-        "at and after fire once; every and cron fire at most max_fires times, "
-        "and the item of the last firing carries subscription_ended: True. A "
+        "at and after fire once; every and cron fire until cancelled, or at most "
+        "max_fires times when given, and the item of the last firing carries "
+        "subscription_ended: True. A "
         "subscription you cancel ends without it. A firing whose time passed while the computer slept "
         "or the Host was stopped is not run late: await man('event.timer_missed')."
     )
@@ -228,9 +229,9 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         shape_doc_from_model(
             EventSubscriptionView,
             name="EventSubscriptionDict",
-            summary="One subscription of this Context, as events.list_subscriptions() returns it.",
+            summary="One subscription of this Context.",
             descriptions={
-                "subscription_id": "Its id; events.unsubscribe(subscription_id) cancels it.",
+                "subscription_id": "Its id; me.get(subscription_id) returns its Handle.",
                 "source": "The source as registered. A timer that fires once after some seconds reads {schedule: 'every', seconds, max_fires: 1}.",
                 "action": "{name, code}: the action function's name and definition, or None when each firing wakes you.",
                 "notify": "When a firing's run wakes you: always, on_failure or never.",

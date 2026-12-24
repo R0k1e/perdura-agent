@@ -1,12 +1,11 @@
 """The pure cancel decision and the outcome rule it enforces.
 
-The cancel path owns one decision and the rule that makes a ``failed``
-cancel carry the Agent's own account.
+The cancel path owns one decision and the bound on the Agent's optional
+account of how the work ended.
 """
 
 from __future__ import annotations
 
-from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
     WorkCancelled,
@@ -15,7 +14,6 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.context.work.records import WORK_CANCELLATION_NOTE_CHARS
 from perdura.kernel.context.work.refusal_sentences import (
-    failed_cancel_without_a_note_sentence,
     over_long_cancel_note_sentence,
 )
 from perdura.kernel.context.work.state import WorkRefusal, require_phase
@@ -28,10 +26,8 @@ def decide_cancel_work_item(
     """Cancel one WorkItem, stating how the work ended.
 
     The outcome is orthogonal to ``reason`` (who cancelled). A `failed` cancel
-    says the work was attempted and the goal was not met, and the Agent's own
-    account of what it tried is what the runtime commits as durable evidence,
-    so a `failed` cancel without one is refused here -- the one authority for
-    what a valid cancel is -- rather than accepted bare.
+    says the work was attempted and the goal was not met; the Agent's account
+    of it is optional and bounded.
     """
 
     item = state.require(command.work_item_id)
@@ -48,24 +44,14 @@ def decide_cancel_work_item(
 
 
 def _require_cancel_note(item: WorkItemRecord, command: CancelWorkItem) -> None:
-    """A `failed` cancel carries the Agent's account, within its bound.
+    """A cancel's optional account stays within its bound.
 
-    `abandoned` states nothing about an attempt, so it owes no account and a
-    note beside it is optional. The bound is the one constant declared beside
-    the outcome vocabulary, read here and nowhere else.
+    The bound is the one constant declared beside the outcome vocabulary,
+    read here and nowhere else.
     """
 
-    if command.result is not WorkCancellationOutcome.FAILED:
-        return
     note = command.note
-    if note is None or not note.strip():
-        raise WorkRefusal(
-            "decide_cancel_work_item: a failed cancel requires a note",
-            agent_sentence=failed_cancel_without_a_note_sentence(
-                item.goal, note_chars=WORK_CANCELLATION_NOTE_CHARS
-            ),
-        )
-    if len(note) > WORK_CANCELLATION_NOTE_CHARS:
+    if note is not None and len(note) > WORK_CANCELLATION_NOTE_CHARS:
         raise WorkRefusal(
             "decide_cancel_work_item: cancel note exceeds "
             f"WORK_CANCELLATION_NOTE_CHARS; length={len(note)} "

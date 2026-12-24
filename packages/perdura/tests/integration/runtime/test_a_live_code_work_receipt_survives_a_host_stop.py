@@ -14,8 +14,6 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
-from perdura.abi.execution.run_owned_operations import WorkOperation
-from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.app.context_receipt_period import ReceiptPeriodFacts
 from perdura.infra.persistence.context.layout import context_store_path
@@ -33,7 +31,6 @@ _GOAL = "Keep this unfinished report"
 _PROGRAM = (
     "import asyncio\n"
     f"item = await work.create({_GOAL!r}, done_when='The report is delivered.')\n"
-    "await item.start()\n"
     "await asyncio.sleep(120)\n"
     "await item.complete()"
 )
@@ -66,13 +63,15 @@ def _stop_while_code_works(root: Path, connection: Connection, cut: str) -> None
                     state = await wait_for_context_state(
                         host_server_state(host.app),
                         context_id=context_id,
-                        predicate=lambda state: bool(state.code_runs.running)
-                        and any(
-                            operation.request.name == WorkOperation.START.value
-                            and operation.outcome is OperationOutcome.SUCCEEDED
-                            for operation in state.operations.operations
+                        # The running CodeRun's record keeps the WorkItem its
+                        # create call made once that call has succeeded.
+                        predicate=lambda state: any(
+                            (record := state.code_runs.record(claim.code_run_id))
+                            is not None
+                            and bool(record.work_item_ids)
+                            for claim in state.code_runs.running
                         ),
-                        what="the running code to start its WorkItem",
+                        what="the running code to create its WorkItem",
                     )
                     (claim,) = state.code_runs.running
                     (item,) = state.work.items

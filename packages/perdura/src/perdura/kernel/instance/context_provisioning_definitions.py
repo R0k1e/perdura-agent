@@ -21,7 +21,7 @@ from perdura.kernel.instance.context_provisioning import (
     mark_contexts_deleted,
     mark_contexts_deleting,
 )
-from perdura.kernel.instance.definition_state import reduce_instance_observation_only
+from perdura.kernel.instance.definition_state import refuse_instance_object_fact_reducer
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -354,28 +354,28 @@ def context_provisioning_message_definitions() -> tuple[MessageDefinition, ...]:
             scope=MessageScope.INSTANCE,
             payload=ContextProvisioningIntent,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=CONTEXT_READY,
             scope=MessageScope.INSTANCE,
             payload=ContextReadyAcknowledged,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=CONTEXTS_DELETING,
             scope=MessageScope.INSTANCE,
             payload=ContextsDeletionMarked,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=CONTEXTS_DELETED,
             scope=MessageScope.INSTANCE,
             payload=ContextsDeleted,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=CONTEXT_TOMBSTONE,

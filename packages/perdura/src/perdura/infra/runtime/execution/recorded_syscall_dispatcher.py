@@ -2619,7 +2619,7 @@ def _reported_tool_outcome(request: SyscallRequest) -> RecordedSyscallOutcome:
         "exception_type": report.exception_type,
     }
     if report.expected:
-        # An expected failure the sandbox itself raised (a CheckFailed) states
+        # An expected failure the sandbox itself raised states
         # its own sentence; the code and the developer summary are unchanged.
         return RecordedSyscallFailure(
             error=expected_syscall_error(

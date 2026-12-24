@@ -233,15 +233,12 @@ def _handle_row_pairs(handle: AgentDataPlaneHandleObservation) -> list[str]:
     pairs: list[str] = []
     operation = handle.operation
     if operation is not None:
-        pairs.extend(
-            (
-                f"status={_operation_status(operation)}",
-                f"elapsed={operation.elapsed_seconds}s",
-            )
-        )
+        pairs.append(f"status={_operation_status(operation)}")
+        # Only a settled result nobody awaited yet is worth a word.
+        if operation.outcome is not None and not operation.read:
+            pairs.append("result=unread")
         if operation.deadline_seconds is not None:
             pairs.append(f"deadline={operation.deadline_seconds}s")
-        pairs.append(f"read={str(operation.read).lower()}")
     details = handle.state.details
     phase = details.get("phase")
     if handle.handle_type == WORK_ITEM_HANDLE_TYPE and phase in (
@@ -255,7 +252,8 @@ def _handle_row_pairs(handle: AgentDataPlaneHandleObservation) -> list[str]:
         if key != "paused" or value is True
     )
     states = handle.state.states()
-    pairs.append(f"reference={states.reference.value}")
+    if states.reference.value != "live":
+        pairs.append(f"reference={states.reference.value}")
     if states.session is not None:
         pairs.append(f"session={states.session.value}")
     return pairs

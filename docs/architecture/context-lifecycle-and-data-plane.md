@@ -318,9 +318,10 @@ meanwhile wait for the next inference, and running code is not affected.
 
 Usually the Agent writes the tail into T3, moves lasting conclusions into T2
 and clears the tail entries it absorbed; how much it writes is its own choice.
-Maintenance is triggered by idleness, by budget pressure -- where it is the
-only remedy and must be able to run over budget --, by a WorkItem milestone, by
-a source change, and by the Agent's own `await me.maintain(reason)`. If the
+Maintenance is triggered by idleness when the tail holds at least
+`maintenance_idle_min_tail_chars` characters, by budget pressure -- where it is
+the only remedy and must be able to run over budget --, by a source change, and
+by the Agent's own `await me.maintain(reason)`. If the
 context is still over budget after Maintenance, the Runtime writes no summary:
 rendering omits the oldest tail entries, states how many it omitted and their
 ids, and requests Maintenance again. Every omitted entry stays readable through
@@ -340,11 +341,10 @@ declares them: no watcher runs for them.
 owns the versions and the comparison. When a WorkItem one of them cites is updated, completed or cancelled,
 the Runtime requests Maintenance and names the citing entries; Maintenance
 input lists them, and the Agent rewrites them from the source rather than
-patching a copy. A WorkItem completed or cancelled is also a milestone
-request. Requests are recorded as `context.maintenance_requested` facts. The
+patching a copy. Requests are recorded as `context.maintenance_requested` facts. The
 Agent's own request and budget pressure start Maintenance as soon as no Inference is
 queued or active, over budget or not; an over-budget render requests it once
-per published revision, and again after a Maintenance that failed. A milestone or source-change request waits for the
+per published revision, and again after a Maintenance that failed. A source-change request waits for the
 Context to go idle and is listed among the reasons then.
 
 ## Recovery and Work

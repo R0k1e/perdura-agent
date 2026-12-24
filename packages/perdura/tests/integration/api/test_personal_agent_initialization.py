@@ -1232,10 +1232,10 @@ async def test_each_typed_answer_reaches_a_later_invocation(
         request_code="answered = 0\nasks = [\n"
         + ",\n".join(
             (
-                'me.dashboard.request_input("Input", "Provide it.", fields=[{"key": "name", "label": "Name"}])',
-                'me.dashboard.request_choice("Choose", "Pick one.", question="Which?", options=[{"value": "north", "label": "North"}, {"value": "south", "label": "South"}])',
-                'me.dashboard.request_choices("Choose", "Pick any.", question="Which?", options=[{"value": "north", "label": "North"}, {"value": "south", "label": "South"}])',
-                'me.dashboard.request_secret("Credential", "Provide it.", fields=["credential"], scope="context")',
+                'me.dashboard.request_input("Input", body="Provide it.", fields=[{"key": "name", "label": "Name"}])',
+                'me.dashboard.request_choice("Choose", body="Pick one.", options=[{"value": "north", "label": "North"}, {"value": "south", "label": "South"}])',
+                'me.dashboard.request_choices("Choose", body="Pick any.", options=[{"value": "north", "label": "North"}, {"value": "south", "label": "South"}])',
+                'me.dashboard.request_secret("Credential", body="Provide it.", fields=["credential"])',
                 _approval_request("email"),
                 _approval_request("weixin"),
                 _approval_request("telegram"),
@@ -1292,7 +1292,7 @@ async def test_answer_committing_before_settlement_is_not_stranded(
     turns = (
         execute_python_turn(
             "Ask the person and end this inference.",
-            'me.dashboard.request_confirmation("Continue?", "Answer when ready.")\n'
+            'me.dashboard.request_confirmation("Continue?", body="Answer when ready.")\n'
             + return_expression(),
         ),
         execute_python_turn(
@@ -1728,7 +1728,7 @@ async def test_consumed_late_answer_replays_once_after_host_restart(
     await _late_answer_case(
         tmp_path,
         monkeypatch,
-        request_code='me.dashboard.request_confirmation("Continue?", "Answer when ready.")',
+        request_code='me.dashboard.request_confirmation("Continue?", body="Answer when ready.")',
         responses=({"intent": "confirmation", "confirmed": True},),
         restart_after_consumption=True,
     )
@@ -1748,9 +1748,8 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
             "Ask the person without a human deadline.",
             "\n".join(
                 (
-                    'pending = me.dashboard.request_input("Input", "Provide it.", fields=[{"key": "name", "label": "Name"}])',
+                    'pending = me.dashboard.request_input("Input", body="Provide it.", fields=[{"key": "name", "label": "Name"}])',
                     'item = await work.create("Read the person\'s answer", refs=[], done_when=["the person answered"])',
-                    "await item.start()",
                     return_expression(),
                 )
             ),

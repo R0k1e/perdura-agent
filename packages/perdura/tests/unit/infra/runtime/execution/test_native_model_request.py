@@ -19,10 +19,12 @@ from perdura.abi.plugin.ownership import (
     ContributionOwnerChain,
 )
 from perdura.abi.plugin.provider import (
+    NATIVE_TOOL_CHOICE_POLICY_KEY,
     PROMPT_SESSION_ID_KEY,
     ModelCompletion,
     ModelReasoningContinuity,
     ModelToolCall,
+    NativeToolChoicePolicy,
     UsageMetrics,
     derive_prompt_session_id,
 )
@@ -296,7 +298,8 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
     assert kwargs is not None
     tools = kwargs["tools"]
     assert isinstance(tools, list) and tools[0]["name"] == "code"
-    assert "native_tool_choice_policy" not in kwargs
+    # The model may answer in text or call code once; never several calls.
+    assert kwargs[NATIVE_TOOL_CHOICE_POLICY_KEY] is NativeToolChoicePolicy.SINGLE
     assert kwargs[PROMPT_SESSION_ID_KEY] == derive_prompt_session_id(
         context_id=owner, model_id="provider/selected"
     )
