@@ -1,0 +1,60 @@
+[change]
+schema_version = 2
+id = "released-stores-upgrade-in-one-step"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (section 8.x, decided 2026-12-24; section 8.w): released stores (main, v0.1.x) are persistence revision 1 and upgrade in one step to revision 6; retired Runs and Steps become native records and an Agent-level archive during that step; the partition ordinal contiguity requirement goes; the old readers and the step-by-step transforms are then deleted without losing a feature."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized a one-step upgrade from released revision 1 stores to revision 6 that refuses development stores at revisions 2 to 6, converts retired Runs and Steps into native records plus an Agent-level archive of what the Agent received and did, settles unfinished Runs inside the upgrade, drops the dense ordinal requirement of partitions, and then deletes the retired readers and transforms, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A store a released build wrote (revision 1) upgrades in one step to revision 6; a store at revision 2 to 5, or a revision 6 store a development build wrote, is refused with a message to upgrade again from a released copy."
+acceptance = ["Every revision 1 fixture, including a store a v0.1.4 Host wrote, upgrades and every record of the upgraded store decodes.", "A revision 2 to 5 store is refused with that message and left unchanged."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "During the upgrade every retired Run and Step becomes native records plus one Agent-level archive record that keeps what the Agent received and did (its inputs, the code it wrote, results, messages it sent and usage), without the system prompt or fixed prompt front; a Run left running, pausing or cancelling is settled inside the upgrade with no work at open."
+acceptance = ["After upgrade the Dashboard and CLI list the old work, its detail shows the code and results, and usage totals equal those before the upgrade.", "History search and me.history reach old outputs, and trajectory export carries old work through the native files.", "With a real Host and a scripted model, an upgraded store whose Run was left running answers the original input once with a native inference; paused and cancelled ones do not."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Record ordinals of a partition only order its records; they need not be dense, so a commit writes the records it changes and not the records after them."
+acceptance = ["The rows a commit writes do not grow with the size of the partition it appends to.", "Stores with dense and with sparse ordinals open and read the same state."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The retired Run and Step readers, kernel/legacy, Step modules that serve only old data, Message migrations of retired facts and the step-by-step transforms are deleted, and no user-visible feature is lost."
+acceptance = ["No product module imports the deleted modules.", "Neighbouring tests and the repository static checks pass, and the member report states lines added and removed."]
+
+[change.contract.autonomy]
+allowed = ["Choose the archive record shape and the transform module structure inside revision6/", "Regenerate or replace retained fixtures with revision 1 stores and keep their scenarios", "Delete code the requirements retire and the tests that only exercised it, and port tests that seed Step-era state", "Coordinate deletion order with other open members by synchronizing with the batch"]
+requires_confirmation = ["Losing any user-visible feature or reading of old work", "A storage format change outside the unreleased revision 6", "Keeping the system prompt or fixed prompt front of old Steps"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Capture revision 1 stores with v0.1.4, register one 1 to 6 step and refuse revisions 2 to 6 from development builds."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Drop the dense ordinal check and stop renumbering records after a changed one."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-002"]
+action = "Convert Runs and Steps into native records and the Agent-level archive inside the upgrade and point the readers at them."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-004"]
+action = "After the batch carries the deletion of unreachable Run paths, delete the retired readers, modules, Message migrations and transforms, and their tests."
