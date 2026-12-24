@@ -37,42 +37,48 @@ from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.kernel.vfs.port import IVFSDispatcher
 from perdura.primitive.identities import ContextId, PluginName, RunId, SecretName
-from pydantic import BaseModel, ConfigDict
 
 
-class _ContributionConstructionInputs(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+def _json(config: ValidatedPluginConfig) -> str:
+    return json.dumps(config.model_dump(mode="json"), sort_keys=True)
+
+
+@dataclass(frozen=True)
+class _ViewInputs:
+    """What of a configuration its Plugin view is built from."""
 
     context_chain: tuple[ContextId, ...]
     plugins: tuple[tuple[ContextId, PluginName, PluginBinding | None], ...]
-    configurations: tuple[
-        tuple[ContextId, tuple[tuple[PluginName, ValidatedPluginConfig], ...]], ...
-    ]
+    configurations: tuple[tuple[ContextId, PluginName, ValidatedPluginConfig], ...]
     secrets: tuple[tuple[ContextId, SecretName, InstanceSecretBinding | None], ...]
 
+    @classmethod
+    def of(cls, configuration: ResolvedContext) -> _ViewInputs:
+        return cls(
+            context_chain=tuple(item.context_id for item in configuration.lineage),
+            plugins=tuple(
+                (item.origin.context_id, item.name, item.binding)
+                for item in configuration.plugins
+            ),
+            configurations=tuple(
+                (scope.origin.context_id, item.name, item.config)
+                for scope in configuration.configuration_scopes
+                for item in scope.configurations
+            ),
+            secrets=tuple(
+                (item.origin.context_id, item.name, item.binding)
+                for item in configuration.secrets
+            ),
+        )
 
-def _construction_key(configuration: ResolvedContext) -> str:
-    inputs = _ContributionConstructionInputs(
-        context_chain=tuple(item.context_id for item in configuration.lineage),
-        plugins=tuple(
-            (item.origin.context_id, item.name, item.binding)
-            for item in configuration.plugins
-        ),
-        configurations=tuple(
-            (
-                scope.origin.context_id,
-                tuple((item.name, item.config) for item in scope.configurations),
+    def same_as(self, other: _ViewInputs) -> bool:
+        # Python calls the JSON values true, 1 and 1.0 equal, a Plugin need not.
+        return self == other and all(
+            mine is theirs or _json(mine) == _json(theirs)
+            for (*_, mine), (*_, theirs) in zip(
+                self.configurations, other.configurations, strict=True
             )
-            for scope in configuration.configuration_scopes
-        ),
-        secrets=tuple(
-            (item.origin.context_id, item.name, item.binding)
-            for item in configuration.secrets
-        ),
-    )
-    return json.dumps(
-        inputs.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
-    )
+        )
 
 
 class ContextPluginContextFactory(Protocol):
@@ -104,6 +110,15 @@ class ContextPluginRuntimeView:
         raise ValueError("Plugin pin is absent from this materialized configuration")
 
 
+@dataclass(frozen=True)
+class _HeldView:
+    """One view with the package roots and Plugin owners only it holds."""
+
+    inputs: _ViewInputs
+    view: ContextPluginRuntimeView
+    resources: AsyncExitStack
+
+
 class ContextPluginRuntime:
     def __init__(
         self,
@@ -131,10 +146,8 @@ class ContextPluginRuntime:
         self._dispatcher_factory = dispatcher_factory
         self._resources = AsyncExitStack()
         self._lock = Lock()
-        self._views: dict[str, ContextPluginRuntimeView] = {}
-        # Each view owns its package-root holds and Plugin owners, so one
-        # Context's views close without closing another's.
-        self._view_resources: dict[str, tuple[ContextId, AsyncExitStack]] = {}
+        # By Context, oldest first, so one Context's views close alone.
+        self._views: dict[ContextId, list[_HeldView]] = {}
         self._plugin_ui_resolver: PluginUiResolver | None = None
         self._active = False
 
@@ -152,11 +165,10 @@ class ContextPluginRuntime:
         traceback: TracebackType | None,
     ) -> None:
         self._active = False
+        held = [item for views in self._views.values() for item in views]
         self._views.clear()
-        held = tuple(stack for _, stack in self._view_resources.values())
-        self._view_resources.clear()
-        for stack in reversed(held):
-            await self._close_resources(stack, exc_type, exc, traceback)
+        for item in reversed(held):
+            await self._close_resources(item.resources, exc_type, exc, traceback)
         await self._close_resources(self._resources, exc_type, exc, traceback)
 
     async def release_views(self, context_id: ContextId) -> None:
@@ -168,23 +180,26 @@ class ContextPluginRuntime:
         if not self._active:
             raise ValueError("Context Plugin runtime requires an open Host lifetime")
         async with self._lock:
-            released = tuple(
-                key
-                for key, (owner, _) in self._view_resources.items()
-                if owner == context_id
-            )
-            stacks = [self._view_resources.pop(key)[1] for key in released]
-            for key in released:
-                self._views.pop(key, None)
-        for stack in reversed(stacks):
-            await self._close_resources(stack, None, None, None)
+            released = self._views.pop(context_id, [])
+        for item in reversed(released):
+            await self._close_resources(item.resources, None, None, None)
+
+    def _held(self, inputs: _ViewInputs) -> ContextPluginRuntimeView | None:
+        return next(
+            (
+                item.view
+                for item in self._views.get(inputs.context_chain[-1], ())
+                if item.inputs.same_as(inputs)
+            ),
+            None,
+        )
 
     async def ensure(self, configuration: ResolvedContext) -> None:
         if not self._active:
             raise ValueError("Context Plugin runtime requires an open Host lifetime")
         async with self._lock:
-            configuration_key = _construction_key(configuration)
-            if configuration_key in self._views:
+            inputs = _ViewInputs.of(configuration)
+            if self._held(inputs) is not None:
                 return
             registry = PluginRegistry(
                 withdrawn_tool_modules=self._registry.withdrawn_tool_modules,
@@ -217,12 +232,14 @@ class ContextPluginRuntime:
                         [error, cleanup_error],
                     ) from None
                 raise
-            self._view_resources[configuration_key] = (
-                configuration.lineage[-1].context_id,
-                resources,
-            )
-            self._views[configuration_key] = ContextPluginRuntimeView(
-                registry, drivers, dispatcher, tuple(packages)
+            self._views.setdefault(inputs.context_chain[-1], []).append(
+                _HeldView(
+                    inputs,
+                    ContextPluginRuntimeView(
+                        registry, drivers, dispatcher, tuple(packages)
+                    ),
+                    resources,
+                )
             )
 
     async def bind_plugin_ui(self, resolver: PluginUiResolver) -> None:
@@ -235,8 +252,9 @@ class ContextPluginRuntime:
                 raise ValueError(
                     "ContextPluginRuntime.bind_plugin_ui: a resolver is already bound"
                 )
-            for view in self._views.values():
-                view.driver_registry.bind_plugin_ui_resolver(resolver)
+            for views in self._views.values():
+                for item in views:
+                    item.view.driver_registry.bind_plugin_ui_resolver(resolver)
             self._plugin_ui_resolver = resolver
 
     async def _close_resources(
@@ -274,7 +292,7 @@ class ContextPluginRuntime:
     def runtime_for(self, configuration: ResolvedContext) -> ContextPluginRuntimeView:
         if not self._active:
             raise ValueError("Context Plugin runtime requires an open Host lifetime")
-        view = self._views.get(_construction_key(configuration))
+        view = self._held(_ViewInputs.of(configuration))
         if view is None:
             raise ValueError("Context Plugin configuration has not been materialized")
         return view
@@ -289,7 +307,7 @@ class ContextPluginRuntime:
 
         if not self._active:
             return None
-        return self._views.get(_construction_key(configuration))
+        return self._held(_ViewInputs.of(configuration))
 
     def materialized_runtimes(
         self, context_id: ContextId
@@ -301,12 +319,7 @@ class ContextPluginRuntime:
 
         if not self._active:
             return ()
-        return tuple(
-            view
-            for key, view in self._views.items()
-            if (held := self._view_resources.get(key)) is not None
-            and held[0] == context_id
-        )
+        return tuple(item.view for item in self._views.get(context_id, ()))
 
     async def release_run(
         self, configuration: ResolvedContext, context_id: ContextId, run_id: RunId
@@ -314,7 +327,7 @@ class ContextPluginRuntime:
         if not self._active:
             raise ValueError("Context Plugin runtime requires an open Host lifetime")
         async with self._lock:
-            view = self._views.get(_construction_key(configuration))
+            view = self._held(_ViewInputs.of(configuration))
         if view is not None:
             await view.driver_registry.release_run(context_id, run_id)
 
