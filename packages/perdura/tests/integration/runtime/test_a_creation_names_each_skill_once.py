@@ -40,8 +40,10 @@ async def test_a_repeated_skill_is_refused_and_the_corrected_request_accepted(
         refused = await opened.client.post(
             "/api/v1/contexts", headers=headers, json=body("review", "review")
         )
-        assert refused.status_code == 422, refused.text
-        assert "more than once: review. Name each Skill once." in refused.text
+        assert refused.status_code == 400, refused.text
+        problem = refused.json()["detail"]
+        assert problem["code"] == "validation"
+        assert "more than once: review. Name each Skill once." in problem["message"]
         assert opened.instance.state == before
 
         accepted = await opened.client.post(
