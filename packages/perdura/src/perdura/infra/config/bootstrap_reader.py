@@ -29,6 +29,7 @@ _REMOVED_KEYS = (
     "runtime.security.variable_memory_estimate_max_nodes",
     "runtime.security.variable_memory_full_recompute_interval_steps",
     "runtime.security.step_timeout",
+    "runtime.security.sandbox_zmq_hwm",
 )
 
 _EXECUTION_KEY_RENAMES = (

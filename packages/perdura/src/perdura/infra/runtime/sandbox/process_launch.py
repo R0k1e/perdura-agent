@@ -441,8 +441,6 @@ async def build_subprocess_cmd(
     python_runtime_source: PythonRuntimeSource,
     workdir: Path,
     chdir: Path | None,
-    cmd_addr: str,
-    evt_addr: str,
     runtime_identity: str,
     runtime_artifacts_root: Path,
     process_boundary: ResolvedProcessBoundary,
@@ -466,13 +464,7 @@ async def build_subprocess_cmd(
         str(isolated_bootstrap_script(python_runtime_source)),
         str(python_runtime_source.site_packages),
     )
-    ipc_socket_paths = tuple(
-        addr[len("ipc://") :]
-        for addr in (cmd_addr, evt_addr)
-        if addr.startswith("ipc://")
-    )
-    if egress_socket_path is not None:
-        ipc_socket_paths = (*ipc_socket_paths, str(egress_socket_path))
+    ipc_socket_paths = () if egress_socket_path is None else (str(egress_socket_path),)
     python_runtime_source.require_current()
     runtime_paths = await resolve_python_runtime_ro_paths(
         python_runtime_source.launcher,

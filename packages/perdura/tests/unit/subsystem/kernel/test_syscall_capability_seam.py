@@ -17,7 +17,6 @@ from helpers.native_run_operation_boundary import (
     NativeRunOperationBoundary,
 )
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
@@ -176,12 +175,10 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
             asyncio.get_running_loop().time()
         )
     )
-    queue: SimpleQueue[list[bytes] | None] = SimpleQueue()
-    sandbox.write_queue = queue
+    queue: SimpleQueue[bytes] = SimpleQueue()
+    sandbox.channel_writer = queue
 
-    async def receive_reply(
-        _process: object, message: dict[str, object], *, deadline: LocalDeadline
-    ) -> None:
+    def receive_reply(_process: object, message: dict[str, object]) -> None:
         reply = SandboxSyscallReply.model_validate(
             {"operation_id": message["operation_id"], "outcome": message["outcome"]}
         )
@@ -190,10 +187,8 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
     monkeypatch.setattr(process_ipc, "send", receive_reply)
 
     async def host_transport() -> None:
-        frames = await to_thread.run_sync(queue.get)
-        if frames is None:
-            raise ValueError("Sandbox transport ended before its call")
-        request = _JSON_OBJECT.validate_python(json.loads(frames[1]))
+        payload = await to_thread.run_sync(queue.get)
+        request = _JSON_OBJECT.validate_python(json.loads(payload))
         await process_ipc.handle_syscall(process, request)
 
     async with create_task_group() as tasks:

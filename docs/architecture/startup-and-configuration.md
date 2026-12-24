@@ -9,14 +9,14 @@ published. It does not own domain decisions, provider transport, Plugin policy,
 or recovery semantics.
 
 Startup opens and validates the Host process broker before resolving the
-process boundary or starting ZMQ-backed services. The start waits for the
+process boundary or starting the services that use it. The start waits for the
 broker child's readiness line or its exit, never for a figure of how long a
 start takes: a slow child on a loaded machine is still starting, a child that
 exits fails at once with its status, and only the launch backstop
 (`LAUNCH_BACKSTOP_SECONDS`) stops a child that is alive and silent. Each
 failure is one `ProcessBrokerStartFailed` naming the child's pid, what it
 awaited and why. Broker readiness failure refuses startup; the Host never
-starts a replacement broker after ZMQ initialization. A broker lost later
+starts a replacement broker. A broker lost later
 stops the Host to be started again ([Runtime model](runtime-model.md)).
 Shutdown drains `ProcessRegistry` before closing the broker.
 

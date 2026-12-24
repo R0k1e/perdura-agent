@@ -2010,7 +2010,6 @@ class ContextCodeRuntimeFactory:
                 private_root=filesystem.shared_root,
                 security_config=runtime.security,
                 runtime_identity=identity,
-                zmq_hub=runtime.zmq,
                 host_environment=runtime.host_environment,
                 context_id=owner,
                 run_id=None,
@@ -2025,7 +2024,6 @@ class ContextCodeRuntimeFactory:
                 shared_blob_owners_root=instance_shared_blob_owners_root(root),
                 python_runtime_source=runtime.environment.require_python_runtime_source,
                 silence_timeout=runtime.security.sandbox_silence_timeout,
-                high_water_mark=runtime.security.sandbox_zmq_hwm,
                 sandbox_ctx_setter_spec={
                     "module": "perdura.abi.execution.current_context",
                     "callable": "set_sandbox_ctx",

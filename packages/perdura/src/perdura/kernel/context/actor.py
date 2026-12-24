@@ -9,6 +9,7 @@ from functools import partial
 import anyio
 from anyio import to_thread
 from loguru import logger
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.actor.domain_command import (
     CommittedDomainBatch,
@@ -127,7 +128,7 @@ class ContextActor:
         self._read_message = read_message
         self._history_load_slots = history_load_slots or anyio.Semaphore(1)
         # A loaded history is dropped once the Context has asked nothing of its
-        # owner for this long and holds no unsettled Run or active Step.
+        # owner for this long and nothing of it runs.
         self._history_idle_seconds = (
             HISTORY_IDLE_SECONDS
             if history_idle_seconds is None
@@ -351,6 +352,13 @@ class ContextActor:
                 or loaded_at is None
                 or anyio.current_time() - loaded_at < self._history_idle_seconds
                 or state.code_runs.active_inference() is not None
+                # A call of running code, and one that outlived its code, reads
+                # the Operations it belongs to.
+                or state.code_runs.running
+                or any(
+                    operation.phase is OperationPhase.EXECUTING
+                    for operation in state.unsettled_operations()
+                )
                 or historical_open_runs(state)
                 or legacy_steps.has_active_step(state)
             ):

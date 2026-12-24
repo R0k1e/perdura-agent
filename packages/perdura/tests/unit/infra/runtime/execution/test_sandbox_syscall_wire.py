@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.syscall import (
     RecordedSyscallSuccess,
@@ -64,13 +63,7 @@ async def test_process_ipc_uses_the_canonical_sandbox_syscall_wire(
         ) -> None:
             del step_id, deadline_at, writes
 
-    async def capture(
-        _process: object,
-        message: dict[str, object],
-        *,
-        deadline: LocalDeadline,
-    ) -> None:
-        del deadline
+    def capture(_process: object, message: dict[str, object]) -> None:
         sent.append(message)
 
     process = _Process(runtime_identity="runtime-1", handler=Handler())
@@ -176,10 +169,8 @@ async def test_handle_syscall_accepts_message_with_deadline(
         ) -> None:
             del step_id, deadline_at, writes
 
-    async def capture(
-        _process: object, message: dict[str, object], *, deadline: LocalDeadline
-    ) -> None:
-        del message, deadline
+    def capture(_process: object, message: dict[str, object]) -> None:
+        del message
 
     process = _Process(runtime_identity="runtime-1", handler=Handler())
     monkeypatch.setattr(process_ipc, "send", capture)
@@ -237,10 +228,8 @@ async def test_handle_syscall_carries_resolved_writes_to_the_third_capability(
         ) -> None:
             carried.append((step_id, deadline_at, writes))
 
-    async def capture(
-        _process: object, message: dict[str, object], *, deadline: LocalDeadline
-    ) -> None:
-        del message, deadline
+    def capture(_process: object, message: dict[str, object]) -> None:
+        del message
 
     process = _Process(runtime_identity="runtime-1", handler=Handler())
     monkeypatch.setattr(process_ipc, "send", capture)
@@ -325,37 +314,3 @@ async def test_handle_syscall_missing_deadline_raises_precise_error() -> None:
     assert "deadline_at" in message
     assert "operation-5" in message
     assert "runtime-77" in message
-
-
-@pytest.mark.anyio
-async def test_a_reply_is_delivered_until_the_call_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sent: list[object] = []
-
-    class Handler:
-        async def __call__(self, request):
-            return SandboxSyscallReply(
-                operation_id=request.operation_id,
-                outcome=RecordedSyscallSuccess(result=SyscallResult(value=42)),
-            )
-
-    async def capture(process, message, *, deadline):
-        sent.append(message)
-        assert deadline.monotonic_at == 30.0
-
-    monkeypatch.setattr(process_ipc.time, "time", lambda: 0.0)
-    monkeypatch.setattr(process_ipc.anyio, "current_time", lambda: 0.0)
-    monkeypatch.setattr(process_ipc, "send", capture)
-    process = _Process(handler=Handler())
-    await process_ipc.handle_syscall(
-        process,
-        {
-            "operation_id": "operation-1",
-            "step_id": "step-1",
-            "deadline_at": 30.0,
-            "name": "tool.answer",
-            "arguments": {},
-        },
-    )
-    assert len(sent) == 1

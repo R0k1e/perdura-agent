@@ -52,8 +52,10 @@ closed Contexts, workspace reclaim and Context filesystem projections decide fro
 current state; a Context loads its history only for a Command, a retained
 interrupted Step to settle, or input whose wake cannot be decided from bounded evidence.
 A loaded history is dropped again once its owner has served nothing for a minute
-and the Context holds no active Inference, no unsettled historical Run and no
-retained active Step.
+and the Context holds no active Inference, no running CodeRun, no executing
+Operation, no unsettled historical Run and no retained active Step. A call of
+running code, and one that outlived its code, reads the Operations it belongs
+to, which are history.
 Current partitions hold snapshots: each object's current
 state, the latest namespace commit, the unclaimed Inbox, subscriptions,
 WorkItems, running CodeRuns and routing counts. A snapshot holds current

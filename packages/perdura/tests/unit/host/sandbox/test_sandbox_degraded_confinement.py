@@ -63,7 +63,6 @@ def _patch_config(
             rlimit_as_mb=security_config.rlimit_as_mb,
             rlimit_cpu_seconds=security_config.rlimit_cpu_seconds,
         ),
-        high_water_mark=1000,
         builtin_module_specs=(),
         top_level_tool_specs=(),
         sandbox_ctx_setter_spec=None,

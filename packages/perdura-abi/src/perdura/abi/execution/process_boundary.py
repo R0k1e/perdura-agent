@@ -37,7 +37,7 @@ class ProcessBoundaryGuarantee(StrEnum):
     PROCESS_LIFECYCLE = "process_lifecycle"
     PYTHON_CONFINEMENT = "python_confinement"
     RESOURCE_LIMITS = "resource_limits"
-    ZMQ_HANDSHAKE_TIMEOUT = "zmq_handshake_timeout"
+    HANDSHAKE_TIMEOUT = "handshake_timeout"
     FILESYSTEM_ISOLATION = "filesystem_isolation"
     PRIVATE_TMP = "private_tmp"
     USER_NAMESPACE = "user_namespace"
