@@ -21,8 +21,9 @@ import asyncio
 import errno
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, AsyncExitStack, contextmanager
+from functools import partial
 from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
@@ -40,23 +41,24 @@ from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.expected_failure import expected_syscall_error
+from perdura.abi.execution.handle_work import (
+    HandleWork,
+    HandleWorkFailed,
+    PreparedHandleWork,
+    handle_token,
+)
 from perdura.abi.execution.held_grant import HeldObservation, grant_held_resource
 from perdura.abi.execution.network import (
     NetworkDestinationRequirement,
     NetworkEgressPort,
 )
 from perdura.abi.execution.network_proxy import StreamingProxyConnection
-from perdura.abi.execution.operation_identity import OperationId
-from perdura.abi.execution.run_owned_operations import (
-    require_run_owned_operations,
-)
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationOutcomeUnknown,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
-    SyscallResult,
 )
 from perdura.abi.execution.syscall_budget import (
     SyscallBudget,
@@ -119,11 +121,7 @@ from perdura.abi.plugin.ui import (
 )
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle_ready import (
-    BrowserWaitIdentity,
     BrowserWaitKind,
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-    HandleOperationSubmission,
 )
 from perdura.abi.tool.handle_status import SessionState
 from perdura.plugins.builtin.browser.browser import BrowserSession, PageHandle
@@ -171,12 +169,6 @@ from perdura.plugins.builtin.browser.operation_budget import (
 from perdura.plugins.builtin.browser.plugin_ui_route import (
     PLUGIN_UI_ROUTE_PATTERN,
     plugin_ui_route,
-)
-from perdura.plugins.tool.handle_completion_tasks import (
-    CompletionSettlement,
-    HandleCompletionTasks,
-    HandleOperationCancelled,
-    await_operation_outcome,
 )
 from perdura.primitive.identities import ContextId, RunId
 from returns.result import Failure
@@ -602,7 +594,7 @@ class BrowserResource(FDResource):
         self._on_close = on_close
         self._op_lock = asyncio.Lock()
         self._closed = False
-        self._waits: dict[str, asyncio.Task[dict[str, object]]] = {}
+        self._waits: set[asyncio.Task[dict[str, object]]] = set()
         self._plugin_ui_refusal: PluginUiUnavailable | None = None
         self.navigation_policy = BrowserNavigationPolicy()
 
@@ -669,25 +661,21 @@ class BrowserResource(FDResource):
             self._page_locks[page_id] = lock
         return lock
 
-    def register_wait(
-        self, wait_id: str, task: asyncio.Task[dict[str, object]]
-    ) -> None:
-        self._waits[wait_id] = task
+    def start_wait(
+        self, wait: Coroutine[object, object, dict[str, object]]
+    ) -> asyncio.Task[dict[str, object]]:
+        """Run one wait on a page of this session; closing the session ends it."""
 
-    def forget_wait(self, wait_id: str) -> None:
-        self._waits.pop(wait_id, None)
-
-    async def cancel_wait(self, wait_id: str) -> None:
-        task = self._waits.pop(wait_id, None)
-        if task is None or task.done():
-            return
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        task = asyncio.create_task(wait, name=f"browser-wait-{self.browser_id}")
+        self._waits.add(task)
+        task.add_done_callback(self._waits.discard)
+        return task
 
     async def _cancel_waits(self) -> None:
         waits = tuple(self._waits)
-        for wait_id in waits:
-            await self.cancel_wait(wait_id)
+        for wait in waits:
+            wait.cancel()
+        await asyncio.gather(*waits, return_exceptions=True)
 
     async def close(self) -> None:
         async with self._op_lock:
@@ -804,7 +792,6 @@ class BrowserDriver(ResourceDriver):
         self._ended: dict[str, SessionState] = {}
         self._ended_owner: dict[str, str] = {}
         self._plugin_ui: PluginUiResolver | None = None
-        self._completions = HandleCompletionTasks()
 
     def bind_plugin_ui(self, resolver: PluginUiResolver) -> None:
         """Let a page that navigates to a reserved Plugin UI URL reach its UI.
@@ -832,26 +819,23 @@ class BrowserDriver(ResourceDriver):
         )
 
     async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
+        """A Context opens no browser until its code creates one."""
 
     async def release_context(self, context_id: ContextId) -> None:
-        try:
-            await self._completions.release_context(context_id)
-        finally:
-            with anyio.CancelScope(shield=True):
-                async with AsyncExitStack() as cleanup:
-                    for resource in tuple(self._sessions.values()):
-                        if resource.context_id == str(context_id):
-                            logger.info(
-                                "[browser] closing session on Context release; "
-                                "context_id={} browser_id={}",
-                                context_id,
-                                resource.browser_id,
-                            )
-                            cleanup.push_async_callback(resource.close)
+        with anyio.CancelScope(shield=True):
+            async with AsyncExitStack() as cleanup:
+                for resource in tuple(self._sessions.values()):
+                    if resource.context_id == str(context_id):
+                        logger.info(
+                            "[browser] closing session on Context release; "
+                            "context_id={} browser_id={}",
+                            context_id,
+                            resource.browser_id,
+                        )
+                        cleanup.push_async_callback(resource.close)
 
     async def shutdown(self) -> None:
-        await self._completions.shutdown()
+        """Releasing each Context has closed its browsers."""
 
     held_handle_types: ClassVar[frozenset[str]] = frozenset(
         {
@@ -1224,9 +1208,7 @@ class BrowserDriver(ResourceDriver):
                         requirements.append(target)
             complete = tuple(dict.fromkeys(requirements))
 
-            async def execute_page(
-                value: BrowserCall, current: StepKernelCtx
-            ) -> JsonValue:
+            async def call_page(value: BrowserCall, current: StepKernelCtx) -> object:
                 async def recheck() -> None:
                     held = driver._require_held_session(
                         BrowserSessionCall(browser_id=value.browser_id), current
@@ -1254,31 +1236,54 @@ class BrowserDriver(ResourceDriver):
                             )
 
                 await recheck()
-                result = validate_json_value(
-                    await driver._call_member(
-                        member,
-                        dict(value.arguments()),
-                        current,
-                        held=(resource, page, value.page_id),
-                        before_effect=recheck,
-                    ),
-                    location="browser member result",
+                answer = await driver._call_member(
+                    member,
+                    dict(value.arguments()),
+                    current,
+                    held=(resource, page, value.page_id),
+                    before_effect=recheck,
                 )
                 resource.hold(value.page_id)
-                return result
+                return answer
+
+            evidence = tuple(
+                PermissionTargetEvidence(
+                    object=requirement.object, reason="Host-held browser destination"
+                )
+                for requirement in complete
+            )
+            if member.adapter is ResultAdapter.ASYNC_HANDLE:
+
+                async def begin(current: StepKernelCtx) -> HandleWork:
+                    work = await call_page(intent, current)
+                    if not isinstance(work, HandleWork):
+                        raise TypeError("A browser wait is Handle work")
+                    return work
+
+                return PreparedHandleWork(
+                    provider_input=intent,
+                    begin=begin,
+                    requirements=complete,
+                    timeout_seconds=driver._wait_limit(
+                        member, request.arguments, ctx
+                    ).operation_seconds,
+                    ownership=(workspace,),
+                    target_evidence=evidence,
+                )
+
+            async def execute_page(
+                value: BrowserCall, current: StepKernelCtx
+            ) -> JsonValue:
+                return validate_json_value(
+                    await call_page(value, current), location="browser member result"
+                )
 
             return PreparedEffect(
                 intent,
                 execute_page,
                 complete,
                 ownership=(workspace,),
-                target_evidence=tuple(
-                    PermissionTargetEvidence(
-                        object=requirement.object,
-                        reason="Host-held browser destination",
-                    )
-                    for requirement in complete
-                ),
+                target_evidence=evidence,
                 display=display,
             )
 
@@ -1624,6 +1629,20 @@ class BrowserDriver(ResourceDriver):
                         }
             return {**answer, **report}
 
+    def _wait_limit(
+        self, member: LocatorMember, arguments: object, ctx: StepKernelCtx
+    ) -> DurableTimeout:
+        """The one limit of a wait: Playwright's own, and the Operation's."""
+
+        if ctx.run_id is None:
+            return native_timeout(
+                arguments.get("timeout") if isinstance(arguments, dict) else None,
+                call=member.operation,
+                setting=ctx.settings.operation_timeout,
+            )
+        replay = self._implementations.resolve(LOCATOR_REPLAY)
+        return replay.wait_metadata(member, arguments)[1]
+
     async def _start_browser_wait(
         self,
         member: LocatorMember,
@@ -1633,234 +1652,73 @@ class BrowserDriver(ResourceDriver):
         resource: BrowserResource,
         root: object,
         arguments: object,
-    ) -> dict[str, object]:
+    ) -> HandleWork:
+        """Start one wait, so that nothing the page does next is missed."""
+
         replay = self._implementations.resolve(LOCATOR_REPLAY)
-        native_limit = (
-            native_timeout(
-                arguments.get("timeout") if isinstance(arguments, dict) else None,
-                call=member.operation,
-                setting=ctx.settings.operation_timeout,
-            )
-            if ctx.run_id is None
-            else None
-        )
+        limit = self._wait_limit(member, arguments, ctx)
+        native_limit = limit if ctx.run_id is None else None
         if native_limit is not None and isinstance(arguments, dict):
             arguments = {**arguments, "timeout": native_limit.playwright_ms}
-        summary, timeout = replay.wait_metadata(member, arguments)
-        if native_limit is not None:
-            timeout = native_limit
-        wait_kind_raw = summary["wait_kind"]
-        try:
-            wait_kind = BrowserWaitKind(str(wait_kind_raw))
-        except ValueError as error:
-            raise ValueError(
-                f"unsupported browser wait kind: {wait_kind_raw!r}"
-            ) from error
-        wait_id = uuid.uuid4().hex[:12]
-        operation_id = OperationId(f"handle:browser:{ctx.context_id}:{wait_id}")
-        browser_id = str(args.get("browser_id") or "")
-        page_id = str(args.get("page_id") or "")
-        identity = BrowserWaitIdentity(
-            wait_id=wait_id,
-            browser_id=browser_id,
-            page_id=page_id,
-            wait_kind=wait_kind,
-            event=str(summary.get("event") or ""),
-            state=str(summary.get("state") or ""),
-        )
+        summary, _timeout = replay.wait_metadata(member, arguments)
+        wait_id = handle_token(ctx.operation_id)
+        chain = args.get("chain")
         held_at_start = await replay.condition_held_at_start(
-            root,
-            member,
-            chain=args.get("chain"),
-            arguments=arguments,
-            deadline=ctx.deadline,
+            root, member, chain=chain, arguments=arguments, deadline=ctx.deadline
         )
-        task = asyncio.create_task(
+        wait = resource.start_wait(
             replay.wait_member(
                 root,
                 member,
-                chain=args.get("chain"),
+                chain=chain,
                 arguments=arguments,
                 held_at_start=held_at_start,
                 native_limit=native_limit,
-            ),
-            name=f"browser-wait-{wait_id}",
-        )
-        resource.register_wait(wait_id, task)
-        task.add_done_callback(lambda _future: resource.forget_wait(wait_id))
-        operations = require_run_owned_operations(ctx)
-        try:
-            await operations.submit_handle_operation(
-                HandleOperationSubmission(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=member.operation,
-                    timeout_seconds=timeout.operation_seconds,
-                )
-            )
-        except BaseException:
-            await resource.cancel_wait(wait_id)
-            raise
-        self._completions.register_context_work(
-            operation_id,
-            run_id=ctx.run_id,
-            context_id=ContextId(str(ctx.context_id)),
-            close=lambda: resource.cancel_wait(wait_id),
-        )
-        task.add_done_callback(
-            lambda future: self._schedule_browser_wait_completion(
-                future,
-                run_id=ctx.run_id,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                operation=member.operation,
-                context_id=ContextId(str(ctx.context_id)),
-                timeout_seconds=timeout.operation_seconds,
             )
         )
-        return {
-            "value": {
-                "operation_id": str(operation_id),
-                "wait_id": wait_id,
-                "browser_id": browser_id,
-                "page_id": page_id,
-                "wait_kind": summary["wait_kind"],
-                "event": summary.get("event", ""),
-                "wait_state": summary.get("state", ""),
-            }
-        }
-
-    def _schedule_browser_wait_completion(
-        self,
-        future: asyncio.Future[dict[str, object]],
-        *,
-        run_id: RunId | None,
-        operations,
-        operation_id: OperationId,
-        identity: BrowserWaitIdentity,
-        operation: str,
-        context_id: ContextId,
-        timeout_seconds: float | None,
-    ) -> None:
-        self._completions.schedule(
-            operation_id,
-            lambda: self._complete_browser_wait(
-                future,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                operation=operation,
-                timeout_seconds=timeout_seconds,
-            ),
-            run_id=run_id,
-            context_id=context_id,
-            settlement=CompletionSettlement(
-                operations=operations,
-                identity=identity,
-                operation=operation,
-            ),
+        stopped = partial(
+            _stopped_wait, wait_id=wait_id, seconds=limit.operation_seconds
         )
 
-    @staticmethod
-    async def _complete_browser_wait(
-        future: asyncio.Future[dict[str, object]],
-        *,
-        operations,
-        operation_id: OperationId,
-        identity: BrowserWaitIdentity,
-        operation: str,
-        timeout_seconds: float | None,
-    ) -> None:
-        try:
-            result = await await_operation_outcome(future)
-        except HandleOperationCancelled:
-            await operations.complete_handle_operation(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=operation,
-                    status=OperationOutcome.CANCELLED,
-                    error=SyscallError(
-                        category=SyscallErrorCategory.EXTERNAL,
-                        code=SyscallErrorCode("browser_wait_cancelled"),
-                        developer=DeveloperDiagnostic(
-                            summary=f"Browser wait {identity.wait_id!r} was cancelled"
-                        ),
-                        agent_sentence=stated_text_sentence(
-                            None,
-                            "The browser wait was cancelled",
-                            FailureClause.DID_NOT_COMPLETE,
-                            subject="This call",
-                        ),
-                        details={},
-                    ),
+        async def run() -> JsonValue:
+            try:
+                await asyncio.wait((wait,))
+            finally:
+                if not wait.done():
+                    wait.cancel()
+            if wait.cancelled():
+                # The page's session closed under the wait.
+                raise HandleWorkFailed(
+                    stopped(OperationOutcome.CANCELLED),
+                    outcome=OperationOutcome.CANCELLED,
                 )
-            )
-        except Exception as error:
-            timed_out = type(error).__name__ == "TimeoutError"
-            status = (
-                OperationOutcome.TIMED_OUT if timed_out else OperationOutcome.FAILED
-            )
-            code = "browser_wait_timed_out" if timed_out else "browser_wait_failed"
-            await operations.complete_handle_operation(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=operation,
-                    status=status,
-                    error=SyscallError(
-                        category=(
-                            SyscallErrorCategory.TIMEOUT
-                            if timed_out
-                            else SyscallErrorCategory.EXTERNAL
-                        ),
-                        code=SyscallErrorCode(code),
-                        developer=DeveloperDiagnostic(
-                            summary=(
-                                f"Browser wait {identity.wait_id!r} timed out"
-                                + (
-                                    ""
-                                    if timeout_seconds is None
-                                    else f" after {timeout_seconds:g} seconds"
-                                )
-                                + f": {type(error).__name__}: {error}"
-                                if timed_out
-                                else f"Browser wait {identity.wait_id!r} failed: "
-                                f"{type(error).__name__}: {error}"
-                            )
-                        ),
-                        agent_sentence=stated_text_sentence(
-                            None,
-                            "The browser wait timed out"
-                            + (
-                                ""
-                                if timeout_seconds is None
-                                else f" after {timeout_seconds:g} seconds"
-                            )
-                            + f": {type(error).__name__}: {error}"
-                            if timed_out
-                            else f"The browser wait failed: "
-                            f"{type(error).__name__}: {error}",
-                            FailureClause.DID_NOT_COMPLETE,
-                            subject="This call",
-                        ),
-                        details=(
-                            {"timeout_seconds": timeout_seconds} if timed_out else {}
-                        ),
-                    ),
+            error = wait.exception()
+            if error is None:
+                return validate_json_value(
+                    wait.result(), location="browser wait result"
                 )
+            outcome = (
+                OperationOutcome.TIMED_OUT
+                if type(error).__name__ == "TimeoutError"
+                else OperationOutcome.FAILED
             )
-        else:
-            await operations.complete_handle_operation(
-                HandleCompletionWithResult(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=operation,
-                    status=OperationOutcome.SUCCEEDED,
-                    result=SyscallResult(value=result),
-                )
-            )
+            raise HandleWorkFailed(stopped(outcome, error=error), outcome=outcome)
+
+        return HandleWork(
+            handle={
+                "value": {
+                    "operation_id": str(ctx.operation_id),
+                    "wait_id": wait_id,
+                    "browser_id": str(args.get("browser_id") or ""),
+                    "page_id": str(args.get("page_id") or ""),
+                    "wait_kind": BrowserWaitKind(str(summary["wait_kind"])).value,
+                    "event": str(summary.get("event") or ""),
+                    "wait_state": str(summary.get("state") or ""),
+                }
+            },
+            run=run,
+            stopped=stopped,
+        )
 
     async def browser_create(
         self,
@@ -2171,3 +2029,39 @@ class BrowserDriver(ResourceDriver):
             if refusal is not None:
                 raise refusal from error
             raise
+
+
+def _stopped_wait(
+    outcome: OperationOutcome,
+    *,
+    wait_id: str,
+    seconds: float | None,
+    error: BaseException | None = None,
+) -> SyscallError:
+    """What a wait that ended without its condition tells the Agent."""
+
+    timed_out = outcome is OperationOutcome.TIMED_OUT
+    if outcome is OperationOutcome.CANCELLED:
+        code, ended = "browser_wait_cancelled", "was cancelled"
+    elif timed_out:
+        code, ended = "browser_wait_timed_out", "timed out"
+        if seconds is not None:
+            ended = f"{ended} after {seconds:g} seconds"
+    else:
+        code, ended = "browser_wait_failed", "failed"
+    if error is not None:
+        ended = f"{ended}: {type(error).__name__}: {error}"
+    return SyscallError(
+        category=SyscallErrorCategory.TIMEOUT
+        if timed_out
+        else SyscallErrorCategory.EXTERNAL,
+        code=SyscallErrorCode(code),
+        developer=DeveloperDiagnostic(summary=f"Browser wait {wait_id!r} {ended}"),
+        agent_sentence=stated_text_sentence(
+            None,
+            f"The browser wait {ended}",
+            FailureClause.DID_NOT_COMPLETE,
+            subject="This call",
+        ),
+        details={"timeout_seconds": seconds} if timed_out else {},
+    )
