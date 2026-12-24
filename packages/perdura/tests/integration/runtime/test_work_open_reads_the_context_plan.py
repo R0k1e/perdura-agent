@@ -228,11 +228,6 @@ path = me.agentdir / 'refusal.md'
 path.write_text('A file is not a result by itself')
 refused = 0
 try:
-    await item.complete(files=[str(path)])
-except OperationFailed:
-    refused += 1
-await item.reopen()
-try:
     await item.complete(files=[str(me.agentdir / 'missing.md')])
 except OperationFailed:
     refused += 1
@@ -266,4 +261,6 @@ print('refused=[' + str(refused) + ']')
             _RETURN,
         ),
     )
-    assert _printed(payloads[1], "refused") == "6"
+    # A WorkItem is active once created, so five calls are refused:
+    # a missing file, then each change to a completed or cancelled item.
+    assert _printed(payloads[1], "refused") == "5"

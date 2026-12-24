@@ -20,6 +20,7 @@ from helpers.first_version_store import remove_pending_event_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.idle_maintenance import worth_folding
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -149,16 +150,6 @@ def _read_and_ended(state: ContextState, message_id: MessageId) -> bool:
     )
 
 
-def _worth_folding(request: str) -> str:
-    """A request whose tail passes idle Maintenance's minimum size.
-
-    Idle Maintenance waits for a tail of at least
-    `maintenance_idle_min_tail_chars` (16,000) characters.
-    """
-
-    return request + ". " + "Keep these ledger notes for later. " * 480
-
-
 @pytest.mark.anyio
 async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -256,7 +247,7 @@ async def test_native_idle_schedule_maintains_the_context_once(
             assert not runtime.resident_state(context).code_runs.admissions
             assert runtime.resident_state(context).runs == ()
             await converse(
-                host, context_id, _worth_folding("Leave some names to maintain")
+                host, context_id, worth_folding("Leave some names to maintain")
             )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await armed.wait()
@@ -378,7 +369,7 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
             runtime = state.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
             context = ContextId(context_id)
-            await converse(host, context_id, _worth_folding("Remember invoice 42"))
+            await converse(host, context_id, worth_folding("Remember invoice 42"))
             await wait_for_context_state(
                 state,
                 context_id=context_id,
@@ -1330,7 +1321,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 assert isinstance(runtime, ContextHostRuntime)
                 inference.load(("Invoice 42 was verified.",))
                 await converse(
-                    host, personal, _worth_folding("Record the verdict for invoice 42")
+                    host, personal, worth_folding("Record the verdict for invoice 42")
                 )
                 await wait_for_context_state(
                     server,
