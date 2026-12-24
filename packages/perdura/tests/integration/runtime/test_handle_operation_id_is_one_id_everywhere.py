@@ -132,5 +132,5 @@ async def test_a_handles_id_is_the_same_in_agent_code_its_row_and_its_ready_item
         assert "reference" not in fields
 
     state = await host.read(read_test_context_state, run.context_id)
-    held = state.operations.require(OperationId(operation_id))
+    held = state.operation(OperationId(operation_id))
     assert str(held.request.name) == "shell.invocation"

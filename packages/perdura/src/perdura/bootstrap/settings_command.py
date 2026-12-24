@@ -176,9 +176,8 @@ async def open_settings_command(
                     instance_secrets_dir(paths.instance_dir),
                 ),
             )
-            # No `MemoryRuntimes`/`register_host_data_plane_declarations` here:
-            # both exist only for a live Job's Data Plane, which this composition
-            # mode never opens, and a second `MemoryRuntimes` construction site
+            # No `MemoryRuntimes` here: it exists only for the Data Plane of a live
+            # Context, which this composition mode never opens, and a second `MemoryRuntimes` construction site
             # would violate the single-holder architecture invariant
             # (rule `memory-runtimes-constructed-once`).
             instance_state_provider = InstanceStateProvider()

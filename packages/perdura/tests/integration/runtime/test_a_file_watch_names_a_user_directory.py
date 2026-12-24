@@ -18,6 +18,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.context_view import ContextView
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -28,8 +29,6 @@ from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
@@ -72,11 +71,11 @@ _WAKE_REPORT_AND_RETURN = (
 )
 
 
-def _subscription(snapshot: ContextState) -> FileEventSource | None:
+def _subscription(snapshot: ContextView) -> FileEventSource | None:
     return next(
         (
             record.subscription.source
-            for record in snapshot.events.subscriptions
+            for record in snapshot.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory is not None
         ),
@@ -84,11 +83,11 @@ def _subscription(snapshot: ContextState) -> FileEventSource | None:
     )
 
 
-def _fires(snapshot: ContextState) -> int:
+def _fires(snapshot: ContextView) -> int:
     return next(
         (
             record.fire_count
-            for record in snapshot.events.subscriptions
+            for record in snapshot.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory is not None
         ),
@@ -96,12 +95,12 @@ def _fires(snapshot: ContextState) -> int:
     )
 
 
-def _latest(snapshot: ContextState) -> InferenceAdmission:
-    return max(snapshot.code_runs.admissions, key=lambda item: float(item.admitted_at))
+def _latest(snapshot: ContextView) -> InferenceAdmission:
+    return max(snapshot.inferences, key=lambda item: float(item.admitted_at))
 
 
-def _parked(snapshot: ContextState) -> bool:
-    return parked(snapshot) and inference_read_facts(snapshot)[-1].phase is (
+def _parked(snapshot: ContextView) -> bool:
+    return parked(snapshot) and snapshot.inference_facts[-1].phase is (
         RunPhase.SUCCEEDED
     )
 
@@ -175,7 +174,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
         )
         first_fire = next(
             record.last_fired_message_id
-            for record in first_wake.events.subscriptions
+            for record in first_wake.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory == str(real.resolve())
         )
@@ -197,7 +196,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
         )
         second_fire = next(
             record.last_fired_message_id
-            for record in second_wake.events.subscriptions
+            for record in second_wake.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory == str(real.resolve())
         )

@@ -51,6 +51,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     InferenceTurnRecord,
     NamespaceView,
+    NamingFigures,
     TurnFigures,
 )
 from perdura.kernel.context.context_sections import (
@@ -116,6 +117,7 @@ from perdura.kernel.messaging.rows import (
 )
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.operation.send_lookups import SEND_LOOKUPS
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
 from perdura.kernel.run.configuration_parts import (
     RunConfigurationPart,
@@ -146,6 +148,19 @@ def _text(value: object) -> str | None:
 
 def _figures(model: type[BaseModel], row: BaseModel) -> str:
     return model.model_validate(row).model_dump_json(exclude_defaults=True)
+
+
+def _naming_figures(row: InferenceAdmission) -> str | None:
+    if row.name is None or row.origin.run_id is None:
+        return None
+    ended = None if row.lifecycle is None else row.lifecycle.settled_at
+    return NamingFigures(
+        inference_id=row.origin.operation_id,
+        run_id=row.origin.run_id,
+        at=row.admitted_at if ended is None else ended,
+        model_id=row.name.model_id,
+        usage=row.name.usage,
+    ).model_dump_json(exclude_defaults=True)
 
 
 def _message_figures(row: PostedCommunicationMessage) -> str | None:
@@ -354,6 +369,7 @@ INFERENCE = RowKind(
             else str(row.communication_origin.message_id)
         ),
         "continues": lambda row: _text(row.continued_from),
+        "figures": _naming_figures,
         "legacy_run": lambda row: _text(row.origin.run_id),
         "owes_results": lambda row: _when(
             row.owes_results and row.origin.run_id is not None
@@ -441,6 +457,7 @@ OPERATION = RowKind(
         "sent": _sent_message,
         # The Operation whose result a call read and returned.
         "read_result_of": _operation_read,
+        **SEND_LOOKUPS,
     },
 )
 

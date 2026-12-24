@@ -11,6 +11,7 @@ import pytest
 from helpers.context_completion import (
     wait_for_store_completion,
 )
+from helpers.context_view import view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
@@ -199,8 +200,8 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
                         inference.activation_requested.wait,
                         RUNTIME_OBSERVATION_BUDGET_SECONDS,
                     )
-                snapshot = host_server_state(host.app).services.runtime.resident_state(
-                    context_id
+                snapshot = await view_context(
+                    host_server_state(host.app).services.runtime, context_id
                 )
                 (account,) = (
                     admission.account
@@ -260,12 +261,12 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
                     "reason": "bot_first_unavailable",
                     "required_user_action": "send_first_message",
                 }
-                pending = host_server_state(host.app).services.runtime.resident_state(
-                    context_id
+                pending = await view_context(
+                    host_server_state(host.app).services.runtime, context_id
                 )
                 (activation,) = (
                     operation
-                    for operation in pending.operations.operations
+                    for operation in pending.operations
                     if operation.request.name == "im.activation"
                 )
                 assert activation.outcome is None
@@ -276,7 +277,7 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
                             frame.body, schema_version=frame.schema_version
                         ).operation_id
                         == activation.operation_id
-                        for frame in pending.inbox.all_entries()
+                        for frame in pending.inputs
                     )
                 work = next(
                     double for double in doubles if double.app_id == "cli_scanned"
@@ -296,14 +297,14 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
                 state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(context_id),
-                    predicate=lambda current: current.operations.require(
+                    predicate=lambda current: current.operation(
                         activation.operation_id
                     ).outcome
                     is not None,
                     what="the first message completes the pending activation",
                 )
                 assert (
-                    state.operations.require(activation.operation_id).outcome
+                    state.operation(activation.operation_id).outcome
                     is OperationOutcome.SUCCEEDED
                 )
                 if isinstance(inference, NativeCommunicationInference):
@@ -328,21 +329,20 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
                         root,
                         context_id,
                         context="IM required action final result",
-                        step_index=4,
                     )
                 assert report == {
                     "status": "attached_by_first_message",
                     "session": incoming.chat_id,
                     "verified": False,
                 }
-                final = host_server_state(host.app).services.runtime.resident_state(
-                    context_id
+                final = await view_context(
+                    host_server_state(host.app).services.runtime, context_id
                 )
                 assert (
                     sum(
                         isinstance(message.content, TextMessageContent)
                         and message.content.text == incoming.text
-                        for message in final.communication.all_messages()
+                        for message in final.messages
                     )
                     == 1
                 )

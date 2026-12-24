@@ -36,14 +36,14 @@ async def test_each_sequential_code_run_records_its_own_reads(
                 state = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state, number=number: len(state.code_runs.settled)
+                    predicate=lambda state, number=number: len(state.code_run_ends)
                     >= number
-                    and state.code_runs.namespace_view is not None
-                    and state.code_runs.namespace_view.claim_id
-                    == state.code_runs.settled[number - 1].claim.claim_id,
+                    and state.namespace_view is not None
+                    and state.namespace_view.claim_id
+                    == state.code_run_ends[number - 1].claim.claim_id,
                     what=f"namespace view for CodeRun {number}",
                 )
-                view = state.code_runs.namespace_view
+                view = state.namespace_view
                 assert view is not None
                 observed.append("inventory" in view.observed().read_public_paths)
             assert observed == [False, True, False]
@@ -103,12 +103,12 @@ async def test_overlapping_code_runs_keep_their_reads_separate(
             state = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: len(state.code_runs.running) >= 2,
+                predicate=lambda state: len(state.running_code) >= 2,
                 what="both readers to be running",
             )
             claims = {
                 record.title: record.claim_id
-                for record in state.code_runs.records
+                for record in state.code_runs
                 if record.title in {"reader x", "reader y"}
             }
             assert set(claims) == {"reader x", "reader y"}
@@ -121,12 +121,12 @@ async def test_overlapping_code_runs_keep_their_reads_separate(
                     server,
                     context_id=context,
                     predicate=lambda state, claim=claims[title]: (
-                        state.code_runs.namespace_view is not None
-                        and state.code_runs.namespace_view.claim_id == claim
+                        state.namespace_view is not None
+                        and state.namespace_view.claim_id == claim
                     ),
                     what=f"the {title} namespace observation",
                 )
-                view = state.code_runs.namespace_view
+                view = state.namespace_view
                 assert view is not None
                 reads = view.observed().read_public_paths
                 assert own in reads

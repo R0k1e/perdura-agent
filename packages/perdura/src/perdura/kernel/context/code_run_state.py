@@ -129,6 +129,19 @@ class ContextInferenceOrigin(BaseModel):
     input_message_id: MessageId
 
 
+class NamingFigures(BaseModel):
+    """What naming a released Run cost, kept beside the Inference it became."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    inference_id: OperationId
+    run_id: RunId
+    # When the Inference ended, or was admitted while it is open.
+    at: OccurredAt
+    model_id: str
+    usage: UsageMetrics
+
+
 def inference_public_id(origin: ContextInferenceOrigin) -> InferenceAddress:
     """Project the existing execution address contract at its read boundary."""
     return InferenceAddress(

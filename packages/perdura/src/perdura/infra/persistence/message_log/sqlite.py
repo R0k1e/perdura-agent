@@ -193,11 +193,8 @@ from .receipt_work import (
     write_receipt_work_on,
 )
 from .record_payload import pack_record_payload, unpack_record_payload
-from .result_blobs import (
-    RESULT_BODY_PARTITIONS,
-    compacted_result_payload,
-    publish_result_body,
-)
+from .result_blobs import RESULT_BODY_PARTITIONS
+from .result_bodies import compacted_result_payload, publish_result_body
 from .run_configuration import read_run_configuration
 from .schema import (
     CURRENT_MESSAGE_LOG_GENERATION,

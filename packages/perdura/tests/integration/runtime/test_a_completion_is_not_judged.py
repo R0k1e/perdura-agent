@@ -236,16 +236,15 @@ async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
                     server,
                     context_id=str(context_id),
                     predicate=lambda state: any(
-                        note.text == NATIVE_REPORT_RETURN_REPLY
-                        for note in state.code_runs.notes
+                        note.text == NATIVE_REPORT_RETURN_REPLY for note in state.notes
                     ),
                     what="the WorkItem completion CodeRun and its inference to settle",
                 )
-                (settled,) = settled_state.code_runs.settled
+                (settled,) = settled_state.code_run_ends
                 assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
                 assert all(
                     [str(ref.message_id) for ref in item.refs] == [opening_id]
-                    for item in settled_state.work.items
+                    for item in settled_state.work_items
                 )
                 output = await read_written_json_object(
                     instance,

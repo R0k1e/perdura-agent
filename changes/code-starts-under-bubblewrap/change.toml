@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "code-starts-under-bubblewrap"
+
+[change.source]
+kind = "human_direction"
+summary = "The first Linux run of the batch fails widely: no code process starts because the bubblewrap profile binds a directory that nothing creates, and a group of unit tests and three single tests fail for causes of their own."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized one member that repairs the failures of the Linux run at their causes and adds a check, run on every platform, that each source bubblewrap requires exists at launch."
+
+[change.contract]
+version = 1
+approved_base = "6cbd0fdaccf74b30fee7d9bd82f359024e2591a6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every directory and file that a bubblewrap command requires as a source exists when the command starts, for a CodeRun, a Shell command and an App command."
+acceptance = ["A test renders the bubblewrap command of real launches on every platform and names each required source that does not exist.", "No profile grants a directory that nothing writes or creates."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The declarations an Agent reads do not depend on whether an optional package was installed when they were first written."
+acceptance = ["Declarations written without the optional package are replaced once it is present."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Observing an idle open Context costs only the size of its files, and the tests of the Linux run fail only for defects of the product."
+acceptance = ["The limit of the observation test is unchanged and its cost is lower.", "Web transfer tests hold their files as a live CodeRun does."]
+
+[change.contract.autonomy]
+allowed = ["Remove a granted directory without a writer", "Choose the form of the check", "Update tests and helpers that name the removed directory", "Correct a stale test name in the workflow"]
+requires_confirmation = ["Any wider file authority of a sandbox", "Any wider test limit"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Remove the unused step output directory, bind the Context environment only where it exists for an App command, and check required sources of real launches."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Include the presence of optional declaration sources in the validity of a written declaration document."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "Reuse the figures of an unchanged Context, hold the source in the web transfer helper, and prove that the closed-channel test ran its code."

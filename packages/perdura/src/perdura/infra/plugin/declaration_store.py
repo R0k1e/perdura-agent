@@ -20,6 +20,7 @@ from perdura.app.plugin_host.validation.model import (
     RuleSeverity,
 )
 from perdura.infra.plugin.package_archive import PluginDeclarationValidator
+from perdura.infra.plugin.validation_rules import check_python_dependencies
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.instance_cache import CacheArea, InstanceCache
 from perdura.primitive.durable_io import make_directories
@@ -85,11 +86,15 @@ def declaration_key(
     source_digest: str | None = None,
     *,
     format_revision: int = PLUGIN_DECLARATION_FORMAT_REVISION,
+    without_dependencies: bool = False,
 ) -> str:
     """The directory name of one document.
 
     It names the package digest, the generator sources and the document format
-    revision, so a document written under another revision is never found.
+    revision, so a document written under another revision is never found. A
+    Plugin may read signatures from an optional package it declares. A document
+    written while a declared package was missing has a name of its own, so it
+    serves only until the package is there.
     """
 
     sources = (
@@ -97,7 +102,10 @@ def declaration_key(
         if source_digest is None
         else source_digest
     )
-    return hashlib.sha256(f"{digest}:{sources}:{format_revision}".encode()).hexdigest()
+    named = f"{digest}:{sources}:{format_revision}"
+    if without_dependencies:
+        named += ":without-dependencies"
+    return hashlib.sha256(named.encode()).hexdigest()
 
 
 class _RejectedDeclaration(Exception):
@@ -125,7 +133,8 @@ class PluginDeclarationStore:
         self._area: CacheArea = cache.area(PLUGIN_DECLARATIONS_AREA)
         self._validator = validator
         self._shipped_root = shipped_root
-        self._results: dict[PluginContentDigest, PluginValidationResult] = {}
+        # By document name, so a package installed meanwhile is seen.
+        self._results: dict[str, PluginValidationResult] = {}
         self._admitted: set[PluginContentDigest] = set()
 
     @property
@@ -139,7 +148,7 @@ class PluginDeclarationStore:
         return admitted if _has_shipped_documents(self._shipped_root) else 0
 
     def shipped_declarations(
-        self, digest: PluginContentDigest
+        self, manifest: PluginManifest, digest: PluginContentDigest
     ) -> PluginDeclarationDocument:
         """The document shipped for `digest`; no other source and no admission.
 
@@ -147,14 +156,14 @@ class PluginDeclarationStore:
         missing document means the code was not built.
         """
 
-        document = self._shipped(digest)
-        if document is None:
+        shipped = self._shipped(self._key(manifest, digest), digest)
+        if shipped is None or shipped.declarations is None:
             raise ValueError(
                 "A core plugin's shipped declaration document is missing; "
                 f"digest={digest} root={self._shipped_root}; regenerate it with "
                 "the checkout's prepare step or reinstall"
             )
-        return document
+        return shipped.declarations
 
     def validate_declarations(
         self,
@@ -163,9 +172,10 @@ class PluginDeclarationStore:
         *,
         content_digest: PluginContentDigest,
     ) -> PluginValidationResult:
-        shipped = self._shipped(content_digest)
+        key = self._key(manifest, content_digest)
+        shipped = self._shipped(key, content_digest)
         if shipped is not None:
-            return self._results[content_digest]
+            return shipped
 
         def build(staging: Path) -> None:
             admitted = self._validator(
@@ -182,36 +192,46 @@ class PluginDeclarationStore:
             (staging / _DOCUMENT_NAME).write_text(
                 document.model_dump_json(), encoding="utf-8"
             )
-            self._results[content_digest] = admitted
+            self._results[key] = admitted
             self._admitted.add(content_digest)
 
         def verify(entry: Path) -> bool:
             return _read_document(entry, content_digest) is not None
 
         try:
-            entry = self._area.hold_for_lifetime(
-                declaration_key(content_digest), build=build, verify=verify
-            )
+            entry = self._area.hold_for_lifetime(key, build=build, verify=verify)
         except _RejectedDeclaration as rejected:
             return rejected.result
-        if content_digest not in self._results:
-            self._results[content_digest] = PluginValidationResult(
+        if key not in self._results:
+            self._results[key] = PluginValidationResult(
                 declarations=_read_document(entry, content_digest)
             )
-        return self._results[content_digest]
+        return self._results[key]
 
-    def _shipped(self, digest: PluginContentDigest) -> PluginDeclarationDocument | None:
-        """The shipped or already read document of `digest`, decoded once."""
+    def _key(self, manifest: PluginManifest, digest: PluginContentDigest) -> str:
+        """The document to use: a complete one, else one for what is installed."""
 
-        completed = self._results.get(digest)
+        complete = declaration_key(digest)
+        if (
+            self._shipped(complete, digest) is not None
+            or _read_document(self.root / complete, digest) is not None
+            or not check_python_dependencies(manifest)
+        ):
+            return complete
+        return declaration_key(digest, without_dependencies=True)
+
+    def _shipped(
+        self, key: str, digest: PluginContentDigest
+    ) -> PluginValidationResult | None:
+        """The shipped or already read document named `key`, decoded once."""
+
+        completed = self._results.get(key)
         if completed is None and self._shipped_root is not None:
-            document = _read_document(
-                self._shipped_root / declaration_key(digest), digest
-            )
+            document = _read_document(self._shipped_root / key, digest)
             if document is not None:
                 completed = PluginValidationResult(declarations=document)
-                self._results[digest] = completed
-        return None if completed is None else completed.declarations
+                self._results[key] = completed
+        return completed
 
 
 def _has_shipped_documents(shipped_root: Path | None) -> bool:

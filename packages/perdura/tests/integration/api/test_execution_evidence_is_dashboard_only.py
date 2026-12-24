@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -69,12 +70,11 @@ async def test_public_and_agent_reads_keep_execution_evidence_on_dashboard(
         async with open_lane_host(root) as host:
             context_id = await permitted_personal_context(host)
             execution_id = await converse(host, context_id, "Read the retained reply")
-            state = await host_server_state(host.app).services.runtime.snapshot(
-                ContextId(context_id)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
-            (code_run,) = state.code_runs.settled
+            (code_run,) = state.code_run_ends
             assert code_run.outcome is CodeRunOutcome.SUCCEEDED, code_run.traceback
-            assert not state.steps
             channel_id = operator_channel_id(ContextId(context_id))
             channel_path = f"/api/v1/contexts/{context_id}/channels/{channel_id}"
             for path in (

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import view_context
 from helpers.native_external_runs import native_external_runs
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.context import ExecutionSettings
@@ -133,7 +134,7 @@ async def test_instance_catalog_admission_succeeds_beside_quarantined_context(
                 deadline=create_local_deadline(5),
             )
         with pytest.raises(ContextRuntimeUnavailableError):
-            await opened.contexts.snapshot(broken)
+            await view_context(opened.contexts, broken)
 
         resources = opened.instance.instance_resource_service()
         package_record = await resources.prepare(
@@ -164,7 +165,9 @@ async def test_instance_catalog_admission_succeeds_beside_quarantined_context(
         assert admitted is not None
         assert admitted.content_digest == content_digest
         assert admitted.package_id == package_record.resource_id
-        assert (await opened.contexts.snapshot(sibling)).record.context_id == sibling
+        assert (
+            await view_context(opened.contexts, sibling)
+        ).record.context_id == sibling
         assert opened.instance.control_plane_fault is None
 
         with sqlite_transaction(context_store_path(tmp_path, broken)) as connection:
@@ -174,4 +177,6 @@ async def test_instance_catalog_admission_succeeds_beside_quarantined_context(
         assert restarted.instance.state.plugins.package(
             plugin_name, plugin_version
         ) == (admitted)
-        assert (await restarted.contexts.snapshot(sibling)).record.context_id == sibling
+        assert (
+            await view_context(restarted.contexts, sibling)
+        ).record.context_id == sibling

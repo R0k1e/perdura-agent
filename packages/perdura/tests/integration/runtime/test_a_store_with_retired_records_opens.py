@@ -15,19 +15,15 @@ import shutil
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import post_directed_message
-from helpers.host_context_observation import (
-    latest_inference_phase,
-    parked,
-    wait_for_context_state,
-)
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -56,34 +52,32 @@ def _reads(request: dict[str, object], text: str) -> bool:
     return all(word in shown for word in re.split(r'[\\\s"]+', text))
 
 
-def _agent_subscriptions(state: ContextState) -> dict[str, tuple[int, str]]:
+def _agent_subscriptions(state: ContextView) -> dict[str, tuple[int, str]]:
     return {
         record.subscription.source.kind.value: (
             record.fire_count,
             record.status.value,
         )
-        for record in state.events.subscriptions
+        for record in state.subscriptions
         if record.subscription.origin.value == "agent"
     }
 
 
-def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
-    return tuple(
-        item for item in state.code_runs.admissions if item.lifecycle is not None
-    )
+def _inferences(state: ContextView) -> tuple[InferenceAdmission, ...]:
+    return tuple(item for item in state.inferences if item.lifecycle is not None)
 
 
-def _native_inference_count(state: ContextState) -> int:
+def _native_inference_count(state: ContextView) -> int:
     """How many Inferences this build ran; the converted one asked nothing."""
 
     return sum(1 for item in _inferences(state) if item.origin.run_id is None)
 
 
-def _reads_its_last_settlement(state: ContextState) -> bool:
+def _reads_its_last_settlement(state: ContextView) -> bool:
     """Whether the latest inference read the latest CodeRun's settlement."""
 
     latest = _inferences(state)[-1]
-    return state.code_runs.records[-1].settled_message_id in (
+    return state.code_runs[-1].settled_message_id in (
         latest.origin.input_message_id,
         *latest.additional_input_ids,
     )
@@ -120,13 +114,13 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
                 len(
                     [
                         record
-                        for record in opened.code_runs.records
+                        for record in opened.code_runs
                         if record.inference_id == released.origin.operation_id
                     ]
                 )
                 == 1
             )
-            assert latest_inference_phase(opened) is RunPhase.SUCCEEDED
+            assert opened.latest_phase is RunPhase.SUCCEEDED
             cancellation = inference.received_payloads[0]
             assert _reads(cancellation, " ".join((*_COMMAND, _SCHEDULE)))
             assert _agent_subscriptions(opened) == {
@@ -163,7 +157,7 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
                 if _reads(request, "order.txt")
             )
             assert _reads(firing, _TEXT)
-            told = woken.code_runs.settled[-1]
+            told = woken.code_run_ends[-1]
             assert told.decision is not None and told.decision.reason == _TEXT
             await post_directed_message(host, context, "Are you there?")
             answered = await wait_for_context_state(
@@ -174,7 +168,7 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
                 and parked(state),
                 what="the Agent to answer",
             )
-        assert latest_inference_phase(answered) is RunPhase.SUCCEEDED
+        assert answered.latest_phase is RunPhase.SUCCEEDED
         async with open_lane_host(root) as host:
             await post_directed_message(host, context, "And after a restart?")
             again = await wait_for_context_state(
@@ -185,5 +179,5 @@ async def test_an_agent_with_retired_records_opens_hears_its_files_and_answers(
                 and parked(state),
                 what="the Agent to answer after a restart",
             )
-    assert again.code_runs.settled == answered.code_runs.settled
+    assert again.code_run_ends == answered.code_run_ends
     assert len(_inferences(again)) == len(_inferences(answered)) + 1

@@ -15,6 +15,7 @@ import perdura.infra.persistence.message_log.generation_upgrade as generation_up
 import perdura.infra.persistence.message_log.schema as schema
 import perdura.infra.persistence.message_log.sqlite as sqlite_adapter
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -38,7 +39,6 @@ from perdura.infra.persistence.message_log.payload_bytes import decode_payload_b
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.runtime.sandbox import process_ipc
 from perdura.kernel.context.metadata_commands import CHANGE_CONTEXT_METADATA
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -292,8 +292,8 @@ def _transaction_prefix(
     return high_water, position, messages, edits
 
 
-def _code_run_settled(state: ContextState, claim_id: MessageId) -> bool:
-    return any(item.claim.claim_id == claim_id for item in state.code_runs.settled)
+def _code_run_settled(state: ContextView, claim_id: MessageId) -> bool:
+    return any(item.claim.claim_id == claim_id for item in state.code_run_ends)
 
 
 def _reply_operation(root: Path, operation_id: str) -> NativeOperationRecord | None:
@@ -367,14 +367,14 @@ async def test_a_killed_reply_send_keeps_the_outcome_and_effect(
             what="the CodeRun interrupted around the reply send to settle",
         )
         # A Context reopened with its CodeRun settled loads its history when asked.
-        state = await host_server_state(reopened).services.runtime.snapshot(
-            ContextId(original.context_id)
+        state = await view_context(
+            host_server_state(reopened).services.runtime, ContextId(original.context_id)
         )
-        assert state.operations.require(original.operation_id) == original
+        assert state.operation(original.operation_id) == original
         assert (
             sum(
                 _REPLY_PROBE_TEXT in message.model_dump_json()
-                for message in state.communication.all_messages()
+                for message in state.messages
             )
             == 1
         )
@@ -493,10 +493,11 @@ async def test_a_killed_syscall_result_keeps_only_committed_resource_bytes(
             what="the interrupted CodeRun and operation to settle",
         )
         # A Context reopened with its CodeRun settled loads its history when asked.
-        state = await host_server_state(reopened).services.runtime.snapshot(
-            ContextId(interrupted.context_id)
+        state = await view_context(
+            host_server_state(reopened).services.runtime,
+            ContextId(interrupted.context_id),
         )
-        settled = state.operations.require(proposed.operation_id)
+        settled = state.operation(proposed.operation_id)
         if cut == "after-commit":
             assert settled.succeeded_result == proposed.result
             assert body.read_bytes() == reference.checked_body(proposed.result.value)
@@ -520,10 +521,11 @@ async def test_a_killed_syscall_result_keeps_only_committed_resource_bytes(
                 what="the restored CodeRun to open",
             )
             # A Context reopened with its CodeRun settled loads its history when asked.
-            snapshot_state = await host_server_state(
-                restored
-            ).services.runtime.snapshot(ContextId(interrupted.context_id))
-            assert snapshot_state.operations.require(proposed.operation_id) == settled
+            snapshot_state = await view_context(
+                host_server_state(restored).services.runtime,
+                ContextId(interrupted.context_id),
+            )
+            assert snapshot_state.operation(proposed.operation_id) == settled
 
 
 @pytest.mark.anyio

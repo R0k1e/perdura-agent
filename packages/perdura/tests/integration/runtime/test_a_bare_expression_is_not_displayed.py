@@ -52,7 +52,7 @@ async def test_a_bare_name_writes_nothing_and_a_later_print_does(
     assert inference.request_count == 5
 
     assert run.output == _ANSWER
-    settled = run.state.code_runs.settled
+    settled = run.state.code_run_ends
     assert [item.outcome for item in settled] == [CodeRunOutcome.SUCCEEDED] * 4
     assert [item.stdout_tail for item in settled] == ["", "", f"{_ANSWER}\n", ""]
     assert settled[1].value_excerpt == repr(_ANSWER)
@@ -96,7 +96,7 @@ async def test_the_last_of_several_bare_expressions_is_the_value(
     assert inference.request_count == 2
 
     assert run.output == output
-    (settled,) = run.state.code_runs.settled
+    (settled,) = run.state.code_run_ends
     assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
     assert settled.stdout_tail == ""
 

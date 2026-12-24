@@ -109,23 +109,21 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
                     item.origin.input_message_id == activation_id
                     and item.lifecycle is not None
                     and item.lifecycle.phase is InferencePhase.SUCCEEDED
-                    for item in state.code_runs.admissions
+                    for item in state.inferences
                 ),
                 what="the worker to settle the exact activation Message",
             )
             (activated,) = (
                 item
-                for item in observed.code_runs.admissions
+                for item in observed.inferences
                 if item.origin.input_message_id == activation_id
                 and item.lifecycle is not None
             )
-            (code,) = observed.code_runs.records_of(
-                inference_public_id(activated.origin)
-            )
-            settlement = observed.code_runs.settlement(code.code_run_id)
+            (code,) = observed.code_runs_of(inference_public_id(activated.origin))
+            settlement = observed.code_run_end(code.code_run_id)
             assert settlement is not None
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement.traceback
-            assert observed.work.items == ()
+            assert observed.work_items == ()
             worker = await wait_for_store_outcome(store_root, ContextId(worker_id))
             written = worker.output
             assert isinstance(written, dict), worker

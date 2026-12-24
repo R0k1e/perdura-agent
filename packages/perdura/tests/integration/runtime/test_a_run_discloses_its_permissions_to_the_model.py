@@ -9,6 +9,7 @@ import pytest
 from helpers.context_completion import (
     wait_for_store_completion,
 )
+from helpers.context_view import view_context
 from helpers.host_context_observation import (
     wait_for_context_state,
 )
@@ -109,9 +110,9 @@ async def test_configured_model_search_uses_no_object_approval_card(
                 await wait_for_context_state(
                     state,
                     context_id=str(owner),
-                    predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
-                    and snapshot.code_runs.active_inference() is None
-                    and not snapshot.code_runs.pending,
+                    predicate=lambda snapshot: bool(snapshot.inferences)
+                    and snapshot.active_inference is None
+                    and not snapshot.open_code_runs,
                     what="the real Agent reporting its model search result",
                 )
                 async with httpx.AsyncClient(
@@ -297,10 +298,10 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
                     assert "status_code" not in details
                 else:
                     assert details["status_code"] == 403
-                native = state.services.runtime.resident_state(owner)
+                native = await view_context(state.services.runtime, owner)
                 handles = [
                     operation
-                    for operation in native.operations.operations
+                    for operation in native.operations
                     if isinstance(operation.request.arguments, dict)
                     and isinstance(operation.request.arguments.get("identity"), dict)
                     and operation.request.arguments["identity"].get("kind")

@@ -67,7 +67,7 @@ async def test_a_failed_code_run_logs_the_cause_the_agent_is_shown(
         state = await host.read(read_test_context_state, ContextId(run.context_id))
         (failed,) = (
             settled
-            for settled in state.code_runs.settled
+            for settled in state.code_run_ends
             if settled.outcome is CodeRunOutcome.FAILED
         )
         assert "LookupError: the ledger has no row for this key" in failed.detail

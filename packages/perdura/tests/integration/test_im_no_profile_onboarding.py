@@ -17,6 +17,7 @@ import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
 from helpers.context_completion import RunOutcomeStatus, wait_for_store_completion
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.network_egress import configured_transport_egress
@@ -655,7 +656,9 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
                 assert setup["platform"] == "email"
                 assert setup["name"] == "default"
                 runtime = host_server_state(app).services.runtime
-                snapshot = await runtime.snapshot(RuntimeContextId(started.context_id))
+                snapshot = await view_context(
+                    runtime, RuntimeContextId(started.context_id)
+                )
                 declarations = snapshot.record.declarations
                 if expected_servers is None:
                     assert setup["status"] == "failed"
@@ -706,7 +709,7 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
                     )
                 parent_id = snapshot.record.parent_context_id
                 assert parent_id is not None
-                parent = await runtime.snapshot(parent_id)
+                parent = await view_context(runtime, parent_id)
                 for item in parent.record.declarations.plugin_configurations:
                     if str(item.name) != "email":
                         continue
@@ -1206,8 +1209,9 @@ setup_handle = comms.email.setup.refresh(setup_handle.session_id)
                 output = await read_written_json_object(
                     store_root, ContextId(context_id), context="Microsoft email sign-in"
                 )
-                snapshot = await host_server_state(app).services.runtime.snapshot(
-                    RuntimeContextId(context_id)
+                snapshot = await view_context(
+                    host_server_state(app).services.runtime,
+                    RuntimeContextId(context_id),
                 )
         declarations = snapshot.record.declarations
         challenge = output["challenge"]

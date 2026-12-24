@@ -53,8 +53,8 @@ Context shared roots, workspaces and named directories requested by
 active Events. Agent Events remain Context-owned after the CodeRun that registered them settles,
 and are then observed under the Context's current configuration, so a release that
 changes a Builtin does not end them. A Context with
-no active explicit file Event holds no OS watch, and no database, environment,
-step-output, or memory directory is watched. Generated and vendored trees inside a watched workspace
+no active explicit file Event holds no OS watch, and no database, environment
+or memory directory is watched. Generated and vendored trees inside a watched workspace
 are filtered out. Changes arrive already coalesced, so one batch costs one read
 of Context state before submitting `record.external_event_fire`. Webhook delivery
 is reconciled through the Instance webhook target state. None of these adapters

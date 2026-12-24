@@ -21,6 +21,7 @@ import psutil
 import pytest
 from helpers.app_plugins import APP_PLUGIN, APP_VERSION, ship_app_plugin
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -55,8 +56,6 @@ from perdura.infra.process.process_liveness import (
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -80,7 +79,7 @@ def _children(host: LaneHost, parent_id: str) -> list[str]:
     ]
 
 
-async def _state(host: LaneHost, context_id: str, predicate, what: str) -> ContextState:
+async def _state(host: LaneHost, context_id: str, predicate, what: str) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
@@ -89,31 +88,31 @@ async def _state(host: LaneHost, context_id: str, predicate, what: str) -> Conte
     )
 
 
-def _closed(state: ContextState) -> bool:
+def _closed(state: ContextView) -> bool:
     return state.record.lifecycle is ContextLifecycle.CLOSED
 
 
-def _settled(state: ContextState) -> bool:
+def _settled(state: ContextView) -> bool:
     """The Context's latest Run returned or finally failed."""
 
     return run_outcome(state).status is not RunOutcomeStatus.PENDING
 
 
-def _inference_error(state: ContextState, inference_id: str) -> object:
+def _inference_error(state: ContextView, inference_id: str) -> object:
     (fact,) = [
         item
-        for item in inference_read_facts(state)
+        for item in state.inference_facts
         if str(item.inference_id) == str(inference_id)
     ]
     return fact.error
 
 
-def _ended(state: ContextState) -> int:
+def _ended(state: ContextView) -> int:
     """How many inferences of the Context have ended."""
 
     return sum(
         item.lifecycle is not None and item.lifecycle.phase is not InferencePhase.QUEUED
-        for item in state.code_runs.admissions
+        for item in state.inferences
     )
 
 
@@ -139,16 +138,16 @@ async def _eventually_children(host: LaneHost, parent_id: str) -> list[str]:
     return children
 
 
-def _current(host: LaneHost, context_id: str) -> ContextState:
-    return host_server_state(host.app).services.runtime.resident_state(
-        ContextId(context_id)
+async def _current(host: LaneHost, context_id: str) -> ContextView:
+    return await view_context(
+        host_server_state(host.app).services.runtime, ContextId(context_id)
     )
 
 
-def _responsible(state: ContextState) -> ContextEndpointDescriptor:
+def _responsible(state: ContextView) -> ContextEndpointDescriptor:
     endpoint_id = state.record.responsible_endpoint_id
     assert endpoint_id is not None
-    descriptor = state.communication.endpoint(endpoint_id).endpoint.descriptor
+    descriptor = state.endpoint(endpoint_id).endpoint.descriptor
     assert isinstance(descriptor, ContextEndpointDescriptor)
     return descriptor
 
@@ -244,7 +243,7 @@ await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))
                 )
             )
             opened = await converse(host, personal_id, "Remind me every hour.")
-            personal = _current(host, personal_id)
+            personal = await _current(host, personal_id)
             assert _inference_error(personal, opened) is None
             (workspace_id,) = [
                 child for child in _children(host, personal_id) if child != operator_id
@@ -256,19 +255,21 @@ await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))
                 "workspace parked after starting its helper",
             )
             # Each CodeRun the workspace ran succeeded.
-            settled = parked_workspace.code_runs.settled
+            settled = parked_workspace.code_run_ends
             assert settled and all(
                 item.outcome is CodeRunOutcome.SUCCEEDED for item in settled
             ), settled
             (helper_id,) = _children(host, workspace_id)
             await _state(host, helper_id, parked, "helper parked")
-            workspace = _current(host, workspace_id)
+            workspace = await _current(host, workspace_id)
             assert workspace.record.lifecycle is ContextLifecycle.OPEN
-            assert all(
-                item.error is None for item in inference_read_facts(workspace)
-            ), inference_read_facts(workspace)
-            assert _current(host, helper_id).record.lifecycle is ContextLifecycle.OPEN
-            operator_state = _current(host, operator_id)
+            assert all(item.error is None for item in workspace.inference_facts), (
+                workspace.inference_facts
+            )
+            assert (
+                await _current(host, helper_id)
+            ).record.lifecycle is ContextLifecycle.OPEN
+            operator_state = await _current(host, operator_id)
             assert operator_state.record.lifecycle is ContextLifecycle.OPEN
             assert _responsible(workspace).role == WORKSPACE_AGENT_ROLE
             assert (
@@ -291,7 +292,7 @@ await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))
                 item["waits_only_for_reply"] for item in listed.json()["items"]
             } == {False}
 
-            personal_runs = len(_current(host, personal_id).code_runs.admissions)
+            personal_runs = len((await _current(host, personal_id)).inferences)
             archived = await host.http.post(
                 f"/api/v1/workspaces/{workspace_id}:archive",
                 json={
@@ -301,9 +302,7 @@ await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))
             )
             assert archived.status_code == 200, archived.text
             await _state(host, workspace_id, _closed, "the person archived it")
-            assert (
-                len(_current(host, personal_id).code_runs.admissions) == personal_runs
-            )
+            assert len((await _current(host, personal_id)).inferences) == personal_runs
             detail = await host.http.get(f"/ui-api/v1/contexts/{workspace_id}")
             assert detail.json()["reopens_on_message"] is False, detail.text
             refused = await host.http.post(
@@ -312,7 +311,7 @@ await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))
                 headers=headers("to-archived", "to-archived"),
             )
             assert refused.status_code >= 400, refused.text
-            assert _current(host, workspace_id).record.lifecycle is (
+            assert (await _current(host, workspace_id)).record.lifecycle is (
                 ContextLifecycle.CLOSED
             )
 
@@ -333,7 +332,7 @@ None  # perdura-test: report returned""",
                 )
             )
             reopened = await converse(host, personal_id, "Bring the reminder back.")
-            personal = _current(host, personal_id)
+            personal = await _current(host, personal_id)
             assert _inference_error(personal, reopened) is None
             for context_id in (workspace_id, helper_id):
                 await _state(
@@ -369,7 +368,7 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
         async with open_lane_host(root) as host:
             personal_id = await personal_context_id(host)
             await converse(host, personal_id, "Remind me once.")
-            personal_inferences = len(_current(host, personal_id).code_runs.admissions)
+            personal_inferences = len((await _current(host, personal_id)).inferences)
             (workspace_id,) = _children(host, personal_id)
             (helper_id,) = await _eventually_children(host, workspace_id)
             closed = await _state(
@@ -377,7 +376,7 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
             )
             assert run_outcome(closed).status is RunOutcomeStatus.RETURNED
             # A workspace persists; only its idle child Agent was closed.
-            assert _current(host, workspace_id).record.lifecycle is (
+            assert (await _current(host, workspace_id)).record.lifecycle is (
                 ContextLifecycle.OPEN
             )
             detail = await host.http.get(f"/ui-api/v1/contexts/{helper_id}")
@@ -397,7 +396,7 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
             await _state(host, helper_id, _closed, "reclaimed again once done")
             # Neither end spends a turn of Personal.
             assert (
-                len(_current(host, personal_id).code_runs.admissions)
+                len((await _current(host, personal_id)).inferences)
                 == personal_inferences
             )
 
@@ -441,7 +440,7 @@ async def test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it(
     async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
             personal_id = await personal_context_id(host)
-            personal_inferences = len(_current(host, personal_id).code_runs.admissions)
+            personal_inferences = len((await _current(host, personal_id)).inferences)
             workspace_id = await _create(host, f"mid-reclaim-{sender}")
             (helper_id,) = await _eventually_children(host, workspace_id)
             closing = await _state(
@@ -470,7 +469,7 @@ async def test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it(
                 group.start_soon(send)
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await waiting.wait()
-                assert _current(host, helper_id).record.lifecycle is (
+                assert (await _current(host, helper_id)).record.lifecycle is (
                     ContextLifecycle.CLOSING
                 )
                 finishing.set()
@@ -489,11 +488,11 @@ async def test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it(
             assert run_outcome(answered).status is RunOutcomeStatus.RETURNED
             await _state(host, helper_id, _closed, "reclaimed again once done")
             # The workspace persists, and no end spends a turn of Personal.
-            assert _current(host, workspace_id).record.lifecycle is (
+            assert (await _current(host, workspace_id)).record.lifecycle is (
                 ContextLifecycle.OPEN
             )
             assert (
-                len(_current(host, personal_id).code_runs.admissions)
+                len((await _current(host, personal_id)).inferences)
                 == personal_inferences
             )
 
@@ -610,10 +609,10 @@ async def test_failed_subscribed_and_app_workspaces_stay_open(
                 helper_id,
                 plain_id,
             ):
-                state = _current(host, context_id)
+                state = await _current(host, context_id)
                 assert state.record.lifecycle is ContextLifecycle.OPEN, context_id
                 assert _settled(state), context_id
-            assert run_outcome(_current(host, failed_id)).status is (
+            assert run_outcome(await _current(host, failed_id)).status is (
                 RunOutcomeStatus.FAILED
             )
 
@@ -647,7 +646,7 @@ async def test_an_idle_helper_is_reclaimed_at_host_start(
                 workspace_id = await _create(host, "restart")
                 (helper_id,) = await _eventually_children(host, workspace_id)
                 await _state(host, helper_id, _settled, "the helper returned")
-                assert _current(host, helper_id).record.lifecycle is (
+                assert (await _current(host, helper_id)).record.lifecycle is (
                     ContextLifecycle.OPEN
                 )
         async with open_lane_host(root) as host:
@@ -660,7 +659,7 @@ async def test_an_idle_helper_is_reclaimed_at_host_start(
                         break
                     await anyio.sleep(0.05)
             assert detail.json()["reopens_on_message"] is True, detail.text
-            assert _current(host, workspace_id).record.lifecycle is (
+            assert (await _current(host, workspace_id)).record.lifecycle is (
                 ContextLifecycle.OPEN
             )
 
@@ -693,15 +692,15 @@ def _still_running(launched: frozenset[psutil.Process]) -> list[psutil.Process]:
     return running
 
 
-def _returned(state: ContextState) -> object:
+def _returned(state: ContextView) -> object:
     outcome = run_outcome(state)
     assert outcome.status is RunOutcomeStatus.RETURNED, outcome
     return outcome.output
 
 
-def _reclaimed_or_failed(state: ContextState) -> bool:
+def _reclaimed_or_failed(state: ContextView) -> bool:
     return _closed(state) or any(
-        item.phase is RunPhase.FAILED for item in inference_read_facts(state)
+        item.phase is RunPhase.FAILED for item in state.inference_facts
     )
 
 
@@ -820,7 +819,7 @@ with socket.socket() as sock:
                         await _state(
                             host,
                             helper_id,
-                            lambda state: bool(state.code_runs.settled),
+                            lambda state: bool(state.code_run_ends),
                             "the code that started the listener to settle",
                         )
                         inference.enqueue_response(_SHELL_CANCEL_TURN)
@@ -832,13 +831,13 @@ with socket.socket() as sock:
                     closed = await _state(
                         host, helper_id, _reclaimed_or_failed, "helper finished"
                     )
-                    assert _closed(closed), inference_read_facts(closed)
+                    assert _closed(closed), closed.inference_facts
                     assert _returned(closed) == "finished"
                     assert not process_identity_still_alive(identity)
                     if stop == "cancel":
                         errors = {
                             str(operation.error.code): operation.error.details
-                            for operation in closed.operations.operations
+                            for operation in closed.operations
                             if operation.error is not None
                         }
                         assert "shell_invocation_cancelled" in errors
@@ -902,7 +901,7 @@ async def test_a_reclaimed_workspace_closes_its_browser_and_reopens_without_it(
                 _reclaimed_or_failed,
                 "the browsing helper reclaimed",
             )
-            assert _closed(closed), inference_read_facts(closed)
+            assert _closed(closed), closed.inference_facts
             # The helper's code ended while its session and page were open, and
             # the reclaim closed that browser with the helper.
             assert _returned(closed) == "open about:blank"
@@ -917,7 +916,7 @@ async def test_a_reclaimed_workspace_closes_its_browser_and_reopens_without_it(
                 lambda state: _ended(state) > ended and _reclaimed_or_failed(state),
                 "the reopened helper reclaimed again",
             )
-            assert _closed(again), inference_read_facts(again)
+            assert _closed(again), again.inference_facts
             # Reopening restored no page: the old session is no longer open, and
             # the Agent opened a new one, which the second reclaim closed too.
             returned = _returned(again)

@@ -17,6 +17,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.context_view import ContextView
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -35,7 +36,6 @@ from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.context_observer_supervisor import ObserverRestartPolicy
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
@@ -79,17 +79,17 @@ report""",
 )
 
 
-def _fire_count(snapshot: ContextState) -> int:
+def _fire_count(snapshot: ContextView) -> int:
     return next(
         record.fire_count
-        for record in snapshot.events.subscriptions
+        for record in snapshot.subscriptions
         if isinstance(record.subscription.source, FileEventSource)
         and record.subscription.source.paths == (_WAITED,)
     )
 
 
 async def _advance_the_log(
-    http: httpx.AsyncClient, snapshot: ContextState, title: str
+    http: httpx.AsyncClient, snapshot: ContextView, title: str
 ) -> None:
     """Commit a public change, whose advance reaches the source-binding reconcile."""
 
@@ -167,7 +167,7 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
         )
         fire_id = next(
             record.last_fired_message_id
-            for record in woke.events.subscriptions
+            for record in woke.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.paths == (_WAITED,)
         )
@@ -175,7 +175,7 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
         assert any(
             fire_id
             in (admission.origin.input_message_id, *admission.additional_input_ids)
-            for admission in woke.code_runs.admissions
+            for admission in woke.inferences
         )
         completed = await wait_for_store_completion(
             host.store_root, SDKContextIdentity(str(context_id))

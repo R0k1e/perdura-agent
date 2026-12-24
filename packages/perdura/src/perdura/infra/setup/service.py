@@ -27,7 +27,6 @@ from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.app.application_boundary import MutationCallContext
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.scoped_settings import (
-    ScopedModelsSettingsPatch,
     ScopedSettingsPatch,
 )
 from perdura.app.config.service import ConfigService
@@ -589,11 +588,11 @@ class SetupService:
         model_settings = setup_patch.models
         if model_settings is None:
             return
-        patch = ScopedSettingsPatch(
-            models=ScopedModelsSettingsPatch(
-                default_model_id=model_settings.default_model_id,
-                models=model_settings.models,
-            ),
+        patch = ScopedSettingsPatch.of(
+            {
+                "default_model_id": model_settings.default_model_id,
+                "models": model_settings.models,
+            }
         )
         await self._settings.patch_instance(
             self._settings_runtime,

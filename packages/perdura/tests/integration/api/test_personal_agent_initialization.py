@@ -16,6 +16,7 @@ from threading import Event
 import anyio
 import pytest
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     first_step_full_context,
@@ -73,12 +74,8 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
     inference_public_id,
 )
-from perdura.kernel.context.inference_reading import (
-    InferenceReadFacts,
-    inference_read_facts,
-)
+from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.inbox.inputs import inbox_id
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -242,7 +239,7 @@ async def test_own_dashboard_report_preserves_explicit_object_none(
                 channel_id=operator_channel_id(ContextId(context_id)),
             )
 
-            def names_the_owned_channel(state: ContextState) -> bool:
+            def names_the_owned_channel(state: ContextView) -> bool:
                 return any(
                     isinstance(message.content, InteractionRequestContent)
                     and message.content.request.intent.value == "approval"
@@ -251,7 +248,7 @@ async def test_own_dashboard_report_preserves_explicit_object_none(
                         for permission in message.content.request.permissions
                         for requirement in permission.requirements
                     )
-                    for message in state.communication.messages
+                    for message in state.recent_messages
                 )
 
             # The explicit none stays in force: the report waits on the card
@@ -290,12 +287,12 @@ def _reply_to(incoming: str, reply: str) -> str:
     )
 
 
-def _idle(state: ContextState) -> bool:
+def _idle(state: ContextView) -> bool:
     """Whether every admitted inference ended and no code waits to run."""
     return (
-        bool(inference_read_facts(state))
-        and state.code_runs.active_inference() is None
-        and not state.code_runs.pending
+        bool(state.inference_facts)
+        and state.active_inference is None
+        and not state.open_code_runs
     )
 
 
@@ -305,7 +302,7 @@ async def _initial_execution(
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: bool(inference_read_facts(state))
+        predicate=lambda state: bool(state.inference_facts)
         and (not settled or _idle(state)),
         what="the first Context inference" + (" ending" if settled else " admission"),
     )
@@ -355,16 +352,14 @@ async def _reported_value(
     return ast.literal_eval(reports[0])
 
 
-def _later_runs(snapshot: ContextState, earlier: str) -> tuple[InferenceReadFacts, ...]:
+def _later_runs(snapshot: ContextView, earlier: str) -> tuple[InferenceReadFacts, ...]:
     return tuple(
-        fact
-        for fact in inference_read_facts(snapshot)
-        if str(fact.inference_id) != earlier
+        fact for fact in snapshot.inference_facts if str(fact.inference_id) != earlier
     )
 
 
 def _later_runs_settled(
-    snapshot: ContextState, earlier: str, count: int | None = None
+    snapshot: ContextView, earlier: str, count: int | None = None
 ) -> bool:
     later = _later_runs(snapshot, earlier)
     return bool(later) and (count is None or len(later) >= count) and _idle(snapshot)
@@ -386,7 +381,7 @@ async def _ended_without_code_failure(host: LaneHost, context_id: str) -> None:
     assert not _code_runs_failed(state), describe_context_progress(state)
 
 
-def _code_runs_failed(state: ContextState) -> list[object]:
+def _code_runs_failed(state: ContextView) -> list[object]:
     return [
         (
             settlement.claim.code_run_id,
@@ -394,7 +389,7 @@ def _code_runs_failed(state: ContextState) -> list[object]:
             settlement.detail,
             settlement.traceback,
         )
-        for settlement in state.code_runs.settled
+        for settlement in state.code_run_ends
         if settlement.outcome is not CodeRunOutcome.SUCCEEDED
     ]
 
@@ -604,22 +599,21 @@ async def test_a_second_message_continues_the_first_conversation(
             first_run = await converse(host, context_id, "I have a knowledge base")
             [settled_first] = (
                 fact
-                for fact in inference_read_facts(
-                    host_server_state(host.app).services.runtime.resident_state(
-                        ContextId(context_id)
+                for fact in (
+                    await view_context(
+                        host_server_state(host.app).services.runtime,
+                        ContextId(context_id),
                     )
-                )
+                ).inference_facts
                 if str(fact.inference_id) == first_run
             )
             second_run = await converse(host, context_id, "Create the work first")
-            state = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
             first_steps = await run_steps(host, context_id, first_run)
             second_steps = await run_steps(host, context_id, second_run)
-            facts = {
-                str(fact.inference_id): fact for fact in inference_read_facts(state)
-            }
+            facts = {str(fact.inference_id): fact for fact in state.inference_facts}
             assert facts[second_run].phase is RunPhase.SUCCEEDED
             boundary = await first_step_full_context(host, context_id, second_run)
             channel = operator_channel_id(ContextId(context_id))
@@ -680,27 +674,27 @@ async def _outcome(host: LaneHost, context_id: str) -> RunOutcome:
     """How the Context's latest Run stands, read from committed state."""
 
     return run_outcome(
-        await host_server_state(host.app).services.runtime.snapshot(
-            ContextId(str(context_id))
+        await view_context(
+            host_server_state(host.app).services.runtime, ContextId(str(context_id))
         )
     )
 
 
-def _returned(state: ContextState) -> bool:
+def _returned(state: ContextView) -> bool:
     """Whether the Context's latest inference returned and nothing still runs."""
 
-    facts = inference_read_facts(state)
+    facts = state.inference_facts
     return bool(facts) and facts[-1].phase is RunPhase.SUCCEEDED and _idle(state)
 
 
-def _first_approval_pending(state: ContextState) -> bool:
+def _first_approval_pending(state: ContextView) -> bool:
     failures = _code_runs_failed(state)
     assert not failures, (failures, describe_context_progress(state))
     assert not _returned(state), describe_context_progress(state)
     return any(
         isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
-        for message in state.communication.all_messages()
+        for message in state.messages
     )
 
 
@@ -718,14 +712,14 @@ async def _answer_inline_cards(host: LaneHost, owner: str, first, response):
         for requirement in permission.requirements
     )
 
-    def resumed_or_asking(state: ContextState) -> bool:
+    def resumed_or_asking(state: ContextView) -> bool:
         failures = _code_runs_failed(state)
         assert not failures, (failures, describe_context_progress(state))
         return _returned(state) or any(
             isinstance(message.content, InteractionRequestContent)
             and message.content.request.intent.value == "approval"
             and message.message_id not in answered
-            for message in state.communication.all_messages()
+            for message in state.messages
         )
 
     for ordinal in range(8):
@@ -757,7 +751,7 @@ async def _answer_inline_cards(host: LaneHost, owner: str, first, response):
             return state
         [card] = [
             message
-            for message in state.communication.all_messages()
+            for message in state.messages
             if isinstance(message.content, InteractionRequestContent)
             and message.content.request.intent.value == "approval"
             and message.message_id not in answered
@@ -838,12 +832,12 @@ async def _inline_file_approval_case(
             )
             [request] = [
                 message
-                for message in state.communication.all_messages()
+                for message in state.messages
                 if isinstance(message.content, InteractionRequestContent)
                 and message.content.request.intent.value == "approval"
             ]
-            [blocked] = state.code_runs.records
-            assert state.code_runs.settlement(blocked.code_run_id) is None
+            [blocked] = state.code_runs
+            assert state.code_run_end(blocked.code_run_id) is None
             assert not _returned(state)
             requirements = tuple(
                 requirement
@@ -865,13 +859,13 @@ async def _inline_file_approval_case(
             assert len(responses) == 1
             final = await _answer_inline_cards(host, owner, request, responses[0])
             assert _returned(final)
-            assert [record.code_run_id for record in final.code_runs.records] == [
+            assert [record.code_run_id for record in final.code_runs] == [
                 blocked.code_run_id
             ]
-            settlement = final.code_runs.settlement(blocked.code_run_id)
+            settlement = final.code_run_end(blocked.code_run_id)
             assert settlement is not None
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement
-            [admission] = final.code_runs.admissions
+            [admission] = final.inferences
             channel = operator_channel_id(ContextId(owner))
             path = f"/ui-api/v1/contexts/{owner}/channels/{channel}/messages"
             received = await _reported_value(
@@ -957,8 +951,8 @@ async def _late_answer_case(
             initial = result.unwrap()
             context_id = initial.context_id
             initial_run_id = await _initial_execution(host, context_id)
-            asked = await host_server_state(host.app).services.runtime.snapshot(
-                ContextId(context_id)
+            asked = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
             assert not _code_runs_failed(asked), describe_context_progress(asked)
             if "request_approval" in request_code:
@@ -1079,7 +1073,7 @@ async def _late_answer_case(
                     context_id=context_id,
                     predicate=lambda snapshot: any(
                         str(fact.inference_id) not in answered_runs
-                        for fact in inference_read_facts(snapshot)
+                        for fact in snapshot.inference_facts
                     )
                     and _idle(snapshot),
                     what=f"the inference admitted by {facet} ending",
@@ -1329,7 +1323,7 @@ async def test_answer_committing_before_settlement_is_not_stranded(
                     context_id=context_id,
                     predicate=lambda snapshot: any(
                         isinstance(message.content, InteractionRequestContent)
-                        for message in snapshot.communication.all_messages()
+                        for message in snapshot.messages
                     ),
                     what="the recorded interaction request",
                 )
@@ -1346,10 +1340,11 @@ async def test_answer_committing_before_settlement_is_not_stranded(
                 )
                 assert held, "The woken inference must ask before the answer commits"
                 active = (
-                    host_server_state(host.app)
-                    .services.runtime.resident_state(ContextId(context_id))
-                    .code_runs.active_inference()
-                )
+                    await view_context(
+                        host_server_state(host.app).services.runtime,
+                        ContextId(context_id),
+                    )
+                ).active_inference
                 assert active is not None
                 receiving_run = str(inference_public_id(active.origin))
                 history = await host.http.get(_dashboard_history_path(history_path))
@@ -1480,7 +1475,7 @@ async def _late_approval_receiver_case(
             finally:
                 inference.release.set()
 
-            def receivers_settled(snapshot: ContextState) -> bool:
+            def receivers_settled(snapshot: ContextView) -> bool:
                 if inference.exhausted_requests:
                     pytest.fail(
                         "Unexpected continuation before single-use delivery settled: "
@@ -1911,18 +1906,18 @@ async def test_network_task_authority_reuses_actual_objects_and_expires(
                     predicate=lambda state: any(
                         isinstance(message.content, InteractionRequestContent)
                         and message.content.request.intent.value == "approval"
-                        for message in state.communication.all_messages()
+                        for message in state.messages
                     ),
                     what="the original network call's approval",
                 )
                 [request] = [
                     message
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                     if isinstance(message.content, InteractionRequestContent)
                     and message.content.request.intent.value == "approval"
                 ]
-                [blocked] = state.code_runs.records
-                assert state.code_runs.settlement(blocked.code_run_id) is None
+                [blocked] = state.code_runs
+                assert state.code_run_end(blocked.code_run_id) is None
                 assert not origin.requests_for("/approved-effect")
                 requirements = tuple(
                     requirement
@@ -1937,10 +1932,10 @@ async def test_network_task_authority_reuses_actual_objects_and_expires(
                     host, owner, request, {"intent": "approval", "decision": "approve"}
                 )
                 assert _returned(final)
-                assert [record.code_run_id for record in final.code_runs.records] == [
+                assert [record.code_run_id for record in final.code_runs] == [
                     blocked.code_run_id
                 ]
-                [admission] = final.code_runs.admissions
+                [admission] = final.inferences
                 assert len(origin.requests_for("/approved-effect")) == (
                     4 if shell else 2
                 )
@@ -2137,11 +2132,9 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
             )
             assert reopened.status_code == 200, reopened.text
 
-            def receiver_settled(snapshot: ContextState) -> bool:
+            def receiver_settled(snapshot: ContextView) -> bool:
                 return _idle(snapshot) and any(
-                    snapshot.code_runs.admissions_reading(
-                        inbox_id(snapshot, response_id)
-                    )
+                    snapshot.inferences_reading(snapshot.input_id(response_id))
                 )
 
             await wait_for_context_state(
@@ -2347,12 +2340,12 @@ async def test_unread_message_reaches_a_new_run_after_its_receiver_settles(
             [new_run_id] = set(phases) - {receiver_id}
             assert phases[new_run_id] == "succeeded", later
             assert len(phases) == 2, later
-            state = await host_server_state(host.app).services.runtime.snapshot(
-                ContextId(context_id)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
             [originated] = [
                 admission
-                for admission in state.code_runs.admissions
+                for admission in state.inferences
                 if str(admission.request_message_id) == message_id
             ]
             assert str(inference_public_id(originated.origin)) == new_run_id
@@ -2397,12 +2390,12 @@ async def test_a_message_originates_at_most_one_automatic_run(
     )
     dispatched_after_failure = anyio.Event()
 
-    def originated_failed(state: ContextState, message_id: str) -> bool:
+    def originated_failed(state: ContextView, message_id: str) -> bool:
         return any(
             str(admission.request_message_id) == message_id
             and admission.lifecycle is not None
             and admission.lifecycle.phase.value == "failed"
-            for admission in state.code_runs.admissions
+            for admission in state.inferences
         )
 
     async def observe_dispatch(
@@ -2410,8 +2403,8 @@ async def test_a_message_originates_at_most_one_automatic_run(
     ) -> None:
         await original_dispatch(dispatcher, context_id)
         if late_message and not dispatched_after_failure.is_set():
-            state = host_server_state(host.app).services.runtime.resident_state(
-                context_id
+            state = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             if originated_failed(state, late_message[0]):
                 dispatched_after_failure.set()
@@ -2442,21 +2435,19 @@ async def test_a_message_originates_at_most_one_automatic_run(
             )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await dispatched_after_failure.wait()
-            state = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context_id)
             )
-            assert len(inference_read_facts(state)) == 3, describe_context_progress(
-                state
-            )
+            assert len(state.inference_facts) == 3, describe_context_progress(state)
             originated = [
                 str(inference_public_id(admission.origin))
-                for admission in state.code_runs.admissions
+                for admission in state.inferences
                 if str(admission.request_message_id) == message_id
             ]
             assert len(originated) == 1, originated
             phases = {
                 str(fact.inference_id): fact.phase.value
-                for fact in inference_read_facts(state)
+                for fact in state.inference_facts
             }
             assert phases[initial_id] == "succeeded"
             assert phases[receiver_id] == "succeeded"
@@ -2500,12 +2491,10 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
             )
         await original_execute(executor, state, execution)
 
-    def reading_the_answer(snapshot: ContextState) -> tuple[str, ...]:
+    def reading_the_answer(snapshot: ContextView) -> tuple[str, ...]:
         return tuple(
             str(inference_public_id(admission.origin))
-            for admission in snapshot.code_runs.admissions_reading(
-                inbox_id(snapshot, answer_id)
-            )
+            for admission in snapshot.inferences_reading(snapshot.input_id(answer_id))
         )
 
     turns = (
@@ -2608,7 +2597,7 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
                 predicate=_idle,
                 what="the restarted Context at rest",
             )
-            facts = inference_read_facts(state)
+            facts = state.inference_facts
             assert [str(fact.inference_id) for fact in facts] == [
                 initial_run_id,
                 failed_id,
@@ -2634,7 +2623,7 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
                 )
                 receiver_id = reading_the_answer(state)[-1]
                 assert receiver_id not in {failed_id, initial_run_id}
-                receiver = state.code_runs.active_inference()
+                receiver = state.active_inference
                 assert receiver is not None
                 assert str(inference_public_id(receiver.origin)) == receiver_id
                 assert receiver.origin.input_message_id != answer_id
@@ -2660,14 +2649,14 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
                 and any(
                     str(fact.inference_id) == receiver_id
                     and fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 ),
                 what="settlement of the recovered answer's receiver",
             )
             assert not _code_runs_failed(state), describe_context_progress(state)
             result = await _reported_value(restarted, context_id, receiver_id, path)
             assert result == {"decision": "always", "applied": True}
-            assert len(inference_read_facts(state)) == 3
+            assert len(state.inference_facts) == 3
             policy = await restarted.http.get(
                 f"/ui-api/v1/contexts/{context_id}/permissions"
             )

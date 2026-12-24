@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -20,8 +21,6 @@ from helpers.queued_inference import (
 )
 from mcp.server.fastmcp import FastMCP
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.plugins.builtin.mcp.driver import render_json_schema
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel
@@ -69,23 +68,22 @@ async def _configure(host: LaneHost, context: str, *, url: str, eager: bool) -> 
     assert response.status_code == 200, response.text
 
 
-async def _run_code(host: LaneHost, context: str, text: str) -> ContextState:
+async def _run_code(host: LaneHost, context: str, text: str) -> ContextView:
     server = host_server_state(host.app)
     before = len(
-        (await server.services.runtime.snapshot(ContextId(context))).code_runs.settled
+        (await view_context(server.services.runtime, ContextId(context))).code_run_ends
     )
     await converse(host, context, text)
     return await wait_for_context_state(
         server,
         context_id=context,
-        predicate=lambda state: len(state.code_runs.settled) > before
-        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+        predicate=lambda state: len(state.code_run_ends) > before,
         what=f"the code answering {text!r}",
     )
 
 
-def _value(state: ContextState) -> object:
-    settled = state.code_runs.settled[-1]
+def _value(state: ContextView) -> object:
+    settled = state.code_run_ends[-1]
     assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
     assert settled.value_excerpt is not None
     return literal_eval(settled.value_excerpt)
@@ -145,8 +143,8 @@ again = await mcp.connect('release')
             state = await _run_code(host, context, "List the release tools.")
     assert _value(state) == (True, [_TOOL], _RELEASE_STATUS_SCHEMA)
     assert len(opened) == 1
-    assert state.code_runs.namespace_view is not None
-    observation = state.code_runs.namespace_view.observed()
+    assert state.namespace_view is not None
+    observation = state.namespace_view.observed()
     (handle,) = tuple(
         item for item in observation.handles if item.public_path == "mcp_release"
     )
@@ -171,7 +169,7 @@ async def test_unreachable_server_leaves_native_code_running(
     ) as (host, context, inference):
         state = await _run_code(host, context, "Continue the work.")
         assert _value(state) == (42, False)
-        assert "did not connect ahead" in state.code_runs.settled[-1].stdout_tail
+        assert "did not connect ahead" in state.code_run_ends[-1].stdout_tail
         await converse(host, context, "What happened?")
         assert "mcp_release: MCP server 'release', did not connect" in _request_text(
             inference.received_payloads[-1]
@@ -194,7 +192,7 @@ async def test_a_configured_lazy_server_is_not_connected_ahead(
             assert _value(state) is False
             assert not any(
                 operation.request.name == "mcp.connect"
-                for operation in state.operations.operations
+                for operation in state.operations
             )
             await converse(host, context, "And now?")
             assert "[MCP servers connected ahead]" not in _request_text(

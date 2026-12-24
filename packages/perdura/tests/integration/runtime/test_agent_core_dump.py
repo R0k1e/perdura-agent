@@ -50,7 +50,6 @@ from perdura.infra.plugin.manager import PluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.execution.termination import CoreDump, core_dumps_root
 from perdura.primitive.identities import ContextId
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -269,7 +268,7 @@ async def test_a_cpu_ceiling_death_interrupts_only_its_code(
         state = await read_test_context_state(
             store_root, ContextId(exhausted.context_id)
         )
-        burned = state.code_runs.settlement(state.code_runs.records[0].code_run_id)
+        burned = state.code_run_end(state.code_runs[0].code_run_id)
         assert burned is not None
         assert burned.outcome is CodeRunOutcome.INTERRUPTED, burned
         assert "SIGXCPU" in burned.detail, burned.detail
@@ -279,7 +278,7 @@ async def test_a_cpu_ceiling_death_interrupts_only_its_code(
         assert len(dumps) == 1, dumps
         (dump,) = dumps
         assert dump.context_id == exhausted.context_id
-        assert dump.code_run_id == state.code_runs.records[0].code_run_id
+        assert dump.code_run_id == state.code_runs[0].code_run_id
         assert dump.exit_signal is AgentSignal.SIGXCPU
         assert "SIGXCPU" in dump.reason
         assert dump.timestamp > 0.0
@@ -307,8 +306,8 @@ async def test_a_death_between_the_turns_of_waiting_code_leaves_its_dump(
         assert died.status is RunOutcomeStatus.RETURNED, died.error
         context_id = ContextId(died.context_id)
         state = await read_test_context_state(store_root, context_id)
-        code_run_id = state.code_runs.records[0].code_run_id
-        settled = state.code_runs.settlement(code_run_id)
+        code_run_id = state.code_runs[0].code_run_id
+        settled = state.code_run_end(code_run_id)
         assert settled is not None
         assert settled.outcome is CodeRunOutcome.INTERRUPTED, settled
 
@@ -345,10 +344,7 @@ async def _no_death_observation(
         state = await read_test_context_state(
             store_root, ContextId(completed.context_id)
         )
-        settled = [
-            state.code_runs.settlement(record.code_run_id)
-            for record in state.code_runs.records
-        ]
+        settled = [state.code_run_end(record.code_run_id) for record in state.code_runs]
         return {
             "status": completed.status.value,
             "error": None if completed.error is None else repr(completed.error),
@@ -438,8 +434,8 @@ async def _abort_observation(root: Path, monkeypatch: pytest.MonkeyPatch) -> Jso
     ) as aborted:
         context_id = ContextId(aborted.context_id)
         state = await read_test_context_state(store_root, context_id)
-        aborted_code_run = state.code_runs.records[0].code_run_id
-        (execution,) = (fact.inference_id for fact in inference_read_facts(state))
+        aborted_code_run = state.code_runs[0].code_run_id
+        (execution,) = (fact.inference_id for fact in state.inference_facts)
         dumps = _core_dumps(store_root, context_id)
         assert len(dumps) == 1, dumps
         output = root / "diagnosis.zip"

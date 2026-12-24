@@ -19,6 +19,7 @@ import pytest
 from helpers.context_completion import (
     wait_for_store_completion,
 )
+from helpers.context_view import view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
@@ -162,8 +163,8 @@ async def test_an_accepted_im_send_reaches_its_sender(
                         RUNTIME_OBSERVATION_BUDGET_SECONDS,
                     )
                     assert ready
-                snapshot = host_server_state(host.app).services.runtime.resident_state(
-                    context_id
+                snapshot = await view_context(
+                    host_server_state(host.app).services.runtime, context_id
                 )
                 [account] = [
                     admission.account
@@ -231,7 +232,7 @@ async def test_an_accepted_im_send_reaches_its_sender(
                         predicate=lambda state: any(
                             operation.request.name == "im.activation"
                             and operation.outcome is not None
-                            for operation in state.operations.operations
+                            for operation in state.operations
                         ),
                         what="the activation to settle on its delivered greeting",
                     )

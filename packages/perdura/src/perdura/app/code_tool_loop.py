@@ -86,26 +86,23 @@ async def await_code_result(
 ) -> CodeRunSettlement | None:
     """The settlement this inference claims inline, or None once it runs on.
 
-    The caller opened the turn's window before it submitted the code. The
-    window ends at its wait, or earlier when input that would wake the Agent
-    arrives; closing it waits for a settlement deciding meanwhile, so one read
-    afterwards tells whether the result came inside the window. The code runs
-    on untouched either way, and nothing is recorded for the window.
+    The window ends at its wait, or earlier when input that would wake the
+    Agent arrives; closing it waits for a settlement deciding meanwhile, so one
+    read afterwards tells whether the result came inside the window. The code
+    runs on untouched either way, and nothing is recorded for the window.
 
-    Replaying a turn reads the answer its settlement recorded; code still
-    running then never answers inline, since its window closed with the Host.
+    Replaying a turn reads the answer its settlement recorded, that of code the
+    Host's stop interrupted included.
 
     Raises:
-        ProviderRequestStopped: the Host stops. Its stop interrupts the code,
-            and the next start goes on with this inference.
+        ProviderRequestStopped: the Host stops. The window stays open: the stop
+            interrupts the code, and the next start goes on with this inference.
     """
 
     code_run_id = receipt.code_run_id
-    try:
-        if receipt.wait_seconds > 0:
-            await _wait_in_window(access, context_id, code_run_id, receipt.wait_seconds)
-    finally:
-        await windows.close(context_id, inference_id, turn)
+    if receipt.wait_seconds > 0:
+        await _wait_in_window(access, context_id, code_run_id, receipt.wait_seconds)
+    await windows.close(context_id, inference_id, turn)
     settled = await _settlement(access, context_id, code_run_id)
     return settled if settled is not None and settled.claimed_inline else None
 

@@ -107,7 +107,7 @@ async def test_archiving_while_idle_sessions_are_reconciled_completes(
                 context_id=workspace,
                 predicate=lambda current: any(
                     code.outcome is CodeRunOutcome.SUCCEEDED
-                    for code in current.code_runs.settled
+                    for code in current.code_run_ends
                 ),
                 what="the code to finish",
             )

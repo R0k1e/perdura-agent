@@ -133,17 +133,15 @@ class ResourceSampleFile:
         self._samples += 1
 
 
-def _file_bytes(path: Path) -> int:
+def _file_bytes(path: str) -> int:
     try:
-        return path.stat().st_size
+        return os.stat(path).st_size
     except OSError:
         return 0
 
 
-def _store_bytes(database: Path) -> int:
-    return sum(
-        _file_bytes(Path(f"{database}{suffix}")) for suffix in ("", "-wal", "-shm")
-    )
+def _store_bytes(database: Path | str) -> int:
+    return sum(_file_bytes(f"{database}{suffix}") for suffix in ("", "-wal", "-shm"))
 
 
 def _record_count(database: Path) -> int | None:
@@ -214,16 +212,29 @@ class _Open:
     context_tokens: int
 
 
-def _opened(rows: ContextRows, last: _Open | None) -> _Open:
+@dataclass(frozen=True)
+class _Measured:
+    """The figures of an open Context at one log position."""
+
+    position: int
+    context_tokens: int
+    database: str
+    cas_bytes: int
+    records: int | None
+
+
+def _opened(rows: ContextRows, known: _Measured | None) -> _Open:
     """What an open Context holds now; its sections are read if it committed."""
 
     position = int(rows.position)
-    if last is not None and last.position == position:
-        return last
     return _Open(
         context_id=context_of(rows).context_id,
         position=position,
-        context_tokens=context_tokens(read_sections(rows)),
+        context_tokens=(
+            known.context_tokens
+            if known is not None and known.position == position
+            else context_tokens(read_sections(rows))
+        ),
     )
 
 
@@ -243,9 +254,8 @@ class ResourceSampler:
         self._process_rss = process_rss
         self._clock = clock
         self._content = _ContentSizes()
-        self._measured: dict[ContextId, tuple[int, int, int | None]] = {}
+        self._measured: dict[ContextId, _Measured] = {}
         self._closed_sampled_at: dict[ContextId, float] = {}
-        self._opened: dict[ContextId, _Open] = {}
 
     async def sample(self, *, include_closed: bool = True) -> ResourceSample:
         """Measure now; a sample that is not kept leaves closed Contexts out."""
@@ -260,7 +270,6 @@ class ResourceSampler:
                 if last is None or at - last >= CLOSED_CONTEXT_SAMPLE_SECONDS:
                     self._closed_sampled_at[context_id] = at
                     closed.append(context_id)
-        self._opened = {item.context_id: item for item in opened}
         return await to_thread.run_sync(
             partial(self._measure, at, tuple(opened), tuple(closed))
         )
@@ -273,7 +282,8 @@ class ResourceSampler:
         try:
             opened.append(
                 await self._contexts.read(
-                    context_id, partial(_opened, last=self._opened.get(context_id))
+                    context_id,
+                    partial(_opened, known=self._measured.get(context_id)),
                 )
             )
         except ContextRuntimeUnavailableError:
@@ -286,23 +296,25 @@ class ResourceSampler:
     ) -> ResourceSample:
         contexts: dict[ContextId, ContextResourceSample] = {}
         for item in opened:
-            database = context_store_path(self._instance_root, item.context_id)
             known = self._measured.get(item.context_id)
-            if known is None or known[0] != item.position:
+            if known is None or known.position != item.position:
+                database = context_store_path(self._instance_root, item.context_id)
                 content = (
                     context_resources_root(self._instance_root, item.context_id)
                     / "sha256"
                 )
-                known = (
+                known = _Measured(
                     item.position,
+                    item.context_tokens,
+                    str(database),
                     self._content.measure(content),
                     _record_count(database),
                 )
                 self._measured[item.context_id] = known
             contexts[item.context_id] = ContextResourceSample(
-                db_bytes=_store_bytes(database),
-                cas_bytes=known[1],
-                records=known[2],
+                db_bytes=_store_bytes(known.database),
+                cas_bytes=known.cas_bytes,
+                records=known.records,
                 context_tokens=item.context_tokens,
             )
         for context_id in closed:

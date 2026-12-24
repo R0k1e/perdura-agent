@@ -92,7 +92,7 @@ async def test_the_fifth_request_carries_each_earlier_call_before_its_result(
         index for index, message in enumerate(fifth) if message.get("tool_calls")
     ]
     assert len(replayed) == 4
-    settled = recorded.state.code_runs.settled[:4]
+    settled = recorded.state.code_run_ends[:4]
     for index, program, settlement in zip(
         replayed, _PROGRAMS[:4], settled, strict=True
     ):

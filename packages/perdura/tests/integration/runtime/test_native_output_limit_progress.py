@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     converse,
     personal_context_id,
@@ -31,9 +32,8 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceContextFull,
 )
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -59,15 +59,13 @@ def _offers_code(payload: object) -> bool:
     return bool(payload.get("tools"))
 
 
-def _progress_streaks(state: ContextState) -> list[int]:
-    return [turn.progress.streak for turn in state.code_runs.turns if turn.progress]
+def _progress_streaks(state: ContextView) -> list[int]:
+    return [turn.progress.streak for turn in state.turns if turn.progress]
 
 
-def _admitted(state: ContextState) -> tuple[InferenceAdmission, ...]:
+def _admitted(state: ContextView) -> tuple[InferenceAdmission, ...]:
     return tuple(
-        admission
-        for admission in state.code_runs.admissions
-        if admission.lifecycle is not None
+        admission for admission in state.inferences if admission.lifecycle is not None
     )
 
 
@@ -76,13 +74,13 @@ def _phase(admission: InferenceAdmission) -> RunPhase:
     return RunPhase(admission.lifecycle.phase.value)
 
 
-def _assert_only_correction_ran(state: ContextState) -> None:
-    (run,) = inference_read_facts(state)
+def _assert_only_correction_ran(state: ContextView) -> None:
+    (run,) = state.inference_facts
     assert run.phase is RunPhase.SUCCEEDED
-    (settled,) = state.code_runs.settled
+    (settled,) = state.code_run_ends
     assert settled.outcome is CodeRunOutcome.SUCCEEDED
     assert settled.value_excerpt == "'continued'"
-    cut, corrected, finished = state.code_runs.turns
+    cut, corrected, finished = state.turns
     assert cut.finish_reason == "length"
     assert cut.code_run_id is None
     assert cut.progress is not None and cut.progress.streak == 1
@@ -215,8 +213,8 @@ async def test_repeated_empty_cut_answers_respect_the_configured_progress_limit(
                 predicate=lambda _: True,
                 what="the settled inference",
             )
-        (run,) = inference_read_facts(state)
-        assert not state.code_runs.settled
+        (run,) = state.inference_facts
+        assert not state.code_run_ends
         assert [_offers_code(payload) for payload in inference.received_payloads] == [
             True,
             True,
@@ -268,6 +266,9 @@ async def test_maintenance_preserves_rejected_answer_progress(
                 ),
                 what="Maintenance and the continuing inference to settle",
             )
+            stored = await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(context)
+            )
         (maintained,) = tuple(
             admission for admission in _admitted(state) if admission.maintenance
         )
@@ -279,20 +280,22 @@ async def test_maintenance_preserves_rejected_answer_progress(
             for admission in _admitted(state)
             if admission is not maintained
         )
-        assert not state.code_runs.settled
+        assert not state.code_run_ends
         assert _progress_streaks(state) == [1, 2, 3]
-        rejected = [turn for turn in state.code_runs.turns if turn.progress is not None]
+        rejected = [turn for turn in state.turns if turn.progress is not None]
         assert len({turn.progress_chain for turn in rejected}) == 1
         (full,) = tuple(
             InferenceContextFull.model_validate(frame.body)
-            for frame in state.inbox.all_entries()
+            for frame in state.inputs
             if frame.meta.name == INFERENCE_CONTEXT_FULL
         )
         assert full.progress_limited is closed
         earlier = InferenceContextFull.model_validate(
             full.model_dump(exclude={"progress_limited"})
         )
-        assert continuation_progress_limited(state, earlier, progress_limit=3) is closed
+        assert (
+            continuation_progress_limited(stored, earlier, progress_limit=3) is closed
+        )
         assert [_offers_code(payload) for payload in inference.received_payloads] == (
             [True, True, True, False, True, False]
             if closed

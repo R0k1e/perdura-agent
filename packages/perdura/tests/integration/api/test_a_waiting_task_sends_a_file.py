@@ -70,24 +70,24 @@ async def test_a_task_waiting_on_a_message_sends_the_person_a_file(
                 predicate=lambda state: any(
                     record.subscription_id is not None
                     and record.settled_message_id is not None
-                    for record in state.code_runs.records
+                    for record in state.code_runs
                 ),
                 what="the registered timer callback to settle",
             )
             (timer,) = [
-                record for record in completed.events.subscriptions if record.fire_count
+                record for record in completed.subscriptions if record.fire_count
             ]
             assert timer.fire_count == 1
             (callback,) = [
                 record
-                for record in completed.code_runs.records
+                for record in completed.code_runs
                 if record.subscription_id == timer.subscription.subscription_id
             ]
-            settled = completed.code_runs.settlement(callback.code_run_id)
+            settled = completed.code_run_end(callback.code_run_id)
             assert settled is not None
             assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
             assert settled.value_excerpt == "True"
-            (item,) = completed.work.items
+            (item,) = completed.work_items
             assert item.phase is WorkPhase.CANCELLED
 
             context_id = ContextId(created.unwrap().context_id)

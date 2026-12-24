@@ -17,12 +17,10 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import inference_public_id
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import original_invocation
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
 
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_step_context, read_test_run_steps
@@ -81,8 +79,8 @@ async def post_directed_message(host: LaneHost, context_id: str, text: str) -> s
     return str(posted.json()["message_id"])
 
 
-def _originated(snapshot: ContextState, message_id: str) -> InferenceAddress | None:
-    for admission in snapshot.code_runs.admissions:
+def _originated(view: ContextView, message_id: str) -> InferenceAddress | None:
+    for admission in view.inferences:
         origin = admission.communication_origin
         if (
             str(admission.origin.input_message_id) == message_id
@@ -91,23 +89,16 @@ def _originated(snapshot: ContextState, message_id: str) -> InferenceAddress | N
             or (origin is not None and str(origin.message_id) == message_id)
         ):
             return inference_public_id(admission.origin)
-    for run in snapshot.runs:
-        invocation = original_invocation(snapshot, run)
-        origin = invocation.communication_origin
-        if str(invocation.input_message_id) == message_id or (
-            origin is not None and str(origin.message_id) == message_id
-        ):
-            return InferenceAddress(str(run.invocation.run_id))
     return None
 
 
-def answered(snapshot: ContextState, message_id: str) -> bool:
+def answered(view: ContextView, message_id: str) -> bool:
     """Whether the Run `message_id` admitted has settled."""
 
-    run_id = _originated(snapshot, str(message_id))
+    run_id = _originated(view, str(message_id))
     return run_id is not None and any(
         fact.inference_id == run_id and fact.phase in SETTLED_RUN_PHASES
-        for fact in inference_read_facts(snapshot)
+        for fact in view.inference_facts
     )
 
 
@@ -118,7 +109,7 @@ async def converse(host: LaneHost, context_id: str, text: str) -> str:
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: answered(snapshot, message_id),
+        predicate=lambda view: answered(view, message_id),
         what=f"settlement of the Run admitted by {text!r}",
     )
     run_id = _originated(state, message_id)

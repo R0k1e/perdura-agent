@@ -14,6 +14,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -94,8 +95,8 @@ def _stored_values(root: Path) -> set[str]:
 
 
 async def _committed_value(host: LaneHost, root: Path, context_id: ContextId) -> str:
-    state = await host_server_state(host.app).services.runtime.contexts.current(
-        context_id
+    state = await view_context(
+        host_server_state(host.app).services.runtime.contexts, context_id
     )
     (binding,) = state.record.declarations.secret_bindings
     value = SecretOperationBackend(
