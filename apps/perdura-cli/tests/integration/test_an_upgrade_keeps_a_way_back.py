@@ -153,7 +153,9 @@ def _damage_record(store: Path) -> None:
     with closing(sqlite3.connect(store)) as connection, connection:
         changed = connection.execute(
             "UPDATE actor_state_record SET payload_json = '{}' "
-            "WHERE partition = 'context.communication_endpoint'"
+            # Endpoints are stored under `context.channel` since revision 6
+            # and under their own partition before it.
+            "WHERE partition IN ('context.channel', 'context.communication_endpoint')"
         )
         assert changed.rowcount
 
