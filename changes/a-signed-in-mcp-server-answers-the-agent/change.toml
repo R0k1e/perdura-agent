@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "a-signed-in-mcp-server-answers-the-agent"
+
+[change.source]
+kind = "human_direction"
+summary = "Direction of 2026-12-25 to repair three features that a test on a running Host found not to work: signing in to an MCP server from the Dashboard never completes."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "A person signs in to a remote MCP server once in the Dashboard, and an Agent that may use that server then calls its tools. Existing rules for secrets and servers decide which Agent that is."
+
+[change.contract]
+version = 1
+approved_base = "d068154008c8db40843317b904c0661f492968e3" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A sign-in to a configured MCP server and to a server of a package completes, and the Agent's calls to it answer, also after a token refresh and after a Host restart."
+acceptance = ["A running Host, a local authorization server that checks PKCE and a local MCP server that accepts only the newest token prove the whole path.", "The authorization server returns to the address the Host listens on."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The callback and the token stay protected."
+acceptance = ["An unknown or used state and a wrong issuer are refused, and no other path is opened.", "No token is in a log, a stored message, a model request or an answer to the browser.", "An Agent of another workspace needs the same permission to use the token as for any other secret of its parent, and its other servers still work."]
+
+[change.contract.autonomy]
+allowed = ["Add the tests and helpers that prove the sign-in", "Correct defects on the same path that stop the sign-in from working"]
+requires_confirmation = ["A new kind of authority over secrets or servers"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Admit the callback path and qualified server names, bind the access token where Agents resolve secrets, and drive the whole path on a running Host."
