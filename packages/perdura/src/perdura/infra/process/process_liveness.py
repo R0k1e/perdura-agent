@@ -150,12 +150,13 @@ def process_identity_still_alive(identity: ProcessIdentity) -> bool:
     """Whether the exact process this identity names is still running.
 
     ``False`` covers every way this is not the process it named: the pid no
-    longer exists, the pid was reused (its process started at another time), or it is a zombie -- exited and awaiting reap, not "running" in
-    the sense a caller asking this question means. An inconclusive read
-    (``AccessDenied``, or an old record a clock step may have moved) is treated as still alive: this check gates a
-    fallback that declares a process dead, and a false "still alive" only
-    retains an unconfirmed resource, while a false "dead" would misreport a
-    live process's outcome.
+    longer exists, the pid was reused (its process started at another time), or
+    it is a zombie -- exited and awaiting reap, not "running" in the sense a
+    caller asking this question means. An inconclusive read (``AccessDenied``,
+    or an old record a clock step may have moved) is treated as still alive:
+    this check gates a fallback that declares a process dead, and a false "still
+    alive" only retains an unconfirmed resource, while a false "dead" would
+    misreport a live process's outcome.
     """
     try:
         process = psutil.Process(identity.pid)
