@@ -26,8 +26,10 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.app import context_dashboard_queries as dashboard_queries
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import CurrentContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 
@@ -211,3 +213,33 @@ async def test_a_restart_lists_a_workspace_a_timer_woke(
             assert isinstance(items, list), items
             (row,) = (item for item in items if str(item["context_id"]) == woken)
             assert row["availability"] == "available", row
+
+
+_NOTED = execute_python_turn("Noted.", return_expression())
+
+
+async def test_a_row_that_cannot_be_read_leaves_the_others_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        async with open_lane_host(root) as host:
+            personal_id = await permitted_personal_context(host)
+            unreadable, readable = [
+                await _hand_off(host, inference, personal_id, goal, (_NOTED,))
+                for goal in ("Keep the reading list", "Keep the second list")
+            ]
+            waits = dashboard_queries.waits_only_for_reply
+
+            def failing(state: ContextState) -> bool:
+                if str(state.record.context_id) == unreadable:
+                    raise ContextHistoryNotLoaded(state.record.context_id, "probe")
+                return waits(state)
+
+            monkeypatch.setattr(dashboard_queries, "waits_only_for_reply", failing)
+            items = (await _read(host, "/ui-api/v1/workspaces"))["items"]
+    assert isinstance(items, list), items
+    listed = {str(item["context_id"]): item for item in items}
+    assert listed[readable]["availability"] == "available"
+    assert listed[unreadable]["availability"] == "unavailable"
+    assert listed[unreadable]["unavailable_reason"] == "Context row could not be read"
