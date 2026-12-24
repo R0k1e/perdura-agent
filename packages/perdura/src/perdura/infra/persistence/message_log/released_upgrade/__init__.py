@@ -22,6 +22,7 @@ from ..grounded_write_upgrade import materialize_grounded_write_versions
 from ..packed_history_upgrade import pack_history_and_current_steps
 from ..retired_waits_and_actions_upgrade import retire_waits_and_event_actions
 from ..settled_input_upgrade import release_settled_input_and_prompt_copies
+from .active_work import activate_created_work_items
 from .inbox import build_inbox
 from .instance_merge import merge_instance_objects
 from .legacy_execution import move_legacy_execution
@@ -46,6 +47,7 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     move_results,
     index_values,
     move_legacy_execution,
+    activate_created_work_items,
     merge_context_objects,
     merge_instance_objects,
     settle_inbox,

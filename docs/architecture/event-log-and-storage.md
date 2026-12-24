@@ -383,6 +383,9 @@ The migration preserves the source Message bytes and materializes the index
 on the unpublished copy.
 Then (`message_index`) it packs each long Message
 record and rebuilds the `message_index` table from the Message records.
+Before the object merge (`active_work`) it stores each WorkItem a released
+build left created, which it recorded as `ready`, as active, since a WorkItem
+now starts when it is created.
 Earlier development revisions were
 never shipped and no step
 reads them, so a store carrying any other revision is refused without
