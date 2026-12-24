@@ -18,7 +18,7 @@ from perdura.abi.plugin.provider import (
 from perdura.abi.plugin.provider_finish_reason import normalize_finish_reason
 from perdura.infra.runtime.inference.retry import RetryWrappedLLMService
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
 
@@ -67,6 +67,8 @@ class SingleCallInferenceService:
         temperature: float = 0.0,
         request_kwargs: dict[str, object] | None = None,
         context_id: ContextId | None = None,
+        run_id: RunId | None = None,
+        step_id: StepId | None = None,
         inference_id: OperationId | None = None,
     ) -> InferenceResult:
         model = model_name or self._model_name
@@ -97,6 +99,8 @@ class SingleCallInferenceService:
                 temperature=float(temperature),
                 request_kwargs=options,
                 context_id=context_id,
+                run_id=run_id,
+                step_id=step_id,
                 inference_id=inference_id,
             )
             result = _after_earlier_attempts(result, earlier)
@@ -137,10 +141,10 @@ class SingleCallInferenceService:
         temperature: float,
         request_kwargs: dict[str, object],
         context_id: ContextId | None,
+        run_id: RunId | None,
+        step_id: StepId | None,
         inference_id: OperationId | None,
     ) -> InferenceResult:
-        # Identity goes to the Host retry service only: a plain ILLMService
-        # (a provider on its own) has no Inference to attribute the call to.
         if isinstance(self._llm_service, RetryWrappedLLMService):
             return await self._llm_service.complete(
                 tuple(messages),
@@ -150,10 +154,23 @@ class SingleCallInferenceService:
                 temperature=temperature,
                 request_kwargs=request_kwargs,
                 context_id=context_id,
+                run_id=run_id,
+                step_id=step_id,
                 inference_id=inference_id,
             )
         if inference_id is not None:
             raise ValueError("Native Inference requires the Host retry service")
+        # Identity is forwarded only when there is one: it is optional on
+        # ILLMService.complete, and a service may not declare it.
+        if context_id is None and run_id is None and step_id is None:
+            return await self._llm_service.complete(
+                tuple(messages),
+                deadline=deadline,
+                stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                model_name=model_name,
+                temperature=temperature,
+                request_kwargs=request_kwargs,
+            )
         return await self._llm_service.complete(
             tuple(messages),
             deadline=deadline,
@@ -161,6 +178,9 @@ class SingleCallInferenceService:
             model_name=model_name,
             temperature=temperature,
             request_kwargs=request_kwargs,
+            context_id=context_id,
+            run_id=run_id,
+            step_id=step_id,
         )
 
     def _labelled(self, error: ProviderError, model: str) -> ProviderError:
