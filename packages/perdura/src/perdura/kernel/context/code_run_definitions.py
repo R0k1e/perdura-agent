@@ -770,6 +770,20 @@ def settled_answers(
 ) -> tuple[MessageId, ...]:
     """The answers a settlement read as input brought for the code that ended."""
 
+    if state.inbox.name_of(input_message_id) != CODE_RUN_SETTLED:
+        return ()
+    # The CodeRun keeps its settlement after the input that carried it settles.
+    record = next(
+        (
+            record
+            for record in reversed(state.code_runs.records)
+            if record.settled_message_id == input_message_id
+        ),
+        None,
+    )
+    kept = None if record is None else state.code_runs.settlement(record.code_run_id)
+    if kept is not None:
+        return kept.unread_answers
     entry = inbox_entry_named(state, input_message_id, CODE_RUN_SETTLED)
     return (
         ()
