@@ -286,9 +286,10 @@ or permission declaration.
 
 Opaque secret revisions need no recovery: a value is stored before the command
 that names its revision commits, so committed state always names a stored value.
-Once per Host start, `delete_unreferenced_secrets_once` reads every Context and
-deletes the values that no committed state names, except those this Host wrote,
-whose command may still be committing. A Context that cannot be read keeps every
+Once per Host start, `delete_unreferenced_secrets_once` reads the committed secret
+bindings of every Context, without opening its owner, and deletes the values that
+no committed state names, except those this Host wrote, whose command may still be
+committing. A Context that cannot be read keeps every
 value until the next start.
 No recovery path copies plaintext into Actor state or replays a Message payload.
 
