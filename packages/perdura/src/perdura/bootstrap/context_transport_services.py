@@ -409,18 +409,16 @@ def compose_delivery_context_callbacks(
     runtime: InstanceLifecycle,
     residencies: Callable[[], ContextResidencyCoordinator],
 ) -> tuple[
-    Callable[[ContextState, RunId | None], Awaitable[SecretResolverPort]],
+    Callable[[ContextState], Awaitable[SecretResolverPort]],
     Callable[[EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]],
 ]:
-    async def delivery_secrets(
-        state: ContextState, run_id: RunId | None
-    ) -> SecretResolverPort:
-        configuration = await context_configurations.configuration_for(state, run_id)
+    async def delivery_secrets(state: ContextState) -> SecretResolverPort:
+        configuration = await context_configurations.configuration_for(state)
         return ConfiguredContextSecretResolvers(
             configuration,
             secret_backend,
             SameRunSecretWrites(context_actors.resident_state, secret_backend),
-        )(context_id=state.record.context_id, run_id=run_id)
+        )(context_id=state.record.context_id, run_id=None)
 
     async def prepare_email_lease(
         connection: EmailConnection, context: EmailOperationContext
