@@ -45,7 +45,6 @@ from perdura.abi.execution.tool_outcome import (
     ToolRaised,
     ToolReturned,
 )
-from perdura.abi.execution.verification import CheckFailed
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.security import secret_parameter_names
 from perdura.abi.tool.based_on import based_on_scope, source_references
@@ -526,7 +525,7 @@ def _agent_facing_exception(
 def _public_exception(error: Exception) -> Exception:
     """Retain recorded diagnostics while the caller catches a public type."""
 
-    if isinstance(error, CheckFailed) or type(error).__module__ == "builtins":
+    if type(error).__module__ == "builtins":
         return error
     sentence = expected_failure_sentence(error) or str(error)
     if isinstance(error, OperationFailed):

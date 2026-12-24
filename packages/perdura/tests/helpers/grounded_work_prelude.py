@@ -40,8 +40,7 @@ _COMMIT_PROGRAM = execute_python_turn(
     goal="Perform this scenario's own workspace effects.",
     refs=[opening_request],
     done_when=["this scenario's workspace effects are in place"],
-)
-await scenario_work.start()""",
+)""",
     opening_reference=True,
 )
 

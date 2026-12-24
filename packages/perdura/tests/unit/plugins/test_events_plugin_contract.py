@@ -20,7 +20,6 @@ from perdura.plugins.builtin.events.events import (
     TimerAfterSourceTool,
     TimerAtSourceTool,
     TimerEverySourceTool,
-    UnsubscribeTool,
     WebhookSourceTool,
 )
 
@@ -158,11 +157,8 @@ def test_event_control_surface_names_only_canonical_subscription_operations() ->
         if method.name == "unsubscribe"
     )
     assert unsubscribe.kernel_ops == frozenset({"event.cancel_subscription"})
-    assert UnsubscribeTool.contract.execution is not None
-    assert UnsubscribeTool.contract.execution.kernel_ops == unsubscribe.kernel_ops
 
 
-@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("reply", "status"),
     [
@@ -170,29 +166,18 @@ def test_event_control_surface_names_only_canonical_subscription_operations() ->
         ({"subscription_id": "event:one", "cancelled": False}, "already_ended"),
     ],
 )
-async def test_unsubscribe_by_id_sends_the_id_and_states_what_the_cancel_left(
+def test_a_handle_unsubscribe_states_what_the_cancel_left(
     reply: dict[str, object], status: str
 ) -> None:
-    context = MagicMock()
-    context.sys_call = AsyncMock(return_value=reply)
-    tool = UnsubscribeTool()
-    tool.setup(context)
+    handle = EventSubscriptionHandle(
+        subscription_id="event:one", source=TimerEverySource(seconds=60)
+    )
+    sent = EventSubscriptionHandle.unsubscribe.build_handle_method_data(handle, {})
 
-    assert await tool("event:one") == {"status": status}
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("not_an_id", ["", "   ", None, 7])
-async def test_unsubscribe_by_id_refuses_a_value_that_is_no_id(
-    not_an_id: object,
-) -> None:
-    context = MagicMock()
-    context.sys_call = AsyncMock()
-    tool = UnsubscribeTool()
-    tool.setup(context)
-
-    with pytest.raises(ValueError):
-        await tool(not_an_id)
+    assert sent == {"subscription_id": "event:one"}
+    assert EventSubscriptionHandle.unsubscribe.finalize_handle_method_result(
+        handle, reply
+    ) == {"status": status}
 
 
 def test_a_file_watch_source_takes_path_objects() -> None:

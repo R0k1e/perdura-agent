@@ -79,7 +79,7 @@ def _require_phase(item: WorkItemRecord, trigger: str, *, call: str) -> None:
 
 def decide_start_work_item(command: StartWorkItem, state: WorkState) -> WorkStarted:
     item = state.require(command.work_item_id)
-    _require_phase(item, "start", call="start")
+    _require_phase(item, "start", call="reopen")
     return WorkStarted(
         run_id=command.run_id,
         step_id=command.step_id,

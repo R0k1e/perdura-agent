@@ -774,6 +774,8 @@ def _build_codex_responses_payload(
     if raw_tool_choice_policy is NativeToolChoicePolicy.REQUIRED_SINGLE:
         payload["tool_choice"] = "required"
         payload["parallel_tool_calls"] = False
+    elif raw_tool_choice_policy is NativeToolChoicePolicy.SINGLE:
+        payload["parallel_tool_calls"] = False
     effort = model_config.reasoning_effort
     if effort is not None:
         existing_reasoning = payload.get("reasoning")

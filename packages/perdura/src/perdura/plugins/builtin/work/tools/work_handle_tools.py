@@ -159,7 +159,7 @@ def _cancel_payload(
     return handle._command_payload(**fields)
 
 
-class start(HandleTool):
+class reopen(HandleTool):
     async def __call__(self) -> JsonObject:
         handle = _handle(self)
         result = await get_sandbox_ctx().sys_call(
@@ -347,6 +347,6 @@ class cancel(HandleTool):
 __all__ = [
     "cancel",
     "complete",
-    "start",
+    "reopen",
     "update",
 ]

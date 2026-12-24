@@ -69,10 +69,8 @@ class _WorkTransition(TypedDict):
 
 
 _WORK_TRANSITIONS: tuple[_WorkTransition, ...] = (
-    {"trigger": "start", "source": WorkPhase.READY, "dest": WorkPhase.ACTIVE},
     {"trigger": "start", "source": WorkPhase.COMPLETED, "dest": WorkPhase.ACTIVE},
     {"trigger": "complete", "source": WorkPhase.ACTIVE, "dest": WorkPhase.COMPLETED},
-    {"trigger": "cancel", "source": WorkPhase.READY, "dest": WorkPhase.CANCELLED},
     {"trigger": "cancel", "source": WorkPhase.ACTIVE, "dest": WorkPhase.CANCELLED},
 )
 
@@ -81,7 +79,7 @@ def _build_machine() -> Machine:
     machine = Machine(
         model=None,
         states=[phase.value for phase in WorkPhase],
-        initial=WorkPhase.READY.value,
+        initial=WorkPhase.ACTIVE.value,
         ignore_invalid_triggers=False,
         auto_transitions=False,
     )
@@ -127,7 +125,7 @@ def require_phase(item: WorkItemRecord, trigger: str, *, call: str) -> None:
     triggers are the cause's own, so the guides keyed on them are unchanged.
 
     Lives here rather than beside any one decision because every Agent-callable
-    decision that moves a WorkItem applies it: `start`, `complete`, and
+    decision that moves a WorkItem applies it: `reopen`, `complete`, and
     `cancel`.
     """
 

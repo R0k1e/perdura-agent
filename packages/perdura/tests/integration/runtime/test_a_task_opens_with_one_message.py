@@ -82,7 +82,6 @@ cited = await work.create(
     refs=[opening],
     done_when=["the workspace listed in the opening message was inspected"],
 )
-await cited.start()
 await cited.cancel()
 report = {
     "skills": sorted(item["name"] for item in listed_skills),

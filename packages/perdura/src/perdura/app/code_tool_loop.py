@@ -206,9 +206,19 @@ def _waiting_notice(waiting: tuple[MessageId, ...]) -> dict[str, object]:
     return {
         "messages_waiting": [str(item) for item in waiting],
         "messages_waiting_note": (
-            "A message arrived while you waited, so the wait ended early. End "
-            "this turn to read and answer it; the code keeps running."
+            "A message arrived while you waited, so the wait ended early; the "
+            "code keeps running. Answer without a code call to end this "
+            "inference, and the next one reads the message."
         ),
+    }
+
+
+def _not_cancelled_notice(receipt: CodeSubmissionReceipt) -> dict[str, object]:
+    if not receipt.not_cancelled:
+        return {}
+    return {
+        "not_cancelled": [str(item) for item in receipt.not_cancelled],
+        "not_cancelled_note": "These were not running CodeRuns of yours.",
     }
 
 
@@ -218,8 +228,7 @@ def _unrun_calls_notice(calls_not_run: int) -> dict[str, object]:
     return {
         "calls_not_run": calls_not_run,
         "calls_not_run_note": (
-            "Only the first call of an answer runs. Make the others again, one "
-            "per answer."
+            "Only the first call of an answer ran; the others did not."
         ),
     }
 
@@ -258,8 +267,9 @@ def render_rejected_answer(problem: str, *, closed: bool) -> str:
     body: dict[str, object] = {"outcome": "not run", "error": problem}
     if closed:
         body["note"] = (
-            "Several consecutive answers made no progress; the code tool is "
-            "unavailable for the rest of this turn."
+            "Several consecutive answers made no progress, so code is off "
+            "until your next inference. End this one with a note of where you "
+            "stopped."
         )
     return json.dumps(body, ensure_ascii=False)
 
@@ -292,6 +302,7 @@ def render_code_tool_result(
             ),
             **_collision_notice(collisions),
             **_unrun_calls_notice(calls_not_run),
+            **_not_cancelled_notice(receipt),
         }
         if ended.detail and ended.outcome is not CodeRunOutcome.SUCCEEDED:
             body_ended["detail"] = ended.detail
@@ -308,6 +319,7 @@ def render_code_tool_result(
                 **_waiting_notice(waiting),
                 **_collision_notice(collisions),
                 **_unrun_calls_notice(calls_not_run),
+                **_not_cancelled_notice(receipt),
             },
             ensure_ascii=False,
         )
@@ -316,6 +328,7 @@ def render_code_tool_result(
         "outcome": settlement.outcome.value,
         **_collision_notice(collisions),
         **_unrun_calls_notice(calls_not_run),
+        **_not_cancelled_notice(receipt),
     }
     if skill_update:
         body["instructions"] = skill_update
@@ -354,8 +367,9 @@ def render_code_tool_result(
         body["shown"] = delivery.view()
     if settlement.progress_limited:
         body["note"] = (
-            "Several consecutive CodeRuns made no progress; the code tool is "
-            "unavailable for the rest of this turn."
+            "Several consecutive CodeRuns made no progress, so code is off "
+            "until your next inference. End this one with a note of where you "
+            "stopped."
         )
     text = json.dumps(body, ensure_ascii=False)
     media = delivery.media

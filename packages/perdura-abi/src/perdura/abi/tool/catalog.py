@@ -316,7 +316,7 @@ def handle_state_definition_lines(
     )
 
 
-# These receivers enter through me or Mailbox rather than a module Tool.
+# These receivers enter through me rather than a module Tool.
 # Their roots are declared here; their returned Handle families are walked by
 # the same registry edges as every Tool-returned family.
 _RECEIVER_MODULES = {
@@ -327,7 +327,6 @@ _RECEIVER_MODULES = {
 _ME_BINDINGS = {
     "dashboard": ("comms", "ChannelHandle"),
     "parent": ("comms", "ChannelHandle"),
-    "context": ("agents", "AgentHandle"),
     "packages": ("packages", "PackagesHandle"),
 }
 

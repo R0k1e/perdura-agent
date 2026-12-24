@@ -370,7 +370,11 @@ def me_binding_lines(plane: AgentDataPlane) -> tuple[str, ...]:
     lines travel as state deltas until the definition is rebuilt.
     """
 
-    lines: list[str] = []
+    lines: list[str] = [
+        "# me.get(id) · await me.history(refs=[...]) · me.context.{standing,"
+        "history,tail,state} · await me.maintain(reason) · "
+        "await me.capabilities() · me.instructions · me.started_at · me.tools"
+    ]
     filesystem = plane.filesystem
     if filesystem.workdir:
         lines.append(me_binding("me.workspace", "<workspace directory and cwd>"))

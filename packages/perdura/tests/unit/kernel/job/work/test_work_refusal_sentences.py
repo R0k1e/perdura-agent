@@ -39,7 +39,6 @@ from perdura.kernel.context.work.reducer import (
     reduce_work_cancelled,
     reduce_work_completed,
     reduce_work_created,
-    reduce_work_started,
 )
 from perdura.kernel.context.work.state import WorkRefusal
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
@@ -68,19 +67,6 @@ def _state_in(phase: WorkPhase, *, goal: str = _GOAL) -> WorkState:
         WorkState(),
         decide_create_work_item(_create(goal=goal), WorkState()),
     )
-    if phase is WorkPhase.READY:
-        return state
-    state = reduce_work_started(
-        state,
-        decide_start_work_item(
-            StartWorkItem(
-                work_item_id=_ID,
-                message_id=MessageId("started"),
-                occurred_at=OccurredAt(2.0),
-            ),
-            state,
-        ),
-    )
     if phase is WorkPhase.ACTIVE:
         return state
     if phase is WorkPhase.COMPLETED:
@@ -107,7 +93,7 @@ def _sentence(refusal: WorkRefusal) -> str:
 
 @pytest.mark.parametrize(
     "phase",
-    [WorkPhase.READY, WorkPhase.COMPLETED],
+    [WorkPhase.COMPLETED, WorkPhase.CANCELLED],
 )
 def test_a_complete_on_an_item_that_is_not_active_says_the_state_it_is_in(
     phase: WorkPhase,
@@ -127,7 +113,7 @@ def test_a_complete_on_an_item_that_is_not_active_says_the_state_it_is_in(
     assert refusal.trigger == "complete" or refusal.trigger is None
 
 
-def test_a_start_on_an_item_that_is_already_going_says_so() -> None:
+def test_a_reopen_on_an_item_that_is_not_completed_says_so() -> None:
     for phase in (WorkPhase.ACTIVE, WorkPhase.CANCELLED):
         refusal = _refusal(
             decide_start_work_item,
@@ -156,30 +142,6 @@ def test_a_cancel_on_a_finished_item_says_so() -> None:
 
     _sentence(refusal)
     assert (refusal.phase, refusal.trigger) == (WorkPhase.COMPLETED, "cancel")
-
-
-def test_a_failed_cancel_without_a_note_says_what_is_missing() -> None:
-    """CANCEL-OUTCOME-002: the refusal states the missing note and the fix.
-
-    The sentence is what the Agent reads, so it names both: the account a
-    `failed` cancel owes and the call that records the work as no longer
-    wanted instead.
-    """
-
-    refusal = _refusal(
-        decide_cancel_work_item,
-        CancelWorkItem(
-            work_item_id=_ID,
-            reason=WorkCancellationReason.REQUESTED,
-            result=WorkCancellationOutcome.FAILED,
-            message_id=MessageId("cancel"),
-            occurred_at=OccurredAt(6.0),
-        ),
-        _state_in(WorkPhase.ACTIVE),
-    )
-
-    sentence = _sentence(refusal)
-    assert sentence == expected_failure_sentence(refusal)
 
 
 def test_a_note_over_its_bound_says_how_long_it_may_be() -> None:

@@ -286,7 +286,9 @@ function timerSide(source: TimerSource, nextFireAt: number | null | undefined): 
   return { kind, headline: t("events.source.unscheduled"), detail: [] };
 }
 
-function fireLimitDetail(maxFires: number): readonly SummaryField[] {
+function fireLimitDetail(maxFires: number | null | undefined): readonly SummaryField[] {
+  // A recurring source without a ceiling fires until it is cancelled.
+  if (maxFires == null) return [];
   return [
     {
       label: t("events.source.fireLimitLabel"),

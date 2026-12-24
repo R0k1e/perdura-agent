@@ -20,6 +20,7 @@ from helpers.first_version_store import remove_pending_event_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.idle_maintenance import worth_folding
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -245,7 +246,9 @@ async def test_native_idle_schedule_maintains_the_context_once(
             )
             assert not runtime.resident_state(context).code_runs.admissions
             assert runtime.resident_state(context).runs == ()
-            await converse(host, context_id, "Leave some names to maintain")
+            await converse(
+                host, context_id, worth_folding("Leave some names to maintain")
+            )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await armed.wait()
             waiting = await runtime.snapshot(context)
@@ -366,7 +369,7 @@ async def test_a_message_behind_a_queued_native_maintenance_follows_it(
             runtime = state.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
             context = ContextId(context_id)
-            await converse(host, context_id, "Remember invoice 42")
+            await converse(host, context_id, worth_folding("Remember invoice 42"))
             await wait_for_context_state(
                 state,
                 context_id=context_id,
@@ -1317,7 +1320,9 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 runtime = server.services.runtime
                 assert isinstance(runtime, ContextHostRuntime)
                 inference.load(("Invoice 42 was verified.",))
-                await converse(host, personal, "Record the verdict for invoice 42.")
+                await converse(
+                    host, personal, worth_folding("Record the verdict for invoice 42")
+                )
                 await wait_for_context_state(
                     server,
                     context_id=personal,
@@ -2081,14 +2086,6 @@ async def test_native_work_item_wait_releases_on_durable_completion(
                         occurred_at=OccurredAt(time()),
                     ),
                 ),
-                (
-                    START_WORK,
-                    StartWorkItem(
-                        work_item_id=work,
-                        message_id=MessageId("start-operator-review"),
-                        occurred_at=OccurredAt(time()),
-                    ),
-                ),
             ):
                 await runtime.commands.submit(
                     owner,
@@ -2208,14 +2205,6 @@ async def _start_runtime_work_item(
                 initial_refs=(),
                 origin=WorkItemOrigin.RUNTIME,
                 message_id=MessageId(f"create-{work}"),
-                occurred_at=OccurredAt(time()),
-            ),
-        ),
-        (
-            START_WORK,
-            StartWorkItem(
-                work_item_id=work,
-                message_id=MessageId(f"start-{work}"),
                 occurred_at=OccurredAt(time()),
             ),
         ),
@@ -2472,14 +2461,6 @@ async def test_native_work_item_event_continues_after_restart(
                         occurred_at=OccurredAt(time()),
                     ),
                 ),
-                (
-                    START_WORK,
-                    StartWorkItem(
-                        work_item_id=work,
-                        message_id=MessageId("start-review"),
-                        occurred_at=OccurredAt(time()),
-                    ),
-                ),
             ):
                 await runtime.commands.submit(
                     owner,
@@ -2577,7 +2558,6 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 "Record the review work and complete it.",
                 "item = await work.create('Review invoice', "
                 "done_when='Invoice 42 has been checked.')\n"
-                "await item.start()\n"
                 "from pathlib import Path\n"
                 "Path('valid.txt').write_text('Checked.')\n"
                 "try:\n"
@@ -2592,7 +2572,7 @@ async def test_managed_python_creates_and_completes_its_work_item(
             "Invoice 42 has been checked.",
             execute_python_turn(
                 "Recheck the amount of the same invoice.",
-                "await item.start()\nawait item.complete()\n'second check'",
+                "await item.reopen()\nawait item.complete()\n'second check'",
             ),
             "I checked it again.",
             execute_python_turn(
