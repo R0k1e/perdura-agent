@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from helpers.communication_state import complete_communication
 from helpers.context_execution import bind_responsible, responsible_descriptor
+from helpers.dashboard_queries import StateReceipts, dashboard_queries
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.long_context_history import long_context, personal_run_naming_history
 from helpers.upgraded_history import upgraded_state
@@ -58,9 +59,6 @@ from perdura.app.application_boundary import (
 from perdura.app.context_actor_access import (
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
-)
-from perdura.app.context_dashboard_queries import (
-    ContextDashboardQueries,
 )
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
@@ -157,7 +155,7 @@ def call():
     )
 
 
-class ReadPort:
+class ReadPort(StateReceipts):
     def __init__(self, title: str | None = "Current title"):
         self.title = title
         self.owner = ContextId("personal")
@@ -270,7 +268,7 @@ async def test_creation_time_comes_from_the_exact_opened_fact():
             )
 
     port = OpenedReads()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -339,7 +337,7 @@ async def test_directory_projects_the_latest_activity_from_canonical_facts():
             )
 
     port = StepReads()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -355,7 +353,7 @@ async def test_directory_projects_the_latest_activity_from_canonical_facts():
 @pytest.mark.anyio
 async def test_an_untitled_personal_context_displays_perdura():
     port = ReadPort(title=None)
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -367,7 +365,7 @@ async def test_an_untitled_personal_context_displays_perdura():
 @pytest.mark.anyio
 async def test_directory_uses_current_metadata_and_reports_unavailable_without_old_title():
     port = ReadPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -465,7 +463,7 @@ async def test_directory_keeps_siblings_when_owner_becomes_unavailable_during_pr
             raise ContextRuntimeUnavailableError(context_id)
 
     port = LateUnavailablePort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -525,7 +523,7 @@ async def test_directory_does_not_hide_projection_refusals(refusal: type[Excepti
             raise refusal("Canonical projection refused")
 
     port = RefusedReadPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -651,7 +649,7 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
             return state.communication.all_messages()
 
     port = PublicationPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -683,7 +681,7 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
 @pytest.mark.anyio
 async def test_personal_is_discovered_and_foreign_or_absent_execution_is_refused():
     port = ReadPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -767,7 +765,7 @@ async def test_a_released_run_reads_the_configuration_it_was_admitted_with():
             return upgraded_state(state)
 
     port = RunPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -810,7 +808,7 @@ async def test_application_list_keeps_owner_and_refuses_an_unknown_run_before_lo
             )
 
     port = ApplicationPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -850,7 +848,7 @@ async def test_an_application_is_unseen_until_its_revision_is_viewed():
 
     port = ApplicationPort()
     seen = {"state": InstanceDashboardSeenState()}
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -915,7 +913,7 @@ async def test_progress_reads_recorded_work_dependencies_without_inventing_a_pla
             )
 
     port = WorkPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -938,7 +936,7 @@ async def test_progress_reads_recorded_work_dependencies_without_inventing_a_pla
 @pytest.mark.anyio
 async def test_attention_reports_unavailable_source_without_treating_it_as_empty():
     port = ReadPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -995,7 +993,7 @@ async def test_attention_keeps_only_the_latest_outstanding_failure():
             return upgraded_state(state.model_copy(update={"runs": runs}))
 
     port = FailedRunsPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1035,7 +1033,7 @@ async def test_attention_states_why_released_work_stopped():
             return upgraded_state(state.model_copy(update={"runs": (run,)}))
 
     port = FailedRunPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1106,7 +1104,7 @@ async def test_a_failure_cause_follows_its_recorded_limit_and_category(
             return upgraded_state(state.model_copy(update={"runs": (run,)}))
 
     port = FailedPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1155,7 +1153,7 @@ async def test_row_reuse_rechecks_pending_dependencies_outside_its_own_cursor():
             return state.communication.all_messages() if self.answerable else ()
 
     port = DependentPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1273,7 +1271,7 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
             )
 
     port = EventPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1366,7 +1364,7 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
 
     port = AttentionPort()
     service = ContextUseCases(
-        ContextDashboardQueries(
+        dashboard_queries(
             port,
             clock=lambda: OccurredAt(10),
             result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1410,7 +1408,7 @@ async def test_unknown_context_is_a_not_found_application_result():
 
     port = MissingPort()
     service = ContextUseCases(
-        ContextDashboardQueries(
+        dashboard_queries(
             port,
             clock=lambda: OccurredAt(10),
             result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1448,7 +1446,7 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
             raise ContextRuntimeUnavailableError(context_id)
 
     port = UnopenedPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1531,7 +1529,7 @@ async def test_attention_describes_an_approval_with_the_reasons_it_gives():
 
     port = AttentionPort()
     service = ContextUseCases(
-        ContextDashboardQueries(
+        dashboard_queries(
             port,
             clock=lambda: OccurredAt(10),
             result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1609,7 +1607,7 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
 
     port = AttentionPort()
     service = ContextUseCases(
-        ContextDashboardQueries(
+        dashboard_queries(
             port,
             clock=lambda: OccurredAt(50),
             result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(50)),
@@ -1662,7 +1660,7 @@ async def test_progress_keeps_the_latest_of_each_ending_and_history_keeps_every_
     def clock() -> OccurredAt:
         return OccurredAt(20_000)
 
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port, clock=clock, result_queries=ContextResultQueries(port, clock=clock)
     )
     owner = state.record.context_id
@@ -1699,7 +1697,7 @@ async def test_run_detail_counts_every_recorded_execution() -> None:
         return OccurredAt(20_000)
 
     port = LongRunPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port, clock=clock, result_queries=ContextResultQueries(port, clock=clock)
     )
     (admission,) = state.code_runs.admissions

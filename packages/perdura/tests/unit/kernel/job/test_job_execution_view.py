@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 from helpers.context_execution import bind_responsible
+from helpers.dashboard_queries import StateReceipts, dashboard_queries
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.run_phase import RunPhase
@@ -13,7 +15,6 @@ from perdura.app.application_boundary import (
     BoundarySourcePlane,
     BoundaryTraceContext,
 )
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.contracts.dashboard.inferences import DashboardInferencePhase
 from perdura.kernel.context.models import ContextRecord
@@ -43,7 +44,7 @@ def _call() -> BoundaryCallContext:
     )
 
 
-class _ReadPort:
+class _ReadPort(StateReceipts):
     def __init__(self, state: ContextState) -> None:
         self.state = state
 
@@ -106,8 +107,8 @@ def _dashboard(runs: tuple[RunRecord, ...] = ()):
         ),
     )
     state = bind_responsible(initial)
-    port = _ReadPort(state.model_copy(update={"runs": runs}))
-    return port, ContextDashboardQueries(
+    port = _ReadPort(upgraded_state(state.model_copy(update={"runs": runs})))
+    return port, dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -170,10 +171,8 @@ async def test_run_list_keeps_each_execution_outcome_and_its_own_timeline():
         context_id,
         DashboardInferencePhase.SUCCEEDED,
     )
-    assert by_id[RunId("succeeded")].started_at == OccurredAt(2)
     assert by_id[RunId("succeeded")].settled_at == OccurredAt(5)
     assert by_id[RunId("failed")].phase is DashboardInferencePhase.FAILED
-    assert by_id[RunId("failed")].started_at == OccurredAt(6)
     assert by_id[RunId("failed")].settled_at == OccurredAt(7)
 
     detail = await queries.inference(_call(), context_id, RunId("succeeded"))

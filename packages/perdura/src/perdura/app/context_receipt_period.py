@@ -7,7 +7,9 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
+from typing import TypedDict
 
+from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
 from perdura.abi.plugin.provider import CostBasis
 from perdura.app.channel_use_cases import reader_endpoints
 from perdura.app.receipt_buckets import (
@@ -320,7 +322,7 @@ class ReceiptPeriodFacts:
     def from_state(
         cls,
         state: ContextState,
-        kept: ReceiptBuckets | None = None,
+        kept: ReceiptBuckets,
         exchange: ExchangeTimes | None = None,
     ) -> "ReceiptPeriodFacts":
         """The period facts of one state.
@@ -328,8 +330,6 @@ class ReceiptPeriodFacts:
         `exchange` is what the readers were sent and answered, read from the
         store for a current view; a complete state derives it itself.
         """
-        if kept is None:
-            kept = ReceiptBuckets.from_state(state)
         live = tuple(
             ReceiptCodeRunFact.from_record(state, record)
             for record in state.code_runs.records
@@ -386,6 +386,40 @@ def _exchange_times(state: ContextState) -> ExchangeTimes:
     return ExchangeTimes(tuple(received), tuple(answered))
 
 
+def _cost_basis(spend: JobSpend) -> DashboardJobCostBasis:
+    if spend.total_cost is None:
+        return DashboardJobCostBasis.UNKNOWN
+    if spend.includes_subscription:
+        return DashboardJobCostBasis.SUBSCRIPTION
+    if spend.cost_basis is CostBasis.ESTIMATED:
+        return DashboardJobCostBasis.ESTIMATED
+    return DashboardJobCostBasis.BILLED
+
+
+class SpendFields(TypedDict):
+    """What a receipt states of a spend, by the names its views share."""
+
+    input_tokens: int
+    output_tokens: int
+    cost_basis: DashboardJobCostBasis
+    cost: float | None
+    failed_calls: FailedModelCallsView
+    measured_cost: MeasuredCostView
+    unmeasured_call_count: int
+
+
+def spend_fields(spend: JobSpend) -> SpendFields:
+    return {
+        "input_tokens": spend.usage.input_tokens or 0,
+        "output_tokens": spend.usage.output_tokens or 0,
+        "cost_basis": _cost_basis(spend),
+        "cost": spend.total_cost,
+        "failed_calls": spend.failed,
+        "measured_cost": spend.measured_cost,
+        "unmeasured_call_count": spend.unmeasured_calls,
+    }
+
+
 def receipt_period(
     sources: tuple[ReceiptPeriodFacts, ...],
     prices: ModelPrices,
@@ -408,19 +442,7 @@ def receipt_period(
         code_run_count=sum(
             source.measures.code_run_count(since, until) for source in sources
         ),
-        input_tokens=spend.usage.input_tokens or 0,
-        output_tokens=spend.usage.output_tokens or 0,
-        cost=spend.total_cost,
-        cost_basis=DashboardJobCostBasis.UNKNOWN
-        if spend.total_cost is None
-        else DashboardJobCostBasis.SUBSCRIPTION
-        if spend.includes_subscription
-        else DashboardJobCostBasis.ESTIMATED
-        if spend.cost_basis is CostBasis.ESTIMATED
-        else DashboardJobCostBasis.BILLED,
-        failed_calls=spend.failed,
-        measured_cost=spend.measured_cost,
-        unmeasured_call_count=spend.unmeasured_calls,
+        **spend_fields(spend),
         received_count=sum(_range(source.received, since, until) for source in sources),
         answered_count=sum(_range(source.answered, since, until) for source in sources),
         recorded_days=tuple(

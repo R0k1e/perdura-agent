@@ -545,9 +545,6 @@ def compose_context_execution_services(
                 )
             ),
             read_operation=context_reads.read_operation,
-            receipt_work=context_reads.read_receipt_work,
-            receipt_buckets=context_reads.read_receipt_buckets,
-            receipt_positions=context_reads.receipt_message_positions,
             observers_stopped=observer_quarantine.reason,
             redact_failure=partial(redact_instance_text, config.instance_dir),
             dashboard_seen=lambda: runtime.state.dashboard_seen,
