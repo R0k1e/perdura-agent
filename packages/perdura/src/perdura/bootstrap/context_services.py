@@ -95,9 +95,6 @@ from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.data_plane_resolution import (
-    register_host_data_plane_declarations,
-)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
 from perdura.infra.runtime.execution.task_environment_cache import protected_storage
@@ -338,7 +335,6 @@ def compose_context_reads(
 ) -> tuple[
     LocalOperatorContextReads, MemoryQueries, CodeRunQueries, ContextResultQueries
 ]:
-    register_host_data_plane_declarations(registry, memory=memory_runtimes)
     context_reads = LocalOperatorContextReads(
         instance=runtime,
         contexts=contexts,
