@@ -46,7 +46,7 @@ class _Process:
         self._on_syscall = handler
 
     async def project_syscall_reply(self, request, reply):
-        return reply
+        return reply, ()
 
 
 @pytest.mark.anyio

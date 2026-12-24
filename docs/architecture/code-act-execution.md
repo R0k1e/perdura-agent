@@ -796,17 +796,19 @@ The sandbox communicates with the Host over one connected Unix socketpair that
 its process inherits at spawn. The pair has no address, so no other process can
 connect to it, and holding the endpoint is the only credential. It first
 carries the bootstrap view and its acknowledgement; the same connection then
-carries length-prefixed JSON messages both ways. The sandbox keeps its end out
-of every program it starts. The Host queues a command without waiting for the
-sandbox to read it, and the sandbox sends from a thread of its own, so neither
-side's work holds the other's.
+carries length-prefixed JSON messages both ways, each followed by the raw bytes
+of its attachments. The sandbox keeps its end out of every program it starts.
+The Host queues a command without waiting for the sandbox to read it, and the
+sandbox sends from a thread of its own, so neither side's work holds the
+other's.
 
-Blob transfers carry Task-owned namespaces. The Host checks ownership before
-attaching, tracking, consuming or deleting a transferred blob. Strict macOS
-shared-memory grants admit only that Task's POSIX name prefix. Linux uses
-Task-private file-backed mmap storage and exposes only that directory as the
-child's `/dev/shm`. These protocol and strict-platform controls do not claim
-native same-UID memory isolation when OS isolation is absent.
+A namespace, CodeRun arguments, a returned value and an Operation's Python
+result cross as such attachments. The message lists their sizes, and the Host
+ends a sandbox whose sizes do not name exactly the bytes it sent. Host and
+sandbox share no memory: the macOS boundary grants no POSIX segment beyond the
+system libraries' own, and a Linux sandbox has a private `/dev/shm`. A dump
+attaches views of the live values and lets no code of that event loop run until
+they have left.
 
 The channel is stateless and cannot decide recovery, retry, Task lifecycle or
 persistence.
@@ -960,21 +962,6 @@ module and `datetime` are the standard library's own, so code reads the real
 clock and nothing is re-executed or replayed. Visible Tool and WorkItem
 attribution is coroutine-local; sibling coroutines do not share a mutable stack
 or scalar, and that context is never persisted, restored, or replayed.
-
-Each sandbox residency owns one shared-memory allocation domain under the
-Instance's `_instance/shared-blob-owners` directory. Both peers record a
-segment's name there before creating its backing memory; IPC notifications add
-transfer metadata after allocation. Confirmed unlink or an already absent
-segment removes its marker. A failed release retains ownership for cleanup.
-Residency cleanup reclaims unannounced allocations once its child has exited;
-Host startup reclaims prior allocation domains before serving and refuses to
-serve if a release remains unresolved. Only the residency's own journal
-directory receives internal sandbox write access. A successful terminal close
-retires the domain after its child and Host producers stop; ordinary blob
-cleanup leaves the store reusable. One process-local domain owner counts native
-producers across cancellation and Host replacement. Startup refuses an active
-domain and preserves its markers until that producer ends, so an earlier
-worker cannot create a segment after recovery removed its ownership.
 
 There is no `verify` primitive: an Agent checks its own values with ordinary
 Python. A recorded Step-era `step.check_receipt` still decodes.

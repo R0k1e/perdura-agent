@@ -91,7 +91,6 @@ from perdura.abi.tool.specification import ToolSpec
 from perdura.abi.tool.submitted_handle import submitting_or_awaitable
 from perdura.infra.config.host_environment import (
     COVERAGE_PROCESS_START_ENV,
-    PERDURA_BLOB_NAMESPACE_ENV,
     PERDURA_BOOT_REQUESTED_AT_NS_ENV,
     PERDURA_PATCH_CONFIG_PATH_ENV,
     PERDURA_RUNTIME_IDENTITY_ENV,
@@ -141,7 +140,7 @@ from perdura.infra.runtime.sandbox.sandbox_channel import (
     SANDBOX_CONNECTED,
     SANDBOX_READY,
     SandboxChannelWriter,
-    read_frame,
+    read_message,
 )
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
@@ -1846,25 +1845,12 @@ async def _read_commands(
 ) -> None:
     """Dispatch the Host's messages until it closes the channel.
 
-    exec commands are spawned as tasks so that the reader loop can continue
-    receiving messages (e.g. syscall_result) while user code is executing.
-    All other messages are handled inline (they are short synchronous operations
-    or future resolutions).
+    A CodeRun starts as a task of its own, so its calls are answered while it
+    runs; every other message is handled inline. A message that cannot be read
+    ends the process, which the Host sees at once as a stopped sandbox.
     """
     loop = asyncio.get_running_loop()
-    while (payload := await read_frame(reader)) is not None:
-        try:
-            msg = json.loads(payload)
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            # The command may be the Step the Host is waiting on, and its
-            # sequence cannot be read. Ending the process is the one report
-            # the Host can read at once, as a stopped sandbox, instead of at the
-            # Step deadline as a timeout.
-            logger.error(
-                f"[bootstrap] unreadable command frame, stopping: {exc} "
-                f"raw={payload[:200]!r}"
-            )
-            raise
+    while (msg := await read_message(reader)) is not None:
         logger.debug(f"[bootstrap] recv type={msg.get('type')!r}")
         dispatch_command(msg, ctx, ns, loop)
 
@@ -2048,7 +2034,6 @@ async def _async_main(endpoint: socket.socket) -> None:
         workdir=".",
         private_root=".",
         runtime_identity=runtime_identity,
-        blob_namespace=os.environ[PERDURA_BLOB_NAMESPACE_ENV],
         context_id=ContextId(cfg_msg["context_id"]),
         run_id=None if cfg_msg["run_id"] is None else RunId(cfg_msg["run_id"]),
     )

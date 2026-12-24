@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
-import resource
 import threading
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
@@ -30,7 +29,6 @@ from perdura.abi.plugin.sandbox_bindings import (
 from perdura.abi.tool.specification import ToolSpec
 from perdura.abi.tool.submitted_handle import bind_declared_handle_loader
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
-from perdura.infra.runtime.sandbox.blob_store import read_shm
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
     Module,
     invoke_visible_tool_async,
@@ -44,8 +42,10 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_RESULT,
     CODE_RUN_START,
 )
-from perdura.infra.runtime.sandbox.exec_output import shm_put_raw_impl
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
+from perdura.infra.runtime.sandbox.process_state import (
+    SandboxProcessContext,
+    file_size_limit,
+)
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
     write_msg,
@@ -70,19 +70,9 @@ from perdura.kernel.execution.namespace_value_graph import (
     load_value_graph,
 )
 
-_NAMESPACE_GENERATION_PURPOSE = "namespace_generation"
-
-
 if TYPE_CHECKING:
     from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
     from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
-
-
-def _installed_file_size_limit() -> int | None:
-    """The largest object this process can create, or None when unlimited."""
-
-    soft, _hard = resource.getrlimit(resource.RLIMIT_FSIZE)
-    return None if soft == resource.RLIM_INFINITY else int(soft)
 
 
 def _largest_in_band_contributors(
@@ -130,40 +120,23 @@ def _observe_for_generation(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _HandedOverBuffer:
-    """One out-of-band buffer of a dump: its digest, its size and its segment.
-
-    A buffer the Host already holds under the same digest is named by that
-    digest alone and crosses no segment.
-    """
-
-    sha256: str
-    size: int
-    shm_uid: str | None
-
-    def message(self) -> dict[str, str | int | None]:
-        return {"sha256": self.sha256, "size": self.size, "shm_uid": self.shm_uid}
-
-
 def _hand_over_generation(
     namespace: TaskExecutionNamespace,
     ctx: SandboxProcessContext,
     held_buffers: AbstractSet[str],
-) -> tuple[str, tuple[_HandedOverBuffer, ...]]:
-    """Dump the namespace and hand it over: the envelope uid and the buffers.
+) -> dict[str, object]:
+    """Dump the namespace: the envelope and the out-of-band buffers, attached.
 
     ``held_buffers`` are the digests of the buffers the Host can take over
-    from the generation before; a buffer with one of them crosses no segment.
-    Every value-related failure is an unavailable generation, never an error
-    reply: a graph that cannot be pickled outside every name, an envelope over
-    the file-size limit, and a segment that cannot be created. A value that
-    cannot be pickled and a buffer over the limit only omit the names that
-    reach them. Segments created before a failure stay
-    tracked by the Host, which releases every one the reply does not name.
+    from the generation before; a buffer with one of them crosses as that
+    digest alone. Every value-related failure is an unavailable generation,
+    never an error reply: a graph that cannot be pickled outside every name and
+    an envelope over the file-size limit. A value that cannot be pickled and a
+    buffer over the limit only omit the names that reach them.
     """
 
-    limit_bytes = _installed_file_size_limit()
+    limit_bytes = file_size_limit()
+    unavailable: UnavailableNamespaceValueGraph | None = None
     try:
         durable = namespace.durable_value_graph(object_limit_bytes=limit_bytes)
     except ValueGraphSerializationFailed as failure:
@@ -171,86 +144,44 @@ def _hand_over_generation(
             reason=NamespaceValueGraphUnavailableReason.SERIALIZATION_FAILED,
             summary=f"ordinary value/function graph serialization failed: {failure}",
         )
+    else:
+        dumped = durable.dump
         envelope = encode_generation(
-            _unavailable_generation(unavailable, namespace=namespace, ctx=ctx)
-        )
-        return shm_put_raw_impl(
-            ctx, envelope, purpose=_NAMESPACE_GENERATION_PURPOSE
-        ), ()
-    dumped = durable.dump
-    envelope = encode_generation(
-        NamespaceGenerationPayload(
-            availability=NamespaceGenerationAvailability.AVAILABLE,
-            value_graph=dumped.skeleton,
-            handle_bindings=namespace.handle_bindings(durable.durable_handle_pairs),
-            observation=_observe_for_generation(
-                namespace, ctx, durable.content_digests
-            ),
-        )
-    )
-    if limit_bytes is not None and len(envelope) > limit_bytes:
-        unavailable = UnavailableNamespaceValueGraph(
-            reason=NamespaceValueGraphUnavailableReason.OVER_FILE_SIZE_LIMIT,
-            summary=(
-                f"the value graph's in-band part is {len(envelope)} bytes, over "
-                f"the sandbox file-size limit of {limit_bytes} bytes"
-            ),
-            contributors=_largest_in_band_contributors(
-                dumped.in_band_shares, len(envelope), limit_bytes
-            ),
-            limit_bytes=limit_bytes,
-        )
-        envelope = encode_generation(
-            _unavailable_generation(unavailable, namespace=namespace, ctx=ctx)
-        )
-        return shm_put_raw_impl(
-            ctx, envelope, purpose=_NAMESPACE_GENERATION_PURPOSE
-        ), ()
-    handed_over: list[_HandedOverBuffer] = []
-    try:
-        for buffer in dumped.buffers:
-            digest = sha256(buffer.view).hexdigest()
-            handed_over.append(
-                _HandedOverBuffer(
-                    sha256=digest,
-                    size=buffer.view.nbytes,
-                    shm_uid=None
-                    if digest in held_buffers
-                    else shm_put_raw_impl(
-                        ctx, buffer.view, purpose=_NAMESPACE_GENERATION_PURPOSE
-                    ),
-                )
+            NamespaceGenerationPayload(
+                availability=NamespaceGenerationAvailability.AVAILABLE,
+                value_graph=dumped.skeleton,
+                handle_bindings=namespace.handle_bindings(durable.durable_handle_pairs),
+                observation=_observe_for_generation(
+                    namespace, ctx, durable.content_digests
+                ),
             )
-        envelope_uid = shm_put_raw_impl(
-            ctx, envelope, purpose=_NAMESPACE_GENERATION_PURPOSE
         )
-    except OSError as error:
-        failed = (
-            dumped.buffers[len(handed_over)]
-            if len(handed_over) < len(dumped.buffers)
-            else None
-        )
-        unavailable = UnavailableNamespaceValueGraph(
-            reason=NamespaceValueGraphUnavailableReason.TRANSPORT_FAILED,
-            summary=f"a namespace segment could not be created: {error}",
-            contributors=(
-                ()
-                if failed is None
-                else (
-                    NamespaceSizeContribution(
-                        public_path=failed.public_path, size_bytes=failed.view.nbytes
-                    ),
-                )
-            ),
-            limit_bytes=limit_bytes,
-        )
+        if limit_bytes is not None and len(envelope) > limit_bytes:
+            unavailable = UnavailableNamespaceValueGraph(
+                reason=NamespaceValueGraphUnavailableReason.OVER_FILE_SIZE_LIMIT,
+                summary=(
+                    f"the value graph's in-band part is {len(envelope)} bytes, over "
+                    f"the sandbox file-size limit of {limit_bytes} bytes"
+                ),
+                contributors=_largest_in_band_contributors(
+                    dumped.in_band_shares, len(envelope), limit_bytes
+                ),
+                limit_bytes=limit_bytes,
+            )
+    if unavailable is not None:
         envelope = encode_generation(
             _unavailable_generation(unavailable, namespace=namespace, ctx=ctx)
         )
-        return shm_put_raw_impl(
-            ctx, envelope, purpose=_NAMESPACE_GENERATION_PURPOSE
-        ), ()
-    return envelope_uid, tuple(handed_over)
+        return {"buffers": [], "attachments": [envelope]}
+    attachments: list[bytes | memoryview] = [envelope]
+    described: list[dict[str, object]] = []
+    for buffer in dumped.buffers:
+        digest = sha256(buffer.view).hexdigest()
+        held = digest in held_buffers
+        described.append({"sha256": digest, "size": buffer.view.nbytes, "held": held})
+        if not held:
+            attachments.append(buffer.view)
+    return {"buffers": described, "attachments": attachments}
 
 
 def _dispatch_dump_current_task_namespace(
@@ -261,28 +192,18 @@ def _dispatch_dump_current_task_namespace(
 ) -> None:
     seq_key = msg.get("_seq")
     try:
-        held_buffers = msg.get("held_buffers", [])
-        if not isinstance(held_buffers, list) or not all(
-            isinstance(digest, str) for digest in held_buffers
-        ):
-            raise TypeError(
-                "dump_current_task_namespace requires held_buffers to be a list "
-                "of digests"
-            )
-        namespace_shm_uid, buffers = _hand_over_generation(
-            ns,
-            ctx,
-            frozenset(digest for digest in held_buffers if isinstance(digest, str)),
-        )
+        held_buffers = frozenset(str(digest) for digest in msg["held_buffers"])
         write_msg(
             ctx,
             {
                 "type": "dump_current_task_namespace_ok",
                 "_seq": seq_key,
-                "namespace_shm_uid": namespace_shm_uid,
-                "buffers": [buffer.message() for buffer in buffers],
+                **_hand_over_generation(ns, ctx, held_buffers),
             },
         )
+        # The buffers are views of the live values: no code runs on this loop
+        # until they have left.
+        ctx.flush_messages()
     except Exception as exc:
         write_msg(
             ctx,
@@ -303,16 +224,7 @@ def _dispatch_restore_current_task_namespace(
     seq_key = msg.get("_seq")
     try:
         namespace = ns
-        namespace_shm_uid = msg.get("namespace_shm_uid")
-        if not isinstance(namespace_shm_uid, str) or namespace_shm_uid == "":
-            raise ValueError(
-                "restore_current_task_namespace requires namespace_shm_uid"
-            )
-        encoded_namespace = read_shm(namespace_shm_uid, namespace=ctx.blob_namespace)
-        if not isinstance(encoded_namespace, bytes):
-            raise TypeError("namespace generation SHM payload must contain bytes")
-        loaded_restore = load_namespace(encoded_namespace)
-        del encoded_namespace
+        loaded_restore = load_namespace(msg.pop("attachments")[0])
         restore = NamespaceRestorePayload.model_validate(loaded_restore)
         # Build every Handle before any namespace write so a namespace is never
         # left holding a prefix of its Handles. The value graph places each
@@ -408,7 +320,6 @@ def _schedule_code_run(
                 "failed_line": None,
                 "decision": None,
                 "value_excerpt": None,
-                "value_shm_uid": None,
                 "value_projection": None,
                 "file_writes": [],
                 "stdout_tail": "",
@@ -693,6 +604,8 @@ def _handle_syscall_result(
     fut = ctx.pending_syscalls.get(operation_id)
     if fut is None or fut.done():
         return
+    for value in msg.pop("attachments", ()):
+        ctx.arrived_values[operation_id] = value
     fut.set_result(msg)
 
 

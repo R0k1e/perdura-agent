@@ -5,7 +5,6 @@ A network leaving with approval never is refused before the effect runs, and
 that refusal is the policy failure the sandbox process sees.
 """
 
-import json
 from queue import SimpleQueue
 
 import pytest
@@ -14,6 +13,7 @@ from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
 )
+from helpers.sandbox_channel import sent_message
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.permission_failure import permission_failure
@@ -178,7 +178,7 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
         runtime_identity="fixture-runtime",
     )
     sandbox.current_step_id = boundary.template.step_id
-    queue: SimpleQueue[bytes] = SimpleQueue()
+    queue: SimpleQueue[list[bytes | memoryview]] = SimpleQueue()
     sandbox.channel_writer = queue
 
     def receive_reply(_process: object, message: dict[str, object]) -> None:
@@ -191,7 +191,7 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
 
     async def host_transport() -> None:
         payload = await to_thread.run_sync(queue.get)
-        request = _JSON_OBJECT.validate_python(json.loads(payload))
+        request = _JSON_OBJECT.validate_python(sent_message(payload))
         await process_ipc.handle_syscall(process, request)
 
     async with create_task_group() as tasks:
