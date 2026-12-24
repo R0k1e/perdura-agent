@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers.communication_state import complete_communication, with_messages
+from helpers.handle_classes import hold_handle_class
 from helpers.im_delivery import prepared_im_delivery_binding
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.resource_authorities import (
@@ -131,7 +132,6 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
-from tests.helpers.handle_classes import hold_handle_class
 
 _HANDLE_CLASSES = HandleClassRegistry()
 

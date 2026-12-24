@@ -11,7 +11,8 @@ from perdura.app.plugin_host.tool_admission import (
     require_handle_class,
     validated_tool_class_spec,
 )
-from tests.helpers.handle_classes import held_handle_binding
+
+from helpers.handle_classes import held_handle_binding
 
 
 def register_tool_classes(

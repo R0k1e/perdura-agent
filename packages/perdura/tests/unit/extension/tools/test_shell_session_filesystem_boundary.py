@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from helpers.prepared_shell_context import (
     recorded_shell_context,
     shell_context_resources,
@@ -45,7 +46,6 @@ from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import NamespaceHandleBinding
 from perdura.plugins.builtin.shell.driver import ShellDriver, ShellSessionHandle
 from perdura.primitive.identities import ContextId, OperationId, RunId
-from tests.helpers.handle_classes import hold_handle_class
 
 
 @pytest.fixture(autouse=True)

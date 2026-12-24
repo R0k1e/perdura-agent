@@ -6,6 +6,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
+from helpers.handle_classes import hold_handle_class
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.tool.agent_handle import AgentHandle
@@ -26,7 +27,6 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
-from tests.helpers.handle_classes import hold_handle_class
 
 hold_handle_class(HANDLE_CLASS_REGISTRY, WorkItemHandle)
 hold_handle_class(HANDLE_CLASS_REGISTRY, AgentHandle)

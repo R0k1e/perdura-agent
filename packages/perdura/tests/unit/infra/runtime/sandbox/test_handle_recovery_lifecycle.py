@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
 from helpers.run_canonical_code import CanonicalStateReader
@@ -44,7 +45,6 @@ from perdura.plugins.builtin.browser.input_devices import (
 from perdura.plugins.builtin.shell.driver import ShellSessionHandle
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.primitive.identities import RunId, StepId, WorkItemId
-from tests.helpers.handle_classes import hold_handle_class
 
 _CONTEXT_ID = LONG_CONTEXT_ID
 _RUN_ID = RunId("run-0")

@@ -27,11 +27,11 @@ def test_three_directories_authorize_their_own_bytes(tmp_path: Path) -> None:
         assert (
             view.resolve(
                 directory / "answer.txt", required_access=FileAccess.READ_WRITE
-            )
+            ).source
             == directory / "answer.txt"
         )
     assert (
-        view.resolve(view.user_root / "memory/note.md")
+        view.resolve(view.user_root / "memory/note.md").source
         == view.user_root / "memory/note.md"
     )
     with pytest.raises(PermissionError):
@@ -60,8 +60,9 @@ def test_descendants_share_workspace_without_sharing_scratch(tmp_path: Path) -> 
     second = first.model_copy(
         update={"context_id": ContextId("sibling"), "shared_root": tmp_path / "second"}
     )
-    assert first.resolve(first.workdir / "answer.txt") == second.resolve(
-        second.workdir / "answer.txt"
+    assert (
+        first.resolve(first.workdir / "answer.txt").source
+        == second.resolve(second.workdir / "answer.txt").source
     )
     with pytest.raises(ValueError):
         first.resolve(second.shared_root / "private.txt")

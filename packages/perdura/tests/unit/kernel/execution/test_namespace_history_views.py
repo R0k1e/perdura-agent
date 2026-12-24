@@ -11,6 +11,7 @@ import builtins
 from pathlib import Path
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from perdura.abi.plugin.media import MediaPresentationKind
 from perdura.abi.plugin.media_capabilities import (
     MediaCapability,
@@ -29,7 +30,6 @@ from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.primitives.package import PackagesHandle
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.primitive.identities import ContextId, RunId, StepId
-from tests.helpers.handle_classes import hold_handle_class
 
 _CONTEXT_ID = ContextId("context-handle-view")
 _RUN_ID = RunId("run-handle-view")

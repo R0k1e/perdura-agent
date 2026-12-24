@@ -9,6 +9,7 @@ it drives must list only real tools, submodules and public state.
 from __future__ import annotations
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from perdura.infra.runtime.sandbox.bootstrap_builtins import Module
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
 from perdura.plugins.builtin.browser.browser import (
@@ -19,7 +20,6 @@ from perdura.plugins.builtin.browser.browser import (
 from perdura.plugins.builtin.browser.browser_wait import BrowserWaitHandle
 from perdura.plugins.builtin.browser.input_devices import INPUT_HANDLE_CLASSES
 from perdura.plugins.builtin.browser.locator_handle import LocatorHandle
-from tests.helpers.handle_classes import hold_handle_class
 
 
 def _bare_module() -> Module:

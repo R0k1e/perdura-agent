@@ -1,6 +1,7 @@
 """Native Channel capabilities retain exact Context identity on reconstruction."""
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from perdura.abi.plugin.channel import AgentChannelMessageView
 from perdura.abi.tool.visible_handles import (
     ChannelHandle,
@@ -12,7 +13,6 @@ from perdura.plugins.builtin.im.im import IMConfiguredProfileHandle
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.primitive.identities import ContextId, EmailConnectionId
 from pydantic import ValidationError
-from tests.helpers.handle_classes import hold_handle_class
 
 
 def test_channel_capability_requires_its_actual_context_and_retains_reply_anchor():
