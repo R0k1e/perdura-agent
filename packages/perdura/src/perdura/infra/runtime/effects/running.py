@@ -41,6 +41,7 @@ from perdura.kernel.syscall.commands import (
     OperationEnd,
     RecordOperation,
     RecordSyscallExecutionStarted,
+    RecordSyscallQueued,
     RecordSyscallRequest,
 )
 from perdura.kernel.syscall.identity import derive_syscall_command_id
@@ -94,9 +95,7 @@ class EffectRow:
         )
         return operation if isinstance(operation, NativeOperationRecord) else None
 
-    async def start(self, work: PreparedHandleWork | None) -> None:
-        """Commit that the effect may begin. It commits once or raises."""
-
+    def _require_not_started(self) -> None:
         state = self._contexts.resident_state(self.context_id)
         operation = held_operations(state).get(self.operation_id)
         if (
@@ -106,6 +105,41 @@ class EffectRow:
         ):
             raise EffectNotAdmitted("This Operation cannot start again")
         self._admit(state, operation)
+
+    async def queue(self, work: PreparedHandleWork) -> None:
+        """Commit that the call is admitted and waits; its start is still open."""
+
+        self._require_not_started()
+        command_id = derive_syscall_command_id(self.operation_id, "queue")
+        now = self._clock()
+        seconds = work.timeout_seconds
+        try:
+            with CancelScope(shield=True):
+                await self._write(
+                    Command(
+                        command_id=command_id,
+                        name=RECORD_OPERATION,
+                        data=RecordOperation(
+                            operation_id=self.operation_id,
+                            occurred_at=now,
+                            request=self._first_request(),
+                            queued=RecordSyscallQueued(
+                                operation_id=self.operation_id,
+                                message_id=derive_message_id(command_id, 0),
+                                deadline_at=None
+                                if seconds is None
+                                else OccurredAt(now + seconds),
+                            ),
+                        ),
+                    )
+                )
+        except (ContextCommandRefused, ValueError) as error:
+            raise EffectNotAdmitted(str(error)) from error
+
+    async def start(self, work: PreparedHandleWork | None) -> None:
+        """Commit that the effect may begin. It commits once or raises."""
+
+        self._require_not_started()
         # A new id for each attempt: a second start is refused by the row's
         # phase, never answered from the receipt of the first.
         command_id = derive_syscall_command_id(self.operation_id, f"start:{uuid4()}")
@@ -235,6 +269,9 @@ class _Running:
 
     async def start(self, work: PreparedHandleWork | None) -> None:
         await self.row.start(work)
+
+    async def queue(self, work: PreparedHandleWork) -> None:
+        await self.row.queue(work)
 
     def hand_over(self, work: HandleWork) -> None:
         self.work = work

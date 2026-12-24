@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from functools import partial
 
 import anyio
 from perdura.abi.execution.context import StepKernelCtx
@@ -226,6 +227,9 @@ class VFSDispatcher:
                         raise RuntimeError(
                             f"Handle work requires its prepared entry: {name}"
                         )
+                    # Nothing awaits between the driver's return and the first
+                    # step of `run`, so a cancel in between still reaches the
+                    # cleanup of `run` and no work is left without an owner.
                     entry.hand_over(value)
                     value = await _finished_work(value, prepared.timeout_seconds, entry)
                 return _masked_result(value, resolved)
@@ -274,10 +278,13 @@ class VFSDispatcher:
             )
 
         async def claim() -> None:
-            if entry is not None:
-                await entry.start(
-                    prepared if isinstance(prepared, PreparedHandleWork) else None
-                )
+            if entry is None:
+                return
+            work = prepared if isinstance(prepared, PreparedHandleWork) else None
+            if work is not None and work.queue is not None:
+                await entry.queue(work)
+            else:
+                await entry.start(work)
 
         reason = "\n".join(
             dict.fromkeys(
@@ -309,7 +316,7 @@ class VFSDispatcher:
             )
             await claim()
         if declaration.enforcement is SyscallEnforcement.PROVIDER:
-            return await _invoke(prepared, ctx, granted)
+            return await _invoke(prepared, ctx, granted, entry)
         entered_at = anyio.current_time()
         budget = self._budget(ctx, declaration)
         # `move_on_after`, not `fail_after`: a provider TimeoutError stays its
@@ -318,7 +325,7 @@ class VFSDispatcher:
             anyio.move_on_after(budget.allowed_seconds) as scope,
             syscall_ceiling(scope, budget, entered_at=entered_at),
         ):
-            return await _invoke(prepared, ctx, granted)
+            return await _invoke(prepared, ctx, granted, entry)
         raise KernelOperationTimeoutError(
             operation, tool=request.tool_name, budget=budget, entered=True
         )
@@ -336,11 +343,17 @@ class VFSDispatcher:
 
 
 async def _invoke(
-    prepared: PreparedEffectPort, ctx: StepKernelCtx, granted: GrantedObject | None
+    prepared: PreparedEffectPort,
+    ctx: StepKernelCtx,
+    granted: GrantedObject | None,
+    entry: EffectEntry | None,
 ) -> SyscallResult | HandleWork:
     with admitted_scope(granted):
-        if isinstance(prepared, PreparedHandleWork):
-            return await prepared.begin(ctx)
+        if isinstance(prepared, PreparedHandleWork) and entry is not None:
+            if prepared.begin is not None:
+                return await prepared.begin(ctx)
+            if prepared.queue is not None:
+                return await prepared.queue(ctx, partial(entry.start, None))
         return _provider_result(await prepared.invoke(ctx))
 
 

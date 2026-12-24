@@ -31,6 +31,9 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     MessageName("syscall.outcome_unknown"): PersistedStructure(
         digest="647928bbcecffce702ebc63fced6b89cfddcc8fcee6f011c61d820288f14d9f2"
     ),
+    MessageName("syscall.queued"): PersistedStructure(
+        digest="9f7e503062556534f2b8b542ed3cee41d530aeb6b78ac89cfbc72ec8f9ffe00f"
+    ),
     MessageName("syscall.requested"): PersistedStructure(
         digest="7e0fbe924be6955aa3f300a42a3a974a52ddce92e6ba5cccff42d11ea09d7cf2"
     ),

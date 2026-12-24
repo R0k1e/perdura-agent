@@ -57,6 +57,7 @@ from pydantic import (
 
 SYSCALL_REQUESTED = parse_message_name("syscall.requested")
 SYSCALL_AUTHORIZATION_NOTED = parse_message_name("syscall.authorization_noted")
+SYSCALL_QUEUED = parse_message_name("syscall.queued")
 SYSCALL_EXECUTION_STARTED = parse_message_name("syscall.execution_started")
 SYSCALL_SUCCEEDED = parse_message_name("syscall.succeeded")
 SYSCALL_FAILED = parse_message_name("syscall.failed")
@@ -152,6 +153,18 @@ class SyscallExecutionStarted(BaseModel):
     )
 
 
+class SyscallQueued(BaseModel):
+    """The calling code gets a Handle of work that has not left yet.
+
+    The phase stays REQUEST_COMMITTED: a Host that stops now sent nothing.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    deadline_at: OccurredAt | None
+
+
 class SyscallAuthorizationNoted(BaseModel):
     """Pre-effect authorization evidence. The phase stays REQUEST_COMMITTED."""
 
@@ -210,6 +223,7 @@ if frozenset(SETTLEMENT_OUTCOME_BY_MESSAGE.values()) | {
 SYSCALL_PAYLOADS: tuple[tuple[MessageName, type[BaseModel]], ...] = (
     (SYSCALL_REQUESTED, SyscallRequested),
     (SYSCALL_AUTHORIZATION_NOTED, SyscallAuthorizationNoted),
+    (SYSCALL_QUEUED, SyscallQueued),
     (SYSCALL_EXECUTION_STARTED, SyscallExecutionStarted),
     (SYSCALL_SUCCEEDED, SyscallSucceeded),
     *((name, SyscallSettledInError) for name in SETTLEMENT_OUTCOME_BY_MESSAGE),
@@ -265,6 +279,16 @@ def reduce_syscall_message(state: BaseModel, message: Message) -> NativeOperatio
             )
         return current.replace(
             existing.model_copy(update={"authorization": noted.authorization})
+        )
+    if message.meta.name == SYSCALL_QUEUED:
+        queued = _payload(message, SyscallQueued)
+        waiting = current.require(queued.operation_id)
+        if waiting.phase is not OperationPhase.REQUEST_COMMITTED:
+            raise ValueError("Only a call that has not started can be queued")
+        return current.replace(
+            waiting.model_copy(
+                update={"returned_handle": True, "deadline_at": queued.deadline_at}
+            )
         )
     if message.meta.name == SYSCALL_EXECUTION_STARTED:
         started = _payload(message, SyscallExecutionStarted)
@@ -467,11 +491,13 @@ __all__ = [
     "SYSCALL_FAILED",
     "SYSCALL_OUTCOME_UNKNOWN",
     "SYSCALL_PAYLOADS",
+    "SYSCALL_QUEUED",
     "SYSCALL_REQUESTED",
     "SYSCALL_SUCCEEDED",
     "SYSCALL_TIMED_OUT",
     "SyscallAuthorizationNoted",
     "SyscallExecutionStarted",
+    "SyscallQueued",
     "SyscallRequested",
     "SyscallSettledInError",
     "SyscallSucceeded",

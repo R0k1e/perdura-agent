@@ -49,14 +49,27 @@ class HandleWork:
     stopped: Callable[[OperationOutcome], SyscallError] | None = None
 
 
-@dataclass(frozen=True)
+type EffectDeparture = Callable[[], Awaitable[None]]
+"""Commits the start of queued work. It raises when the work may not leave."""
+
+
+@dataclass(frozen=True, kw_only=True)
 class PreparedHandleWork:
-    """The validated intent of a call that returns a Handle."""
+    """The validated intent of a call that returns a Handle.
+
+    It states exactly one of `begin` and `queue`.
+    """
 
     provider_input: BaseModel
-    # Takes what the work needs, once the call has started.
-    begin: Callable[[StepKernelCtx], Awaitable[HandleWork]]
     requirements: tuple[PermissionRequirement, ...]
+    # Takes what the work needs, once the call has started.
+    begin: Callable[[StepKernelCtx], Awaitable[HandleWork]] | None = None
+    # Puts the work in a queue. The call has not started until the work leaves
+    # the queue: the driver awaits the departure once, right before it sends,
+    # and sends nothing when the departure raises.
+    queue: Callable[[StepKernelCtx, EffectDeparture], Awaitable[HandleWork]] | None = (
+        None
+    )
     # The time the work may take once the call has its Handle; None is no limit.
     timeout_seconds: float | None = None
     target_evidence: tuple[PermissionTargetEvidence, ...] = ()
@@ -65,6 +78,10 @@ class PreparedHandleWork:
     refusal_aliases: FilesystemRefusalAliases = ()
     display: RequestDisplay | None = None
     release: Callable[[], None] | None = None
+
+    def __post_init__(self) -> None:
+        if (self.begin is None) is (self.queue is None):
+            raise ValueError("Handle work either begins or is queued")
 
     async def invoke(self, ctx: StepKernelCtx) -> JsonValue:
         raise RuntimeError("Handle work begins only where the runtime owns it")
@@ -110,6 +127,10 @@ class EffectEntry(Protocol):
         """Commit that the effect may begin, inside its admission hold."""
         ...
 
+    async def queue(self, work: PreparedHandleWork) -> None:
+        """Commit in the same hold that the call is admitted and not started."""
+        ...
+
     def hand_over(self, work: HandleWork) -> None:
         """Answer the call with its Handle; the effect goes on."""
         ...
@@ -133,6 +154,7 @@ def handle_token(operation_id: OperationId) -> str:
 
 
 __all__ = [
+    "EffectDeparture",
     "EffectEntry",
     "HandleWork",
     "HandleWorkCancellation",

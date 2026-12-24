@@ -63,6 +63,7 @@ from perdura.kernel.syscall.messages import (
     SYSCALL_FAILED,
     SYSCALL_OUTCOME_UNKNOWN,
     SYSCALL_PAYLOADS,
+    SYSCALL_QUEUED,
     SYSCALL_REQUESTED,
     SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
@@ -467,7 +468,12 @@ def syscall_command_definitions(
         (
             RECORD_OPERATION,
             RecordOperation,
-            (SYSCALL_REQUESTED, SYSCALL_EXECUTION_STARTED, *CALL_END_MESSAGE_NAMES),
+            (
+                SYSCALL_REQUESTED,
+                SYSCALL_QUEUED,
+                SYSCALL_EXECUTION_STARTED,
+                *CALL_END_MESSAGE_NAMES,
+            ),
             None,
         ),
         (
