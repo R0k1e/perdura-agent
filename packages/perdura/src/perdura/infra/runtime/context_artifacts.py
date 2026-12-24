@@ -16,7 +16,6 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
@@ -94,7 +93,6 @@ class NativeContextArtifactsFactory:
     builtin_definitions: tuple[MessageDefinition, ...]
     builtin_presentations: tuple[MessagePresentationRegistration, ...]
     resource_dependencies: ResourceCommandDependencies
-    execution_config: ExecutionConfig
     skill_is_effective: SkillAvailability
     delivery_policies: DeliveryPolicyResolver
     open_request: OpenRequestReader = no_open_request
@@ -114,7 +112,6 @@ class NativeContextArtifactsFactory:
         commands = CommandDefinitionRegistry()
         for definition in (
             *context_command_definitions(
-                self.execution_config,
                 message_definitions=messages.message_definitions,
                 skill_is_effective=self.skill_is_effective,
                 delivery_policies=self.delivery_policies,

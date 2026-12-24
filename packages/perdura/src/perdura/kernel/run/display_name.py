@@ -107,23 +107,6 @@ def _answered_code_run_title(
     return None if record is None else record.title
 
 
-def _named_by_its_code_run(
-    state: ContextState, run: RunRecord, display: RunDisplay
-) -> RunDisplay:
-    if display.recorded is not None:
-        return display
-    title = _answered_code_run_title(state, run.invocation.wake_message_id)
-    return display if title is None else replace(display, name=title)
-
-
-def _follows_earlier_run(state: ContextState, run: RunRecord, own: str | None) -> bool:
-    return (
-        own is None
-        and run.invocation.communication_origin is None
-        and state.record.layer is AgentRole.PERSONAL
-    )
-
-
 def _request(
     state: ContextState, run: RunRecord
 ) -> tuple[str | None, RunRecord | None]:
@@ -164,61 +147,6 @@ def _display(
         else instructions
     )
     return RunDisplay(name=name, excerpt=excerpt, recorded=recorded)
-
-
-def _single_display(
-    state: ContextState, run: RunRecord, recorded: RunNameRecord | None
-) -> RunDisplay:
-    """Read a single Run's display facts, visiting earlier Runs only as needed."""
-
-    excerpt, followed = _request(state, run)
-    followed_record = (
-        None if followed is None else recorded_name(state, followed.invocation.run_id)
-    )
-    return _named_by_its_code_run(
-        state,
-        run,
-        _display(
-            state.record.instructions,
-            recorded,
-            excerpt,
-            None if followed_record is None else followed_record.name,
-        ),
-    )
-
-
-def run_display(state: ContextState, run: RunRecord) -> RunDisplay:
-    return _single_display(state, run, recorded_name(state, run.invocation.run_id))
-
-
-def run_displays(state: ContextState) -> Iterator[tuple[RunRecord, RunDisplay]]:
-    """Read Run displays in admission order, sharing the preceding request."""
-
-    recorded_names = {
-        entry.run_id: entry.record for entry in legacy_runs.run_names(state)
-    }
-    earlier: RunDisplay | None = None
-    for run in legacy_runs.retained_runs(state):
-        run_id = run.invocation.run_id
-        own = _own_text(state, run)
-        follows = _follows_earlier_run(state, run, own)
-        followed = earlier if follows else None
-        excerpt = own
-        if followed is not None:
-            excerpt = followed.excerpt
-        elif (
-            own is None and run.invocation.communication_origin is None and not follows
-        ):
-            excerpt = state.record.instructions or None
-        display = _display(
-            state.record.instructions,
-            recorded_names.get(run_id),
-            excerpt,
-            None if followed is None else followed.name,
-        )
-        if own is not None:
-            earlier = display
-        yield run, _named_by_its_code_run(state, run, display)
 
 
 def inference_displays(
@@ -262,6 +190,4 @@ def inference_displays(
 __all__ = [
     "RunDisplay",
     "inference_displays",
-    "run_display",
-    "run_displays",
 ]

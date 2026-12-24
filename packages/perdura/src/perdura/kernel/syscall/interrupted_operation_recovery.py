@@ -153,19 +153,10 @@ def settle_interrupted_operation(
     )
 
 
-def cancel_unstarted_call(
-    operation: OperationRecord, *, cause: str, occurred_at: OccurredAt
-) -> Command:
-    """End a call that was never dispatched and that nothing can dispatch now."""
-
-    return _not_started_command(operation, occurred_at=occurred_at, cause=cause)
-
-
 __all__ = [
     "RUNTIME_INTERRUPTED_BEFORE_EXECUTION",
     "RUNTIME_INTERRUPTED_DURING_EXECUTION",
     "InterruptedOperationDecision",
     "InterruptedOperationRecovery",
-    "cancel_unstarted_call",
     "settle_interrupted_operation",
 ]

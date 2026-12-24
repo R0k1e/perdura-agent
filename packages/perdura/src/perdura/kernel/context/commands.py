@@ -12,13 +12,12 @@ from perdura.kernel.context.conversation import (
 from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.messaging.command_refusal import CommandRefusal
-from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 
 class ContextCommandRefused(CommandRefusal, ValueError):
@@ -32,34 +31,6 @@ class OpenContext(BaseModel):
     provisioning_message_id: MessageId
     initial_responsible: ContextEndpointDescriptor
     parent_endpoint: ContextEndpointDescriptor | None
-    message_id: MessageId
-    occurred_at: OccurredAt
-    source: MessageSource
-
-
-class AdmitRun(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    invocation: RunInvocation
-    lineage: ContextLineage
-    configuration: ResolvedContext
-    system_recovery_ceiling: int = Field(ge=0)
-    responsible: ContextEndpointDescriptor
-    message_id: MessageId
-    occurred_at: OccurredAt
-    source: MessageSource
-
-
-class AdmitConversationRun(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    invocation: RunInvocation
-    configuration: ResolvedContext
-    system_recovery_ceiling: int = Field(ge=0)
-    instruction: PostCommunicationMessage | None = None
-    imported_history: ImportChannelHistory | None = None
-    additional_inputs: tuple[PostCommunicationMessage, ...] = ()
-    initial_skills: tuple[InitialRunSkill, ...] = ()
-    responsible: ContextEndpointDescriptor
     message_id: MessageId
     occurred_at: OccurredAt
     source: MessageSource
