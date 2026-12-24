@@ -1370,26 +1370,24 @@ def unsupported_request_parameters(
 _TOOL_PARAMETERS = ("tools", "tool_choice")
 
 
-def _require_a_route_that_carries_tools(
-    model: str, arguments: Mapping[str, object]
-) -> None:
+# The litellm handlers that send one prompt string and leave the tools out.
+_PROMPT_ONLY_ROUTES = frozenset({"custom", "text-completion-openai"})
+
+
+def _require_a_route_that_carries_tools(arguments: Mapping[str, object]) -> None:
     """Refuse model arguments that would send the request without its tools.
 
     An Agent acts only through its tool. litellm sends such a request anyway
     and the reply reads as a success, so nothing later would show the loss.
     """
     named = arguments.get("custom_llm_provider")
-    if isinstance(named, str):
-        supported = litellm.get_supported_openai_params(
-            model=model, custom_llm_provider=named
+    if named in _PROMPT_ONLY_ROUTES:
+        raise ValueError(
+            f"The request parameter custom_llm_provider={named!r} selects a "
+            "route that cannot send the Agent's tool. Remove it. For an "
+            "OpenAI-compatible endpoint, use the provider 'openai' with the "
+            "endpoint's API base."
         )
-        if supported is None or "tools" not in supported:
-            raise ValueError(
-                f"The request parameter custom_llm_provider={named!r} selects a "
-                "route that cannot send the Agent's tool. Remove it. For an "
-                "OpenAI-compatible endpoint, use the provider 'openai' with the "
-                "endpoint's API base."
-            )
     dropped = arguments.get("additional_drop_params")
     if isinstance(dropped, list | tuple) and "tools" in dropped:
         raise ValueError(
@@ -2063,7 +2061,7 @@ class LiteLLMService:
             )
 
         if completion_kwargs.get("tools"):
-            _require_a_route_that_carries_tools(self.litellm_model, completion_kwargs)
+            _require_a_route_that_carries_tools(completion_kwargs)
             if not self.use_responses_api:
                 completion_kwargs["allowed_openai_params"] = _allowing_tools(
                     completion_kwargs.get("allowed_openai_params")
