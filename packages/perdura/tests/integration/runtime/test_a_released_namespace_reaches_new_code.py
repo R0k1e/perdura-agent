@@ -1,0 +1,183 @@
+"""Code after the upgrade finds the namespace a released build left.
+
+Each store was written by the released v0.1.4 Host. Its Agents kept names in
+their namespace: values, helpers, modules and Handles, written by a Run that
+succeeded, failed, was paused or cancelled, was stopped by the Host, or by a
+delegated workspace, sometimes several Runs before the last. After the
+upgrade, the first code each Agent runs finds every name the released
+namespace held. A closed or archived workspace runs no code; its namespace is
+still readable by the CodeRun its last Step became.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+from hashlib import sha256
+from pathlib import Path
+
+import anyio
+import pytest
+from helpers.conversation_runs import post_directed_message
+from helpers.host_context_observation import parked, wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.context import ContextLifecycle
+from perdura.api.http.deps import HostServerState
+from perdura.infra.persistence.message_log.record_payload import (
+    unpack_record_payload,
+)
+from perdura.infra.runtime.sandbox.namespace_generation_store import (
+    FilesystemNamespaceGenerationStore,
+)
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+
+_RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
+_LISTS_NAMES = execute_python_turn(
+    "List what the namespace holds.",
+    "import json as _json\n"
+    "await me.dashboard.send('names: ' + _json.dumps("
+    "sorted(name for name in globals() if not name.startswith('_'))))",
+)
+_LISTED = "Listed."
+# Every released store whose Agents kept a namespace, and one whose Agent never
+# wrote one.
+_SCENARIOS = (
+    "card_held",
+    "child_published",
+    "child_unpublished",
+    "children_told",
+    "delegated",
+    "killed_cancel",
+    "killed_effect",
+    "killed_pause",
+    "killed_last",
+    "retired_subscriptions",
+    "stopped_between_steps",
+    "three_steps",
+    "two_steps",
+)
+
+
+def _context_ids(scenario: str) -> tuple[ContextId, ...]:
+    identities = json.loads((_RELEASED / scenario / "identities.json").read_text())
+    found: list[ContextId] = []
+    for value in identities.values():
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, str) and _store(scenario, ContextId(item)).is_dir():
+                found.append(ContextId(item))
+    return tuple(dict.fromkeys(found))
+
+
+def _store(scenario: str, context_id: ContextId) -> Path:
+    segment = sha256(str(context_id).encode("utf-8")).hexdigest()
+    return _RELEASED / scenario / "instance" / "contexts" / segment
+
+
+def _released_names(scenario: str, context_id: ContextId) -> frozenset[str] | None:
+    """The names the released namespace head held, or None without a head."""
+
+    store = _store(scenario, context_id)
+    with sqlite3.connect(f"file:{store / 'domain.db'}?immutable=1", uri=True) as db:
+        rows = db.execute(
+            "SELECT payload_json FROM actor_state_record "
+            "WHERE partition = 'context.namespace_head'"
+        ).fetchall()
+    if not rows:
+        return None
+    (row,) = rows
+    head = json.loads(unpack_record_payload(row[0]))
+    terminal = head["generation"]["step_terminal_message_id"]
+    directory = store / "namespace" / sha256(terminal.encode("utf-8")).hexdigest()
+    observation = json.loads((directory / "observation.json").read_text())[
+        "observation"
+    ]
+    return frozenset(
+        {
+            *(item["public_path"] for item in observation["variables"]),
+            *(item["public_path"] for item in observation["functions"]),
+            *(
+                item["public_path"]
+                for item in observation["handles"]
+                if "." not in item["public_path"]
+            ),
+        }
+    )
+
+
+async def _state(server: HostServerState, context_id: ContextId) -> ContextState:
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        return await server.services.runtime.snapshot(context_id)
+
+
+def _listed(state: ContextState) -> frozenset[str] | None:
+    listed = [
+        message.content.text
+        for message in state.communication.messages
+        if isinstance(message.content, TextMessageContent)
+        and message.content.text.startswith("names: ")
+    ]
+    if not listed:
+        return None
+    return frozenset(json.loads(listed[-1].removeprefix("names: ")))
+
+
+@pytest.mark.parametrize("scenario", _SCENARIOS)
+async def test_new_code_finds_every_name_a_released_namespace_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / scenario / "instance", root)
+    contexts = _context_ids(scenario)
+    assert contexts
+    turns = (_LISTS_NAMES, _LISTED) * len(contexts)
+    async with scripted_inference(root, monkeypatch, turns):
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            for context_id in contexts:
+                held = _released_names(scenario, context_id)
+                state = await _state(server, context_id)
+                head = state.namespace_head
+                if held is None:
+                    assert head is None
+                else:
+                    # The CodeRun the last Step became owns the generation.
+                    assert head is not None and head.code_run_claim_id is not None
+                    read = FilesystemNamespaceGenerationStore(root).read(
+                        context_id, head.owner, (head.generation,)
+                    )
+                    assert read is not None, context_id
+                if state.record.lifecycle is not ContextLifecycle.OPEN:
+                    continue
+                if state.record.paused:
+                    shown = await host.http.get(
+                        f"/ui-api/v1/contexts/{context_id}/state"
+                    )
+                    assert shown.status_code == 200, shown.text
+                    resumed = await host.http.post(
+                        f"/ui-api/v1/contexts/{context_id}:resume",
+                        json={"expected_revision": shown.json()["control_revision"]},
+                        headers=headers(f"resume-{context_id}", "resume"),
+                    )
+                    assert resumed.status_code == 200, resumed.text
+                else:
+                    await post_directed_message(
+                        host, context_id, "What does your namespace hold?"
+                    )
+                listed = await wait_for_context_state(
+                    server,
+                    context_id=context_id,
+                    predicate=lambda current: _listed(current) is not None
+                    and parked(current),
+                    what=f"the Agent of {context_id} to list its names",
+                )
+                names = _listed(listed)
+                assert names is not None
+                assert (held or frozenset()) <= names, (context_id, held, names)

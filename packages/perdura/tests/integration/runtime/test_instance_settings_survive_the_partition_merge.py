@@ -29,11 +29,11 @@ from perdura.infra.persistence.instance.damage_before_switch import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_message_log_path,
     instance_upgrade_snapshot_root,
+    upgrade_snapshot_store,
 )
 from perdura.infra.persistence.instance.upgrade_snapshot import (
     UPGRADE_SNAPSHOT_FORMAT_REVISION,
     UpgradeSnapshotManifest,
-    upgrade_snapshot_store,
 )
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId

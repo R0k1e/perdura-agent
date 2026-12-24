@@ -23,11 +23,11 @@ from hashlib import sha256
 from pathlib import Path
 
 from perdura.infra.persistence.context.layout import context_store_path
-from perdura.infra.persistence.instance.store_layout import instance_message_log_path
-from perdura.infra.persistence.instance.upgrade_snapshot import (
-    read_upgrade_snapshot,
+from perdura.infra.persistence.instance.store_layout import (
+    instance_message_log_path,
     upgrade_snapshot_store,
 )
+from perdura.infra.persistence.instance.upgrade_snapshot import read_upgrade_snapshot
 from perdura.infra.persistence.message_log.current_state_record import (
     CURRENT_STATE_RECORD_QUERY,
     stored_record,
