@@ -16,8 +16,10 @@ from helpers.usage_outputs import (
     priced_inference,
 )
 from perdura.abi.observability import (
+    FailedCallReason,
     FailedModelCallsView,
     InstanceUsageReportView,
+    MeasuredCostView,
     UsageTotalsView,
     UsageView,
 )
@@ -40,6 +42,8 @@ class _Receipt(BaseModel):
     output_tokens: int
     cost: float | None
     failed_calls: FailedModelCallsView
+    measured_cost: MeasuredCostView
+    unmeasured_call_count: int
 
 
 class _Turn(BaseModel):
@@ -95,7 +99,7 @@ class _Wakes(BaseModel):
 type Figures = tuple[int | None, int, int, FailedModelCallsView]
 
 
-def _reasons(failed: FailedModelCallsView) -> dict[ProviderErrorCode | None, int]:
+def _reasons(failed: FailedModelCallsView) -> dict[FailedCallReason | None, int]:
     return {row.reason: row.call_count for row in failed.by_reason}
 
 
@@ -211,9 +215,30 @@ async def test_every_output_states_the_same_calls_with_the_failed_ones_apart(
     assert sum(row.model_calls for row in wakes) == 5
     assert sum(row.input_tokens for row in wakes) == 120
     assert sum(row.failed_calls.call_count for row in wakes) == 3
-    # A call nobody measured is counted, and no cost is made up for it.
-    unmeasured = _Receipt.model_validate(settled["summary"])
-    assert unmeasured.cost is None
+    # A call nobody measured is counted, and no cost is made up for it. The
+    # cost of the others stays known beside it.
+    for name in ("summary", "period"):
+        receipt = _Receipt.model_validate(settled[name])
+        assert receipt.cost is None, name
+        assert receipt.unmeasured_call_count == 2, name
+        assert receipt.measured_cost.total_cost == pytest.approx(0.154), name
+    for name, cost in {
+        "diagnostics": UsageView.model_validate(settled["diagnostics"]).summary,
+        "cli context": UsageView.model_validate(offline["cli_context"]).summary,
+        "cli model": UsageView.model_validate(offline["cli_context"]).by_model[0],
+        "instance": InstanceUsageReportView.model_validate(settled["instance"]).total,
+        "window": InstanceUsageReportView.model_validate(settled["window"]).total,
+        "cli instance": InstanceUsageReportView.model_validate(
+            offline["cli_instance"]
+        ).total,
+        "cli window": InstanceUsageReportView.model_validate(
+            offline["cli_window"]
+        ).total,
+    }.items():
+        assert cost.cost_basis is CostBasis.NONE, name
+        assert cost.unmeasured_call_count == 2, name
+        assert cost.measured_cost.total_cost == pytest.approx(0.154), name
+        assert cost.measured_cost.cost_basis is CostBasis.ESTIMATED, name
 
 
 async def test_an_hour_written_before_failed_calls_were_counted_stays_readable(

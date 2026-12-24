@@ -176,6 +176,7 @@ export const observability = {
     costLabel: "Cost",
     costDetail: "over {calls} model calls",
     costUnknown: "Unpriced",
+    costWithoutUnmeasured: { one: "excludes {count} call without reported usage", other: "excludes {count} calls without reported usage" },
     inputLabel: "Input",
     inputDetail: "{uncached} uncached · {writes} cache writes",
     outputLabel: "Output",
@@ -208,8 +209,9 @@ export const observability = {
       client_outdated: "Perdura version too old",
       unavailable: "Provider unavailable",
       context_overflow: "Context window exceeded",
+      interrupted: "Interrupted",
       unknown: "Reason not recorded",
-    } satisfies Record<ProviderErrorCodeOutput | "unknown", string>,
+    } satisfies Record<ProviderErrorCodeOutput | "interrupted" | "unknown", string>,
   },
   tracesPanel: {
     title: "Traces",

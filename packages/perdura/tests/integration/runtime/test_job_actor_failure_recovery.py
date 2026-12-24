@@ -31,6 +31,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.observability import InterruptedCallReason
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
@@ -204,7 +205,10 @@ async def test_a_reply_after_a_cancel_does_not_continue_the_inference(
         finally:
             inference.release_first_response()
         assert after.runs == ()
-        assert not after.code_runs.turns
+        # The cancel recorded the call it cut, which neither ran code nor answered.
+        (cut,) = after.code_runs.turns
+        assert cut.code_run_id is None
+        assert cut.failure_codes == (InterruptedCallReason.INTERRUPTED,)
         assert not after.code_runs.pending
         assert not after.code_runs.settled
         assert len(inference.received_payloads) == 1

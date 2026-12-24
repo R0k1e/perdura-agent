@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "tests-that-fail-only-in-parallel-are-fixed"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: give every test that failed in a parallel gate run and passed alone a root cause, and fix each cause still in the batch."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized finding and fixing the causes of tests that failed only in parallel gate runs, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each cause of a test failing only in a parallel run that is still in the batch is removed in the product or in the test."
+acceptance = ["Each fix has a regression test that forces the ordering or delay and fails without the fix.", "No timeout is lengthened, no retry is added and no assertion is weakened."]
+
+[change.contract.autonomy]
+allowed = ["Choose whether a cause is fixed in the product or in the test", "Extend shared test helpers"]
+requires_confirmation = ["A storage format change", "A change of Agent-visible behaviour beyond removing the race"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce each open cause by forcing its ordering, then fix it, one commit per cause."

@@ -26,9 +26,9 @@ from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MediaRefBlock
+from perdura.abi.observability import FailedCallReason
 from perdura.abi.plugin.provider import (
     ModelCompletion,
-    ProviderErrorCode,
     UsageMetrics,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
@@ -683,7 +683,7 @@ class InferenceTurnRecord(BaseModel):
     # Why each call that did not complete the turn ended, in call order. Such
     # calls come first in `usages`; a failed request has no other. Empty when
     # there was none, and on a record written before the codes were kept.
-    failure_codes: tuple[ProviderErrorCode, ...] = Field(
+    failure_codes: tuple[FailedCallReason, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
     code_run_id: CodeRunId | None = None
@@ -721,7 +721,7 @@ class RequestFinish:
 
     reason: str
     usages: tuple[UsageMetrics | None, ...]
-    failure_codes: tuple[ProviderErrorCode, ...] = ()
+    failure_codes: tuple[FailedCallReason, ...] = ()
 
     @classmethod
     def of_completion(cls, completion: ModelCompletion) -> RequestFinish:

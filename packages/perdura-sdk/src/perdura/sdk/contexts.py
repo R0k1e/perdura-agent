@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
-
-from perdura.sdk._generated.client_types import IdempotencyKey
+from perdura.sdk._generated.client_types import ClientCallOptions, IdempotencyKey
 from perdura.sdk._generated.models import (
     ContextCreated,
     ContextCreateRequest,
@@ -18,50 +16,91 @@ from perdura.sdk._generated.models import (
     WorkItemDelegateRequest,
     WorkItemResultView,
 )
+from perdura.sdk._generated.transport import GeneratedPublicTransport
+from perdura.sdk._options import keyed_options, stamped_options
 from perdura.sdk.errors import RemoteFailure
 from returns.result import Result
 
 
-class ContextAPI(Protocol):
+class ContextAPI:
+    def __init__(
+        self, backend: GeneratedPublicTransport, call_options: ClientCallOptions | None
+    ) -> None:
+        self._backend = backend
+        self._options = call_options
+
     async def list(self) -> Result[PublicContextListView, RemoteFailure]:
         """Every Context with its layer: Personal, a workspace or a worker."""
-        ...
+        return await self._backend.list_contexts(
+            call_options=stamped_options(self._options)
+        )
 
     async def create(
         self, request: ContextCreateRequest, *, idempotency_key: IdempotencyKey
-    ) -> Result[ContextCreated, RemoteFailure]: ...
+    ) -> Result[ContextCreated, RemoteFailure]:
+        return await self._backend.create_context(
+            request, call_options=keyed_options(self._options, idempotency_key)
+        )
 
     async def state(
         self, context_id: ContextId
-    ) -> Result[PublicContextSchedulingView, RemoteFailure]: ...
+    ) -> Result[PublicContextSchedulingView, RemoteFailure]:
+        return await self._backend.get_context_state(
+            context_id, call_options=stamped_options(self._options)
+        )
+
     async def pause(
         self,
         context_id: ContextId,
         request: PublicContextControlRequest,
         *,
         idempotency_key: IdempotencyKey,
-    ) -> Result[PublicContextSchedulingView, RemoteFailure]: ...
+    ) -> Result[PublicContextSchedulingView, RemoteFailure]:
+        return await self._backend.pause_context(
+            context_id,
+            request,
+            call_options=keyed_options(self._options, idempotency_key),
+        )
+
     async def resume(
         self,
         context_id: ContextId,
         request: PublicContextControlRequest,
         *,
         idempotency_key: IdempotencyKey,
-    ) -> Result[PublicContextSchedulingView, RemoteFailure]: ...
+    ) -> Result[PublicContextSchedulingView, RemoteFailure]:
+        return await self._backend.resume_context(
+            context_id,
+            request,
+            call_options=keyed_options(self._options, idempotency_key),
+        )
+
     async def cancel(
         self,
         context_id: ContextId,
         request: PublicContextControlRequest,
         *,
         idempotency_key: IdempotencyKey,
-    ) -> Result[PublicContextSchedulingView, RemoteFailure]: ...
+    ) -> Result[PublicContextSchedulingView, RemoteFailure]:
+        return await self._backend.cancel_context(
+            context_id,
+            request,
+            call_options=keyed_options(self._options, idempotency_key),
+        )
+
     async def patch_metadata(
         self,
         context_id: ContextId,
         request: ContextMetadataPatchRequest,
         *,
         idempotency_key: IdempotencyKey,
-    ) -> Result[ContextMetadataView, RemoteFailure]: ...
+    ) -> Result[ContextMetadataView, RemoteFailure]:
+        return await self._backend.patch_context_metadata(
+            context_id,
+            request,
+            call_options=keyed_options(self._options, idempotency_key),
+        )
+
     async def delegate(
         self,
         context_id: ContextId,
@@ -70,10 +109,19 @@ class ContextAPI(Protocol):
         idempotency_key: IdempotencyKey,
     ) -> Result[WorkItemDelegated, RemoteFailure]:
         """Hand one task to the Context; it receives it as a WorkItem it owns."""
-        ...
+        return await self._backend.delegate_work_item(
+            context_id,
+            request,
+            call_options=keyed_options(self._options, idempotency_key),
+        )
 
     async def work_item(
         self, context_id: ContextId, work_item_id: str, *, wait: bool = False
     ) -> Result[WorkItemResultView, RemoteFailure]:
         """Where the delegated WorkItem stands; ``wait`` returns once it ended."""
-        ...
+        return await self._backend.get_work_item(
+            context_id,
+            work_item_id,
+            wait=wait,
+            call_options=stamped_options(self._options),
+        )

@@ -270,17 +270,6 @@ class _ToolFrameRecorder:
         del tool_name
         yield None
 
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: object,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, args, result, duration_ms, error
-
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         self.tool_outcome_reports.append(report)
 

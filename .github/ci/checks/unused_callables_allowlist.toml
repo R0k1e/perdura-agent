@@ -104,7 +104,6 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:configure_write_capture",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:record_pending_write",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolve_pending_write_before",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolved_step_workdir_delta",
   "packages/perdura/src/perdura/infra/runtime/sandbox/python_file_io.py:install_python_file_io",
 ]
 
@@ -121,7 +120,6 @@ names = [
 reason = "Public SDK surface for external callers, and code generated from the OpenAPI document"
 names = [
   "packages/perdura-sdk/src/perdura/sdk/_client.py:with_call_options",
-  "packages/perdura-sdk/src/perdura/sdk/_client.py:review_block",
   "packages/perdura-sdk/src/perdura/sdk/interactions.py:review_block",
   "packages/perdura-sdk/src/perdura/sdk/_generated/models.py:BodyUploadApiV1ContextsContextIdUploadPost",
   "packages/perdura-sdk/src/perdura/sdk/_generated/models.py:Upload",
@@ -185,6 +183,12 @@ names = [
 reason = "The unbounded window is the neutral window most prompt and history tests state when the window is not what they test"
 names = [
   "packages/perdura-abi/src/perdura/abi/notice/retained_turn_window.py:unbounded",
+]
+
+[[group]]
+reason = "Members of the public ABI syscall context that provider Plugins read"
+names = [
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:pending_signals",
 ]
 
 [[group]]

@@ -371,7 +371,9 @@ OS isolation scope (for example from writable to read-only) replaces the
 process, settling its running CodeRuns as `interrupted` and restoring the
 namespace from the latest commit. A change counts as widened only when every
 declaration is proven at least as wide as before; a mixed change, or one whose
-direction cannot be read, counts as tightened. Permission or metadata revisions alone do not
+direction cannot be read, counts as tightened. A CodeRun whose Context changes
+its declarations or File policy while the CodeRun is starting starts again under
+the new ones; it is not settled as `interrupted`. Permission or metadata revisions alone do not
 replace Context-held driver owners; materialized Plugin views follow the
 construction inputs described in [Plugin system](plugin-system.md).
 

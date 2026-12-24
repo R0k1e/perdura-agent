@@ -121,12 +121,13 @@ from perdura.kernel.context.inference_prompt_record import (
     inference_prompt_message_definition,
 )
 from perdura.kernel.context.initial_skill import InitialRunSkill
+from perdura.kernel.context.interrupted_request import (
+    OpenRequestReader,
+    no_open_request,
+)
 from perdura.kernel.context.lifecycle_commands import (
     lifecycle_command_definitions,
     lifecycle_message_definitions,
-)
-from perdura.kernel.context.maintenance_history import (
-    maintained_history_message,
 )
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
@@ -212,7 +213,6 @@ from perdura.kernel.context.workspace_grants import (
     workspace_grant_command_definitions,
     workspace_grant_message_definitions,
 )
-from perdura.kernel.context.workspace_handoff import workspace_handoff_message
 from perdura.kernel.delivery.definitions import (
     DeliveryCommandDependencies,
     DeliveryPolicyResolver,
@@ -1023,10 +1023,8 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         inference_termination_message_definition(),
         *context_editing_message_definitions(),
         carried_steps_message_definition(),
-        workspace_handoff_message(),
         *delegation_message_definitions(),
         *routing_message_definitions(),
-        maintained_history_message(),
         *schedule_message_definitions(reduce_context_schedule),
         context_changed_message_definition(reduce_context_observation),
         *plugin_message_definitions(),
@@ -1059,6 +1057,7 @@ def context_command_definitions(
     message_definitions: EffectiveMessageDefinitionRegistry,
     skill_is_effective: SkillAvailability,
     delivery_policies: DeliveryPolicyResolver,
+    open_request: OpenRequestReader = no_open_request,
 ) -> tuple[CommandDefinition, ...]:
     skill_commands = skill_command_definitions(skill_is_effective=skill_is_effective)
     skill_activation = next(
@@ -1082,9 +1081,9 @@ def context_command_definitions(
     return (
         *received_message_commands(),
         *settings_command_definitions(),
-        *metadata_command_definitions(),
+        *metadata_command_definitions(open_request),
         *value_command_definitions(),
-        *context_control_commands(),
+        *context_control_commands(open_request),
         *context_creation_commands(),
         *special_run_command_definitions(),
         *security_command_definitions(),
@@ -1120,7 +1119,7 @@ def context_command_definitions(
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),
         inference_prompt_command_definition(),
-        inference_termination_command_definition(),
+        inference_termination_command_definition(open_request),
         *delegation_command_definitions(),
         *routing_command_definitions(),
         *subscription_claim_command_definitions(),

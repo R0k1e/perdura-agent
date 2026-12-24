@@ -14,6 +14,7 @@ from perdura.abi.observability import (
     ContextOwnerFailure,
     ContextUnavailableCause,
     FailedModelCallsView,
+    MeasuredCostView,
 )
 from perdura.abi.plugin.events import (
     FileEventSource,
@@ -427,6 +428,9 @@ class DashboardContextSummaryView(_ContextView):
     # Provider calls that gave their request no answer; the tokens and the cost
     # above include them.
     failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
+    # The cost without the calls that reported no usage, and how many those are.
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
+    unmeasured_call_count: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def valid_totals(self) -> DashboardContextSummaryView:

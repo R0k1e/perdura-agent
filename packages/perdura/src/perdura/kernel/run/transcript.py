@@ -16,10 +16,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
-from perdura.abi.notice.retained_turn_window import (
-    RetainedTurnWindow,
-    RetainedTurnWindowMode,
-)
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.kernel.execution.agent_prompt import (
     AgentGenerationTurn,
@@ -38,11 +34,6 @@ if TYPE_CHECKING:
 from perdura.abi.execution.step_mode import StepMode
 from perdura.kernel.execution.step_interruption import InterruptedInboxDisposition
 from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import StepSeq
-from perdura.primitive.identity_span import (
-    IncrementalStateDiverged,
-    cross_check_incremental_state,
-)
 from pydantic import ValidationError
 
 
@@ -133,129 +124,6 @@ def _generation_turn(
     )
 
 
-def retained_generation_turns(
-    state: ContextState,
-    *,
-    before_seq: StepSeq,
-    windows: tuple[RetainedTurnWindow, ...],
-    history: CodeHistoryState,
-) -> tuple[AgentGenerationTurn, ...]:
-    """The turns before `before_seq` that any of `windows` can retain.
-
-    A jumping window retains only turns at or above its floor, and each turn
-    is its own Step's, so only the Steps from the lowest floor on are read.
-    Any other window may retain a turn of any Step. Applying a window to what
-    this returns gives what applying it to every turn of the Task gives; with
-    the incremental cross-check on, the two are compared.
-    """
-
-    floors = tuple(_floor(window) for window in windows)
-    lowest = (
-        None
-        if not floors or any(floor is None for floor in floors)
-        else min(floor for floor in floors if floor is not None)
-    )
-    turns = run_generation_turns(
-        state,
-        prior_steps=legacy_steps.prior_history_steps(
-            state,
-            before_seq=before_seq,
-            at_or_above=None if lowest is None else StepSeq(lowest),
-        ),
-        history=history,
-    )
-    if cross_check_incremental_state() and lowest is not None:
-        whole = run_generation_turns(
-            state,
-            prior_steps=legacy_steps.prior_history_steps(state, before_seq=before_seq),
-            history=history,
-        )
-        if tuple(turn for turn in whole if int(turn.step_index) >= lowest) != turns:
-            raise IncrementalStateDiverged(
-                "retained_generation_turns: the turns from the lowest floor differ "
-                f"from every turn at or above it; before_seq={int(before_seq)}"
-            )
-    return turns
-
-
-def prompt_generation_turns(
-    state: ContextState,
-    *,
-    before_seq: StepSeq,
-    window: RetainedTurnWindow,
-    history: CodeHistoryState,
-) -> tuple[AgentGenerationTurn, ...]:
-    """The turns one Step's prompt reads of its Task's transcript.
-
-    A prompt retains what `window` retains, and compares its oldest retained
-    turn with the oldest turn the Task has to tell whether its window jumped
-    (`mailbox_window_jumped`); no other turn reaches it. So this is the oldest
-    turn followed by every turn `window` can retain, which is every turn
-    whenever `window` can retain them all. With the incremental cross-check
-    on, both readings are compared with the whole transcript's.
-    """
-
-    retained = retained_generation_turns(
-        state,
-        before_seq=before_seq,
-        windows=(window,),
-        history=history,
-    )
-    oldest = _oldest_generation_turn(state, before_seq=before_seq, history=history)
-    turns = (
-        retained
-        if oldest is None or (retained and retained[0].step_id == oldest.step_id)
-        else (oldest, *retained)
-    )
-    if cross_check_incremental_state():
-        whole = run_generation_turns(
-            state,
-            prior_steps=legacy_steps.prior_history_steps(state, before_seq=before_seq),
-            history=history,
-        )
-        if window.retain(whole) != window.retain(turns) or whole[:1] != turns[:1]:
-            raise IncrementalStateDiverged(
-                "prompt_generation_turns: the turns a prompt reads differ from "
-                f"the whole transcript's; before_seq={int(before_seq)}"
-            )
-    return turns
-
-
-def _oldest_generation_turn(
-    state: ContextState,
-    *,
-    before_seq: StepSeq,
-    history: CodeHistoryState,
-) -> AgentGenerationTurn | None:
-    """The Task's first turn, read from the first Step not summarized away."""
-
-    cursor = history.compacted_until_step_index
-    summarized_through = (
-        cursor
-        if cursor is not None
-        and history.compacted_prefix_mode
-        is CompactablePrefixMode.RETAINED_TURNS_SUMMARY
-        else None
-    )
-    for step in legacy_steps.prior_history_steps(
-        state,
-        before_seq=before_seq,
-        at_or_above=(
-            None if summarized_through is None else StepSeq(int(summarized_through) + 1)
-        ),
-    ):
-        turns = run_generation_turns(state, prior_steps=(step,), history=history)
-        if turns:
-            return turns[0]
-    return None
-
-
-def _floor(window: RetainedTurnWindow) -> int | None:
-    if window.mode is RetainedTurnWindowMode.JUMPING:
-        return window.floor or 0
-    return None
-
-
 def _summarized_away(step: StepProjection, history: CodeHistoryState) -> bool:
     if (
         history.compacted_prefix_mode
@@ -298,7 +166,5 @@ def _recorded_completion(operation: OperationRecord) -> ModelCompletion | None:
 
 
 __all__ = [
-    "prompt_generation_turns",
-    "retained_generation_turns",
     "run_generation_turns",
 ]

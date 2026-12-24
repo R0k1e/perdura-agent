@@ -32,7 +32,6 @@ from perdura.app.application_boundary import (
     BoundaryError,
     boundary_result,
 )
-from perdura.app.config.provider_app_registry import ProviderAppConfigRegistry
 from perdura.app.health import (
     DiagnosticCode,
     HealthItem,
@@ -151,14 +150,6 @@ if _unmapped_provider_error_codes:
     )
 
 
-def _empty_provider_registry() -> ProviderAppConfigRegistry:
-    """A closed, empty registry: diagnostics validate shape, not provider payloads."""
-
-    registry = ProviderAppConfigRegistry()
-    registry.close()
-    return registry
-
-
 class HealthService:
     """Compute health reports without leaking unrelated runtime internals."""
 
@@ -172,7 +163,6 @@ class HealthService:
         runtime_state: Callable[[], InstanceState] | None = None,
         runtime_fault: Callable[[], BaseException | None] | None = None,
         process_boundary: ResolvedProcessBoundary | None = None,
-        provider_app_configs: ProviderAppConfigRegistry | None = None,
     ) -> None:
         self._storage = storage or ConfigStore()
         self._setup_service = setup_service
@@ -182,7 +172,6 @@ class HealthService:
         self._runtime_fault = runtime_fault
         self._process_boundary = process_boundary
         self._created_at = time.time()
-        self._provider_app_configs = provider_app_configs or _empty_provider_registry()
         # Stamped before this Host served, so it holds for the Host's lifetime.
         self._restart = host_restart_of(
             self._storage.paths.instance_dir, capture_process_identity(os.getpid())
@@ -636,7 +625,6 @@ class HealthService:
             read_merged_final_bootstrap_config(
                 default_base_config_path(),
                 path,
-                providers=self._provider_app_configs,
             )
         except Exception as exc:
             return HealthItem(
@@ -646,9 +634,9 @@ class HealthService:
                 code=DiagnosticCode.CONFIG_INVALID,
                 message=f"Local user config file is invalid: {exc}",
                 guide=(
-                    f"Fix {path}. It accepts only strategy_kind, runtime, otel, "
-                    "public_base_url, and provider_app_config; models, secrets, "
-                    "and backend connections are runtime state, not file config."
+                    f"Fix {path}. It accepts only runtime, otel and "
+                    "public_base_url; models, secrets, and backend connections "
+                    "are runtime state, not file config."
                 ),
                 details={"path": str(path), "exception_type": type(exc).__name__},
             )

@@ -1,82 +1,18 @@
 from __future__ import annotations
 
 import pytest
-from helpers.agent_context import empty_agent_data_plane
 from perdura.abi.notice.agent_context import (
     AgentCapability,
     AgentCapabilityMember,
     AgentCapabilityMemberKind,
-    AgentContext,
     AgentDataPlaneFunction,
     AgentDataPlaneSection,
-    AgentDefinition,
     AgentPromptWindowPolicy,
     SectionPlacement,
 )
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_transform import (
-    AgentVisibleMessage,
-    AgentVisibleMessageMeta,
-)
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindowMode
-from perdura.primitive.identities import MessageId, RuntimeComponentId, StepId
+from perdura.primitive.identities import StepId
 from pydantic import ValidationError
-
-
-def _visible_message(message_id: str) -> AgentVisibleMessage:
-    return AgentVisibleMessage(
-        meta=AgentVisibleMessageMeta(
-            message_id=MessageId(message_id),
-            name=parse_message_name("test.visible"),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:test"),
-            ),
-            authority=MessageAuthority.RUNTIME,
-            at="1970-01-01T00:00:01+00:00",
-        ),
-        data={},
-    )
-
-
-def test_agent_definition_owns_instructions_and_static_capability_inputs() -> None:
-    definition = AgentDefinition(
-        base_instructions=("Act precisely.", "Report evidence."),
-        capability_instruction="Handle model:\n  Inspect the concrete type.",
-        capabilities=(
-            AgentCapability(
-                kind="module",
-                name="work",
-                description="Manage WorkItems.",
-                members=(
-                    AgentCapabilityMember(
-                        kind=AgentCapabilityMemberKind.TOOL,
-                        name="create",
-                        signature="await work.create(...) -> WorkItemHandle",
-                        description="Create a WorkItem.",
-                    ),
-                ),
-            ),
-        ),
-    )
-
-    assert definition.base_instructions == ("Act precisely.", "Report evidence.")
-    assert definition.capability_instruction.startswith("Handle model:")
-    assert definition.capabilities[0].members[0].signature == (
-        "await work.create(...) -> WorkItemHandle"
-    )
-    with pytest.raises(ValidationError, match="extra_forbidden"):
-        AgentDefinition.model_validate(
-            {**definition.model_dump(mode="python"), "runtime_state": "forbidden"}
-        )
-    with pytest.raises(ValidationError, match="frozen_instance"):
-        definition.__setattr__("base_instructions", ())
 
 
 def test_agent_capability_members_name_tool_and_handle_identities_with_a_closed_kind() -> (
@@ -173,33 +109,6 @@ def test_only_a_handle_nests_and_only_methods_and_shapes(
             name="Outer",
             members=(AgentCapabilityMember(kind=inner, name="inner"),),
         )
-
-
-@pytest.mark.parametrize("instruction", ["", " ", "\n\t"])
-def test_agent_definition_rejects_blank_instruction_entries(instruction: str) -> None:
-    with pytest.raises(ValidationError, match="blank instruction"):
-        AgentDefinition(base_instructions=(instruction,))
-
-
-def test_agent_context_contains_definition_data_plane_and_ordered_messages() -> None:
-    definition = AgentDefinition(base_instructions=())
-    first = _visible_message("message-1")
-    second = _visible_message("message-2")
-    context = AgentContext(
-        definition=definition,
-        data_plane=empty_agent_data_plane(),
-        visible_messages=(first, second),
-    )
-
-    assert context.definition is definition
-    assert context.data_plane == empty_agent_data_plane()
-    assert context.visible_messages == (first, second)
-    with pytest.raises(ValidationError, match="extra_forbidden"):
-        AgentContext.model_validate(
-            {**context.model_dump(mode="python"), "provider_frames": ()}
-        )
-    with pytest.raises(ValidationError, match="frozen_instance"):
-        context.__setattr__("visible_messages", ())
 
 
 @pytest.mark.parametrize("coroutine", [False, True])

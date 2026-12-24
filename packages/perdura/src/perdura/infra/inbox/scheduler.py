@@ -1108,6 +1108,25 @@ class ContextLanes:
         except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
             return None
 
+    async def _authority_changed_since(
+        self, before: ContextState, policy: CurrentFilePolicy | None
+    ) -> bool:
+        """Whether what a start read of its Context's authority is out of date.
+
+        ``policy`` is the File policy it read, None when it read none.
+        """
+
+        try:
+            now = await self._contexts.current(self.context_id)
+            if now.record.declarations != before.record.declarations:
+                return True
+            return (
+                policy is not None
+                and await self._configurations.runtime_file_policy(now) != policy
+            )
+        except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
+            return False
+
     async def _cancel_obsolete_code_claim(self, claim: CodeRunClaim) -> bool:
         current = await self._contexts.current(self.context_id)
         if (
@@ -1352,77 +1371,95 @@ class ContextLanes:
                                 )
                             )
                             continue
-                        try:
-                            state = await self._contexts.current(self.context_id)
-                            current = await self._configurations.runtime_file_policy(
-                                state
-                            )
-                            file_policy = with_run_security(current, security)
-                            process_policy = with_run_security(
-                                current, resident_security
-                            )
-                            if execute is not None and (
-                                resident_policy is None
-                                or not process_policy.keeps_authority_of(
-                                    resident_policy
-                                )
-                                or (
-                                    not self._code_running
-                                    and (
-                                        file_policy.lineage.sandbox
-                                        is not process_policy.lineage.sandbox
-                                        or not await execute.is_current(state)
+                        opened: ExecuteCodeRun | None = None
+                        while opened is None:
+                            current: CurrentFilePolicy | None = None
+                            try:
+                                state = await self._contexts.current(self.context_id)
+                                current = (
+                                    await self._configurations.runtime_file_policy(
+                                        state
                                     )
                                 )
-                            ):
-                                for active in tuple(self._code_running.values()):
-                                    active.cancel(
-                                        "The Context execution authority changed "
-                                        "during this CodeRun"
+                                file_policy = with_run_security(current, security)
+                                process_policy = with_run_security(
+                                    current, resident_security
+                                )
+                                if execute is not None and (
+                                    resident_policy is None
+                                    or not process_policy.keeps_authority_of(
+                                        resident_policy
                                     )
-                                while self._code_running:
-                                    await subscription.receive()
-                                await residency.aclose()
-                                execute = None
-                            if execute is None:
-                                resident_security = security
-                                process_policy = file_policy
-                            resident_policy = process_policy
-                            if await self._cancel_obsolete_code_claim(claim):
-                                continue
-                            if execute is None:
-                                await residency.enter_async_context(
-                                    self._code_capacity.hold(self.context_id)
+                                    or (
+                                        not self._code_running
+                                        and (
+                                            file_policy.lineage.sandbox
+                                            is not process_policy.lineage.sandbox
+                                            or not await execute.is_current(state)
+                                        )
+                                    )
+                                ):
+                                    for active in tuple(self._code_running.values()):
+                                        active.cancel(
+                                            "The Context execution authority changed "
+                                            "during this CodeRun"
+                                        )
+                                    while self._code_running:
+                                        await subscription.receive()
+                                    await residency.aclose()
+                                    execute = None
+                                if execute is None:
+                                    resident_security = security
+                                    process_policy = file_policy
+                                resident_policy = process_policy
+                                if await self._cancel_obsolete_code_claim(claim):
+                                    break
+                                if execute is None:
+                                    await residency.enter_async_context(
+                                        self._code_capacity.hold(self.context_id)
+                                    )
+                                    execute = await residency.enter_async_context(
+                                        factory(submission, file_policy=file_policy)
+                                    )
+                                    self._code_residency_broken = False
+                                if await self._cancel_obsolete_code_claim(claim):
+                                    break
+                                opened = execute
+                            except Exception as error:
+                                changed = await self._authority_changed_since(
+                                    state, current
                                 )
-                                execute = await residency.enter_async_context(
-                                    factory(submission, file_policy=file_policy)
+                                if not (changed and execute is not None):
+                                    await residency.aclose()
+                                    execute = None
+                                if await self._cancel_obsolete_code_claim(claim):
+                                    break
+                                if changed:
+                                    # The start read an authority that has since
+                                    # changed: this code starts under the new
+                                    # one, in the process that still runs or in
+                                    # a new one.
+                                    continue
+                                logger.opt(exception=error).error(
+                                    "Code residency could not open for claim: {}",
+                                    claim.claim_id,
                                 )
-                                self._code_residency_broken = False
-                            if await self._cancel_obsolete_code_claim(claim):
-                                continue
-                        except Exception as error:
-                            logger.exception(
-                                "Code residency could not open for claim: {}",
-                                claim.claim_id,
-                            )
-                            await residency.aclose()
-                            execute = None
-                            if await self._cancel_obsolete_code_claim(claim):
-                                continue
-                            await self._settle_code_run(
-                                CodeRunSettlement(
-                                    claim=claim,
-                                    outcome=CodeRunOutcome.INTERRUPTED,
-                                    detail=_start_failure_detail(error),
+                                await self._settle_code_run(
+                                    CodeRunSettlement(
+                                        claim=claim,
+                                        outcome=CodeRunOutcome.INTERRUPTED,
+                                        detail=_start_failure_detail(error),
+                                    )
                                 )
-                            )
+                                break
+                        if opened is None:
                             continue
                         active = _RunningCode(
                             claim=claim,
                             control_revision=control_revision,
                             policy=file_policy,
                             security=security,
-                            execute=execute,
+                            execute=opened,
                         )
                         self._code_running[claim.claim_id] = active
                         runs.start_soon(self._run_code, active, submission)

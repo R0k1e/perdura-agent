@@ -388,7 +388,7 @@ boundary. `perdura.abi.plugin.provider_finish_reason.normalize_finish_reason`
 is the single finish-reason mapping: `completed` and `end_turn` become `stop`,
 and `max_tokens` and `model_context_window_exceeded` become `length`.
 `ModelCompletion` preserves empty replies as evidence;
-`perdura.infra.runtime.inference.output_processor.OutputProcessor` applies it
+`perdura.infra.runtime.inference.reliability.SingleCallInferenceService` applies it
 before completion persistence and Dashboard projection. Consumers test
 canonical values and never add provider-name or provider-reason exceptions.
 

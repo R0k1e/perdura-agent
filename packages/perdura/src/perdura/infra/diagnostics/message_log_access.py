@@ -189,19 +189,10 @@ def _collect_ids(value: JsonValue, key: str, found: set[str]) -> None:
             _collect_ids(item, key, found)
 
 
-def render_jsonl(records: tuple[DiagnosticsMessageRecord, ...]) -> str:
-    return "".join(
-        json.dumps(record.model_dump(mode="json"), ensure_ascii=False, sort_keys=True)
-        + "\n"
-        for record in records
-    )
-
-
 __all__ = [
     "DiagnosticsMessageRecord",
     "SqliteDiagnosticsMessageLogReader",
     "inference_ids",
     "iter_context_roots",
-    "render_jsonl",
     "run_ids",
 ]

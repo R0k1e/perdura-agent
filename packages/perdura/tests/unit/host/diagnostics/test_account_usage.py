@@ -12,7 +12,6 @@ from perdura.infra.runtime.config.account_usage import (
     AccountUsageFetchResult,
     AccountUsageSnapshot,
     AccountUsageWindow,
-    fetch_account_usage,
     fetch_account_usage_result,
     render_account_usage_lines,
 )
@@ -60,10 +59,6 @@ async def test_fetch_account_usage_result_surfaces_fetch_errors(monkeypatch) -> 
     )
 
     assert result == AccountUsageFetchResult(error="usage timeout")
-    assert (
-        await fetch_account_usage("openai-codex", plugin_registry=plugin_registry)
-        is None
-    )
 
 
 async def test_fetch_account_usage_result_does_not_block_custom_provider_capability(
