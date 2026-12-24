@@ -128,7 +128,7 @@ async def test_a_live_process_is_never_gone_after_a_clock_step(
             "observe_process_identity",
             lambda observed: _observed(tmp_path, observed),
         )
-        current = _observed(_record_proc(tmp_path, pid=pid))
+        current = _observed(_record_proc(tmp_path, pid=pid), pid)
         older = _as_an_older_version_wrote(current)
         _record_proc(tmp_path, pid=pid, boot_time=_BOOT_TIME + 7)
 
