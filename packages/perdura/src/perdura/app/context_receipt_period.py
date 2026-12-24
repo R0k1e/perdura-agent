@@ -33,9 +33,8 @@ from perdura.kernel.execution.usage import (
     ModelCall,
     ModelPrices,
     UsageTally,
-    run_named_at,
+    named_inferences,
 )
-from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import InferenceAddress, OccurredAt, WorkItemId
 
@@ -346,21 +345,15 @@ class ReceiptPeriodFacts:
             head.completed_at for item in state.work.items for head in item.results
         )
 
-        named_runs = []
-        for entry in legacy_runs.run_names(state):
-            if entry.record.usage is None:
-                continue
-            at = run_named_at(state, entry.run_id)
-            if at is not None:
-                named_runs.append(
-                    (InferenceAddress(str(entry.run_id)), float(at), entry.record)
-                )
+        named_runs = tuple(
+            item for item in named_inferences(state) if item[2].usage is not None
+        )
         return cls(
             buckets=kept,
             measures=ReceiptMeasures(
                 kept, None, live, tuple((at, record) for _, at, record in named_runs)
             ),
-            named_runs=tuple(named_runs),
+            named_runs=named_runs,
             received=tuple(sorted(received)),
             answered=tuple(sorted(answered)),
             recorded=tuple(sorted(recorded)),

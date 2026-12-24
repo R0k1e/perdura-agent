@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 
 from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
     AgentPromptWindowPolicy,
@@ -41,11 +40,9 @@ from perdura.kernel.execution.step_prompt_record import (
 )
 from perdura.kernel.execution.transcript_presentation import present_sections
 from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.legacy.steps import StepProjection
 from perdura.kernel.run.transcript import run_generation_turns
-from perdura.primitive.identities import RunId, StepId, StepSeq
-from pydantic import BaseModel, ConfigDict
+from perdura.primitive.identities import StepId, StepSeq
 
 
 def assemble_recorded_prompt(
@@ -90,51 +87,6 @@ def assemble_recorded_prompt(
     return _step_prompt(record, definition, step, retained_turns=retained_turns)
 
 
-class RecordedHistoryStep(BaseModel):
-    """One Step of a Task's history, with what its recorded prompt holds.
-
-    `turn` is the turn a later Step of the Task retains for this Step, its
-    definition unset, or None when later Steps retain none. `prompt` is this
-    Step's prompt as Job state assembles it, with no retained turns, or None
-    when Job state does not assemble it.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    step: StepProjection
-    turn: AgentGenerationTurn | None
-    prompt: AgentPromptSnapshot | None
-
-
-def recorded_run_history(
-    run_id: RunId,
-    state: ContextState,
-) -> tuple[RecordedHistoryStep, ...]:
-    """The conversation through one Run's newest Step, in the order prompts retain it.
-
-    The Steps earlier Runs of the Context added come first, then this Run's
-    and any it follows, in ascending number. For a Step of this Run, `assemble_recorded_prompt` returns
-    `prompt` with the turns of the earlier entries of smaller index as its
-    retained turns, the first of them carrying the front that Step names.
-    """
-
-    history = legacy_steps.conversation_lineage(state).code_history
-    run = run_by_id(state, run_id)
-    through = (
-        StepSeq(0)
-        if not run.step_ids
-        else StepSeq(int(legacy_steps.step_by_id(state, run.step_ids[-1]).seq) + 1)
-    )
-    return tuple(
-        RecordedHistoryStep(
-            step=step,
-            turn=_history_turn(state, step, history),
-            prompt=_prompt_without_retained_turns(step, state),
-        )
-        for step in legacy_steps.prior_history_steps(state, before_seq=through)
-    )
-
-
 def _history_turn(
     state: ContextState,
     step: StepProjection,
@@ -144,17 +96,6 @@ def _history_turn(
 
     turns = run_generation_turns(state, prior_steps=(step,), history=history)
     return turns[0] if turns else None
-
-
-def _prompt_without_retained_turns(
-    step: StepProjection,
-    state: ContextState,
-) -> AgentPromptSnapshot | None:
-    resolved = _state_prompt(step.step_id, state)
-    if resolved is None:
-        return None
-    record, definition = resolved
-    return _step_prompt(record, definition, step, retained_turns=())
 
 
 def _step_prompt(
@@ -222,24 +163,6 @@ def _state_prompt(
     if definition is None or not definition.static_prompt_content:
         return None
     return record, definition
-
-
-def state_prompt_namespace(
-    step_id: StepId,
-    state: ContextState,
-) -> AgentDataPlaneNamespaceObservation | None:
-    """The namespace observation the state-assembled prompt of this Step carries.
-
-    Exactly `assemble_recorded_prompt(step_id, state).namespace_observation`
-    for a Step `state_assembles_prompt` answers for, read from its own record
-    without assembling the retained window.
-    """
-
-    resolved = _state_prompt(step_id, state)
-    if resolved is None:
-        return None
-    state_segment = resolved[0].turn.state_segment
-    return None if state_segment is None else state_segment.namespace_observation
 
 
 _STATE_SECTION_TITLES: dict[str, AgentDataPlaneSectionKind] = {
@@ -365,8 +288,5 @@ def _state_segment_body(rendered_text: str) -> str:
 
 
 __all__ = [
-    "RecordedHistoryStep",
     "assemble_recorded_prompt",
-    "recorded_run_history",
-    "state_prompt_namespace",
 ]

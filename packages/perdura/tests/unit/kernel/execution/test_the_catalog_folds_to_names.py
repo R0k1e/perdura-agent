@@ -42,7 +42,7 @@ def _snapshot(depth: int) -> ToolDocsSnapshot:
             )
         )
     configuration = resolve_context(ContextLineage(nodes=tuple(nodes)))
-    return builtin_registry().build_context_tool_docs_snapshot(configuration)
+    return builtin_registry().context_tool_docs(configuration)
 
 
 def _catalog_lines(snapshot: ToolDocsSnapshot) -> list[str]:

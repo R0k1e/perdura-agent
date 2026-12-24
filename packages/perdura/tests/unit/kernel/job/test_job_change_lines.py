@@ -19,7 +19,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
@@ -163,11 +162,7 @@ def test_a_work_line_reads_its_goal_from_the_fact_that_created_the_item() -> Non
 def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None:
     state = _context_state(with_step=True)
     definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if item.name == CHANGE_CONTEXT_METADATA
+        item for item in context_commands() if item.name == CHANGE_CONTEXT_METADATA
     )
     (canonical,) = definition.decision(
         ChangeContextMetadata(
@@ -268,11 +263,7 @@ def _asking_state() -> tuple[ContextState, OpenModelRequest]:
 
 def _metadata_definition():
     return next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if item.name == CHANGE_CONTEXT_METADATA
+        item for item in context_commands() if item.name == CHANGE_CONTEXT_METADATA
     )
 
 

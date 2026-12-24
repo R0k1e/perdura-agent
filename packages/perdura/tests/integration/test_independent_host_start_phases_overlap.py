@@ -20,8 +20,8 @@ from helpers.http_app import create_test_http_app, http_app_token
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.observability import RuntimeStartupPhaseName, RuntimeStatsView
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import host_runtime_services
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.sandbox import process_boundary_resolver
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (

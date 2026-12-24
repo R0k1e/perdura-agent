@@ -3,9 +3,9 @@ name: plugin-authoring
 description: >-
   Build an app: a page the person opens from Apps in the Dashboard, made as a
   Perdura Plugin with its UI. Use when the person asks for an app, a plugin, a
-  tool, or a prototype or first version to open and try, or sends "Request UI:
-  create a per-job UI for this task." Something the person will open, try or
-  keep using is delivered as an app in its workspace, where it appears in Apps.
+  tool, or a prototype or first version to open and try. Something the person
+  will open, try or keep using is delivered as an app in its workspace, where it
+  appears in Apps.
 ---
 
 # Plugin Authoring

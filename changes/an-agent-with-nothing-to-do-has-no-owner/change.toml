@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "an-agent-with-nothing-to-do-has-no-owner"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure, section 8.u of the consolidation plan: an Agent costs nothing while it has nothing to do, decided by one question on the rows of its Context."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost. Drafts of this change were written in a clone and are brought in after this record."
+
+[change.contract]
+version = 1
+approved_base = "2fe2a16b43598d864ad667aadae109ae3703fed0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Host opens an owner only for a Context that has something to do, and closes it again after a rest."
+acceptance = ["A Host start leaves an idle Workspace closed.", "What cannot be read, or is of an unknown kind, counts as work.", "A session or process that would be lost keeps its owner open."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Whatever reaches a Context without an owner opens it, and is answered once."
+acceptance = ["A person's message, a chat message, a delegation and a settings change open it.", "A timer keeps its Workspace open until its last firing."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A finished child Agent still closes by itself, by the same question."
+acceptance = ["It closes under the conditions it did before.", "A new message opens it again.", "Its environment is given back."]
+
+[change.contract.autonomy]
+allowed = ["Replace the judgements of rest and of a finished child Agent, the residency of Contexts, their tests and their architecture pages", "Choose the order of the commits"]
+requires_confirmation = ["A user-visible feature is lost or changes", "A decision constraint has to be reopened", "The third-party plugin interface changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-003"]
+action = "Write the questions on the rows, with a test of each rule on a real store."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "With the move of the owner to the rows, let the residency ask them and delete the separate judgement of a finished child Agent."

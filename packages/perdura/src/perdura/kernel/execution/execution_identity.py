@@ -2,30 +2,8 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
-from json import dumps
-
 from perdura.kernel.messaging.projected_identity import projected_id
-from perdura.primitive.identities import CommandId, ContextId, MessageId, RunId
-
-
-def derive_run_runtime_identity(
-    context_id: ContextId, run_id: RunId, attempt: int
-) -> str:
-    """The transport and artifact identity of one native Run attempt."""
-    return sha256(
-        dumps((str(context_id), str(run_id), int(attempt))).encode("utf-8")
-    ).hexdigest()
-
-
-def derive_step_exit_command_id(step_started_message_id: MessageId) -> CommandId:
-    return CommandId(_derive("command", step_started_message_id))
-
-
-def derive_step_terminal_message_id(
-    step_started_message_id: MessageId,
-) -> MessageId:
-    return MessageId(_derive("step-message", step_started_message_id))
+from perdura.primitive.identities import MessageId
 
 
 def derive_run_idle_message_id(step_message_id: MessageId) -> MessageId:
@@ -54,21 +32,8 @@ def derive_step_write_receipt_message_id(step_message_id: MessageId) -> MessageI
     return projected_id(step_message_id, "write_receipt")
 
 
-def _derive(domain: str, step_started_message_id: MessageId) -> str:
-    digest = sha256(
-        bytes(
-            f"perdura.run-actor.v1\x00{domain}\x00{step_started_message_id}",
-            encoding="utf-8",
-        )
-    ).hexdigest()
-    return f"run-step-exit:{domain}:{digest}"
-
-
 __all__ = [
     "derive_run_idle_message_id",
-    "derive_run_runtime_identity",
-    "derive_step_exit_command_id",
     "derive_step_report_message_id",
-    "derive_step_terminal_message_id",
     "derive_step_write_receipt_message_id",
 ]

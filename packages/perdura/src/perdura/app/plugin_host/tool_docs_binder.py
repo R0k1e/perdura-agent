@@ -28,6 +28,7 @@ from perdura.abi.tool.agent_handle import (
     CONTEXT_SEARCH_METHOD,
     CONTEXT_SEARCH_TOOL_MODULE,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.control_status import CONTROL_STATUS_SHAPE
 from perdura.abi.tool.documentation_snapshot import (
     ModuleNodeSnapshot,
@@ -220,11 +221,18 @@ def taught_skill_body(
     )
 
 
-def build_context_tool_docs_snapshot(
-    self: ToolSurfaceRegistry,
-    configuration: ResolvedContext,
-) -> ToolDocsSnapshot:
-    """Project registered callables using actual role and interaction facts."""
+@dataclass(frozen=True)
+class ContextToolSelection:
+    """All that a Context's configuration decides about its tool documentation."""
+
+    role: AgentRole
+    withdrawn: frozenset[str]
+    excluded: frozenset[str]
+
+
+def context_tool_selection(
+    self: ToolSurfaceRegistry, configuration: ResolvedContext
+) -> ContextToolSelection:
     withdrawn = (
         frozenset({PERSON_PRESENT_TOOL_MODULE})
         if configuration.settings.interaction_mode is RunInteractionMode.NON_INTERACTIVE
@@ -234,12 +242,31 @@ def build_context_tool_docs_snapshot(
     # withdraw the agents module, or AgentHandle would leave with it.
     if configuration.settings.subagents_enabled is False:
         withdrawn = withdrawn | frozenset({AGENT_CREATE_SURFACE})
-    role = configuration.layer
     disabled = {item.name for item in configuration.plugins if item.binding is None}
     excluded = frozenset(
         owner
         for owner, name in self._tool_result_source_names_by_owner.items()
         if name in disabled
+    )
+    return ContextToolSelection(configuration.layer, withdrawn, excluded)
+
+
+def context_tool_docs(
+    self: ToolSurfaceRegistry, configuration: ResolvedContext
+) -> ToolDocsSnapshot:
+    """The registered callables as this Context's role and interaction see them."""
+
+    selection = context_tool_selection(self, configuration)
+    return self.tool_docs(selection, lambda: _build_context_tool_docs(self, selection))
+
+
+def _build_context_tool_docs(
+    self: ToolSurfaceRegistry, selection: ContextToolSelection
+) -> ToolDocsSnapshot:
+    role, withdrawn, excluded = (
+        selection.role,
+        selection.withdrawn,
+        selection.excluded,
     )
     snapshot = build_tool_docs_snapshot(
         self,

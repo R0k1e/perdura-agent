@@ -539,6 +539,19 @@ def recorded_failure_outcome(
     return recorded_type(error=error)
 
 
+def recorded_outcome_kind(outcome: RecordedSyscallOutcome) -> OperationOutcome:
+    """The ledger outcome of one recorded union member."""
+
+    return next(
+        (
+            kind
+            for kind, (recorded, _) in OPERATION_FAILURE_BY_OUTCOME.items()
+            if isinstance(outcome, recorded)
+        ),
+        OperationOutcome.SUCCEEDED,
+    )
+
+
 def operation_failure(
     outcome: OperationOutcome,
     error: SyscallError,

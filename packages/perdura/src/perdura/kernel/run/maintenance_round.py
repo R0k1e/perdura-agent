@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated
 
-from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import (
     ChannelId,
@@ -16,18 +15,7 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if TYPE_CHECKING:
-    from perdura.kernel.context.state import ContextState
     from perdura.kernel.run.models import RunInvocation
-    from perdura.kernel.run.projections import StepProjection
-
-
-def normal_steps_since_maintenance(state: ContextState) -> tuple[StepProjection, ...]:
-    return tuple(
-        legacy_steps.step_by_id(state, step_id)
-        for step_id in legacy_steps.step_progress_history(
-            state
-        ).normal_since_maintenance
-    )
 
 
 def idle_maintenance_run_id(context_id: ContextId, settlement: MessageId) -> RunId:

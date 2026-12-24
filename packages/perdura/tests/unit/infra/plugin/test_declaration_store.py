@@ -10,9 +10,9 @@ from perdura.abi.plugin.declaration_document import (
     PluginDeclarationDocument,
     decode_plugin_declaration_document,
 )
+from perdura.abi.plugin.manifest import PluginManifest
 from perdura.app.plugin_host.validation.model import (
     PluginValidationResult,
-    ValidationTarget,
 )
 from perdura.infra.plugin.declaration_store import (
     PluginDeclarationStore,
@@ -21,14 +21,24 @@ from perdura.infra.plugin.declaration_store import (
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.primitive.identities import PluginContentDigest
 
+_MANIFEST = PluginManifest.model_validate(
+    {
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        "name": "stored",
+        "version": "1.0.0",
+        "description": "Declaration store fixture",
+        "extensions": {"dev.perdura": {"abi": 1}},
+    }
+)
+
 
 def test_concurrent_admission_persists_one_complete_document(tmp_path: Path) -> None:
     started, release = Event(), Event()
     calls = []
     digest = PluginContentDigest("a" * 64)
 
-    def validate(target, *, content_digest):
-        calls.append(target)
+    def validate(plugin_dir, manifest, *, content_digest):
+        calls.append(plugin_dir)
         started.set()
         if not release.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             raise TimeoutError("Admission producer was not released")
@@ -42,7 +52,8 @@ def test_concurrent_admission_persists_one_complete_document(tmp_path: Path) -> 
             attempts = [
                 threads.submit(
                     store.validate_declarations,
-                    ValidationTarget(plugin_dir=tmp_path),
+                    tmp_path,
+                    _MANIFEST,
                     content_digest=digest,
                 )
                 for _ in range(12)
@@ -63,9 +74,7 @@ def test_concurrent_admission_persists_one_complete_document(tmp_path: Path) -> 
         tmp_path / "cache", keep={"plugin-declarations": (declaration_key(digest),)}
     ) as cache:
         store = PluginDeclarationStore(cache, validator=validate)
-        result = store.validate_declarations(
-            ValidationTarget(plugin_dir=tmp_path), content_digest=digest
-        )
+        result = store.validate_declarations(tmp_path, _MANIFEST, content_digest=digest)
         assert result.declarations == results[0].declarations
         assert (
             store.root / declaration_key(digest) / "declarations.json"
@@ -77,7 +86,7 @@ def test_wrong_digest_from_producer_is_not_cached(tmp_path: Path) -> None:
     digest = PluginContentDigest("d" * 64)
     attempts = 0
 
-    def validate(target, *, content_digest):
+    def validate(plugin_dir, manifest, *, content_digest):
         nonlocal attempts
         attempts += 1
         return PluginValidationResult(
@@ -90,13 +99,13 @@ def test_wrong_digest_from_producer_is_not_cached(tmp_path: Path) -> None:
 
     with InstanceCache.open(tmp_path / "cache") as cache:
         store = PluginDeclarationStore(cache, validator=validate)
-        target = ValidationTarget(plugin_dir=tmp_path)
+        target = tmp_path
         with pytest.raises(ValueError, match="another digest"):
-            store.validate_declarations(target, content_digest=digest)
+            store.validate_declarations(target, _MANIFEST, content_digest=digest)
         assert not (store.root / declaration_key(digest) / "declarations.json").exists()
         assert (
             store.validate_declarations(
-                target, content_digest=digest
+                target, _MANIFEST, content_digest=digest
             ).declarations.content_digest
             == digest
         )
@@ -113,15 +122,13 @@ def test_shipped_document_is_used_without_admission_or_a_copy(tmp_path: Path) ->
     )
     calls = []
 
-    def validate(target, *, content_digest):
-        calls.append((target, content_digest))
+    def validate(plugin_dir, manifest, *, content_digest):
+        calls.append((plugin_dir, content_digest))
         raise AssertionError("Admission must not run for a matching shipped document")
 
     with InstanceCache.open(tmp_path / "cache") as cache:
         store = PluginDeclarationStore(cache, validator=validate, shipped_root=shipped)
-        result = store.validate_declarations(
-            ValidationTarget(plugin_dir=tmp_path), content_digest=digest
-        )
+        result = store.validate_declarations(tmp_path, _MANIFEST, content_digest=digest)
         assert result.declarations == document
         assert not (store.root / declaration_key(digest)).exists()
     assert calls == []
@@ -139,7 +146,7 @@ def test_mismatched_shipped_document_still_admits(tmp_path: Path) -> None:
     )
     calls = []
 
-    def validate(target, *, content_digest):
+    def validate(plugin_dir, manifest, *, content_digest):
         calls.append(content_digest)
         return PluginValidationResult(
             declarations=PluginDeclarationDocument(content_digest=content_digest)
@@ -147,9 +154,7 @@ def test_mismatched_shipped_document_still_admits(tmp_path: Path) -> None:
 
     with InstanceCache.open(tmp_path / "cache") as cache:
         store = PluginDeclarationStore(cache, validator=validate, shipped_root=shipped)
-        result = store.validate_declarations(
-            ValidationTarget(plugin_dir=tmp_path), content_digest=digest
-        )
+        result = store.validate_declarations(tmp_path, _MANIFEST, content_digest=digest)
         assert result.declarations.content_digest == digest
     assert calls == [digest]
     untouched = decode_plugin_declaration_document(
@@ -165,17 +170,15 @@ def test_missing_shipped_document_admits_without_writing_the_shipped_root(
     shipped = tmp_path / "shipped"
     shipped.mkdir()
 
-    def validate(target, *, content_digest):
-        del target
+    def validate(plugin_dir, manifest, *, content_digest):
+        del plugin_dir, manifest
         return PluginValidationResult(
             declarations=PluginDeclarationDocument(content_digest=content_digest)
         )
 
     with InstanceCache.open(tmp_path / "cache") as cache:
         store = PluginDeclarationStore(cache, validator=validate, shipped_root=shipped)
-        result = store.validate_declarations(
-            ValidationTarget(plugin_dir=tmp_path), content_digest=digest
-        )
+        result = store.validate_declarations(tmp_path, _MANIFEST, content_digest=digest)
         assert result.declarations.content_digest == digest
     assert list(shipped.iterdir()) == []
 
@@ -191,8 +194,8 @@ def test_mismatched_document_is_regenerated_once(tmp_path: Path) -> None:
     )
     calls = []
 
-    def validate(target, *, content_digest):
-        calls.append(target)
+    def validate(plugin_dir, manifest, *, content_digest):
+        calls.append(plugin_dir)
         return PluginValidationResult(
             declarations=PluginDeclarationDocument(content_digest=content_digest)
         )
@@ -203,7 +206,7 @@ def test_mismatched_document_is_regenerated_once(tmp_path: Path) -> None:
         store = PluginDeclarationStore(cache, validator=validate)
         for _ in range(2):
             result = store.validate_declarations(
-                ValidationTarget(plugin_dir=tmp_path), content_digest=digest
+                tmp_path, _MANIFEST, content_digest=digest
             )
             assert result.declarations.content_digest == digest
     assert len(calls) == 1

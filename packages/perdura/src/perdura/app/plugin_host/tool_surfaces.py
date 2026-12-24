@@ -7,7 +7,7 @@ from those surfaces, so releasing an owner removes one entry.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
@@ -21,7 +21,7 @@ from perdura.abi.plugin.sandbox_bindings import (
     ToolClassSpec,
 )
 from perdura.abi.tool.availability import AgentRole, CallableAvailability
-from perdura.abi.tool.documentation_snapshot import AbsentModule
+from perdura.abi.tool.documentation_snapshot import AbsentModule, ToolDocsSnapshot
 from perdura.abi.tool.handle import handle_tool_result_name_for_spec
 from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.registration import ContractRegistry
@@ -243,6 +243,19 @@ class ToolSurfaceRegistry:
     _tool_result_source_names_by_owner: dict[str, PluginName] = field(
         default_factory=dict
     )
+    # The documentation built from the held surfaces, by what selected it.
+    _tool_docs: dict[Hashable, ToolDocsSnapshot] = field(default_factory=dict)
+
+    def tool_docs(
+        self, selection: Hashable, build: Callable[[], ToolDocsSnapshot]
+    ) -> ToolDocsSnapshot:
+        """The documentation of one selection, built once per held surfaces."""
+
+        # A change of the surfaces installs a new store, so a build that read
+        # the old surfaces on another thread cannot answer for the new ones.
+        held = self._tool_docs
+        docs = held.get(selection)
+        return held.setdefault(selection, build()) if docs is None else docs
 
     def register_tool_surface(
         self, surface: PluginToolSurfaceDocument, *, owner: str = ""
@@ -256,6 +269,7 @@ class ToolSurfaceRegistry:
         self._tool_surfaces.setdefault(owner, []).append(surface)
         self._declare_handles(surface)
         self._catalog.add(owner, surface)
+        self._tool_docs = {}
 
     def _declare_handles(self, surface: PluginToolSurfaceDocument) -> None:
         for declaration in surface.handles:
@@ -281,6 +295,7 @@ class ToolSurfaceRegistry:
             catalog.add(remaining, surface)
         # Another thread may read the registry; it sees the old or the new one.
         self._catalog = catalog
+        self._tool_docs = {}
 
     def tool_surfaces(
         self, *, excluded_plugins: frozenset[str] = frozenset()

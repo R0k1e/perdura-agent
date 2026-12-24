@@ -39,9 +39,6 @@ def test_a_demanded_provider_realizes_its_admitted_capabilities(name: str) -> No
     opened = PluginPackageRootStore(instance_cache_for_tests()).open(
         package,
         holds=None,
-        available_plugins=frozenset(
-            (source.manifest.name, source.manifest.version) for source in sources
-        ),
     )
     document, identity = opened.declarations, opened.module
     assert document is not None

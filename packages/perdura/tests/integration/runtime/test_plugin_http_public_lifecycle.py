@@ -10,9 +10,9 @@ import pytest
 from helpers.host_context_observation import wait_for_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import application_host
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     read_plugin_package_contents,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore

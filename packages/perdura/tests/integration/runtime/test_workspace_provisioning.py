@@ -23,6 +23,7 @@ from perdura.abi.plugin.filesystem import (
     ArtifactCopyDisposition,
     ArtifactCopyScope,
 )
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     runtime_environment_root,
@@ -31,7 +32,6 @@ from perdura.infra.plugin.artifact_materializer import (
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_plugin_package,
 )
 from perdura.infra.process.managed_process import ProcessRegistry

@@ -39,6 +39,7 @@ from perdura.abi.plugin.provider import (
 from perdura.abi.plugin.provider_pricing import estimate_usage_cost
 from perdura.kernel.context.code_run_state import (
     InferenceTurnRecord,
+    TurnFigures,
     inference_turn_public_id,
 )
 from perdura.kernel.context.state import ContextState
@@ -46,14 +47,13 @@ from perdura.kernel.execution.operation_history_index import (
     recorded_model_id,
 )
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.legacy.steps import StepProjection
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
-    OccurredAt,
     RunId,
     StepId,
 )
@@ -287,7 +287,7 @@ def total_usage(records: tuple[UsageMetrics, ...]) -> UsageMetrics:
     )
 
 
-def turn_calls(turn: InferenceTurnRecord) -> tuple[ModelCall, ...]:
+def turn_calls(turn: InferenceTurnRecord | TurnFigures) -> tuple[ModelCall, ...]:
     """Every provider call one Inference turn made, in order."""
 
     failed = turn.failed_call_count
@@ -336,28 +336,34 @@ def recorded_requests(
         yield RecordedRequest(
             inference_turn_public_id(turn), float(turn.completed_at), turn_calls(turn)
         )
-    for entry in legacy_runs.run_names(state):
-        if run_id is None or entry.run_id == run_id:
+    for named_id, at, record in named_inferences(state):
+        if run_id is None or str(named_id) == run_id:
             yield RecordedRequest(
-                InferenceAddress(str(entry.run_id)),
-                float(run_named_at(state, entry.run_id) or 0.0),
-                (ModelCall(model_id=entry.record.model_id, usage=entry.record.usage),),
+                named_id,
+                at,
+                (ModelCall(model_id=record.model_id, usage=record.usage),),
             )
 
 
-def run_named_at(state: ContextState, run_id: RunId) -> OccurredAt | None:
-    """When the Inference a named Run became ended, or was admitted.
+def named_inferences(
+    state: ContextState,
+) -> Iterator[tuple[InferenceAddress, float, RunNameRecord]]:
+    """The Inferences a released build named, by the Run each was.
 
-    A recorded name keeps no clock of its own, and a Run the upgrade made no
-    Inference of has none.
+    A recorded name keeps no clock of its own: it counts when its Inference
+    ended, or was admitted.
     """
 
-    native = state.code_runs.admission_for_legacy_run(run_id)
-    if native is None:
-        return None
-    if native.lifecycle is not None:
-        return native.lifecycle.settled_at or native.admitted_at
-    return native.admitted_at
+    for admission in state.code_runs.admissions:
+        run_id, name, lifecycle = (
+            admission.origin.run_id,
+            admission.name,
+            admission.lifecycle,
+        )
+        if run_id is None or name is None:
+            continue
+        ended = None if lifecycle is None else lifecycle.settled_at
+        yield InferenceAddress(str(run_id)), float(ended or admission.admitted_at), name
 
 
 _TOKEN_FIELDS = (
@@ -678,7 +684,7 @@ def job_spend(state: ContextState, prices: ModelPrices | None = None) -> JobSpen
     )
 
 
-def turn_duration_ms(turn: InferenceTurnRecord) -> int | None:
+def turn_duration_ms(turn: InferenceTurnRecord | TurnFigures) -> int | None:
     if turn.requested_at is None:
         return None
     return max(0, round((turn.completed_at - turn.requested_at) * 1000))
@@ -793,11 +799,11 @@ __all__ = [
     "inference_usage_record",
     "iter_inference_usage",
     "job_spend",
+    "named_inferences",
     "operation_duration_ms",
     "price_recorded_usage",
     "recorded_requests",
     "run_compute_ms",
-    "run_named_at",
     "spend_of",
     "step_execution_ms",
     "step_inference_ms",

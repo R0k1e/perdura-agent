@@ -234,7 +234,6 @@ async def compose_context_owners(
             state_selector=_context_resource_state,
             integrity_validator=partial(_verify_context_resource, config.instance_dir),
         ),
-        execution_config=bootstrap.runtime.execution,
         delivery_policies=delivery_policies,
         open_request=open_requests,
         skill_is_effective=lambda configuration, plugin, name: any(

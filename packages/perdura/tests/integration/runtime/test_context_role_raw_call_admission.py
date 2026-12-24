@@ -133,7 +133,6 @@ async def test_raw_context_creation_refuses_unavailable_role_without_provisionin
                     for record in _calls_of_request(snapshot, RunId(run_id), operation)
                 ),
                 what="native creation effect or settlement of the role-restricted Operation",
-                run_id=RunId(run_id),
             )
             assert (
                 tuple(

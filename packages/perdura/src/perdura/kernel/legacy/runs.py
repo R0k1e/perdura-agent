@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from perdura.kernel.run.models import RunNameEntry
-from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import OperationId, RunId
 
 if TYPE_CHECKING:
@@ -27,16 +25,6 @@ def run_at(state: ContextState, position: int) -> RunRecord:
     """The Run at a position `run_position` answered."""
 
     return state.runs[position]
-
-
-def run_names(state: ContextState) -> tuple[RunNameEntry, ...]:
-    """Every name a released build recorded for a Run, by the Inference it became."""
-
-    return tuple(
-        RunNameEntry(run_id=admission.origin.run_id, record=admission.name)
-        for admission in state.code_runs.admissions
-        if admission.name is not None and admission.origin.run_id is not None
-    )
 
 
 def run_position(state: ContextState, run_id: RunId) -> int | None:
@@ -91,21 +79,14 @@ def open_runs(state: ContextState) -> tuple[RunRecord, ...]:
     return tuple(state.runs[position] for position in sorted(index.open_runs.values()))
 
 
-def recorded_name(state: ContextState, run_id: RunId) -> RunNameRecord | None:
-    admission = state.code_runs.admission_for_legacy_run(run_id)
-    return None if admission is None else admission.name
-
-
 __all__ = [
     "conversation_origin_run",
     "open_runs",
     "original_invocation",
-    "recorded_name",
     "retained_runs",
     "run_at",
     "run_by_id",
     "run_for_operation",
-    "run_names",
     "run_position",
     "run_unless_converted",
 ]

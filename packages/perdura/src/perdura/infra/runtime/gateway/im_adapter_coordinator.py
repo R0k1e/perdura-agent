@@ -1379,15 +1379,6 @@ class RuntimeGatewaySessionProjection(GatewaySessionLifecyclePort):
             )
         self.profiles_by_id[profile.profile_id] = profile
 
-    async def remove_profile(
-        self, profile_id: GatewayProfileId, *, operation_id: OperationId
-    ) -> None:
-        del operation_id
-        profile = self.profiles_by_id.get(profile_id)
-        if profile is None:
-            raise ValueError("Cannot retire an unknown IM profile")
-        self.profiles_by_id[profile_id] = profile.model_copy(update={"retired": True})
-
     async def register(
         self,
         session: GatewaySession,

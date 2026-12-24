@@ -11,6 +11,7 @@ from perdura.abi.plugin.gateway import (
     GatewayProfileId,
     GatewaySession,
     GatewaySessionId,
+    GatewaySessionLifecyclePort,
     im_profile_status,
 )
 from perdura.abi.plugin.gateway_profile_generation import (
@@ -30,12 +31,10 @@ from perdura.kernel.instance.gateway_profile_generations import (
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_PROFILE,
     REGISTER_GATEWAY_SESSION,
-    REMOVE_GATEWAY_PROFILE,
     REMOVE_GATEWAY_SESSION,
     UPDATE_GATEWAY_SESSION,
     RegisterGatewayProfile,
     RegisterGatewaySession,
-    RemoveGatewayProfile,
     RemoveGatewaySession,
     UpdateGatewaySession,
 )
@@ -81,7 +80,7 @@ class GatewayProfileActivationPort(Protocol):
 
 
 @dataclass(frozen=True)
-class GatewaySessionUseCases:
+class GatewaySessionUseCases(GatewaySessionLifecyclePort):
     """Commit connection lifecycle to the InstanceActor MessageLog."""
 
     runtime: BackendGatewayCommandAccess
@@ -131,7 +130,7 @@ class GatewaySessionUseCases:
         existing = self.runtime.state.gateways.profile(profile.profile_id)
         if existing == profile:
             return
-        if existing is not None and not existing.retired:
+        if existing is not None:
             raise ValueError(
                 "GatewaySessionUseCases.register_profile: profile identity conflicts; "
                 f"profile_id={profile.profile_id!r}"
@@ -143,24 +142,6 @@ class GatewaySessionUseCases:
                 name=REGISTER_GATEWAY_PROFILE,
                 data=RegisterGatewayProfile(
                     profile=profile,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=self.runtime.command_time(),
-                ),
-            )
-        )
-
-    async def remove_profile(
-        self, profile_id: GatewayProfileId, *, operation_id: OperationId
-    ) -> None:
-        if self.runtime.state.gateways.profile(profile_id) is None:
-            return
-        command_id = _command_id(operation_id, "remove-profile")
-        await self.runtime.submit_instance(
-            Command(
-                command_id=command_id,
-                name=REMOVE_GATEWAY_PROFILE,
-                data=RemoveGatewayProfile(
-                    profile_id=profile_id,
                     message_id=derive_message_id(command_id, 0),
                     occurred_at=self.runtime.command_time(),
                 ),
