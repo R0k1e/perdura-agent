@@ -150,19 +150,6 @@ class MessageDefinitionRegistry:
             return ()
         return _version_range(definition)
 
-    def validate_payload(
-        self,
-        name: MessageName,
-        schema_version: SchemaVersion,
-        payload: BaseModel,
-    ) -> BaseModel:
-        definition = self.resolve(name, schema_version)
-        return revalidate_closed_frozen_model(
-            payload,
-            model_type=definition.payload_model(),
-            location=f"MessageDefinitionRegistry[{name}@{schema_version}].payload",
-        )
-
     def validate_current_payload(
         self,
         name: MessageName,

@@ -58,13 +58,6 @@ from perdura.primitive.operation_identity import (
 )
 
 
-def _require_tool_name(tool_name: str) -> str:
-    """Return the stable tool name recorded for this invocation."""
-    if not tool_name:
-        raise ValueError("tool call must have a non-empty tool name")
-    return tool_name
-
-
 def _tracked_source_line(current_line: int) -> int | None:
     """Return the tracked Agent line, or None before any statement ran.
 

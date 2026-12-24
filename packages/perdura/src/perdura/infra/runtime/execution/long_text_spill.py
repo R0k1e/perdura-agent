@@ -112,8 +112,6 @@ def _spill_string(
         slot=PythonValueSlot.LONG_TEXT,
         created_at=created_at,
     )
-    # The mailbox coordinate does not exist yet. The stored fold names the
-    # value id; render_gist retargets that line to the row's gist.
     display = fold_text(
         text,
         limit=MAILBOX_ITEM_TEXT_CHAR_LIMIT,

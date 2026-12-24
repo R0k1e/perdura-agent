@@ -120,7 +120,6 @@ names = [
 reason = "Public SDK surface for external callers, and code generated from the OpenAPI document"
 names = [
   "packages/perdura-sdk/src/perdura/sdk/_client.py:with_call_options",
-  "packages/perdura-sdk/src/perdura/sdk/_client.py:review_block",
   "packages/perdura-sdk/src/perdura/sdk/interactions.py:review_block",
   "packages/perdura-sdk/src/perdura/sdk/_generated/models.py:BodyUploadApiV1ContextsContextIdUploadPost",
   "packages/perdura-sdk/src/perdura/sdk/_generated/models.py:Upload",
@@ -168,6 +167,7 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/execution/provider_owned_tool_effects.py:provider_effect_is_owned",
   "packages/perdura/src/perdura/infra/runtime/execution/provider_session_ownership.py:provider_effect_is_owned",
   "packages/perdura/src/perdura/infra/runtime/instance_lifecycle.py:open_instance_lifecycle",
+  "packages/perdura/src/perdura/infra/setup/service.py:remove_gateway_profile",
   "packages/perdura/src/perdura/kernel/messaging/message_log.py:iter_after",
   "packages/perdura/src/perdura/plugins/builtin/shell/driver.py:alive",
   "packages/perdura/src/perdura/plugins/builtin/shell/driver.py:invocations",
@@ -183,4 +183,10 @@ names = [
 reason = "The unbounded window is the neutral window most prompt and history tests state when the window is not what they test"
 names = [
   "packages/perdura-abi/src/perdura/abi/notice/retained_turn_window.py:unbounded",
+]
+
+[[group]]
+reason = "Members of the public ABI syscall context that provider Plugins read"
+names = [
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:pending_signals",
 ]
