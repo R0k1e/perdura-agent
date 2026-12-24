@@ -478,7 +478,9 @@ class MessageSourceTool(_ConstructorTool):
             channel=None if channel_id is None else str(channel_id),
             sender=context_endpoint_id(str(agent_id))
             if agent_id is not None
-            else sender,
+            else None
+            if sender is None
+            else str(sender),
             reply_to=None if reply_to is None else waited_identity(reply_to),
         )
 

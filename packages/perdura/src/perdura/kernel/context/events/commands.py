@@ -589,7 +589,7 @@ def _missed_occurrences(
     count = 1
     last = first_due
     upcoming = next_recurring_due(source, first_due)
-    while upcoming <= observed_at and count < remaining:
+    while upcoming <= observed_at and (remaining is None or count < remaining):
         count += 1
         last = upcoming
         upcoming = next_recurring_due(source, upcoming)
