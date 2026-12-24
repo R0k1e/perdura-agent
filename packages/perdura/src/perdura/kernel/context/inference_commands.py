@@ -50,6 +50,11 @@ from perdura.kernel.context.code_run_state import (
     RequestFinish,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.context_editing import (
+    MAINTENANCE_REQUESTED,
+    REQUEST_MAINTENANCE,
+    RequestMaintenance,
+)
 from perdura.kernel.context.context_sections import (
     BUDGET_REASON_PREFIX,
     MAINTENANCE_REASON_CHARS,
@@ -62,6 +67,12 @@ from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
     InferenceTerminated,
     TerminateInference,
+)
+from perdura.kernel.context.inference_prompt_record import (
+    INFERENCE_PROMPT_RECORDED,
+    RECORD_INFERENCE_PROMPT,
+    InferencePromptPurpose,
+    RecordInferencePrompt,
 )
 from perdura.kernel.context.maintenance_effect import measure_maintenance
 from perdura.kernel.context.rows import (
@@ -252,6 +263,53 @@ def end_full_inference(tx: ContextTransaction, data: EndFullInference) -> None:
         InferencePhase.SUCCEEDED,
         fact_id=data.message_id,
         at=data.occurred_at,
+    )
+
+
+def ask_for_maintenance(tx: ContextTransaction, data: RequestMaintenance) -> None:
+    """Ask that the Context's next Inference run as Maintenance."""
+
+    if data.request.request_id != data.message_id:
+        raise ContextCommandRefused("A Maintenance request is named by its message")
+    request_maintenance(tx, data.request)
+    tx.fact(
+        data.message_id,
+        MAINTENANCE_REQUESTED,
+        data.request,
+        at=data.occurred_at,
+        source=data.source,
+    )
+
+
+def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
+    """Keep what one model request sent, as evidence that no Command reads."""
+
+    request = data.request
+    if request.context_id != tx.context.context_id:
+        raise ValueError("A request record belongs to the Context that sent it")
+    if (
+        request.purpose is not InferencePromptPurpose.NAMING
+        and request.inference_id is not None
+    ):
+        admission = tx.get(INFERENCE, str(request.inference_id))
+        if (
+            admission is None
+            or admission.lifecycle is None
+            or admission.lifecycle.phase is not InferencePhase.QUEUED
+            or admission.origin.run_id != request.run_id
+            or admission.model_id != request.model_id
+            or admission.maintenance
+            != (request.purpose is InferencePromptPurpose.MAINTENANCE)
+        ):
+            raise ContextCommandRefused(
+                "Model request must name the exact active Inference and admitted model"
+            )
+    tx.fact(
+        data.message_id,
+        INFERENCE_PROMPT_RECORDED,
+        request,
+        at=data.occurred_at,
+        source=data.source,
     )
 
 
@@ -729,6 +787,8 @@ INFERENCE_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
     CLAIM_CODE_RUN: row_command(ClaimCodeRun, claim_code_run),
     CANCEL_CODE_RUN: row_command(CancelCodeRun, cancel_code_run),
     REMIND_CODE_RUN: row_command(RemindCodeRun, remind_code_run),
+    REQUEST_MAINTENANCE: row_command(RequestMaintenance, ask_for_maintenance),
+    RECORD_INFERENCE_PROMPT: row_command(RecordInferencePrompt, record_prompt),
 }
 
 
