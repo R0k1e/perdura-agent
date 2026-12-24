@@ -164,7 +164,7 @@ def _implementation_reference_module(node: ast.Call, source: Path) -> str | None
         if isinstance(function, ast.Attribute)
         else None
     )
-    if name in POSITIONAL_MODULE_CALLS:
+    if name is not None and name in POSITIONAL_MODULE_CALLS:
         literal = node.args[POSITIONAL_MODULE_CALLS[name] :][:1]
         if literal and isinstance(literal[0], ast.Constant):
             return str(literal[0].value)
