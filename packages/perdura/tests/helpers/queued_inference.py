@@ -663,7 +663,7 @@ def _input_text(payload: object) -> str:
     message.
     """
 
-    asked = _user_texts(payload)
+    asked = _prompt_texts(payload, ("user",))
     for text in reversed(asked):
         _, marker, woken_by = text.rpartition("[Input]\n")
         if marker:
@@ -697,8 +697,10 @@ def _new_results(payload: object) -> list[str]:
     return results[::-1]
 
 
-def _user_texts(payload: object) -> list[str]:
-    """The text of each user message of a request, in order."""
+def _prompt_texts(
+    payload: object, roles: tuple[str, ...] = ("system", "developer", "user")
+) -> list[str]:
+    """The text of each message of a request in these roles, in order."""
 
     if not isinstance(payload, dict):
         return []
@@ -709,7 +711,7 @@ def _user_texts(payload: object) -> list[str]:
         return []
     texts: list[str] = []
     for message in messages:
-        if not isinstance(message, dict) or message.get("role") != "user":
+        if not isinstance(message, dict) or message.get("role") not in roles:
             continue
         content = message.get("content")
         if isinstance(content, str):
@@ -747,16 +749,37 @@ def _named_entries(prompt: str, woken_by: str) -> list[str]:
             pending.extend(value.values())
         elif isinstance(value, list):
             pending.extend(value)
+    return [
+        f"{header}\n{body}"
+        for header, body in _entries(prompt)
+        if (opening and header.endswith(" instructions]"))
+        or any(body.startswith(f"{message_id} ") for message_id in message_ids)
+    ]
+
+
+def _entries(prompt: str) -> list[tuple[str, str]]:
+    """Each `[header]` of a prompt with the text under it."""
+
     starts = [header.start() for header in _ENTRY_HEADER.finditer(prompt)]
-    entries: list[str] = []
+    entries: list[tuple[str, str]] = []
     for start, end in zip(starts, (*starts[1:], len(prompt)), strict=True):
-        entry = prompt[start:end]
-        header, _, body = entry.partition("\n")
-        if (opening and header.endswith(" instructions]")) or any(
-            body.startswith(f"{message_id} ") for message_id in message_ids
-        ):
-            entries.append(entry)
+        header, _, body = prompt[start:end].partition("\n")
+        entries.append((header, body))
     return entries
+
+
+def instructed_with(payload: object, instructions: str) -> bool:
+    """Whether the asking Context's standing instructions start this way.
+
+    This names the Context a request is from: its code and history may quote
+    the instructions of others.
+    """
+
+    return any(
+        header.endswith("instructions]") and body.startswith(instructions)
+        for text in _prompt_texts(payload)
+        for header, body in _entries(text)
+    )
 
 
 def is_setup_provider_test_request(payload: object) -> bool:

@@ -75,7 +75,7 @@ def _assert_successful_code(state: ContextState, count: int) -> None:
 async def test_code_reads_current_agent_state_without_widening_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    child_route = "instructions]\\nKeep the state report."
+    child_route = "Keep the state report."
     with GoalRoutedInferenceServer(
         (
             code_tool_turn(
