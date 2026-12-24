@@ -69,7 +69,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
 )
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import OpenContext
 from perdura.kernel.context.definitions import OPEN_CONTEXT, context_message_definitions
 from perdura.kernel.context.lifecycle_commands import (
@@ -752,9 +751,7 @@ def test_metadata_commands_require_a_revision_and_concrete_intent():
 
 def test_metadata_fingerprints_ignore_only_append_envelope_identity():
     registry = CommandDefinitionRegistry()
-    for definition in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for definition in context_commands():
         registry.register(definition)
     registry.close()
     source = RuntimeMessageSource(
@@ -816,11 +813,7 @@ async def test_metadata_projection_is_typed_and_wrong_fact_family_is_refused(tmp
     async with native_external_runs(tmp_path) as opened:
         original = await opened.contexts.snapshot(ContextId("personal"))
         definition = next(
-            item
-            for item in context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=5)
-            )
-            if item.name == CHANGE_CONTEXT_METADATA
+            item for item in context_commands() if item.name == CHANGE_CONTEXT_METADATA
         )
         request = ChangeContextMetadata(
             context_id=original.record.context_id,

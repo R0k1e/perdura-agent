@@ -48,7 +48,6 @@ from perdura.kernel.messaging.command import (
     default_fingerprint_projector,
 )
 from perdura.kernel.messaging.definition_publication_names import INFERENCE_ADMITTED
-from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.maintenance_round import (
@@ -59,9 +58,8 @@ from perdura.kernel.run.models import (
     CONTINUABLE_RUN_PHASES,
     RunFacts,
     RunInvocation,
-    RunRecord,
 )
-from perdura.kernel.run.runtime_projection import explicit_run_security, run_flags
+from perdura.kernel.run.runtime_projection import explicit_run_security
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -412,64 +410,6 @@ def inference_termination_command_definition(
             TerminateInference, lambda data: data.context_id, open_request
         ),
         emitted_message_names=(INFERENCE_REQUEST_RECORDED, INFERENCE_TERMINATED),
-    )
-
-
-def inference_admission_message_id(run_admission_id: MessageId) -> MessageId:
-    return MessageId(derive_intent_digest("inference.admitted", str(run_admission_id)))
-
-
-def admitted_inference_fact(
-    state: ContextState,
-    run: RunRecord,
-    *,
-    run_admission_id: MessageId,
-    occurred_at: OccurredAt,
-    source: MessageSource,
-) -> tuple[Message, ...]:
-    """Freeze the authority of the actual input as part of its admission."""
-
-    invocation = run.invocation
-    original = original_invocation(state, run)
-    if original.input_message_id is None or invocation.input_message_id is None:
-        # Old fixture admissions can describe a Run without an Inference input.
-        # The native dispatcher never starts one as a model request.
-        return ()
-    message_id = inference_admission_message_id(run_admission_id)
-    return (
-        Message(
-            meta=MessageMeta(
-                id=message_id,
-                name=INFERENCE_ADMITTED,
-                at=occurred_at,
-                source=source,
-            ),
-            data=InferenceAdmitted(
-                admission=InferenceAdmission(
-                    context_id=state.record.context_id,
-                    origin=ContextInferenceOrigin(
-                        run_id=invocation.run_id,
-                        operation_id=invocation.operation_id,
-                        input_message_id=original.input_message_id,
-                    ),
-                    admission_message_id=message_id,
-                    admitted_at=occurred_at,
-                    request_message_id=invocation.input_message_id,
-                    communication_origin=original.communication_origin,
-                    model_id=run.effective_model_id,
-                    configuration_ref=configuration_ref(run.configuration),
-                    request_flags=run_flags(run),
-                    interaction_mode=run_interaction_mode(run)
-                    or RunInteractionMode.INTERACTIVE,
-                    permission_goal_epoch=run.permission_goal_epoch,
-                    goal_revision=state.code_runs.goal_revision.value,
-                    responsible_endpoint_id=run.responsible_endpoint_id,
-                    maintenance=is_idle_maintenance(invocation),
-                    execution_skills=run.execution_skills,
-                ),
-                configuration=run.configuration,
-            ),
-        ),
     )
 
 

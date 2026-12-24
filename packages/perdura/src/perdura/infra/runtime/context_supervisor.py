@@ -109,9 +109,6 @@ from perdura.kernel.context.partitions.declaration import (
     CONTEXT_SECRET_BINDING,
 )
 from perdura.kernel.context.partitions.inference import CONTEXT_INFERENCE_ADMISSION
-from perdura.kernel.context.partitions.legacy_execution import (
-    CONTEXT_STEP,
-)
 from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.partitions.work import CONTEXT_WORK_ITEM
@@ -162,7 +159,6 @@ from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_parts import restored_configurations
 from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
@@ -173,7 +169,6 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     RuntimeComponentId,
-    StepId,
     WorkItemId,
 )
 from pydantic import ValidationError
@@ -741,25 +736,6 @@ class ContextSupervisor:
         if operation.context_id != context_id:
             raise ValueError("Operation belongs to another Context")
         return operation
-
-    async def read_replay_step(
-        self, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        await self._owner(self._entry(context_id))
-        record = await to_thread.run_sync(
-            partial(
-                read_current_state_record,
-                context_store_path(self._instance_root, context_id),
-                scope=MessageScope.CONTEXT,
-                owner_id=ActorStateOwnerId(str(context_id)),
-                partition=CONTEXT_STEP.partition,
-                record_key=CONTEXT_STEP.key(str(step_id)),
-            )
-        )
-        step = CONTEXT_STEP.decode_record(record)
-        if step.context_id != context_id:
-            raise ValueError("Replay Step belongs to another Context")
-        return step
 
     def history_loads(self, context_id: ContextId) -> int:
         """How many times this Host loaded the Context's history.

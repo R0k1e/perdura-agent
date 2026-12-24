@@ -1,38 +1,12 @@
-"""Canonical Context-owned execution command and Message registration."""
+"""The Messages of recorded Runs and Steps, which the Host only reads."""
 
 from __future__ import annotations
 
-from functools import partial
-
+from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
     context_message_version,
-)
-from perdura.kernel.context.scheduling.messages import (
-    SCHEDULE_CANCELLED,
-    SCHEDULE_REGISTERED,
-)
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
-from perdura.kernel.legacy.runs import run_position
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    CommandDefinition,
-    default_fingerprint_projector,
-)
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
-from perdura.kernel.run.command_decision import decide_run_command
-from perdura.kernel.run.commands import (
-    CancelRun,
-    FailRun,
-    PauseRun,
-    RecoverInterruptedStep,
-    RunCommand,
 )
 from perdura.kernel.run.messages import (
     RUN_CANCEL_REQUESTED,
@@ -46,23 +20,13 @@ from perdura.kernel.run.messages import (
     StepExitRecorded,
     StepStarted,
 )
-from perdura.kernel.run.reducer import reduce_run_message
-from perdura.primitive.identities import CommandName
 from pydantic import BaseModel
 
-CANCEL_RUN = CommandName("run.cancel")
-PAUSE_RUN = CommandName("run.pause")
-FAIL_RUN = CommandName("run.fail")
-RECOVER_INTERRUPTED_STEP = CommandName("run.recover_interrupted_step")
 
-
-def _authorize(data: BaseModel, state: BaseModel) -> bool:
-    if not isinstance(data, RunCommand) or not isinstance(state, ContextState):
-        return False
-    return (
-        data.context_id == state.record.context_id
-        and run_position(state, data.run_id) is not None
-    )
+def refuse_recorded_message(state: BaseModel, message: Message) -> BaseModel:
+    """Released builds committed this Message; no Command of this one does."""
+    del state
+    raise ValueError(f"{message.meta.name} is only read from a released log")
 
 
 def run_message_definitions() -> tuple[MessageDefinition, ...]:
@@ -73,7 +37,7 @@ def run_message_definitions() -> tuple[MessageDefinition, ...]:
             payload=payload,
             schema_version=context_message_version(name),
             migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(name),
-            reducer=reduce_run_message,
+            reducer=refuse_recorded_message,
         )
         for name, payload in (
             (RUN_STARTED, RunStarted),
@@ -82,43 +46,5 @@ def run_message_definitions() -> tuple[MessageDefinition, ...]:
             (RUN_PAUSE_REQUESTED, RunChanged),
             (STEP_STARTED, StepStarted),
             (STEP_EXIT_RECORDED, StepExitRecorded),
-        )
-    )
-
-
-def run_command_definitions(
-    execution_config: ExecutionConfig,
-    *,
-    message_definitions: EffectiveMessageDefinitionRegistry,
-) -> tuple[CommandDefinition, ...]:
-    return tuple(
-        CommandDefinition(
-            name=name,
-            actor_scope=ActorScope.CONTEXT,
-            input_model=model,
-            fingerprint_projector=default_fingerprint_projector(model),
-            authorizer=_authorize,
-            decision=partial(
-                decide_run_command,
-                execution_config=execution_config,
-                message_definitions=message_definitions,
-            ),
-            emitted_message_names=(
-                message,
-                STEP_CHECK_RECEIPT,
-                SCHEDULE_CANCELLED,
-                SCHEDULE_REGISTERED,
-                CONTEXT_CHANGED,
-            )
-            if model is RecoverInterruptedStep
-            else (message, STEP_EXIT_RECORDED)
-            if model in (FailRun, CancelRun)
-            else (message,),
-        )
-        for name, model, message in (
-            (CANCEL_RUN, CancelRun, RUN_CANCEL_REQUESTED),
-            (PAUSE_RUN, PauseRun, RUN_PAUSE_REQUESTED),
-            (FAIL_RUN, FailRun, RUN_FAILED),
-            (RECOVER_INTERRUPTED_STEP, RecoverInterruptedStep, STEP_EXIT_RECORDED),
         )
     )

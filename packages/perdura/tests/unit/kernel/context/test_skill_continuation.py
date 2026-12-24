@@ -15,7 +15,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN, context_command_definitions
@@ -115,7 +114,6 @@ def test_a_continued_skill_is_rebound_only_when_current_package_declares_it(
     configuration = resolve_context(ContextLineage(nodes=(state.record,)))
     definitions = context_message_registry()
     commands = context_command_definitions(
-        ExecutionConfig(runtime_operation_timeout_seconds=5),
         message_definitions=definitions,
         skill_is_effective=lambda resolved, plugin, name: available
         and name == "review"

@@ -1,7 +1,7 @@
 """Captured file operations and the Step exit share one native command batch."""
 
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.historical_step_commands import (
     RunOpeningFacts,
@@ -79,9 +79,7 @@ _CONFIG = ExecutionConfig(runtime_operation_timeout_seconds=5)
 
 
 def _apply(state: ContextState, name: str, data) -> ContextState:
-    definition = next(
-        item for item in context_commands(_CONFIG) if str(item.name) == name
-    )
+    definition = next(item for item in context_commands() if str(item.name) == name)
     return _reduce_batch(state, definition.decision(data, state))
 
 
@@ -191,9 +189,7 @@ def _exit_batch(
         captured_file_writes=captured_file_writes,
     )
     definition = next(
-        item
-        for item in context_commands(_CONFIG)
-        if str(item.name) == "run.record_step_exit"
+        item for item in context_commands() if str(item.name) == "run.record_step_exit"
     )
     return definition.decision(command, state)
 

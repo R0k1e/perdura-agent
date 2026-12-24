@@ -47,7 +47,6 @@ from perdura.kernel.syscall.messages import (
     requested_prompt_definition,
     requested_step_prompt,
 )
-from perdura.kernel.syscall.step_decision_command import RecordStepDecisionRequest
 from perdura.primitive.identities import ContextId, OperationId, PluginName, RunId
 from pydantic import BaseModel
 
@@ -220,9 +219,7 @@ def _code_run_handle_source_is_live(
     )
 
 
-def syscall_origin_is_active(
-    command: RecordSyscallRequest | RecordStepDecisionRequest, state: BaseModel
-) -> bool:
+def syscall_origin_is_active(command: RecordSyscallRequest, state: BaseModel) -> bool:
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.origin"
     )
@@ -231,8 +228,7 @@ def syscall_origin_is_active(
     origin = command.origin
     if isinstance(origin, AppPortOperationOrigin):
         return (
-            isinstance(command, RecordSyscallRequest)
-            and command.run_id is None
+            command.run_id is None
             and command.host_handle_source_operation_id is None
             and command.app_lineage is not None
             and command.app_lineage.nodes[-1] == context.record
@@ -256,13 +252,11 @@ def syscall_origin_is_active(
         # A call approved after its code ended still executes. Its transfer
         # rests on that executing call, which the check below requires.
         starts_a_transfer = (
-            isinstance(command, RecordSyscallRequest)
-            and command.host_handle_source_operation_id is not None
+            command.host_handle_source_operation_id is not None
             and isinstance(command.host_admission, WebTransferAdmission)
         )
         return (
-            isinstance(command, RecordSyscallRequest)
-            and command.run_id is None
+            command.run_id is None
             and (is_running or starts_a_transfer)
             and _code_run_handle_source_is_live(
                 context,

@@ -46,15 +46,11 @@ _RUNTIME_MODULES = (
 def packages() -> Iterator[dict[str, PluginModulePackage]]:
     store = PluginPackageRootStore(instance_cache_for_tests())
     shipped = canonical_builtin_plugin_packages()
-    available = frozenset(
-        (package.manifest.name, package.manifest.version) for package in shipped
-    )
     with ExitStack() as holds:
         yield {
             str(package.manifest.name): store.open(
                 package,
                 holds=holds,
-                available_plugins=available,
                 trusted_builtin=True,
             ).module
             for package in shipped

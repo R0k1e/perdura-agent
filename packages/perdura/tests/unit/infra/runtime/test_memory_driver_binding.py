@@ -11,7 +11,7 @@ import anyio
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.config_service import build_test_secret_backend
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import (
     bind_responsible,
     read_responsible,
@@ -85,7 +85,7 @@ from perdura.infra.persistence.context.layout import (
     context_memory_root,
     context_runtime_root,
 )
-from perdura.infra.plugin.manager import PluginManager
+from perdura.infra.plugin.manager import load_plugins
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.data_plane_resolution import MemoryIndexProvider
 from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
@@ -97,7 +97,6 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     BoundVfsSyscallExecutor,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -154,7 +153,7 @@ class _View:
 
 @dataclass(frozen=True)
 class _SelectedRegistry:
-    """Provider materialization edge; real PluginManager loaded this exact registry."""
+    """Provider materialization edge; the real loader filled this exact registry."""
 
     registry: PluginRegistry
 
@@ -247,11 +246,7 @@ class _Snapshots:
             opening_brief_message_ids=opening_brief_message_ids(CommandId("run-start")),
         )
         definition = next(
-            item
-            for item in context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=30)
-            )
-            if str(item.name) == "run.start"
+            item for item in context_commands() if str(item.name) == "run.start"
         )
         for message in definition.decision(command, state):
             reducer = next(
@@ -274,11 +269,7 @@ class _Snapshots:
             source=command.source,
         )
         step_definition = next(
-            item
-            for item in context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=30)
-            )
-            if str(item.name) == "run.start_step"
+            item for item in context_commands() if str(item.name) == "run.start_step"
         )
         for message in step_definition.decision(step, state):
             reducer = next(
@@ -342,14 +333,18 @@ class _Snapshots:
 
 def _registry() -> PluginRegistry:
     registry = PluginRegistry()
-    statuses = PluginManager(
+    statuses = load_plugins(
         PluginContext(
             plugin_name="builtin",
             registry=registry,
             driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
         ),
-        package_loader=builtin_plugin_package_snapshot,
-    ).load_plugins(target_names=frozenset({"llm-wiki"}))
+        tuple(
+            package
+            for package in builtin_plugin_package_snapshot()
+            if str(package.manifest.name) == "llm-wiki"
+        ),
+    )
     assert all(status.status is PluginLoadStatus.LOADED for status in statuses)
     return registry
 

@@ -14,13 +14,13 @@ from perdura.abi.plugin.declaration_document import (
     PluginDeclarationDocument,
     decode_plugin_declaration_document,
 )
+from perdura.abi.plugin.manifest import PluginManifest
 from perdura.app.plugin_host.validation.model import (
     PluginValidationResult,
     RuleSeverity,
-    ValidationTarget,
 )
 from perdura.infra.plugin.package_archive import PluginDeclarationValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.instance_cache import CacheArea, InstanceCache
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import PluginContentDigest
@@ -119,7 +119,7 @@ class PluginDeclarationStore:
         self,
         cache: InstanceCache,
         *,
-        validator: PluginDeclarationValidator = validate_plugin_declaration_shape,
+        validator: PluginDeclarationValidator = run_sandbox_checks,
         shipped_root: Path | None = None,
     ) -> None:
         self._area: CacheArea = cache.area(PLUGIN_DECLARATIONS_AREA)
@@ -158,7 +158,8 @@ class PluginDeclarationStore:
 
     def validate_declarations(
         self,
-        target: ValidationTarget,
+        plugin_dir: Path,
+        manifest: PluginManifest,
         *,
         content_digest: PluginContentDigest,
     ) -> PluginValidationResult:
@@ -167,7 +168,9 @@ class PluginDeclarationStore:
             return self._results[content_digest]
 
         def build(staging: Path) -> None:
-            admitted = self._validator(target, content_digest=content_digest)
+            admitted = self._validator(
+                plugin_dir, manifest, content_digest=content_digest
+            )
             document = admitted.declarations
             if document is not None and document.content_digest != content_digest:
                 raise ValueError("Admission produced a declaration for another digest")

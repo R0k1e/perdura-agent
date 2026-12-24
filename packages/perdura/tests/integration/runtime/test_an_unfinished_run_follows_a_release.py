@@ -17,8 +17,8 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import QueuedInferenceServer, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import application_host
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )

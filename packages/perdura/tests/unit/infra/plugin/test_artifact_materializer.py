@@ -11,6 +11,7 @@ from perdura.abi.plugin.filesystem import (
     ArtifactCopyScope,
     PluginFilesystemPlaneSpec,
 )
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.infra.persistence.context.layout import (
     context_filesystem_roots,
     context_store_root,
@@ -20,7 +21,6 @@ from perdura.infra.plugin.artifact_materializer import (
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_plugin_package,
 )
 from perdura.primitive.identities import (

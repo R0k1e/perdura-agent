@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.plugin.runtime_settings import (
     MCPServerConfig,
     MCPTextValue,
     McpTransport,
 )
 from perdura.abi.plugin.security import OpaqueSecretRef
-from perdura.app.plugin_host.secret_resolver import secret_resolver_from_mapping
 from perdura.plugins.builtin.mcp.config_models import MCPServerStatus
 from perdura.plugins.builtin.mcp.runtime_settings import (
     mcp_server_status,

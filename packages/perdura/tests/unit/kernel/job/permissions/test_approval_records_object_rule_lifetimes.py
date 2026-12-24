@@ -43,7 +43,6 @@ from perdura.kernel.communication.interaction_commands import (
 )
 from perdura.kernel.communication.models import InteractionResponseContent
 from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
@@ -222,9 +221,7 @@ def test_positive_answers_cannot_authorize_a_later_goal(decision):
     )
     definition = next(
         definition
-        for definition in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
+        for definition in context_commands()
         if definition.name == RESOLVE_INTERACTION
     )
     with pytest.raises(ContextCommandRefused):

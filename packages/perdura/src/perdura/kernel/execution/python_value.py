@@ -57,7 +57,7 @@ class PythonValueEncoding(StrEnum):
     a cloudpickle value-graph store and gained a second encoding so a durable
     body too large to inline can live here rather than in a Message row and a
     state row at once. The store keeps its name and, more importantly, its
-    `PYTHON_VALUE_FORMAT_ID`: that string is material to `_python_value_id`
+    `PYTHON_VALUE_FORMAT_ID`: that string is material to `python_value_id`
     and is written into every manifest, so renaming it would re-identify every
     object an existing Job already holds. A rename of the Python symbols alone
     would leave the durable name saying one thing and the code another, which
