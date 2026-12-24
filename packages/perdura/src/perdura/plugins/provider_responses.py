@@ -1,4 +1,4 @@
-"""Project provider-neutral messages into OpenAI Responses input items."""
+"""The Responses protocol the Codex and the LiteLLM Responses routes speak."""
 
 from __future__ import annotations
 
@@ -6,10 +6,11 @@ from collections.abc import Callable, Mapping, Sequence
 
 from perdura.abi.json import is_string_object_mapping
 from perdura.abi.notice.message_transform import AgentContentBlockKind
-from perdura.abi.plugin.provider import (
-    LLMMessage,
-)
+from perdura.abi.plugin.native_calls import NativeCallPart
+from perdura.abi.plugin.provider import LLMMessage, UsageMetrics
 from perdura.plugins.provider_inference import (
+    largest_reported,
+    require_cache_within_input,
     responses_call_id,
     responses_function_call,
 )
@@ -21,13 +22,14 @@ def project_responses_input(
     messages: Sequence[LLMMessage],
     *,
     media_renderer: ResponsesMediaRenderer | None = None,
+    plain_user_text: bool = False,
 ) -> tuple[str, list[dict[str, object]]]:
     """Build the Responses ``instructions`` and ``input`` projections.
 
-    ``LLMMessage`` is deliberately provider-neutral. This function is the
-    LiteLLM Responses adapter's one wire-projection authority; Chat-shaped
-    content is accepted only as an adapter input and never survives into the
-    returned Responses items. Earlier reasoning is never replayed.
+    Content this protocol cannot carry is refused, never left out: the model
+    would otherwise answer a conversation it was not shown. The Kernel writes
+    only text and ``media_ref`` blocks. Earlier reasoning is never replayed.
+    ``plain_user_text`` sends a text-only user message as the string it is.
     """
 
     system_parts: list[str] = []
@@ -35,18 +37,21 @@ def project_responses_input(
     for index, message in enumerate(messages):
         role = message.get("role")
         if not isinstance(role, str):
-            raise ValueError(
-                f"LiteLLM Responses message[{index}] role must be a string."
-            )
+            raise ValueError(f"Responses message[{index}] role must be a string.")
         if role == "system":
             system_parts.extend(_system_text_parts(message.get("content"), index=index))
             continue
         if role == "user":
-            content = _content_parts(
-                message.get("content"),
-                target_type="input_text",
-                media_renderer=media_renderer,
-                location=f"message[{index}] user content",
+            raw_content = message.get("content")
+            content = (
+                raw_content
+                if plain_user_text and isinstance(raw_content, str)
+                else _content_parts(
+                    raw_content,
+                    target_type="input_text",
+                    media_renderer=media_renderer,
+                    location=f"message[{index}] user content",
+                )
             )
             if content:
                 input_items.append({"role": "user", "content": content})
@@ -71,9 +76,7 @@ def project_responses_input(
                 )
             )
             continue
-        raise ValueError(
-            f"LiteLLM Responses message[{index}] has unsupported role {role!r}."
-        )
+        raise ValueError(f"Responses message[{index}] has unsupported role {role!r}.")
 
     return "\n\n".join(system_parts), input_items
 
@@ -82,9 +85,7 @@ def _system_text_parts(content: object, *, index: int) -> list[str]:
     if isinstance(content, str):
         return [content] if content else []
     if not isinstance(content, list):
-        raise ValueError(
-            f"LiteLLM Responses message[{index}] system content must be text."
-        )
+        raise ValueError(f"Responses message[{index}] system content must be text.")
     parts: list[str] = []
     for part_index, raw_part in enumerate(content):
         if isinstance(raw_part, str):
@@ -93,7 +94,7 @@ def _system_text_parts(content: object, *, index: int) -> list[str]:
             continue
         if not is_string_object_mapping(raw_part):
             raise ValueError(
-                "LiteLLM Responses system content part must be an object; "
+                "Responses system content part must be an object; "
                 f"message={index} part={part_index}."
             )
         part_type = raw_part.get("type")
@@ -103,13 +104,13 @@ def _system_text_parts(content: object, *, index: int) -> list[str]:
             "output_text",
         }:
             raise ValueError(
-                "LiteLLM Responses system content only supports text parts; "
+                "Responses system content only supports text parts; "
                 f"message={index} part={part_index} type={part_type!r}."
             )
         text = raw_part.get("text")
         if not isinstance(text, str):
             raise ValueError(
-                "LiteLLM Responses system text part must contain string text; "
+                "Responses system text part must contain string text; "
                 f"message={index} part={part_index}."
             )
         if text:
@@ -230,27 +231,25 @@ def _function_call_items(message: LLMMessage, *, index: int) -> list[dict[str, o
     if raw_tool_calls is None:
         return []
     if not isinstance(raw_tool_calls, list):
-        raise ValueError(
-            f"LiteLLM Responses message[{index}] tool_calls must be a list."
-        )
+        raise ValueError(f"Responses message[{index}] tool_calls must be a list.")
 
     items: list[dict[str, object]] = []
     for call_index, raw_tool_call in enumerate(raw_tool_calls):
         if not is_string_object_mapping(raw_tool_call):
             raise ValueError(
-                f"LiteLLM Responses message[{index}] tool_calls[{call_index}] "
+                f"Responses message[{index}] tool_calls[{call_index}] "
                 "must be an object."
             )
         function = raw_tool_call.get("function")
         if not is_string_object_mapping(function):
             raise ValueError(
-                f"LiteLLM Responses message[{index}] tool_calls[{call_index}] "
+                f"Responses message[{index}] tool_calls[{call_index}] "
                 "must contain a function object."
             )
         name = function.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ValueError(
-                f"LiteLLM Responses message[{index}] tool_calls[{call_index}] "
+                f"Responses message[{index}] tool_calls[{call_index}] "
                 "function name must be non-empty."
             )
         call_id = responses_call_id(raw_tool_call.get("id"))
@@ -258,7 +257,7 @@ def _function_call_items(message: LLMMessage, *, index: int) -> list[dict[str, o
             call_id = responses_call_id(raw_tool_call.get("call_id"))
         if not call_id:
             raise ValueError(
-                f"LiteLLM Responses message[{index}] tool_calls[{call_index}] "
+                f"Responses message[{index}] tool_calls[{call_index}] "
                 "is missing a call id."
             )
         items.append(responses_function_call(call_id, name, function.get("arguments")))
@@ -276,7 +275,7 @@ def _function_call_output_item(
         call_id = responses_call_id(message.get("call_id"))
     if not call_id:
         raise ValueError(
-            f"LiteLLM Responses message[{index}] {message.get('role')!r} "
+            f"Responses message[{index}] {message.get('role')!r} "
             "message is missing a call id."
         )
     output = message.get("content")
@@ -294,4 +293,82 @@ def _function_call_output_item(
     return {"type": "function_call_output", "call_id": call_id, "output": output}
 
 
-__all__ = ["project_responses_input"]
+def _field(value: object, name: str) -> object:
+    """One field of a decoded object, or of the SDK model standing for it."""
+    if isinstance(value, Mapping):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def function_call_parts(items: Sequence[object]) -> list[NativeCallPart]:
+    """The ``function_call`` items of a Responses ``output``, in order."""
+    return [
+        NativeCallPart(
+            call_id=_field(item, "call_id") or _field(item, "id"),
+            name=_field(item, "name"),
+            arguments=_field(item, "arguments"),
+        )
+        for item in items
+        if _field(item, "type") == "function_call"
+    ]
+
+
+def _count(value: object, *names: str) -> int | None:
+    """The first of these spellings that states a usable count, or None.
+
+    A stated zero is a count. A negative or non-numeric value is not, and is
+    read like a field the provider never sent (USAGE-AUTH-001/002).
+    """
+    for name in names:
+        raw = _field(value, name)
+        if not isinstance(raw, str | int | float) or isinstance(raw, bool):
+            continue
+        try:
+            parsed = int(raw)
+        except (ValueError, OverflowError):
+            continue
+        if parsed >= 0:
+            return parsed
+    return None
+
+
+def read_openai_usage(usage: object, *, provider: str, model: str) -> UsageMetrics:
+    """The counts an OpenAI-shaped reply reported; nothing is ever estimated.
+
+    Responses and Chat Completions spell each count differently, and one reply
+    uses one spelling.
+    """
+    input_details = _field(usage, "input_tokens_details")
+    prompt_details = _field(usage, "prompt_tokens_details")
+
+    def of_input(name: str) -> int | None:
+        return largest_reported(
+            _count(input_details, name), _count(prompt_details, name)
+        )
+
+    input_tokens = _count(usage, "input_tokens", "prompt_tokens")
+    output_tokens = _count(usage, "output_tokens", "completion_tokens")
+    cached = of_input("cached_tokens")
+    writes = of_input("cache_write_tokens")
+    require_cache_within_input(
+        provider=provider,
+        model=model,
+        input_tokens=input_tokens,
+        cached=cached,
+        writes=writes,
+        output_tokens=output_tokens,
+    )
+    return UsageMetrics(
+        input_tokens=input_tokens,
+        cached_input_tokens=cached,
+        cache_write_input_tokens=writes,
+        output_tokens=output_tokens,
+        total_tokens=_count(usage, "total_tokens"),
+        reasoning_tokens=largest_reported(
+            _count(_field(usage, "completion_tokens_details"), "reasoning_tokens"),
+            _count(_field(usage, "output_tokens_details"), "reasoning_tokens"),
+        ),
+    )
+
+
+__all__ = ["function_call_parts", "project_responses_input", "read_openai_usage"]
