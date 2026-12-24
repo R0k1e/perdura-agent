@@ -2,50 +2,92 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from functools import partial
+from typing import NamedTuple
 
-from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.tool.search_plane import (
     OBSERVATION_EXCERPT_RADIUS,
     OBSERVATION_MAX_EXCERPTS_PER_STEP,
     SearchPlane,
 )
-from perdura.app.archived_code_runs import archived_code_run, archived_text
+from perdura.app.archived_code_runs import archived_text
 from perdura.app.context_execution_port import ContextExecutionMessages
 from perdura.app.context_history_records import (
+    EndedCodeRun,
     code_run_history_item,
+    ended_code_run,
     read_code_run_submission,
 )
-from perdura.kernel.context.archived_code_run import ArchivedCodeRun
-from perdura.kernel.context.code_run_state import CodeRunRecord, CodeRunSettlement
-from perdura.kernel.context.context_tail import message_entry, settlement_text
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.communication.message_rows import message_entry
+from perdura.kernel.context.context_tail import settlement_text
+from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.rows import CODE_RUN_RECORD, MESSAGE
+from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import ContextId
 from pydantic import TypeAdapter
 
 _JSON_VALUE = TypeAdapter(JsonValue)
 
 
-class ContextSearchReadPort(ContextExecutionMessages, Protocol):
-    async def search_snapshot(
-        self,
-        caller: ContextCaller,
-        context_id: ContextId,
-    ) -> ContextState: ...
+# How many rows one step of a search reads.
+_PAGE = 100
+
+
+class _EndedPage(NamedTuple):
+    ended: tuple[EndedCodeRun, ...]
+    # Where to go on, None after the last row.
+    after: int | None
+
+
+def _ended_page(rows: ContextRows, after: int | None) -> _EndedPage:
+    """CodeRuns that ended, in the order they were submitted."""
+
+    page = rows.page(CODE_RUN_RECORD, RowPage(after=after, limit=_PAGE))
+    found = (ended_code_run(rows, record.code_run_id) for _number, record in page)
+    return _EndedPage(
+        tuple(ended for ended in found if ended is not None),
+        page[-1][0] if len(page) == _PAGE else None,
+    )
+
+
+def _matching_messages(
+    rows: ContextRows, *, needle: str, limit: int | None
+) -> list[JsonValue]:
+    """The Messages whose text, as the model reads it, holds the query."""
+
+    context = rows.context
+    items: list[JsonValue] = []
+    after: int | None = None
+    while page := rows.page(MESSAGE, RowPage(after=after, limit=_PAGE)):
+        after = page[-1][0]
+        for _number, posted in page:
+            if needle not in message_entry(context, posted).text.casefold():
+                continue
+            items.append(
+                {
+                    "context_id": str(context.context_id),
+                    "message_id": str(posted.message_id),
+                    "message": _JSON_VALUE.validate_python(
+                        posted.model_dump(mode="json")
+                    ),
+                }
+            )
+            if limit is not None and len(items) >= limit:
+                return items
+    return items
 
 
 class ContextHistorySearch:
-    def __init__(
-        self,
-        history: ContextSearchReadPort,
-    ) -> None:
-        self._history = history
+    """Searches one Context the caller was admitted to."""
+
+    def __init__(self, reads: ContextReads, messages: ContextExecutionMessages) -> None:
+        self._reads = reads
+        self._messages = messages
 
     async def search(
         self,
         *,
-        caller: ContextCaller,
         context_id: ContextId,
         query: str,
         plane: SearchPlane,
@@ -53,36 +95,16 @@ class ContextHistorySearch:
     ) -> JsonObject:
         if not query.strip() or (limit is not None and limit < 1):
             raise ValueError("Search requires a query and a positive optional limit")
-        state = await self._history.search_snapshot(caller, context_id)
-        if state.record.context_id != context_id:
-            raise ValueError("Search snapshot belongs to another Context")
         needle = query.casefold()
-        items: list[JsonValue] = []
-        if plane is not SearchPlane.MESSAGES:
-            for record in state.code_runs.records:
-                item = await self._code_run_item(
-                    state, record, plane=plane, needle=needle
-                )
-                if item is None:
-                    continue
-                items.append(item)
-                if limit is not None and len(items) >= limit:
-                    break
-        else:
-            for posted in state.communication.all_messages():
-                if needle not in message_entry(state, posted).text.casefold():
-                    continue
-                items.append(
-                    {
-                        "context_id": str(context_id),
-                        "message_id": str(posted.message_id),
-                        "message": _JSON_VALUE.validate_python(
-                            posted.model_dump(mode="json")
-                        ),
-                    }
-                )
-                if limit is not None and len(items) >= limit:
-                    break
+        items = (
+            await self._reads.read(
+                context_id, partial(_matching_messages, needle=needle, limit=limit)
+            )
+            if plane is SearchPlane.MESSAGES
+            else await self._matching_code_runs(
+                context_id, plane=plane, needle=needle, limit=limit
+            )
+        )
         return {
             "query": query,
             "plane": plane.value,
@@ -91,39 +113,54 @@ class ContextHistorySearch:
             "items": items,
         }
 
+    async def _matching_code_runs(
+        self,
+        context_id: ContextId,
+        *,
+        plane: SearchPlane,
+        needle: str,
+        limit: int | None,
+    ) -> list[JsonValue]:
+        items: list[JsonValue] = []
+        after: int | None = None
+        while True:
+            ended, after = await self._reads.read(
+                context_id, partial(_ended_page, after=after)
+            )
+            for code_run in ended:
+                item = await self._code_run_item(
+                    context_id, code_run, plane=plane, needle=needle
+                )
+                if item is None:
+                    continue
+                items.append(item)
+                if limit is not None and len(items) >= limit:
+                    return items
+            if after is None:
+                return items
+
     async def _code_run_item(
         self,
-        state: ContextState,
-        record: CodeRunRecord,
+        context_id: ContextId,
+        ended: EndedCodeRun,
         *,
         plane: SearchPlane,
         needle: str,
     ) -> JsonObject | None:
-        outcome = state.code_runs.settlement(record.code_run_id)
-        if outcome is None or record.settled_message_id is None:
-            return None
-        archived = archived_code_run(state, str(record.code_run_id))
-        if archived is not None:
-            return _archived_item(
-                state, record, archived, outcome, plane=plane, needle=needle
-            )
+        if ended.archived is not None:
+            return _archived_item(context_id, ended, plane=plane, needle=needle)
         excerpts = (
-            _observation_excerpts(settlement_text(outcome), needle=needle)
+            _observation_excerpts(settlement_text(ended.outcome), needle=needle)
             if plane is SearchPlane.RESULTS
             else []
         )
         if plane is SearchPlane.RESULTS and not excerpts:
             return None
         source = await read_code_run_submission(
-            self._history,
-            state.record.context_id,
-            record.code_run_id,
-            record.submitted_message_id,
+            self._messages, context_id, ended.record
         )
-        item = code_run_history_item(
-            source, outcome, record.submitted_message_id, record.settled_message_id
-        )
-        item.update(context_id=str(state.record.context_id), intent=source.title)
+        item = code_run_history_item(source, ended)
+        item.update(context_id=str(context_id), intent=source.title)
         if plane is SearchPlane.RESULTS:
             item["observation"] = excerpts
         elif needle not in _code_text(item).casefold():
@@ -132,21 +169,18 @@ class ContextHistorySearch:
 
 
 def _archived_item(
-    state: ContextState,
-    record: CodeRunRecord,
-    archived: ArchivedCodeRun,
-    outcome: CodeRunSettlement,
-    *,
-    plane: SearchPlane,
-    needle: str,
+    context_id: ContextId, ended: EndedCodeRun, *, plane: SearchPlane, needle: str
 ) -> JsonObject | None:
     """A CodeRun a released build ran, read from its archive."""
 
+    record, outcome, archived = ended
+    if archived is None:
+        raise ValueError("Only a CodeRun of a released build has an archive")
     item: JsonObject = {
-        "context_id": str(state.record.context_id),
+        "context_id": str(context_id),
         "code_run_id": str(record.code_run_id),
         "source_message_id": str(record.submitted_message_id),
-        "terminal_message_id": str(record.settled_message_id),
+        "terminal_message_id": str(ended.terminal_id),
         "intent": record.title,
         "code": archived.code or "",
         "result": archived.value,
@@ -193,4 +227,4 @@ def _observation_excerpts(body: str, *, needle: str) -> list[JsonValue]:
     return excerpts
 
 
-__all__ = ["ContextHistorySearch", "ContextSearchReadPort"]
+__all__ = ["ContextHistorySearch"]

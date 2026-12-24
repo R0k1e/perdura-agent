@@ -334,7 +334,8 @@ class CodeContextOperations:
             )
             page = await context_execution_history(
                 self.runtime.contexts,
-                target,
+                self.runtime.contexts,
+                request.context_id,
                 limit=request.limit,
                 step_seq=request.step_seq,
                 before=request.before,
