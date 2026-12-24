@@ -84,6 +84,7 @@ _SERIALIZATION_SECONDS = 8.0
 # Written by the serialisation itself as its first act, so the test measures
 # `_SERIALIZATION_SECONDS` from the moment the sandbox is really busy.
 _SERIALIZATION_STARTED_MARKER_NAME = "serialization_started.marker"
+_CLOSING_THE_CHANNEL_MARKER_NAME = "closing_the_channel.marker"
 
 # No ordinary Step here may run out of budget: the subject is what the host
 # concludes from silence, and a Step killed for exceeding its operation budget
@@ -143,10 +144,14 @@ accumulated = StopsWhileSerializing()""",
 # The process stays alive and unstopped, but nothing it does can reach the Host.
 _CLOSE_THE_CHANNEL_AND_STAY = execute_python_turn(
     "Closing the sandbox's channel and staying alive.",
-    """import os
+    f"""import os
 import stat
 import threading
+from pathlib import Path
 
+(Path(me.agentdir) / {_CLOSING_THE_CHANNEL_MARKER_NAME!r}).write_text(
+    "closing", encoding="utf-8"
+)
 for descriptor in range(3, 256):
     try:
         if stat.S_ISSOCK(os.fstat(descriptor).st_mode):
@@ -568,6 +573,11 @@ async def test_a_sandbox_that_closes_its_channel_ends_its_waiting_request(
                     ),
                 )
                 interrupted = runtime.resident_state(context_id).code_runs.settled[0]
+                # A process that never started is interrupted as well.
+                assert private_marker(
+                    context_shared_root(store_root, context_id),
+                    _CLOSING_THE_CHANNEL_MARKER_NAME,
+                ).exists(), interrupted
 
     assert interrupted.outcome is CodeRunOutcome.INTERRUPTED, interrupted
     assert interrupted.namespace_commit is None
