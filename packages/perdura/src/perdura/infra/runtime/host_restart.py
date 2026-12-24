@@ -24,7 +24,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
-from perdura.infra.process.process_liveness import ProcessIdentity
+from perdura.infra.process.process_liveness import ProcessIdentity, same_process
+from perdura.infra.process.stored_process_identity import StoredProcessIdentity
 from perdura.primitive.durable_io import PublicationMode, write_bytes
 from pydantic import BaseModel, ConfigDict
 
@@ -78,7 +79,7 @@ class HostRestart(BaseModel):
     exit_status: int | None = None
     stopped_restarting_at: float | None = None
     restarts: int | None = None
-    restarted_process: ProcessIdentity | None = None
+    restarted_process: StoredProcessIdentity | None = None
 
 
 def host_end_detail(exit_status: int) -> str:
@@ -177,7 +178,10 @@ def host_restart_of(
     restart = read_host_restart(instance_root)
     if restart is None or process is None:
         return None
-    return restart if restart.restarted_process == process else None
+    restarted = restart.restarted_process
+    if restarted is None or same_process(restarted, process) is not True:
+        return None
+    return restart
 
 
 def unanswered_stop(instance_root: Path) -> HostRestart | None:

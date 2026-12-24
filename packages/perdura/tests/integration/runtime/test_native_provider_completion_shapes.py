@@ -116,7 +116,7 @@ async def test_only_the_first_provider_call_runs_and_is_replayed(
             # The result acknowledges how many distinct calls were ignored.
             assert result["calls_not_run"] == len(codes) - 1
             assert (
-                "Only the first call of an answer runs" in result["calls_not_run_note"]
+                "Only the first call of an answer ran" in result["calls_not_run_note"]
             )
 
 

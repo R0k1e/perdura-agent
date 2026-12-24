@@ -20,6 +20,10 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.controlled_child_process import (
+    controlled_child_process,
+    earlier_process,
+)
 from perdura.abi.execution.sandbox import SandboxProcessHome
 from perdura.infra.process.managed_process import (
     ManagedProcess,
@@ -30,6 +34,7 @@ from perdura.infra.process.process_liveness import (
     ProcessIdentity,
     capture_process_identity,
 )
+from perdura.infra.runtime import shutdown_debt
 from perdura.infra.runtime.sandbox.held_filesystem_view import HeldDirectoryAnchor
 from perdura.infra.runtime.sandbox.process_home import (
     ProcessHomeRegistry,
@@ -217,9 +222,7 @@ async def test_reclaim_does_not_signal_a_recycled_process_identity(
     try:
         identity = capture_process_identity(process.pid)
         assert identity is not None
-        previous = ProcessIdentity(
-            pid=identity.pid, create_time=identity.create_time - 1.0
-        )
+        previous = earlier_process(identity)
         await _publish_debt(tmp_path, ShutdownDebtRecord(processes=(previous,)))
 
         await reclaim_shutdown_debt(tmp_path)
@@ -227,6 +230,50 @@ async def test_reclaim_does_not_signal_a_recycled_process_identity(
         assert process.is_alive
     finally:
         await process.hard_kill()
+
+
+async def test_reclaim_keeps_what_an_undecided_live_process_may_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older Linux record after a clock step may name the live process.
+
+    It may as well name a stranger, so the process is not signalled, its home
+    stays, and the record waits for a start that can decide.
+    """
+
+    home = _process_home(tmp_path, "task-a")
+    _write_scratch(home)
+    async with controlled_child_process() as child:
+        pid = child.identity.pid
+        recorded = ProcessIdentity(pid=pid, create_time=1_766_634_123.77)
+        stepped = ProcessIdentity(
+            pid=pid,
+            create_time=recorded.create_time - 5.0,
+            boot_id="3f1c6f0e-8a41-4a7e-9f0b-5a1f7f8f2d10",
+            start_ticks=8_412_377,
+        )
+        monkeypatch.setattr(
+            shutdown_debt, "capture_process_identity", lambda _pid: stepped
+        )
+        record = ShutdownDebtRecord(
+            processes=(recorded,),
+            entries=(
+                UnreleasedProcessHome(runtime_identity="task-a", process_home=home),
+            ),
+        )
+        await _publish_debt(tmp_path, record)
+
+        assert await reclaim_shutdown_debt(tmp_path) == record
+
+        assert child.process.returncode is None
+        assert (Path(home.work) / "leftover.tmp").is_file()
+        assert shutdown_debt_path(tmp_path).is_file()
+        await child.release()
+
+    await reclaim_shutdown_debt(tmp_path)
+
+    assert not Path(home.work).exists()
+    assert not shutdown_debt_path(tmp_path).exists()
 
 
 def _fake_namespace(
