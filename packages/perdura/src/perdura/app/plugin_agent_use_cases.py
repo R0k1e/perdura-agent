@@ -755,7 +755,7 @@ class SkillAgentUseCases:
         # restart. Load that exact digest before granting a Skill.
         if activating:
             await self._configurations.inference_execution(
-                state, inference.origin.operation_id
+                caller.context_id, inference.origin.operation_id
             )
         command_name = (
             ACTIVATE_INFERENCE_SKILL if activating else DEACTIVATE_INFERENCE_SKILL

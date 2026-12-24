@@ -92,7 +92,7 @@ async def _memory(
         raise PermissionError("Memory call has no admitted originating Inference")
     if admission is not None:
         execution = await runtime.configurations.inference_execution(
-            state, admission.origin.operation_id
+            state.record.context_id, admission.origin.operation_id
         )
         configuration = execution.configuration
     return await runtime.memory.native_resolver(

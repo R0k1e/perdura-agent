@@ -516,6 +516,11 @@ class ContextSupervisor:
     async def _answer[AnswerT](
         self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
+        return await to_thread.run_sync(partial(self._answer_here, entry, question))
+
+    def _answer_here[AnswerT](
+        self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
         context_id = entry.intent.context_id
 
         def asked(rows: ContextRows) -> AnswerT:
@@ -528,13 +533,8 @@ class ContextSupervisor:
             return question(rows)
 
         try:
-            return await to_thread.run_sync(
-                partial(
-                    read_context_rows,
-                    context_store_path(self._instance_root, context_id),
-                    context_id,
-                    asked,
-                )
+            return read_context_rows(
+                context_store_path(self._instance_root, context_id), context_id, asked
             )
         except MessageLogOperationFailed as error:
             raise _unreadable(context_id, ContextOwnerFailure.STORE_FAILED) from error
@@ -547,6 +547,16 @@ class ContextSupervisor:
         """Who the Context is and what it declares, read when it is asked."""
 
         return await self.read(context_id, context_now)
+
+    def now_at_once(self, context_id: ContextId) -> ContextNow:
+        """The same, for a decision that must not let anything happen between.
+
+        It reads on the thread that asks. It waits for no writer.
+        """
+
+        if context_id in self._quiescing:
+            raise ContextRuntimeUnavailableError(context_id)
+        return self._answer_here(self._entry(context_id), context_now)
 
     async def read_receipt_work(
         self, context_id: ContextId, through: LogPosition

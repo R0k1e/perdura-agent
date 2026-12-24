@@ -753,7 +753,7 @@ class ContextLanes:
         execute = self._execute_inference
         try:
             execution = await self._configurations.inference_execution(
-                state, active.origin.operation_id
+                state.record.context_id, active.origin.operation_id
             )
         except (LookupError, ValueError) as error:
             await self._fail_inference(active, error)

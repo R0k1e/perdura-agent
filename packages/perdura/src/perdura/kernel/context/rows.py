@@ -114,9 +114,11 @@ from perdura.kernel.run.configuration_parts import (
     stored_configuration_digest,
 )
 from perdura.primitive.identities import (
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
+    RunId,
 )
 from pydantic import BaseModel
 
@@ -568,6 +570,18 @@ def active_inference(rows: RowReader) -> InferenceAdmission | None:
     return next(iter(rows.where(INFERENCE, "live", "1")), None)
 
 
+def addressed_inference(
+    rows: RowReader, address: InferenceAddress | RunId
+) -> InferenceAdmission | None:
+    """The Inference a public address names, by its own id or its old Run's."""
+
+    native = rows.get(INFERENCE, str(address))
+    retained = next(iter(rows.where(INFERENCE, "legacy_run", str(address))), None)
+    if native is not None and retained is not None and native != retained:
+        raise ValueError("Execution address ambiguously names two Inferences")
+    return native or retained
+
+
 def latest[RowT: BaseModel](rows: RowReader, kind: RowKind[RowT]) -> RowT | None:
     """The row of a kind that was put last."""
 
@@ -778,6 +792,7 @@ __all__ = [
     "WORK_ITEM",
     "ContextTransaction",
     "active_inference",
+    "addressed_inference",
     "context_of",
     "context_record",
     "latest",

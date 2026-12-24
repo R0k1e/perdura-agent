@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from loguru import logger
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import HostSecurity
 from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
@@ -17,31 +16,27 @@ from perdura.app.context_actor_access import ContextAccessDenied, ContextLineage
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
-from perdura.kernel.context.admission import resolve_run_configuration
+from perdura.kernel.context.admission_commands import resolve_inference_configuration
 from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.open_lineage import (
     ContextLifecycleRefused,
     require_open_lineage,
 )
+from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.unread_configuration import (
-    StoredRunConfigurationInvalid,
-    UnreadRunConfiguration,
-    configuration_digest,
-)
+from perdura.kernel.context.rows import INFERENCE, addressed_inference
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ResolvedSettings
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -92,18 +87,14 @@ def _same_configuration_scope(before: ContextRecord, after: ContextRecord) -> bo
     )
 
 
-class ContextSnapshotPort(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+class ContextQuestions(ContextReads, Protocol):
+    """Whoever answers from the committed rows of every Context."""
 
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
-class ContextCurrentPort(Protocol):
-    async def current(self, context_id: ContextId) -> ContextState:
-        """Current state, without loading history the owner has not loaded."""
+    def now_at_once(self, context_id: ContextId) -> ContextNow:
+        """The same answer for a decision that must not let anything happen between."""
         ...
-
-
-class ContextRuntimeSnapshotPort(ContextSnapshotPort, ContextCurrentPort, Protocol):
-    def resident_state(self, context_id: ContextId) -> ContextState: ...
 
 
 class ContextExecutionDrivers(PluginDriverRegistry, Protocol):
@@ -160,7 +151,7 @@ class MaterializedContextRuntimes(Protocol):
 class ContextRuntimeQueries:
     def __init__(
         self,
-        port: ContextRuntimeSnapshotPort,
+        contexts: ContextQuestions,
         *,
         coordinator: ContextAdmissionCoordinator,
         defaults: ExecutionSettings
@@ -169,15 +160,8 @@ class ContextRuntimeQueries:
         materializer: ContextRuntimeMaterializer,
         security: HostSecurity | Callable[[], HostSecurity] | None = None,
         security_stamp: Callable[[], object] | None = None,
-        read_run: Callable[[ContextId, RunId], Awaitable[RunRecord]] | None = None,
-        read_inference_configuration: Callable[
-            [ContextId, OperationId], Awaitable[ResolvedContext]
-        ]
-        | None = None,
     ) -> None:
-        self._port = port
-        self._read_run = read_run
-        self._read_inference_configuration = read_inference_configuration
+        self._contexts = contexts
         self._security_stamp = security_stamp
         if security is None:
             self._security: Callable[[], HostSecurity] = HostSecurity
@@ -199,16 +183,15 @@ class ContextRuntimeQueries:
         return self._security()
 
     def permission_revision(self, context_id: ContextId) -> PermissionRevision:
-        """Read the revision of the resident ancestry without taking any hold.
+        """Read the revision of the ancestry without taking any hold.
 
-        A synchronous read of already-open records: it cannot wait, so a caller
-        compares it right before a byte mutation. An unavailable Context raises
-        ``ContextRuntimeUnavailableError``.
+        It reads at once, so a caller compares it right before a byte mutation.
+        An unavailable Context raises ``ContextRuntimeUnavailableError``.
         """
         scopes: list[tuple[ContextId, int, int]] = []
         current: ContextId | None = context_id
         while current is not None:
-            record = self._port.resident_state(current).record
+            record = self._contexts.now_at_once(current).record
             scopes.append((current, record.revision, record.permission_goal_epoch))
             current = record.parent_context_id
         stamp = self._security_stamp
@@ -253,23 +236,16 @@ class ContextRuntimeQueries:
         await self._materializer.release_views(context_id)
 
     def resident_configuration(self, context_id: ContextId) -> ResolvedContext:
-        """Resolve already-open canonical records during a synchronous decision."""
-        nodes = []
-        seen: set[ContextId] = set()
+        """Resolve the committed declarations during a synchronous decision."""
+        nodes: list[ContextRecord] = []
         current: ContextId | None = context_id
         while current is not None:
-            if current in seen:
+            if any(node.context_id == current for node in nodes):
                 raise ValueError("Context configuration lineage contains a cycle")
-            seen.add(current)
-            state = self._port.resident_state(current)
-            if state.record.context_id != current:
-                raise ValueError("Resident configuration returned another Context")
-            nodes.append(state.record)
-            current = state.record.parent_context_id
-        return resolve_context(
-            self._lineage_from(tuple(reversed(nodes))),
-            defaults=self._default_settings(),
-        )
+            record = self._contexts.now_at_once(current).record
+            nodes.append(record)
+            current = record.parent_context_id
+        return self.resolve_lineage(self._lineage_from(tuple(reversed(nodes))))
 
     async def plugin_configuration(
         self, context_id: ContextId, run_id: RunId | InferenceAddress | None
@@ -333,14 +309,14 @@ class ContextRuntimeQueries:
         require_open_lineage(lineage.nodes)
         return lineage
 
-    async def runtime_file_policy(self, state: ContextState) -> CurrentFilePolicy:
+    async def runtime_file_policy(self, state: ContextNow) -> CurrentFilePolicy:
         """Freeze current full ancestry for the native File execution artifact."""
         if self._coordinator.held_by_current_task():
             return await self._runtime_file_policy_held(state)
         async with self._coordinator.hold():
             return await self._runtime_file_policy_held(state)
 
-    async def _runtime_file_policy_held(self, state: ContextState) -> CurrentFilePolicy:
+    async def _runtime_file_policy_held(self, state: ContextNow) -> CurrentFilePolicy:
         self._coordinator.require_held()
         current = await self._current(state.record.context_id)
         policy = await self._file_policy(current)
@@ -356,8 +332,8 @@ class ContextRuntimeQueries:
 
     async def runtime_file_authority(
         self, context_id: ContextId
-    ) -> tuple[ContextState, CurrentFilePolicy]:
-        """Read execution state and File authority under one admission hold."""
+    ) -> tuple[ContextNow, CurrentFilePolicy]:
+        """Read who the Context is and its File authority under one admission hold."""
         if self._coordinator.held_by_current_task():
             return await self._runtime_file_authority_held(context_id)
         async with self._coordinator.hold():
@@ -365,12 +341,12 @@ class ContextRuntimeQueries:
 
     async def _runtime_file_authority_held(
         self, context_id: ContextId
-    ) -> tuple[ContextState, CurrentFilePolicy]:
+    ) -> tuple[ContextNow, CurrentFilePolicy]:
         self._coordinator.require_held()
-        state = await self._snapshot(context_id)
+        state = await self._current(context_id)
         return state, await self._file_policy(state)
 
-    async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
+    async def _file_policy(self, state: ContextNow) -> CurrentFilePolicy:
         """File authority is the lineage's declarations: current state only."""
         lineage = await self._lineage(state)
         require_open_lineage(lineage.nodes)
@@ -398,12 +374,12 @@ class ContextRuntimeQueries:
             raise ContextLineageNotOpen(refusal) from refusal
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         async with self._coordinator.hold():
             return await self.configuration_for_held(state, run_id)
 
-    async def lineage_for_held(self, state: ContextState) -> ContextLineage:
+    async def lineage_for_held(self, state: ContextNow) -> ContextLineage:
         """Return actual parent records after checking the supplied leaf snapshot."""
         self._coordinator.require_held()
         current = await self._current(state.record.context_id)
@@ -414,10 +390,11 @@ class ContextRuntimeQueries:
         return await self._lineage(current)
 
     def resolve_lineage(self, lineage: ContextLineage) -> ResolvedContext:
+        """The configuration of a lineage without the flags of one request."""
         return resolve_context(lineage, defaults=self._default_settings())
 
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         """Read coherently while the caller holds this graph's admission coordinator."""
         configuration = await self.read_configuration_held(state, run_id)
@@ -426,29 +403,32 @@ class ContextRuntimeQueries:
 
     async def configuration_for_admission_held(
         self,
-        state: ContextState,
+        state: ContextNow,
         *,
         input_message_id: MessageId | None = None,
     ) -> ResolvedContext:
         """Freeze one execution's operator flags separately from Context settings."""
         lineage = await self.lineage_for_held(state)
-        configuration = resolve_run_configuration(
-            state,
-            lineage,
-            defaults=self._default_settings(),
-            input_message_id=input_message_id,
+        configuration = await self._contexts.read(
+            state.record.context_id,
+            lambda rows: resolve_inference_configuration(
+                rows,
+                lineage,
+                defaults=self._default_settings(),
+                input_message_id=input_message_id,
+            ),
         )
         await self._materializer.ensure(configuration)
         return configuration
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         async with self._coordinator.hold():
             return await self.read_configuration_held(state, run_id)
 
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | InferenceAddress | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         """Resolve canonical declarations without acquiring Plugin resources."""
         self._coordinator.require_held()
@@ -458,89 +438,33 @@ class ContextRuntimeQueries:
                 raise ContextCommandRefused(
                     "Context changed while reading configuration"
                 )
-            return resolve_context(
-                await self._lineage(current), defaults=self._default_settings()
-            )
-        admission = current.code_runs.inference_for_public_id(run_id)
-        if admission is None:
-            raise LookupError("Execution does not belong to the requested Context")
-        return await self.inference_configuration(
-            current, admission.origin.operation_id
-        )
+            return self.resolve_lineage(await self._lineage(current))
 
-    async def run_configuration(self, run: RunRecord) -> ResolvedContext:
-        """The configuration one Run was admitted with, read now if still stored."""
+        def admitted(rows: ContextRows) -> ResolvedContext:
+            admission = addressed_inference(rows, run_id)
+            if admission is None:
+                raise LookupError("Execution does not belong to the requested Context")
+            return kept_configuration(rows, admission.configuration_ref)
 
-        return (await self.run_with_configuration(run)).configuration
-
-    async def inference_configuration(
-        self, state: ContextState, inference_id: OperationId
-    ) -> ResolvedContext:
-        """Read a native Inference's exact recorded configuration without acquiring resources."""
-        admission = state.code_runs.inference_admission(inference_id)
-        if admission is None:
-            raise LookupError("Inference does not belong to this Context")
-        try:
-            configuration = state.inference_configuration(
-                admission.configuration_ref.sha256
-            )
-        except StoredRunConfigurationInvalid:
-            if self._read_inference_configuration is None:
-                raise
-            configuration = await self._read_inference_configuration(
-                state.record.context_id, inference_id
-            )
-        if configuration_digest(configuration) != admission.configuration_ref.sha256:
-            raise StoredRunConfigurationInvalid(admission.configuration_ref.sha256)
-        return configuration
+        return await self._contexts.read(state.record.context_id, admitted)
 
     async def inference_execution(
-        self, state: ContextState, inference_id: OperationId
+        self, context_id: ContextId, inference_id: OperationId
     ) -> InferenceExecution:
-        """Read the frozen authority of one committed native Inference."""
-        admission = state.code_runs.inference_admission(inference_id)
-        if admission is None:
-            raise LookupError("Inference does not belong to this Context")
-        configuration = await self.inference_configuration(state, inference_id)
-        await self._materializer.ensure(configuration)
-        return InferenceExecution(admission=admission, configuration=configuration)
+        """Read the frozen authority of one committed Inference."""
 
-    async def run_with_configuration(self, run: RunRecord) -> RunRecord:
-        """The Run with the configuration it was admitted with.
-
-        A Context opens without the configurations of its ended Runs; this
-        reads the one of this Run if it is still only stored.
-        """
-
-        if self._read_run is None or not isinstance(
-            run.configuration, UnreadRunConfiguration
-        ):
-            return run
-        return await self._read_run(run.invocation.context_id, run.invocation.run_id)
-
-    async def with_flags_of(
-        self, state: ContextState, run_id: RunId | None
-    ) -> ContextState:
-        """The state with what states the flags of one Run, also an ended one.
-
-        Only a Run admitted before Runs recorded their flags needs a read. When
-        its configuration is lost the state says so, and `run_flags` answers.
-        """
-
-        if run_id is None or (
-            state.code_runs.admission_for_legacy_run(run_id) is not None
-            or run_by_id(state, run_id).request_flags is not None
-        ):
-            return state
-        run = run_by_id(state, run_id)
-        try:
-            read = await self.run_with_configuration(run)
-        except StoredRunConfigurationInvalid:
-            logger.exception("A Run lost its flags; run_id={}", run_id)
-            return state.with_lost_configuration(
-                configuration_digest(run.configuration)
+        def admitted(rows: ContextRows) -> InferenceExecution:
+            admission = rows.get(INFERENCE, str(inference_id))
+            if admission is None:
+                raise LookupError("Inference does not belong to this Context")
+            return InferenceExecution(
+                admission=admission,
+                configuration=kept_configuration(rows, admission.configuration_ref),
             )
-        return state.with_read_configuration(read.configuration)
+
+        execution = await self._contexts.read(context_id, admitted)
+        await self._materializer.ensure(execution.configuration)
+        return execution
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         if self._coordinator.held_by_current_task():
@@ -552,24 +476,14 @@ class ContextRuntimeQueries:
         self._coordinator.require_held()
         return await self._lineage(await self._current(context_id))
 
-    async def _snapshot(self, context_id: ContextId) -> ContextState:
-        state = await self._port.snapshot(context_id)
-        if state.record.context_id != context_id:
-            raise ValueError("Configuration snapshot returned another Context")
-        return state
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        """The Context's committed current state, without configuration work."""
+    async def current(self, context_id: ContextId) -> ContextNow:
+        """Who the Context is now, without configuration work."""
         return await self._current(context_id)
 
-    async def _current(self, context_id: ContextId) -> ContextState:
-        """Declarations, lineage and current records: no history is loaded."""
-        state = await self._port.current(context_id)
-        if state.record.context_id != context_id:
-            raise ValueError("Configuration snapshot returned another Context")
-        return state
+    async def _current(self, context_id: ContextId) -> ContextNow:
+        return await self._contexts.now(context_id)
 
-    async def _lineage(self, leaf: ContextState) -> ContextLineage:
+    async def _lineage(self, leaf: ContextNow) -> ContextLineage:
         nodes = [leaf.record]
         seen = {leaf.record.context_id}
         parent = leaf.record.parent_context_id

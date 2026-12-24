@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.sandbox_policy import RequestFlags
@@ -174,7 +175,7 @@ def resolve_inference_configuration(
     rows: RowReader,
     lineage: ContextLineage,
     *,
-    defaults: ResolvedSettings,
+    defaults: ExecutionSettings | ResolvedSettings,
     input_message_id: MessageId | None,
 ) -> ResolvedContext:
     """Resolve one Inference's configuration under the flags of its request.

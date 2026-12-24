@@ -263,8 +263,6 @@ async def compose_context_owners(
         materializer=context_packages,
         security=runtime.host_security,
         security_stamp=lambda: runtime.state.settings,
-        read_run=contexts.read_run,
-        read_inference_configuration=contexts.read_inference_configuration,
     )
 
     async def authorize_plugin_ui(
