@@ -1057,7 +1057,7 @@ class CommunicationIngressService:
                 HostApprovalGrants,
                 int,
                 tuple[AlwaysAllowEntry, ...],
-                bool,
+                ApprovalDecision,
             ]
             | None
         ) = None
@@ -1124,7 +1124,7 @@ class CommunicationIngressService:
                     grants,
                     request.goal_epoch,
                     sandbox_entries,
-                    response.decision is ApprovalDecision.APPROVE,
+                    response.decision,
                 )
             always_entries = (
                 sandbox_entries if response.decision is ApprovalDecision.ALWAYS else ()
@@ -1266,13 +1266,13 @@ class CommunicationIngressService:
                 request_reference=_request_reference(envelope),
             ) from error
         if answered_grants is not None and reply_to is not None:
-            grants, epoch, entries, once = answered_grants
+            grants, epoch, entries, decision = answered_grants
             record_answer_grants(
                 grants,
                 str(context_id),
                 epoch,
                 message_id=str(reply_to),
-                once=once,
+                decision=decision,
                 entries=entries,
             )
         if always_entries and self._remember_always is not None:
