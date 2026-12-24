@@ -1,10 +1,14 @@
 """Current File policy source for transient native execution artifacts."""
 
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Self
 
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
+from perdura.abi.execution.sandbox_policy import (
+    AlwaysAllowEntry,
+    EscalationKind,
+    protected_path_roots,
+)
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     FilesystemPermissionObject,
@@ -82,6 +86,21 @@ class CurrentFilePolicy(BaseModel):
                 _rules_keep(_held_rules(old), _held_rules(new))
                 for old, new in zip(before.nodes, after.nodes, strict=True)
             )
+        )
+
+    def protects_nothing_in(self, directory: PurePath) -> bool:
+        """Whether no protected path is, holds or lies in this directory."""
+
+        private = self.lineage.instance_private_root
+        roots = (
+            *protected_path_roots(
+                self.home or Path.home(), None if private is None else PurePath(private)
+            ),
+            *(PurePath(root) for root in self.lineage.protected_read_roots),
+        )
+        return not any(
+            root.is_relative_to(directory) or directory.is_relative_to(root)
+            for root in roots
         )
 
     def resolve(
