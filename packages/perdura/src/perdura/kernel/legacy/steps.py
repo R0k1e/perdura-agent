@@ -39,13 +39,6 @@ def current_steps(state: ContextState) -> tuple[StepProjection, ...]:
     return state.current_steps
 
 
-def latest_current_step(state: ContextState) -> StepProjection | None:
-    """The newest Step current state keeps, if any."""
-
-    steps = state.current_steps
-    return steps[-1] if steps else None
-
-
 def find_step(state: ContextState, step_id: StepId) -> StepProjection | None:
     return state.find_step(step_id)
 
@@ -147,7 +140,6 @@ __all__ = [
     "current_steps",
     "find_step",
     "has_active_step",
-    "latest_current_step",
     "maintained_history",
     "next_step_seq",
     "prior_history_steps",

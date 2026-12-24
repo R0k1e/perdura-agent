@@ -56,7 +56,7 @@ from perdura.app.plugin.library import (
     plugin_request_facts,
     require_workspace_for_app_authoring,
 )
-from perdura.app.plugin.package import CapturedPluginPackage
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin.skills import EffectiveSkillPackage
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
@@ -127,7 +127,7 @@ class PreparedPluginRemove(BaseModel):
 
 class PreparedPluginLocalPreview(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    package: CapturedPluginPackage
+    package: CanonicalPluginPackage
 
 
 class PreparedPluginLocalInstall(PreparedPluginLocalPreview):

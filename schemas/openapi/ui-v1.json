@@ -2914,7 +2914,6 @@
         "description": "What failed when an owner_failed Context's owner stopped.\n\nRead from the owner's first failure and what it was doing; the\nexception itself stays in the Host log.",
         "enum": [
           "records_invalid",
-          "plugin_failed",
           "store_failed",
           "other"
         ],

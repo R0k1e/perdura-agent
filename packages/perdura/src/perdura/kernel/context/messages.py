@@ -5,9 +5,7 @@ from __future__ import annotations
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.conversation import RunCommunicationOrigin
-from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.definition_publication_names import RUN_ADMITTED
 from perdura.kernel.resource.messages import (
     reduce_resource_message,
     resource_registered_name,
@@ -83,27 +81,4 @@ def reduce_context_message(state: BaseModel, message: Message) -> BaseModel:
                 )
             }
         )
-    if message.meta.name == RUN_ADMITTED:
-        admitted = require_closed_frozen_model_instance(
-            message.data,
-            model_type=RunAdmitted,
-            location="reduce_context_message.run",
-        )
-        admitted_context = context.with_admitted_run(
-            admitted.run.model_copy(
-                update={
-                    "admitted_message_id": message.meta.id,
-                    "admitted_at": message.meta.at,
-                }
-            ),
-            definition_pins=retain_definition_pins(
-                context.definition_pins,
-                (
-                    item.binding
-                    for item in admitted.run.configuration.plugins
-                    if item.binding is not None
-                ),
-            ),
-        )
-        return admitted_context
     raise ValueError(f"Context reducer does not own this fact: {message.meta.name}")

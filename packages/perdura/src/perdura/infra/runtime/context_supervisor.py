@@ -54,6 +54,7 @@ from perdura.infra.persistence.message_log.sqlite import (
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_packages import ContextPackagesUnavailable
+from perdura.infra.runtime.effects.unrecorded import unrecorded_call
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.infra.runtime.value_adoption import adopt_legacy_values
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
@@ -699,6 +700,15 @@ class ContextSupervisor:
         return self._hub(context_id).subscribe()
 
     async def submit(
+        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+    ) -> AppendReceipt:
+        if (call := unrecorded_call()) is not None:
+            await call.record_before(
+                command, partial(self._submit_to_owner, deadline=deadline)
+            )
+        return await self._submit_to_owner(context_id, command, deadline=deadline)
+
+    async def _submit_to_owner(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt:
         owner = await self._owner(self._entry(context_id))

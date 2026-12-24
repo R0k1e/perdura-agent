@@ -17,6 +17,7 @@ from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginInstanceKey,
 )
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import (
     PluginPackage,
@@ -30,10 +31,9 @@ from perdura.app.plugin_host.status import (
 )
 from perdura.infra.plugin.install import PluginContextFactory
 from perdura.infra.plugin.manager import (
-    PluginManager,
     PluginRequiredConfigMissingError,
+    load_package,
 )
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lifecycle import (
@@ -120,10 +120,7 @@ class PinnedPluginRuntimeLifecycle:
                 package = shipped or await to_thread.run_sync(
                     self._open_catalog_package, name
                 )
-                status = PluginManager(
-                    self.context_factory(owner_key),
-                    package_loader=lambda: (),
-                ).load_package(package)
+                status = load_package(self.context_factory(owner_key), package)
             if status.status is not PluginLoadStatus.LOADED:
                 diagnostic = status.diagnostics[0]
                 if (

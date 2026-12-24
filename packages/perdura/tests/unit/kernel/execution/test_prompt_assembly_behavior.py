@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_definitions import historical_context_commands as context_commands
+from helpers.context_definitions import context_commands
 from helpers.context_execution import read_responsible
 from helpers.historical_step_commands import (
     RunOpeningFacts,
@@ -42,7 +42,6 @@ from perdura.abi.plugin.tool_result import (
     build_plugin_tool_result_definition,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -258,11 +257,7 @@ def _apply_run_command(
     state: ContextState, data: BaseModel
 ) -> tuple[ContextState, tuple[Message, ...]]:
     definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if item.input_model is type(data)
+        item for item in context_commands() if item.input_model is type(data)
     )
     assert definition.authorizer(data, state)
     messages = definition.decision(data, state)

@@ -24,7 +24,6 @@ from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.instance.rows import InstanceRows
-from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -44,7 +43,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RunId,
-    StepId,
 )
 
 
@@ -95,11 +93,6 @@ class LocalContextFileRuntime:
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextNow:
         return await self._reads.current(call_context, context_id)
-
-    async def read_replay_step(
-        self, call_context: BoundaryCallContext, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        return await self._reads.read_replay_step(call_context, context_id, step_id)
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
         await self._configurations.require_context_access_held(context_id)

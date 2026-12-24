@@ -487,94 +487,6 @@ async def prepare_agent_authoring(
     )
 
 
-def agent_checkout(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    name: PluginName,
-    version: PluginVersion,
-) -> JsonObject:
-    package = _catalog_package(self, runtime, name, version)
-    if package is None:
-        raise ValueError(
-            "workspace.plugins.dev.checkout requires an exact Catalog package; "
-            f"name={name!r} version={version!r}"
-        )
-    return self._package_archive.checkout(
-        package=package,
-        private_root=filesystem_projection.shared_root,
-    )
-
-
-def agent_new(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    name: PluginName,
-    version: PluginVersion,
-) -> JsonObject:
-    del runtime
-    if self._registry.plugin_package(str(name), str(version)) is not None:
-        raise ValueError(
-            "workspace.plugins.dev.new Catalog identity already exists; "
-            f"name={name!r} version={version!r}"
-        )
-    scaffold = render_plugin_scaffold(
-        PluginScaffoldRequest(
-            name=name,
-            version=version,
-            capabilities=(PluginScaffoldCapability.DASHBOARD,),
-        )
-    )
-    return self._package_archive.initialize(
-        private_root=filesystem_projection.shared_root,
-        scaffold=scaffold,
-    )
-
-
-def agent_pack(
-    self: PluginUseCases,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    path: str,
-) -> JsonObject:
-    package = self._package_archive.build_task_draft(
-        filesystem_projection=filesystem_projection,
-        raw_path=path,
-    )
-    package_path = self._package_archive.write_task_package(
-        package,
-        private_root=filesystem_projection.shared_root,
-    )
-    return {
-        "name": package.manifest.name,
-        "version": package.manifest.version,
-        "path": package_path,
-        "content_digest": package.content_digest,
-        "components": [component.value for component in _components(self, package)],
-    }
-
-
-def agent_prepare_install(
-    self: PluginUseCases,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    path: str,
-) -> JsonObject:
-    package = self._package_archive.read_task_install_source(
-        filesystem_projection=filesystem_projection,
-        raw_path=path,
-    )
-    return {
-        "name": package.manifest.name,
-        "version": package.manifest.version,
-        "content_digest": package.content_digest,
-        "facts": install_facts(package).model_dump(mode="json"),
-    }
-
-
 def install_facts(package: PortablePluginPackage) -> PluginInstallFacts:
     """What the package asks for, as its manifest states it."""
 
@@ -615,36 +527,6 @@ def plugin_request_facts(
         version=manifest.version,
         source=source,
         content_digest=package.content_digest,
-    )
-
-
-async def agent_install(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    context_id: ContextId,
-    path: str,
-    expected_name: PluginName,
-    expected_version: PluginVersion,
-    expected_content_digest: PluginContentDigest,
-    expected_facts: PluginInstallFacts,
-    idempotency_key: IdempotencyKey,
-) -> JsonObject:
-    portable = self._package_archive.read_task_install_source(
-        filesystem_projection=filesystem_projection,
-        raw_path=path,
-    )
-    return await agent_install_captured(
-        self,
-        runtime,
-        package=portable,
-        context_id=context_id,
-        expected_name=expected_name,
-        expected_version=expected_version,
-        expected_content_digest=expected_content_digest,
-        expected_facts=expected_facts,
-        idempotency_key=idempotency_key,
     )
 
 
@@ -929,20 +811,6 @@ async def agent_remove_prepared(
         "version": target.version,
         "status": PluginMutationState.REMOVED.value,
     }
-
-
-async def agent_remove(
-    self: PluginUseCases,
-    runtime: PluginLibraryRuntime,
-    *,
-    name: PluginName,
-    version: PluginVersion,
-    idempotency_key: IdempotencyKey,
-) -> JsonObject:
-    target = prepare_plugin_removal(self, runtime, name=name, version=version)
-    return await agent_remove_prepared(
-        self, runtime, target=target, idempotency_key=idempotency_key
-    )
 
 
 async def _submit_removal(

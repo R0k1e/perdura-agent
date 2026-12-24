@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from enum import StrEnum, unique
 from hashlib import sha256
 from typing import Annotated, Literal, NewType, Self
@@ -34,7 +33,6 @@ from perdura.kernel.execution.step_sentences import AgentSentence
 from perdura.kernel.run.boundary_refusal import RunBoundaryRefusal
 from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -479,15 +477,6 @@ class StepTerminal(BaseModel):
         )
 
 
-def sorted_handle_types(handle_types: Iterable[str]) -> tuple[str, ...]:
-    """A set of Handle type names in the one order every process agrees on."""
-
-    return tuple(sorted(set(handle_types)))
-
-
-HandleTypeNames = Annotated[tuple[str, ...], AfterValidator(sorted_handle_types)]
-
-
 @unique
 class StepExitKind(StrEnum):
     """How one Step's execution ended, as the exit Command states it.
@@ -506,12 +495,6 @@ class StepExitKind(StrEnum):
     FAILED = "failed"
     ERROR = "error"
     CANCELLED = "cancelled"
-
-
-class StepCompletedExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.COMPLETED]
-    output: StepOutput
 
 
 class StepFailedExit(BaseModel):
@@ -536,17 +519,3 @@ class StepErroredExit(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     kind: Literal[StepExitKind.ERROR]
     error: StepError
-
-
-class StepCancelledExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.CANCELLED]
-    reason: CancellationReason
-    mode: CancellationMode
-    mode_origin: CancellationModeOrigin | None = None
-
-
-StepExit = Annotated[
-    StepCompletedExit | StepFailedExit | StepErroredExit | StepCancelledExit,
-    Field(discriminator="kind"),
-]

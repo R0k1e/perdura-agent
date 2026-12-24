@@ -75,8 +75,6 @@ from perdura.infra.runtime.sandbox.process_home import (
     reclaim_process_home,
 )
 from perdura.infra.runtime.sandbox.temp_root import sandbox_temp_root
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.primitive.identities import ContextId, RunId
 
 _bwrap = shutil.which("bwrap")
 _PROCESS_REGISTRY: ProcessRegistry | None = None
@@ -115,7 +113,6 @@ _LEGACY_SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/
 _LEGACY_HOME = "/root"
 
 _FIXTURE_CLI_NAME = "example-agent-cli"
-_CONTEXT_ID = ContextId("context-host-cli")
 _FIXTURE_CLI_SOURCE = """#!/bin/sh
 set -e
 config="$HOME/.example-agent/config.json"
@@ -131,7 +128,7 @@ cat "$HOME/.example-agent/session.json"
 
 
 def _runtime_identity(run_label: str) -> str:
-    return derive_run_runtime_identity(_CONTEXT_ID, RunId(run_label), 1)
+    return f"process-home-{run_label}"
 
 
 def _install_fixture_cli(install_root: Path) -> Path:

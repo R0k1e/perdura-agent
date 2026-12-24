@@ -161,6 +161,10 @@ def tells_its_own_end(state: ContextState, operation: OperationRecord) -> bool:
     return (
         state.record.lifecycle is ContextLifecycle.OPEN
         and outlived_its_code(state, operation)
+        # Code that got a Handle reads the end there.
+        and not (
+            isinstance(operation, NativeOperationRecord) and operation.returned_handle
+        )
         and not _stopped_since_request(state, operation)
     )
 
@@ -255,10 +259,12 @@ def _require_live_code(
     submission = queue.running_submission(source.claim_message_id)
     if claim is None or submission is None:
         # The work of a Handle goes on after the code that started it ended.
-        if (
-            isinstance(operation, NativeOperationRecord)
-            and operation.host_handle_source_operation_id is not None
-            and operation.phase is OperationPhase.EXECUTING
+        if isinstance(operation, NativeOperationRecord) and (
+            operation.returned_handle
+            or (
+                operation.outlives_its_code
+                and operation.phase is OperationPhase.EXECUTING
+            )
         ):
             return
         if calling_code(current, operation) is None:

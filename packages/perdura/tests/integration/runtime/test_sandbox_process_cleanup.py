@@ -64,7 +64,6 @@ from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
 from perdura.infra.runtime.sandbox.task_namespace_entry import NamespaceCredential
 from perdura.kernel.config import SecurityConfig
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.plugins.builtin.shell.driver import ShellInvocationHandle
 from perdura.primitive.identities import (
@@ -77,7 +76,7 @@ from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
 _CONTEXT_ID = ContextId("context-sandbox-process")
 _RUN_ID = RunId("run-sandbox-process")
-_RUNTIME_IDENTITY = derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1)
+_RUNTIME_IDENTITY = "sandbox-process-cleanup"
 _IDLE_CHILD = "import signal; signal.pause()"
 
 

@@ -1,7 +1,7 @@
-"""Real Step bindings and Data Plane memory use the same authorized held providers."""
+"""Bindings of running code and Data Plane memory use the same authorized held providers."""
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -9,31 +9,18 @@ from unittest.mock import MagicMock
 
 import anyio
 import pytest
-from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.config_service import build_test_secret_backend
-from helpers.context_definitions import historical_context_commands as context_commands
-from helpers.context_execution import (
-    bind_responsible,
-    read_responsible,
-    responsible_descriptor,
-)
-from helpers.historical_step_commands import (
-    RunOpeningFacts,
-    StartRun,
-    StartStep,
-    opening_brief_message_ids,
-)
-from helpers.instance_rows import with_views
-from helpers.instance_state import build_empty_instance_state
 from helpers.live_step_contexts import live_step_contexts
+from helpers.memory_authority import (
+    MEMORY_CLAIM,
+    MEMORY_OWNER,
+    MEMORY_SHARED,
+    MemorySnapshots,
+    memory_registry,
+)
 from helpers.native_filesystem_views import HeldViewLookup
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.unused_execution import reject_unused_execution_profile
-from perdura.abi.context_resources import (
-    ContextResourceGrant,
-    ResourceAudience,
-    SharedContextResource,
-)
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_operations import ContextOperationPort
 from perdura.abi.execution.deadline import LocalDeadline
@@ -41,42 +28,36 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
-    SandboxMode,
 )
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOrigin,
+    OperationPhase,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
-    StepOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
-from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import (
     MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
 )
 from perdura.abi.plugin.data_plane import DataPlaneResidentContentRequest
 from perdura.abi.plugin.email import EmailConnectionLifecyclePort, EmailOperationPort
 from perdura.abi.plugin.gateway import GatewaySessionLifecyclePort, IMOperationPort
 from perdura.abi.plugin.host_ports import PreparedEffect, kernel_op
 from perdura.abi.plugin.memory_provider import MemoryRuntime
-from perdura.abi.plugin.ownership import OwnerScopeKind, PluginBinding
+from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
     PermissionLevel,
     PermissionRequirement,
 )
 from perdura.abi.plugin.runtime_settings import ToolRuntimeConfigServicePort
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
     context_environment_root,
@@ -85,64 +66,42 @@ from perdura.infra.persistence.context.layout import (
     context_memory_root,
     context_runtime_root,
 )
-from perdura.infra.plugin.manager import PluginManager
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
-from perdura.infra.runtime.execution.data_plane_resolution import MemoryIndexProvider
+from perdura.infra.runtime.effects.driver_call import DriverCall
+from perdura.infra.runtime.execution.data_plane_resolution import (
+    InferenceMemoryIndexProvider,
+)
+from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
-from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
+from perdura.infra.runtime.execution.memory_runtimes import (
+    MemoryRuntimes,
+    RunMemoryResolver,
+)
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    BoundVfsSyscallExecutor,
-)
-from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import build_context_filesystem_projection
-from perdura.kernel.context.models import (
-    ContextDeclarations,
-    ContextDefinitionPin,
-    ContextRecord,
-)
 from perdura.kernel.context.resolution import (
-    ContextLineage,
     ResolvedContext,
-    resolve_context,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
-from perdura.kernel.instance.context_provisioning import (
-    ContextDirectory,
-    ContextDirectoryEntry,
-    ContextProvisioningIntent,
-    ContextProvisioningPhase,
-)
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.llm_wiki.memory_driver import MemoryDriver
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
-    PluginName,
     RunId,
-    RuntimeComponentId,
     StepId,
-    StepSeq,
 )
 from pydantic import BaseModel, ConfigDict
 
-OWNER = ContextId("research")
-SHARED = ContextId("preferences")
-RUN = RunId("write")
-STEP = StepId("memory-step")
+OWNER = MEMORY_OWNER
+SHARED = MEMORY_SHARED
 PATH = "projects/perdura/okf-gaps.md"
 TITLE = "Reader defects"
 
@@ -154,7 +113,7 @@ class _View:
 
 @dataclass(frozen=True)
 class _SelectedRegistry:
-    """Provider materialization edge; real PluginManager loaded this exact registry."""
+    """Provider materialization edge; the real loader filled this exact registry."""
 
     registry: PluginRegistry
 
@@ -172,196 +131,14 @@ class _SelectedRegistry:
         return _View(self.registry)
 
 
-class _Snapshots:
-    def __init__(self, registry: PluginRegistry, *, enabled: bool):
-        bindings = (
-            tuple(
-                PluginBinding(
-                    name=PluginName(item.manifest.name),
-                    version=item.manifest.version,
-                    content_digest=item.content_digest,
-                    binding_message_id=MessageId("memory-bound"),
-                )
-                for item in registry.list_plugin_packages()
-            )
-            if enabled
-            else ()
-        )
-        source = ContextRecord(
-            context_id=SHARED,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Preferences",
-            instructions="",
-            opened_message_id=MessageId("shared-open"),
-            declarations=ContextDeclarations(
-                plugin_bindings=bindings,
-                resource_grants=(
-                    ContextResourceGrant(
-                        resource=SharedContextResource.MEMORY,
-                        audience=ResourceAudience.CONTEXT,
-                        grantee_context_id=OWNER,
-                        export_id=None,
-                        access=FileAccess.READ_WRITE,
-                    ),
-                ),
-            ),
-        )
-        leaf = ContextRecord(
-            context_id=OWNER,
-            parent_context_id=SHARED,
-            layer=AgentRole.WORKSPACE,
-            title="Research",
-            instructions="",
-            opened_message_id=MessageId("owner-open"),
-        )
-        state = bind_responsible(
-            ContextState(
-                record=leaf,
-            )
-        )
-        lineage = ContextLineage(nodes=(source, state.record))
-        state = admit_run(
-            state,
-            RunInvocation(
-                context_id=OWNER, run_id=RUN, operation_id=OperationId("invoke")
-            ),
-            lineage,
-            configuration=resolve_context(
-                lineage, defaults=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE)
-            ),
-            responsible=read_responsible(state),
-            system_recovery_ceiling=3,
-        )
-        command = StartRun(
-            context_id=OWNER,
-            run_id=RUN,
-            message_id=MessageId("run-started"),
-            occurred_at=OccurredAt(1),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("memory-binding-test"),
-            ),
-            opening_facts=RunOpeningFacts(),
-            opening_brief_message_ids=opening_brief_message_ids(CommandId("run-start")),
-        )
-        definition = next(
-            item
-            for item in context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=30)
-            )
-            if str(item.name) == "run.start"
-        )
-        for message in definition.decision(command, state):
-            reducer = next(
-                item.reducer
-                for item in context_message_definitions()
-                if item.name == message.meta.name
-            )
-            reduced = reducer(state, message)
-            assert isinstance(reduced, ContextState)
-            state = reduced
-        step = StartStep(
-            context_id=OWNER,
-            run_id=RUN,
-            step_id=STEP,
-            seq=StepSeq(0),
-            attempt=run_by_id(state, RUN).attempt,
-            inbox_message_ids=(),
-            message_id=MessageId("memory-step-started"),
-            occurred_at=OccurredAt(2),
-            source=command.source,
-        )
-        step_definition = next(
-            item
-            for item in context_commands(
-                ExecutionConfig(runtime_operation_timeout_seconds=30)
-            )
-            if str(item.name) == "run.start_step"
-        )
-        for message in step_definition.decision(step, state):
-            reducer = next(
-                item.reducer
-                for item in context_message_definitions()
-                if item.name == message.meta.name
-            )
-            reduced = reducer(state, message)
-            assert isinstance(reduced, ContextState)
-            state = reduced
-        self.states = {
-            SHARED: ContextState(
-                record=source,
-                definition_pins=tuple(
-                    ContextDefinitionPin.from_binding(binding) for binding in bindings
-                ),
-            ),
-            OWNER: state,
-        }
-        entries = tuple(
-            ContextDirectoryEntry(
-                intent=ContextProvisioningIntent(
-                    context_id=record.context_id,
-                    parent_context_id=record.parent_context_id,
-                    layer=record.layer,
-                    operation_id=OperationId(f"create-{record.context_id}"),
-                    title=record.title,
-                    instructions=record.instructions,
-                    initial_responsible=responsible_descriptor(record.context_id),
-                    initial_declarations=record.declarations,
-                    parent_endpoint=None
-                    if record.parent_context_id is None
-                    else responsible_descriptor(record.parent_context_id),
-                ),
-                provisioning_message_id=MessageId(f"provision-{record.context_id}"),
-                phase=ContextProvisioningPhase.READY,
-                opened_message_id=record.opened_message_id,
-            )
-            for record in (source, state.record)
-        )
-        self.instance = with_views(
-            build_empty_instance_state(),
-            contexts=ContextDirectory(personal_context_id=SHARED, entries=entries),
-        )
-
-    async def read_resource_grants(
-        self, context_id: ContextId
-    ) -> tuple[ContextResourceGrant, ...]:
-        state = await self.current(context_id)
-        return state.record.declarations.resource_grants
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return self.states[context_id]
-
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        return self.states[context_id]
-
-
-def _registry() -> PluginRegistry:
-    registry = PluginRegistry()
-    statuses = PluginManager(
-        PluginContext(
-            plugin_name="builtin",
-            registry=registry,
-            driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
-        ),
-        package_loader=builtin_plugin_package_snapshot,
-    ).load_plugins(target_names=frozenset({"llm-wiki"}))
-    assert all(status.status is PluginLoadStatus.LOADED for status in statuses)
-    return registry
-
-
 async def _unexpected_config(name: str) -> ToolRuntimeConfigServicePort:
     raise AssertionError(f"Unexpected runtime configuration: {name}")
 
 
 @asynccontextmanager
 async def _binding(root: Path, *, enabled: bool):
-    registry = _registry() if enabled else PluginRegistry()
-    snapshots = _Snapshots(registry, enabled=enabled)
+    registry = memory_registry() if enabled else PluginRegistry()
+    snapshots = MemorySnapshots(registry)
     boundary = NativeRunOperationBoundary(root)
     coordinator = boundary.coordinator
     materializer = _SelectedRegistry(registry)
@@ -385,13 +162,14 @@ async def _binding(root: Path, *, enabled: bool):
         coordinator,
         directories=directories,
     )
-    run = run_by_id(snapshots.states[OWNER], RUN)
+    caller = snapshots.caller(OWNER)
     boundary.state = snapshots.states[OWNER]
     boundary.template = replace(
         boundary.template,
         context_id=OWNER,
-        origin_run_id=RUN,
-        origin_step_id=STEP,
+        origin_run_id=None,
+        origin_step_id=None,
+        operation_origin=CodeRunOperationOrigin(claim_message_id=MEMORY_CLAIM),
         contexts=boundary,
         access=boundary,
         commands=boundary,
@@ -408,13 +186,14 @@ async def _binding(root: Path, *, enabled: bool):
         directories=directories,
         cleanup_timeout_seconds=5,
     ) as memory:
-        await memory.binding(run)
+        bound = await memory.native_binding(caller)
+        resolver = RunMemoryResolver(bound, run=caller, access=access)
         roots = context_filesystem_roots(root, OWNER)
         filesystem = build_context_filesystem_projection(
             user_namespace=roots.workspace_namespace,
             user_owner_context_id=roots.workspace_owner_context_id,
             context_id=OWNER,
-            run_id=RUN,
+            run_id=None,
             roots=roots,
             user_root=(roots).workspace,
         )
@@ -440,7 +219,7 @@ async def _binding(root: Path, *, enabled: bool):
             *,
             operation_id: OperationId,
             operation_origin: OperationOrigin,
-            step_id: StepId,
+            step_id: StepId | None,
             deadline: LocalDeadline,
             mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
         ) -> RunOwnedOperationExecutor:
@@ -467,11 +246,11 @@ async def _binding(root: Path, *, enabled: bool):
             file_policy_resolver=current_file_policy,
             filesystem_views=HeldViewLookup(),
             context_id=OWNER,
-            workspace_context_id=run.configuration.workspace_id,
+            workspace_context_id=caller.configuration.workspace_id,
             context_lineage=tuple(
-                item.context_id for item in run.configuration.lineage
+                item.context_id for item in caller.configuration.lineage
             ),
-            run_id=RUN,
+            run_id=None,
             workdir=filesystem.workdir,
             private_root=filesystem.shared_root,
             filesystem_projection=filesystem,
@@ -483,11 +262,11 @@ async def _binding(root: Path, *, enabled: bool):
                 kind=ProcessBoundaryKind.MANAGED_PROCESS,
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),
             ),
-            settings=run.configuration.settings,
+            settings=caller.configuration.settings,
             live_permissions=ContextLivePermissions(OWNER, queries),
             pending_signals=frozenset(),
             runtime_config_resolver=_unexpected_config,
-            memory_runtime_resolver=memory.resolver(run),
+            memory_runtime_resolver=resolver,
             run_owned_operation_builder=build_operations,
             context_operations=unused_ports[0],
             gateway_sessions=unused_ports[1],
@@ -501,12 +280,10 @@ async def _binding(root: Path, *, enabled: bool):
                 operation, owner=(OwnerScopeKind.CONTEXT, str(OWNER))
             )
         yield (
-            memory,
-            run,
+            bound,
+            resolver,
             dispatcher,
-            _MemoryExecution(
-                BoundVfsSyscallExecutor(dispatcher, factory), boundary, snapshots
-            ),
+            _MemoryExecution(dispatcher, factory, boundary, snapshots),
         )
         for unused in unused_ports:
             assert isinstance(unused, MagicMock)
@@ -529,9 +306,10 @@ def _arguments(owner: ContextId = OWNER):
 
 @dataclass
 class _MemoryExecution:
-    bound: BoundVfsSyscallExecutor
+    dispatcher: VFSDispatcher
+    contexts: Callable[..., LiveStepKernelContext]
     boundary: NativeRunOperationBoundary
-    snapshots: _Snapshots
+    snapshots: MemorySnapshots
 
     async def execute(
         self,
@@ -539,20 +317,37 @@ class _MemoryExecution:
         *,
         operation_id: OperationId,
         origin: OperationOrigin,
-        step_id: StepId,
         deadline: LocalDeadline,
     ) -> RecordedSyscallOutcome:
-        self.boundary.state = self.snapshots.states[OWNER]
-        self.boundary.executor(
-            str(request.name), request.arguments, operation_id=operation_id
+        state = self.snapshots.states[OWNER]
+        self.boundary.state = state.model_copy(
+            update={
+                "operations": state.operations.append(
+                    NativeOperationRecord(
+                        host_handle_source_operation_id=None,
+                        context_id=OWNER,
+                        run_id=None,
+                        operation_id=operation_id,
+                        origin=origin,
+                        request=request,
+                        request_message_id=MessageId(f"{operation_id}:requested"),
+                        requested_at=OccurredAt(4),
+                        phase=OperationPhase.EXECUTING,
+                        deadline_at=None,
+                    )
+                )
+            }
         )
         self.snapshots.states[OWNER] = self.boundary.state
-        return await self.bound.execute(
-            request,
+        context = self.contexts(
+            request=request,
             operation_id=operation_id,
-            origin=origin,
-            step_id=step_id,
+            operation_origin=origin,
+            step_id=None,
             deadline=deadline,
+        )
+        return await DriverCall(self.dispatcher, context).run(
+            request, operation_id=operation_id
         )
 
 
@@ -566,8 +361,7 @@ async def _call(
             arguments=arguments,
         ),
         operation_id=OperationId(f"memory-{ordinal}"),
-        origin=StepOperationOrigin(step_id=STEP),
-        step_id=STEP,
+        origin=CodeRunOperationOrigin(claim_message_id=MEMORY_CLAIM),
         deadline=LocalDeadline(anyio.current_time() + 30),
     )
 
@@ -598,10 +392,14 @@ async def test_memory_operations_and_data_plane_reach_the_same_held_context_runt
 
     monkeypatch.setattr(HostMemoryResource, "filesystem", observed_filesystem)
     monkeypatch.setattr(os, "listdir", listdir)
-    async with _binding(tmp_path, enabled=True) as (memory, run, dispatcher, executor):
+    async with _binding(tmp_path, enabled=True) as (
+        bound,
+        resolver,
+        dispatcher,
+        executor,
+    ):
         admission_walks = len(walks)
         assert admission_walks == 0
-        bound = memory.bound(context_id=OWNER, run_id=RUN)
         assert bound is not None
         seen: list[MemoryRuntime | None] = []
 
@@ -634,8 +432,10 @@ async def test_memory_operations_and_data_plane_reach_the_same_held_context_runt
             kernel_op("test.observe_runtime", observe, prepare=prepare_observation),
             owner=(OwnerScopeKind.CONTEXT, str(OWNER)),
         )
-        provider = MemoryIndexProvider(memory)
-        request = DataPlaneResidentContentRequest(context_id=OWNER, run_id=RUN)
+        provider = InferenceMemoryIndexProvider(bound)
+        request = DataPlaneResidentContentRequest(
+            context_id=OWNER, run_id=RunId("inference")
+        )
         assert await provider(request) is None
         loaded_walks = len(walks)
         assert set(walks) == {
@@ -679,9 +479,14 @@ async def test_memory_operations_and_data_plane_reach_the_same_held_context_runt
 
 @pytest.mark.anyio
 async def test_context_holding_no_memory_runtime_is_refused_by_name(tmp_path: Path):
-    async with _binding(tmp_path, enabled=False) as (memory, run, dispatcher, executor):
-        assert memory.bound(context_id=OWNER, run_id=RUN) is None
-        assert memory.resolver(run)(OWNER) is None
+    async with _binding(tmp_path, enabled=False) as (
+        bound,
+        resolver,
+        dispatcher,
+        executor,
+    ):
+        assert bound is None
+        assert resolver(OWNER) is None
         result = await _call(executor, "memory.write_entry", _arguments(), 1)
         assert isinstance(result, RecordedSyscallFailure), result
         assert result.error.details["exception_type"] == "MemoryOwnerUnknown"

@@ -8,7 +8,6 @@ export const zhCNPersonal = {
     openParent: "打开{parent}",
     ownerFailed: {
       records_invalid: "{workspace}无法打开：加载时其存储的记录未通过校验。",
-      plugin_failed: "{workspace}无法打开：绑定到它的插件加载失败。",
       store_failed: "{workspace}无法打开：无法读写它的存储。",
       other: "{workspace}打开失败。",
     },

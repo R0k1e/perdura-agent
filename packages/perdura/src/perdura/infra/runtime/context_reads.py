@@ -39,7 +39,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
     MessageTimeKey,
@@ -57,7 +56,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     ResourceId,
-    StepId,
 )
 
 # How long a read waits on an opening before giving the owner's ordinary refusal.
@@ -143,13 +141,6 @@ class LocalOperatorContextReads:
         self.authorize_operator_call(call)
         await self._opening_settled(context_id)
         return await self._contexts.read(context_id, question)
-
-    async def read_replay_step(
-        self, call: BoundaryCallContext, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
-        return await self._contexts.read_replay_step(context_id, step_id)
 
     async def messages(
         self,
