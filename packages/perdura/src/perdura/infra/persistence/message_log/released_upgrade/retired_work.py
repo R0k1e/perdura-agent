@@ -132,6 +132,7 @@ from pydantic import BaseModel, ConfigDict
 from ..codec import encode_message_payload
 from ..payload_bytes import encode_payload_bytes
 from ..record_payload import pack_record_payload, unpack_record_payload
+from .namespace_owner import give_generation_to_code_run, store_directory
 from .retired import captured_payload, drop_retired, stored_under, write_retired
 
 _LEGACY = "context.legacy_execution"
@@ -1069,9 +1070,13 @@ def _commit_namespace_head(
 ) -> tuple[CodeRunSettlement, ...]:
     """Name the Step whose namespace the Context holds by its CodeRun.
 
-    The generation stays where the Step published it; the CodeRun that Step
-    became commits it, with no predecessor, as the start of its lineage.
+    The CodeRun that Step became commits the generation, with no predecessor,
+    as the start of its lineage, under a manifest that names it as the owner.
+    A generation the store does not have beside it keeps its released name:
+    the first code is told that its namespace could not be read.
     """
+
+    directory = store_directory(connection)
 
     partition = stored_under(CONTEXT_NAMESPACE_HEAD)
     rows = connection.execute(
@@ -1092,9 +1097,17 @@ def _commit_namespace_head(
         )
         if index is None or settled[index].outcome is CodeRunOutcome.INTERRUPTED:
             raise ValueError("A namespace head names a Step that ended in its process")
-        claim = settled[index].claim.claim_id
+        claim = settled[index].claim
+        generation = (
+            give_generation_to_code_run(
+                directory, claim.context_id, head.generation, claim.claim_id
+            )
+            or head.generation
+        )
         text, digest = captured_payload(
-            NamespaceLineageEntry(code_run_claim_id=claim, generation=head.generation)
+            NamespaceLineageEntry(
+                code_run_claim_id=claim.claim_id, generation=generation
+            )
         )
         connection.execute(
             "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ?, "
@@ -1109,7 +1122,7 @@ def _commit_namespace_head(
         committed = settled[index].model_copy(
             update={
                 "namespace_commit": NamespaceGenerationCommit(
-                    generation=head.generation, predecessor=None
+                    generation=generation, predecessor=None
                 )
             }
         )

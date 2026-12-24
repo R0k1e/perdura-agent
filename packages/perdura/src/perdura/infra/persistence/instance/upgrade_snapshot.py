@@ -24,7 +24,11 @@ from perdura.infra.persistence.instance.generation_gate import (
 from perdura.infra.persistence.instance.store_layout import (
     DOMAIN_DB_NAME,
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
+    instance_contexts_root,
     instance_upgrade_snapshot_root,
+)
+from perdura.infra.persistence.message_log.released_upgrade.namespace_owner import (
+    give_generation_back_to_run,
 )
 from perdura.infra.persistence.message_log.schema import readonly_uri
 from perdura.infra.persistence.message_log.store_publication import (
@@ -188,7 +192,9 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
 
     Each store's journal sidecars are removed before its copy replaces it, so
     an interrupted restore never pairs a restored store with a newer WAL, and
-    repeating the restore completes it.
+    repeating the restore completes it. A Context store the released build
+    wrote gets back the namespace generation it names, if the upgraded Host
+    dropped it once the store's CodeRun owned it.
     """
 
     manifest = read_upgrade_snapshot(instance_root)
@@ -212,6 +218,8 @@ def restore_upgrade_snapshot(instance_root: Path) -> UpgradeSnapshotManifest:
                 ) as stream,
             ):
                 shutil.copyfileobj(source, stream)
+            if target.parent.parent == instance_contexts_root(instance_root):
+                give_generation_back_to_run(target.parent)
     return manifest
 
 
