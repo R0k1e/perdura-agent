@@ -45,7 +45,7 @@ from perdura.kernel.context.settings_commands import (
     ChangeContextSettings,
 )
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
-from perdura.kernel.instance.definition_state import reduce_instance_observation_only
+from perdura.kernel.instance.definition_state import refuse_instance_object_fact_reducer
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
     ChangeInstanceSettings,
@@ -206,7 +206,7 @@ def _definitions() -> tuple[
             scope=MessageScope.INSTANCE,
             payload=_SeedSet,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         )
     )
     registry.register(
@@ -215,7 +215,7 @@ def _definitions() -> tuple[
             scope=MessageScope.INSTANCE,
             payload=_SeedSet,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         )
     )
     registry.close()

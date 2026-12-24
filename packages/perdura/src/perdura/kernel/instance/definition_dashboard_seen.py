@@ -13,7 +13,7 @@ from perdura.kernel.instance.dashboard_seen import (
 )
 from perdura.kernel.instance.definition_state import (
     instance_state,
-    reduce_instance_observation_only,
+    refuse_instance_object_fact_reducer,
 )
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -66,7 +66,7 @@ def dashboard_seen_message_definitions() -> tuple[MessageDefinition, ...]:
             scope=MessageScope.INSTANCE,
             payload=DashboardSeenRecorded,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         ),
     )
 
