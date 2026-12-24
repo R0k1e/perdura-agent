@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.instance_rows import instance_rows
 from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
@@ -50,11 +51,11 @@ from perdura.infra.runtime.execution.run_gateway_session_admission import (
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     RuntimeGatewaySessionProjection,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
@@ -152,8 +153,8 @@ class _IngressRuntime:
     boundary: NativeRunOperationBoundary
 
     @property
-    def state(self) -> InstanceState:
-        return InstanceState(settings=InstanceSettingsState())
+    def state(self) -> InstanceRows:
+        return instance_rows(settings=InstanceSettingsState())
 
     async def read_instance_command_receipt(self, command_id):
         return None

@@ -16,14 +16,14 @@ from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     normalize_email_event,
 )
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.queries import context_operator_channel
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ChannelId, ContextId
 
 
 class EmailIngressRuntime(CommunicationIngressRuntime, Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
 
 class EmailInboundService:

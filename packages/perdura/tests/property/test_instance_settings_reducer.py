@@ -1,13 +1,10 @@
 from __future__ import annotations
 
+from helpers.instance_rows import InstanceDesk
 from helpers.instance_state import build_empty_instance_settings
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.kernel.instance.settings import (
-    apply_instance_settings_patch,
-    decide_instance_secret_binding_set,
-    reduce_instance_secret_binding_set,
-)
+from perdura.kernel.instance.settings import apply_instance_settings_patch
 from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
     InstanceSettingsPatch,
@@ -78,9 +75,8 @@ def test_timezone_reset_is_deterministic_and_removes_ownership(timezone: str) ->
         unique=True,
     )
 )
-def test_secret_binding_reduction_has_canonical_order(names: list[str]) -> None:
-    state = build_empty_instance_settings()
-    reduced = state
+def test_secret_bindings_have_canonical_order(names: list[str]) -> None:
+    desk = InstanceDesk()
     for index, name in enumerate(names):
         command = SetInstanceSecretBinding(
             binding_identity=derive_secret_binding_id(
@@ -93,7 +89,7 @@ def test_secret_binding_reduction_has_canonical_order(names: list[str]) -> None:
             occurred_at=OccurredAt(float(index)),
             caused_by=None,
         )
-        payload = decide_instance_secret_binding_set(command, reduced)
-        reduced = reduce_instance_secret_binding_set(reduced, payload)
+        desk.run(command)
 
-    assert [binding.name for binding in reduced.secret_bindings] == sorted(names)
+    bindings = desk.rows.settings.secret_bindings
+    assert [binding.name for binding in bindings] == sorted(names)

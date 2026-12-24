@@ -28,8 +28,8 @@ from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import ContextPluginConfigPatchRequest
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validator import validate_plugin_declaration_shape
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey

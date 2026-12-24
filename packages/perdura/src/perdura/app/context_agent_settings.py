@@ -19,7 +19,6 @@ from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
@@ -27,6 +26,7 @@ from perdura.kernel.context.settings_commands import (
 )
 from perdura.kernel.context.settings_reading import read_context_settings
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.primitive.identities import CommandId, ContextId, OccurredAt
@@ -63,7 +63,7 @@ class ContextAgentSettings:
         access: ContextExecutionAccess,
         configurations: ContextRuntimeQueries,
         coordinator: ContextAdmissionCoordinator,
-        instance: Callable[[], InstanceState],
+        instance: Callable[[], InstanceRows],
         clock: Callable[[], OccurredAt],
     ) -> None:
         self._access = access

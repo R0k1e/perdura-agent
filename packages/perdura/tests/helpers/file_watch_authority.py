@@ -20,7 +20,6 @@ from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HostFilesystemResources,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
@@ -33,10 +32,12 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import ContextId, RunId
 
+from helpers.instance_rows import instance_rows
 from helpers.watch_storage_profile import watch_storage_profile
 
 
@@ -146,7 +147,7 @@ class _CurrentFilesystem(CurrentRunFilesystem):
 
 
 def file_watch_authority(runtime: WatchRuntime, root: Path) -> FileWatchAuthority:
-    instance = InstanceState(settings=InstanceSettingsState())
+    instance = instance_rows(settings=InstanceSettingsState())
     coordinator = ContextAdmissionCoordinator()
     return FileWatchAuthority(
         contexts=runtime,

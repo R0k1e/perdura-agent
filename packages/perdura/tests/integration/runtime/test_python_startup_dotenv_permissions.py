@@ -19,8 +19,8 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRulesDraft,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (

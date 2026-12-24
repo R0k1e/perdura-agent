@@ -11,7 +11,6 @@ from perdura.app.config.scoped_settings_document import (
     ScopedSettingsPatchRejected,
     require_patch_scope_support,
 )
-from perdura.kernel.actor.instance_state_contracts import InstanceSettingsScalarRecord
 from perdura.kernel.instance.settings import apply_instance_settings_patch
 from perdura.kernel.instance.settings_models import (
     InstanceSettingField,
@@ -76,7 +75,7 @@ def test_prior_scalar_record_uses_native_defaults_without_rewriting_history() ->
         if key
         not in {"trace_enabled", "retention_max_diagnostics", "evaluation_preset"}
     }
-    decoded = InstanceSettingsScalarRecord.model_validate(prior)
+    decoded = InstanceSettingsState.model_validate(prior)
     assert (
         decoded.trace_enabled,
         decoded.retention_max_diagnostics,
@@ -87,7 +86,7 @@ def test_prior_scalar_record_uses_native_defaults_without_rewriting_history() ->
 def test_a_scalar_record_without_subagents_enabled_admits_the_default() -> None:
     current = InstanceSettingsState().model_dump(exclude={"models", "secret_bindings"})
     prior = {key: value for key, value in current.items() if key != "subagents_enabled"}
-    decoded = InstanceSettingsScalarRecord.model_validate(prior)
+    decoded = InstanceSettingsState.model_validate(prior)
     assert decoded.subagents_enabled is True
 
 

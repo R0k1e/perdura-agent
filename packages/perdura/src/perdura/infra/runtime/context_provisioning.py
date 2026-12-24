@@ -9,19 +9,19 @@ from perdura.app.context_actor_access import (
 from perdura.app.context_provisioning import context_provisioning_command_id
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
 )
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     ACKNOWLEDGE_CONTEXT,
     PROVISION_CONTEXT,
     AcknowledgeContext,
     ProvisionContext,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -34,7 +34,7 @@ from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 
 class InstanceContextControl(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
     @property
     def control_plane_fault(self) -> BaseException | None: ...
     async def submit_instance(self, command: Command) -> AppendReceipt: ...

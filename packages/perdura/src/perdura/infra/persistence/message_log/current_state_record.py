@@ -57,7 +57,6 @@ from perdura.kernel.messaging.actor_state_contracts import (
 )
 from perdura.kernel.messaging.actor_state_partitions import (
     CONTEXT_STATE_PARTITIONS,
-    INSTANCE_STATE_PARTITIONS,
     ActorStatePartition,
 )
 from perdura.kernel.operation.result_storage import HistoryBlob
@@ -124,16 +123,12 @@ def current_state_root(
     position is not the log's high water.
     """
 
-    expected_partitions = {
-        MessageScope.INSTANCE: INSTANCE_STATE_PARTITIONS,
-        MessageScope.CONTEXT: CONTEXT_STATE_PARTITIONS,
-    }[scope]
     actual_names = tuple(str(row[0]) for row in descriptor_rows)
-    if actual_names != tuple(item.value for item in expected_partitions):
+    if actual_names != tuple(item.value for item in CONTEXT_STATE_PARTITIONS):
         raise ValueError(
             "current_state_root: partition catalog does not match Actor scope; "
             f"path={path} scope={scope.value!r} "
-            f"expected={[item.value for item in expected_partitions]!r} "
+            f"expected={[item.value for item in CONTEXT_STATE_PARTITIONS]!r} "
             f"actual={list(actual_names)!r}"
         )
     descriptors = tuple(
@@ -599,10 +594,6 @@ def read_current_state_partitions(
     Of a partition named in `unread_kinds`, the records of those kinds are left
     unread.
     """
-    scope_partitions = {
-        MessageScope.INSTANCE: INSTANCE_STATE_PARTITIONS,
-        MessageScope.CONTEXT: CONTEXT_STATE_PARTITIONS,
-    }[scope]
     validate_existing_store(path)
     connection = sqlite3.connect(readonly_uri(path), uri=True)
     try:
@@ -613,7 +604,7 @@ def read_current_state_partitions(
             scope=scope,
             omitted_partitions=tuple(
                 sorted(
-                    set(scope_partitions).difference(partitions),
+                    set(CONTEXT_STATE_PARTITIONS).difference(partitions),
                     key=lambda item: item.value,
                 )
             ),

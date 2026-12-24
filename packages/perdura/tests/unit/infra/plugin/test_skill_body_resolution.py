@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from helpers.directory_storage_owner import directory_storage_guard
+from helpers.instance_rows import with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
@@ -90,8 +91,9 @@ def test_resolved_skill_body_comes_from_the_catalog_package(tmp_path: Path) -> N
         admitted_for=context_id,
     )
     runtime = MagicMock()
-    runtime.state = build_empty_instance_state().model_copy(
-        update={"plugins": InstancePluginState(packages=(catalog_package,))}
+    runtime.state = with_views(
+        build_empty_instance_state(),
+        plugins=InstancePluginState(packages=(catalog_package,)),
     )
     runtime.instance_resource_service.return_value.read.return_value = package.content
 

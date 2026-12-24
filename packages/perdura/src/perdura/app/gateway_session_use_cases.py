@@ -19,7 +19,6 @@ from perdura.abi.plugin.gateway_profile_generation import (
     GatewayProfileRuntimeStopped,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.gateway_profile_generations import (
     MARK_GATEWAY_PROFILE_RUNTIME_FAILED,
     MARK_GATEWAY_PROFILE_RUNTIME_READY,
@@ -40,6 +39,7 @@ from perdura.kernel.instance.gateways import (
     RemoveGatewaySession,
     UpdateGatewaySession,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
@@ -50,7 +50,7 @@ class BackendGatewayCommandAccess(Protocol):
     """Exact InstanceActor capability required by gateway tool executors."""
 
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
     def command_time(self) -> OccurredAt: ...
 

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
+from helpers.instance_rows import instance_rows
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.email import (
     EmailConnection,
@@ -33,8 +34,8 @@ from perdura.infra.runtime.gateway.email_operation_port import (
     EmailAdapterPort,
     StandardEmailOperationPort,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.instance.gateways import InstanceGatewayState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
@@ -174,7 +175,7 @@ async def test_owner_configuration_failure_retains_rows_and_restores_another_con
         _connection(healthy, "healthy@example.test"),
     )
     runtime = _Runtime(
-        InstanceState(
+        instance_rows(
             settings=InstanceSettingsState(),
             gateways=InstanceGatewayState(email_connections=connections),
         )
@@ -232,7 +233,7 @@ async def test_mismatched_restore_revokes_adapter_and_remains_unavailable():
     owner = IMProfileOwner.context(ContextId("owner"))
     connection = _connection(owner, "retained@example.test")
     runtime = _Runtime(
-        InstanceState(
+        instance_rows(
             settings=InstanceSettingsState(),
             gateways=InstanceGatewayState(email_connections=(connection,)),
         )

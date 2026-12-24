@@ -65,8 +65,8 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.delivery.models import DeliveryAbandonReason, DeliveryPhase
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.email.microsoft_oauth import MicrosoftMailConfig
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (

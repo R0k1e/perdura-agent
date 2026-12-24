@@ -46,8 +46,8 @@ from perdura.abi.plugin.permission import (
     SecretBindingPermissionObject,
 )
 from perdura.abi.tool.control_status import ControlState
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId as NativeContextId
 from perdura.sdk import ContextId
 from returns.result import Success

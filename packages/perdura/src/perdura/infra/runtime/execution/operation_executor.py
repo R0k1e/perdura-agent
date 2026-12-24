@@ -257,7 +257,6 @@ from perdura.infra.runtime.object_grant import (
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.held_reply import (
     answers_a_person,
     require_held_user_reply,
@@ -298,6 +297,7 @@ from perdura.kernel.execution.observation_shown_messages import (
     SHOW_OBSERVATION,
     PublishObservationShown,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_by_id
@@ -462,7 +462,7 @@ class RunOperationServices:
     interaction_support: InteractionSupportPort
     live_permissions: LivePermissionResolver
     im_admission: RunIMAdmission
-    instance_state: Callable[[], InstanceState]
+    instance_state: Callable[[], InstanceRows]
     settings: SettingsUseCases
     public_base_url: str
     endpoint_limit: int

@@ -68,7 +68,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     RetainedFilesystemDirectory,
     retain_host_directory,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -79,6 +78,7 @@ from perdura.kernel.context.filesystem_sources import (
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.run.runtime_projection import (
     with_run_security,
     work_flags,
@@ -709,7 +709,7 @@ class FileWatchAuthority:
     coordinator: ContextAdmissionCoordinator
     filesystems: CurrentRunFilesystem
     directories: ContextDirectories
-    instance: Callable[[], InstanceState]
+    instance: Callable[[], InstanceRows]
     profile: RunSandboxProfileResolver
     approval_grants: HostApprovalGrants
     _resources: dict[tuple[ContextId, SubscriptionId], _WatchResource] = field(

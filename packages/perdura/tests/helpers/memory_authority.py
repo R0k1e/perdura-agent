@@ -91,6 +91,7 @@ from helpers.context_execution import (
     bind_responsible,
     responsible_descriptor,
 )
+from helpers.instance_rows import with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.python_values import encoded_python_value
 
@@ -232,12 +233,11 @@ class MemorySnapshots:
             )
             for record in (source, *callers)
         )
-        self.instance = build_empty_instance_state().model_copy(
-            update={
-                "contexts": ContextDirectory(
-                    personal_context_id=MEMORY_SHARED, entries=entries
-                )
-            }
+        self.instance = with_views(
+            build_empty_instance_state(),
+            contexts=ContextDirectory(
+                personal_context_id=MEMORY_SHARED, entries=entries
+            ),
         )
 
     async def read_resource_grants(

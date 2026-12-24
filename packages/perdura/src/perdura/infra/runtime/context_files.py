@@ -16,7 +16,6 @@ from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.read_cursor_commands import AdvanceChannelReadCursor
 from perdura.kernel.communication.stored_messages import StoredMessageReads
@@ -25,6 +24,7 @@ from perdura.kernel.context.lifecycle_commands import ReopenContext, RequestCont
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
@@ -72,7 +72,7 @@ class LocalContextFileRuntime:
         self._deadline = deadline
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._instance.state
 
     async def request_close_reconciliation(self, context_id: ContextId) -> None:

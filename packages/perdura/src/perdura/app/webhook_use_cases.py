@@ -19,7 +19,7 @@ from perdura.contracts.webhooks import (
     WebhookIngressRequest,
     WebhookResult,
 )
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.webhooks import (
     RECEIVE_WEBHOOK_DELIVERY,
     ReceiveWebhookDelivery,
@@ -51,7 +51,7 @@ _RECORDED_HEADERS = frozenset((*_DELIVERY_HEADERS, "content-type", "x-github-eve
 
 class WebhookRuntime(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
     def command_time(self) -> OccurredAt: ...
 
