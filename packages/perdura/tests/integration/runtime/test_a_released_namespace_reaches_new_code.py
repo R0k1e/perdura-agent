@@ -20,7 +20,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.conversation_runs import post_directed_message
-from helpers.host_context_observation import parked, wait_for_context_state
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
@@ -102,7 +102,13 @@ def _released_names(scenario: str, context_id: ContextId) -> frozenset[str] | No
     ]
     return frozenset(
         {
-            *(item["public_path"] for item in observation["variables"]),
+            # A value the released build could not keep, such as a closed file,
+            # was never in the generation; its name is not restored.
+            *(
+                item["public_path"]
+                for item in observation["variables"]
+                if item.get("checkpoint_omission") is None
+            ),
             *(item["public_path"] for item in observation["functions"]),
             *(
                 item["public_path"]
@@ -138,7 +144,9 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
     shutil.copytree(_RELEASED / scenario / "instance", root)
     contexts = _context_ids(scenario)
     assert contexts
-    turns = (_LISTS_NAMES, _LISTED) * len(contexts)
+    # Turns are served in one queue to whichever Agent asks; an Agent the
+    # upgrade wakes on its own takes some, so there are more than one each.
+    turns = (_LISTS_NAMES, _LISTED) * (3 * len(contexts))
     async with scripted_inference(root, monkeypatch, turns):
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
@@ -175,8 +183,7 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                 listed = await wait_for_context_state(
                     server,
                     context_id=context_id,
-                    predicate=lambda current: _listed(current) is not None
-                    and parked(current),
+                    predicate=lambda current: _listed(current) is not None,
                     what=f"the Agent of {context_id} to list its names",
                 )
                 names = _listed(listed)
