@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS
+from perdura.abi.execution.sandbox_policy import ApprovalPolicy, SandboxMode
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
@@ -142,6 +142,12 @@ from .retired import captured_payload, drop_retired, stored_under, write_retired
 
 _LEGACY = "context.legacy_execution"
 _RUN_CONFIGURATION = "context.run_configuration"
+# The flags work goes on under when its Run's configuration is lost: never
+# more than its request had.
+_NARROWEST_FLAGS: JsonObject = {
+    "sandbox": SandboxMode.READ_ONLY.value,
+    "approval": ApprovalPolicy.NEVER.value,
+}
 _CONFIGURATION_PART = "context.run_configuration_part"
 # Where a released build kept Operations: the current ones, and every one.
 _CURRENT_OPERATIONS = stored_under(CONTEXT_CURRENT_OPERATION)
@@ -485,7 +491,7 @@ def _admission(
     *,
     asked_a_model: bool,
     goal_revision: int,
-    interaction_mode: str | None,
+    configured: _Configured,
 ) -> InferenceAdmission | None:
     invocation = run.invocation
     request = invocation.input_message_id
@@ -509,11 +515,11 @@ def _admission(
             "configuration_ref": RunConfigurationRef.model_validate(
                 run.configuration_ref
             ),
-            "request_flags": NO_REQUEST_FLAGS,
+            "request_flags": configured.request_flags,
             "permission_goal_epoch": run.permission_goal_epoch,
             "goal_revision": goal_revision,
             "maintenance": _idle_maintenance(invocation),
-            "interaction_mode": interaction_mode,
+            "interaction_mode": configured.interaction_mode,
             "responsible_endpoint_id": run.responsible_endpoint_id,
             "execution_skills": run.execution_skills,
             "lifecycle": ending.lifecycle,
@@ -883,7 +889,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
     }
     control = _pending_control(connection)
     revisions = _goal_revisions(connection)
-    modes = _interaction_modes(connection)
+    configurations = _configurations(connection)
     settlements: list[tuple[Command, tuple[Message, ...]]] = []
     step_by_id = {step.step_id: step for step in steps}
     models: dict[str, NativeOperationRecord] = {}
@@ -1002,7 +1008,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                     names.get(run_id),
                     asked_a_model=run_id in per_run,
                     goal_revision=revisions(run),
-                    interaction_mode=modes(run),
+                    configured=configurations(run),
                 )
             )
             is not None
@@ -1092,12 +1098,21 @@ def _goal_revisions(connection: sqlite3.Connection) -> Callable[[_Run], int]:
     return revision
 
 
-def _interaction_modes(connection: sqlite3.Connection) -> Callable[[_Run], str | None]:
-    """The mode each released Run's Inferences were admitted under.
+@dataclass(frozen=True)
+class _Configured:
+    """What a released Run's configuration says about how it may act."""
 
-    A Run whose configuration states none is interactive, as a native
-    admission records it; one whose configuration the store does not hold
-    states nothing that can be proven.
+    interaction_mode: str | None
+    request_flags: JsonObject
+
+
+def _configurations(connection: sqlite3.Connection) -> Callable[[_Run], _Configured]:
+    """How each released Run's Inferences were admitted.
+
+    A Run whose configuration states no mode is interactive, and only a
+    sandbox or approval set on the Context itself is its own, as a Run is read
+    after a restart. A Run whose configuration the store does not hold states
+    no mode and asks for the narrowest flags.
     """
 
     stored = {key: record for key, record in _payloads(connection, _RUN_CONFIGURATION)}
@@ -1106,27 +1121,40 @@ def _interaction_modes(connection: sqlite3.Connection) -> Callable[[_Run], str |
         for key, record in _payloads(connection, _CONFIGURATION_PART)
     }
 
-    def mode(run: _Run) -> str | None:
-        digest = run.configuration_ref.get("sha256")
-        record = stored.get(str(digest))
-        if record is None:
-            return None
-        settings: JsonValue = None
-        if "reference" in record:
-            fields = record.get("fields")
-            named = record.get("parts")
-            if isinstance(fields, dict) and "settings" in fields:
-                settings = fields["settings"]
-            elif isinstance(named, dict) and isinstance(named.get("settings"), str):
-                settings = parts.get(str(named["settings"]))
-        else:
-            settings = record.get("settings")
-        chosen = (
-            settings.get("interaction_mode") if isinstance(settings, dict) else None
-        )
-        return str(chosen) if isinstance(chosen, str) else "interactive"
+    def field(record: JsonObject, name: str) -> JsonValue:
+        if "reference" not in record:
+            return record.get(name)
+        fields = record.get("fields")
+        named = record.get("parts")
+        if isinstance(fields, dict) and name in fields:
+            return fields[name]
+        if isinstance(named, dict) and isinstance(named.get(name), str):
+            return parts.get(str(named[name]))
+        return None
 
-    return mode
+    def configured(run: _Run) -> _Configured:
+        record = stored.get(str(run.configuration_ref.get("sha256")))
+        if record is None:
+            return _Configured(None, _NARROWEST_FLAGS)
+        settings = field(record, "settings")
+        origins = field(record, "setting_origins")
+        if not isinstance(settings, dict) or not isinstance(origins, list):
+            raise ValueError("A released Run configuration states its settings")
+        own = {
+            str(item["name"])
+            for item in origins
+            if isinstance(item, dict) and item.get("scope") == "context"
+        }
+        mode = settings.get("interaction_mode")
+        return _Configured(
+            str(mode) if isinstance(mode, str) else "interactive",
+            {
+                name: settings.get(name) if name in own else None
+                for name in ("sandbox", "approval")
+            },
+        )
+
+    return configured
 
 
 def _replaces_instructions(payload: object) -> bool:
