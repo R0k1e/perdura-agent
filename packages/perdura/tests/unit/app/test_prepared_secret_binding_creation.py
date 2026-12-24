@@ -16,8 +16,7 @@ from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import builtin_registry
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness, _Materializer, _Runtime
-from helpers.declared_waker_fixtures import exit_command, state_with_active_step
-from helpers.historical_step_commands import RECORD_STEP_EXIT
+from helpers.live_code_run import CODE_CLAIM, CODE_RUN
 from helpers.native_filesystem_views import HeldViewLookup
 from helpers.native_run_communication import (
     NoExternalInteraction,
@@ -26,10 +25,11 @@ from helpers.native_run_communication import (
 )
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.process_scratch import process_scratch_for_tests
-from helpers.python_values import python_value_ref
+from helpers.python_values import encoded_python_value
 from helpers.requester_approval import UnexpectedRequesterApprovalTargets
 from helpers.run_operation_services import file_watch_authority
 from helpers.setup_service import FakeInstanceActorRef
+from helpers.upgraded_history import upgraded_state
 from perdura.abi.context_resources import (
     ContextResourceGrant,
     ResourceAudience,
@@ -44,8 +44,8 @@ from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationPhase,
-    StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
     SyscallName,
@@ -138,22 +138,31 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
 )
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
+from perdura.kernel.context.code_run_definitions import (
+    SETTLE_CODE_RUN,
+    SettleCodeRun,
+)
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+    ContextInferenceOrigin,
+    InferenceLifecycle,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.plugin_commands import (
     BindContextPlugin,
     ConfigureContextPlugin,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import WorkState
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.commands import RunReturn
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -226,6 +235,62 @@ class NativePorts:
         )
 
 
+def _with_calling_code(
+    state: ContextState, origin: ContextInferenceOrigin | None = None
+) -> ContextState:
+    """The Context while its code runs, submitted by the Inference of `origin`."""
+
+    context_id = state.record.context_id
+    goal = state.code_runs.goal_revision.value
+    return state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={
+                    "pending": (
+                        CodeRunSubmission(
+                            code_run_id=CODE_RUN,
+                            context_id=context_id,
+                            canonical_code="pass",
+                            inputs=CodeRuntimePreparation(
+                                args=encoded_python_value({})
+                            ),
+                            goal_revision=goal,
+                            inference_origin=origin,
+                        ),
+                    ),
+                    "running": (
+                        CodeRunClaim(
+                            code_run_id=CODE_RUN,
+                            context_id=context_id,
+                            claim_id=CODE_CLAIM,
+                            goal_revision=goal,
+                        ),
+                    ),
+                }
+            )
+        }
+    )
+
+
+def _working(state: ContextState) -> ContextState:
+    """The Context whose open Inference submitted the code that runs."""
+
+    state = upgraded_state(state)
+    admission = state.code_runs.admissions[-1]
+    admission = admission.model_copy(
+        update={
+            "origin": admission.origin.model_copy(update={"run_id": None}),
+            "lifecycle": InferenceLifecycle(),
+        }
+    )
+    state = state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(update={"admissions": (admission,)})
+        }
+    )
+    return _with_calling_code(state, admission.origin)
+
+
 ProfileSetup = Callable[
     [
         ContextPluginUseCases,
@@ -269,24 +334,14 @@ async def _fixture(
             )
         family, communication, _ = families(root)
         if parent_context_id is not None:
-            parent = runtime.states[parent_context_id].record
             child = family.state.record.model_copy(
                 update={"parent_context_id": parent_context_id}
             )
             family.state = family.state.model_copy(update={"record": child})
-            family.state = family.state.with_execution(
-                run_by_id(family.state, family.run_id).model_copy(
-                    update={
-                        "configuration": resolve_context(
-                            ContextLineage(nodes=(parent, child))
-                        )
-                    }
-                )
-            )
-        runtime.states[family.context_id] = family.state
+        runtime.states[family.context_id] = _working(family.state)
         caller = ContextCaller(
             context_id=family.context_id,
-            run_id=family.run_id,
+            run_id=None,
             operation_id=OperationId("native-store-source"),
         )
         target = ContextId("parent") if foreign else caller.context_id
@@ -307,7 +362,7 @@ async def _fixture(
             operation_id=caller.operation_id,
             context_id=caller.context_id,
             run_id=caller.run_id,
-            origin=StepOperationOrigin(step_id=family.step_id),
+            origin=CodeRunOperationOrigin(claim_message_id=CODE_CLAIM),
             host_handle_source_operation_id=None,
             request=recorded,
             request_message_id=MessageId("native-store-request"),
@@ -404,8 +459,8 @@ async def _fixture(
             commands=ports,
             coordinator=runtime.coordinator,
             context_id=caller.context_id,
-            origin_run_id=caller.run_id,
-            origin_step_id=family.step_id,
+            origin_run_id=None,
+            origin_step_id=None,
             operation_id=caller.operation_id,
             operation_origin=source.origin,
             instance_root=root,
@@ -434,7 +489,7 @@ async def _fixture(
             workspace_context_id=None,
             context_lineage=(caller.context_id,),
             run_id=caller.run_id,
-            step_id=family.step_id,
+            step_id=None,
             operation_id=caller.operation_id,
             operation_origin=source.origin,
             request=recorded,
@@ -448,7 +503,7 @@ async def _fixture(
             environment_root=root / "environment",
             media_inputs_root=root / "media",
             shared_dir=root / "shared",
-            settings=run_by_id(family.state, caller.run_id).configuration.settings,
+            settings=queries.resident_configuration(caller.context_id).settings,
             effective_sandbox_profile=profile,
             process_boundary=SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
@@ -1989,11 +2044,11 @@ async def _native_search_profile(
             plugin_version=str(model_package.manifest.version),
         ).registry_key
         # Bind the actual packaged provider declaration in its actual native scope.
-        (spec,) = materializer.registry.list_plugin_providers_for_owner("litellm")
-        materializer.registry.register_provider(
+        (spec,) = materializer.registry.provider_registry.specs_for_owner("litellm")
+        materializer.registry.provider_registry.register(
             spec, owner=model_owner, scope=(OwnerScopeKind.CONTEXT, context_id)
         )
-        model_id = runtime.states[context_id].runs[-1].driver.model_id
+        model_id = runtime.states[context_id].code_runs.admissions[-1].model_id
         assert model_id is not None
         await settings.patch_instance(
             instance,
@@ -2111,9 +2166,8 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             target = selected.target
             binding = selected.credential
         else:
-            model_id = run_by_id(
-                runtime.states[caller.context_id], caller.run_id
-            ).driver.model_id
+            admission = runtime.states[caller.context_id].code_runs.admissions[-1]
+            model_id = admission.model_id
             assert model_id is not None
             model = selected_provider_model_metadata(runtime.state.settings, model_id)
             assert model is not None and model.api_key_binding is not None
@@ -2218,27 +2272,21 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
         )
         assert resolver.resolve(str(binding.name)) == expected
         if change in {"goal-settled", "continuing-parent-settled"}:
-            # A return settles only with no WorkItem open; the long history's
-            # plan is not this case's subject.
-            runtime.states[caller.context_id] = runtime.states[
-                caller.context_id
-            ].model_copy(update={"work": WorkState()})
             state = runtime.states[caller.context_id]
-            source = state.operations.get(caller.operation_id)
-            assert source is not None
-            command_id = CommandId("return-search-owning-goal")
-            # The native exit command ends the Run; its Context keeps its grants.
-            returned = exit_command(
-                transition=RunReturn(value=python_value_ref("native-search-return"))
-            ).model_copy(
-                update={
-                    "context_id": caller.context_id,
-                    "run_id": caller.run_id,
-                    "step_id": source.origin.step_id,
-                    "attempt": state.step(source.origin.step_id).attempt,
-                    "message_id": derive_message_id(command_id, 0),
-                    "occurred_at": runtime.command_time(),
-                }
+            (claim,) = state.code_runs.running
+            command_id = CommandId("end-search-owning-code")
+            # The end of the code ends no Handle it started; the grants stay.
+            returned = SettleCodeRun(
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=runtime.command_time(),
+                source=RuntimeMessageSource(
+                    kind=MessageSourceKind.RUNTIME,
+                    content_authority=MessageAuthority.RUNTIME,
+                    component_id=RuntimeComponentId("native-search-code-end"),
+                ),
+                settlement=CodeRunSettlement(
+                    claim=claim, outcome=CodeRunOutcome.SUCCEEDED
+                ),
             )
             previous_epoch = state.record.permission_goal_epoch
             async with runtime.hold():
@@ -2246,7 +2294,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                     caller.context_id,
                     Command(
                         command_id=command_id,
-                        name=RECORD_STEP_EXIT,
+                        name=SETTLE_CODE_RUN,
                         data=returned,
                     ),
                 )
@@ -2412,16 +2460,12 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 is OperationPhase.SETTLED
             )
         elif change == "wrong-owner":
-            # This distinct source has a genuinely admitted Run and started Step.
-            foreign = state_with_active_step()
-            foreign_id = foreign.record.context_id
+            # Code that really runs in another Context makes this call.
+            foreign_id = ContextId("parent")
             assert foreign_id != caller.context_id
-            assert foreign_id not in runtime.states
-            runtime.states[foreign_id] = foreign
-            foreign_run = foreign.runs[-1].invocation.run_id
-            foreign_step = foreign.steps[-1].step_id
+            runtime.states[foreign_id] = _with_calling_code(runtime.states[foreign_id])
             foreign_operation = OperationId("foreign-search-source")
-            origin = StepOperationOrigin(step_id=foreign_step)
+            origin = source.origin
             source_command = CommandId("foreign-search-request")
             start_command = CommandId("foreign-search-started")
             async with runtime.hold():
@@ -2432,7 +2476,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                         name=RECORD_SYSCALL_REQUEST,
                         data=RecordSyscallRequest(
                             context_id=foreign_id,
-                            run_id=foreign_run,
+                            run_id=None,
                             operation_id=foreign_operation,
                             origin=origin,
                             host_handle_source_operation_id=None,
@@ -2462,14 +2506,12 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             operations = replace(
                 operations,
                 context_id=foreign_id,
-                origin_run_id=foreign_run,
-                origin_step_id=foreign_step,
                 operation_id=foreign_operation,
                 operation_origin=origin,
             )
             source = runtime.states[foreign_id].operations.get(foreign_operation)
             assert source is not None and source.phase is OperationPhase.EXECUTING
-            assert source.context_id == foreign_id and source.run_id == foreign_run
+            assert source.context_id == foreign_id and source.run_id is None
             # The same live source passes the ordinary materializer's source check.
             before_empty = (len(reads), len(writes), len(batches))
             await operations.materialize_secrets(

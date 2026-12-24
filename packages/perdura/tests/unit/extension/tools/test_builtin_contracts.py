@@ -20,13 +20,12 @@ def _registry() -> PluginRegistry:
 
 
 def _visible_tool_names(registry: PluginRegistry) -> set[str]:
-    names: set[str] = set()
-    for module_name, tool_classes in registry.discover_modules().items():
-        for tool_class in tool_classes:
-            names.add(f"{module_name}.{tool_class.contract.name}")
-    for tool_class in registry.discover_top_level_tools():
-        names.add(tool_class.contract.name)
-    return names
+    specs = registry.iter_tool_specs()
+    return {
+        f"{module.module_name}.{tool.contract.name}"
+        for module in registry.sandbox_modules(specs)
+        for tool in module.tools
+    } | {tool.contract.name for tool in registry.sandbox_top_level_tools(specs)}
 
 
 def _visible_handle_methods(registry: PluginRegistry) -> set[str]:

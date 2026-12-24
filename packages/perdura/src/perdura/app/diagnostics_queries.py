@@ -24,7 +24,6 @@ from perdura.app.application_boundary import (
     boundary_result,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
-from perdura.app.step_code_runs import recorded_span, recorded_span_name
 from perdura.contracts.dashboard.attention import DashboardAttentionListResponse
 from perdura.contracts.dashboard.diagnostics import (
     DashboardContextObservabilityView,
@@ -40,6 +39,26 @@ from perdura.contracts.dashboard.observability import (
 )
 from perdura.primitive.identities import ContextId, InferenceAddress
 from returns.result import Failure, Result
+
+
+def _recorded_span_name(name: str) -> str:
+    """A span a released build recorded for a Step, named as its CodeRun's."""
+
+    if name == "step" or name.startswith("step."):
+        return f"code_run{name.removeprefix('step')}"
+    return name
+
+
+def _recorded_span(span: SpanRecord) -> SpanRecord:
+    return span.model_copy(
+        update={
+            "name": _recorded_span_name(span.name),
+            "attributes": {
+                name.replace("perdura.step_", "perdura.code_run_"): value
+                for name, value in span.attributes.items()
+            },
+        }
+    )
 
 
 class DiagnosticsReadPort(Protocol):
@@ -178,7 +197,7 @@ class DiagnosticsQueries:
             return DashboardTraceSummaryListResponse(
                 root=tuple(
                     trace.model_copy(
-                        update={"root_name": recorded_span_name(trace.root_name)}
+                        update={"root_name": _recorded_span_name(trace.root_name)}
                     )
                     for trace in await self._reads.traces(
                         context_id=context_id, inference_id=inference_id, limit=limit
@@ -194,7 +213,7 @@ class DiagnosticsQueries:
         async def read():
             return DashboardTraceSpanListResponse(
                 root=tuple(
-                    recorded_span(span)
+                    _recorded_span(span)
                     for span in await self._reads.trace_detail(trace_id)
                 )
             )

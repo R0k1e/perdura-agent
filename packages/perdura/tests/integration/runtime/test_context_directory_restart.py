@@ -84,10 +84,7 @@ from perdura.kernel.instance.context_provisioning_commands import (
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import (
@@ -635,11 +632,6 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                     assert fetched.headers["content-type"].startswith("text/plain")
 
 
-class NativePublications:
-    async def load_current(self, state: BaseModel):
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
-
-
 @dataclass(frozen=True)
 class NativeArtifacts:
     instance_root: Path
@@ -656,7 +648,7 @@ class NativeArtifacts:
         for definition in context_message_definitions():
             registry.register(definition)
         registry.close()
-        definitions, installer = compose_effective_message_definition_registry(registry)
+        definitions = EffectiveMessageDefinitionRegistry(registry)
         commands = CommandDefinitionRegistry()
         for definition in context_command_definitions(
             ExecutionConfig(runtime_operation_timeout_seconds=5),
@@ -677,6 +669,5 @@ class NativeArtifacts:
         return ContextActorArtifacts(
             commands=commands,
             message_definitions=definitions,
-            publication_loader=NativePublications(),
-            publication_installer=installer,
+            require_packages=lambda state: None,
         )

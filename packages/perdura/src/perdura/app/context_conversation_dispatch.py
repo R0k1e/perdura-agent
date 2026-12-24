@@ -13,7 +13,6 @@ from perdura.abi.execution.context_operations import (
     ContextSendRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOrigin,
@@ -91,8 +90,6 @@ from perdura.kernel.context.conversation import (
     RunCommunicationOrigin,
 )
 from perdura.kernel.context.conversation_projection import (
-    conversation_candidate_runs,
-    conversation_origin_can_be_admitted,
     is_completed_blocking_approval_reply,
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
@@ -108,7 +105,7 @@ from perdura.kernel.context.received_message import (
     ContextMessageReceived,
     ReceiveContextMessage,
 )
-from perdura.kernel.context.request_flags import posted_flags, posting_request
+from perdura.kernel.context.request_flags import posted_flags
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
@@ -126,8 +123,6 @@ from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.inputs import conversation_input
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wakes import context_input_wakes
-from perdura.kernel.legacy import runs as legacy_runs
-from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -138,13 +133,9 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.messaging.message_log import MessageLogPage
-from perdura.kernel.run.final_failure import awaits_system_recovery, steps_ended
 from perdura.kernel.run.maintenance_round import (
     idle_maintenance_inference_id,
-    idle_maintenance_run_id,
-    is_idle_maintenance,
 )
-from perdura.kernel.run.models import MUTATING_RUN_PHASES
 from perdura.kernel.run.runtime_projection import (
     code_call_security,
     flags_for_a_child,
@@ -160,21 +151,18 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     RuntimeComponentId,
     WorkItemId,
 )
 
 
-def _controlled_phase(state: ContextState) -> str | None:
+def _controlled_phase(state: ContextState) -> InferencePhase | None:
     admission = controlled_inference(state)
-    if admission is not None and admission.lifecycle is not None:
-        return admission.lifecycle.phase.value
-    identity = state.record.control_execution_id
-    if identity is None:
-        return None
-    position = run_position(state, identity)
-    return None if position is None else legacy_runs.run_at(state, position).phase.value
+    return (
+        None
+        if admission is None or admission.lifecycle is None
+        else admission.lifecycle.phase
+    )
 
 
 def _needs_history(
@@ -198,13 +186,11 @@ def _goes_on(state: ContextState, item: InboxEntry) -> bool:
 def _message_may_be_admitted(
     state: ContextState,
     item: InboxEntry,
-    resume_wake: MessageId | None,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> bool:
     """Whether a pending message from someone else may start or join an inference.
 
-    It must still wake the model and must not belong to an execution it
-    joins instead, such as a retained Run it answers.
+    It must still wake the model.
     """
 
     if item.channel_id is None or not item.unowned:
@@ -213,16 +199,6 @@ def _message_may_be_admitted(
     return (
         posted.sender_endpoint_id != context_endpoint_id(state.record.context_id)
         and not is_completed_blocking_approval_reply(state, posted)
-        and not conversation_candidate_runs(state, posted)
-        and conversation_origin_can_be_admitted(
-            state,
-            RunCommunicationOrigin(
-                channel_id=item.channel_id,
-                source_context_id=item.source_context_id,
-                message_id=item.source_message_id,
-            ),
-            resume_wake,
-        )
         and context_input_wakes(state, item.message_id, definitions)
     )
 
@@ -230,7 +206,6 @@ def _message_may_be_admitted(
 def _claimed_beside(
     state: ContextState,
     lead: InboxEntry,
-    resume_wake: MessageId | None,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[MessageId, ...]:
     """Every other pending input the inference a message leads claims with it.
@@ -255,7 +230,7 @@ def _claimed_beside(
         and (
             item.message_id in events
             if item.channel_id is None
-            else _message_may_be_admitted(state, item, resume_wake, definitions)
+            else _message_may_be_admitted(state, item, definitions)
         )
     )
 
@@ -430,158 +405,104 @@ class ContextConversationDispatcher:
             if state.code_runs.active_inference() is not None:
                 return
             deferred: tuple[InboxEntry, ...] = ()
-            if not any(
-                run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
-                and state.code_runs.admission_for_legacy_run(run.invocation.run_id)
-                is None
-                for run in legacy_runs.retained_runs(state)
+            if (
+                isinstance(state, CurrentContextState)
+                and holds_input_to_judge(state)
+                and _needs_history(state, self._definitions(context_id))
             ):
-                if (
-                    isinstance(state, CurrentContextState)
-                    and holds_input_to_judge(state)
-                    and _needs_history(state, self._definitions(context_id))
-                ):
-                    state = await self._contexts.snapshot(context_id)
-                elif (
-                    not isinstance(state, CurrentContextState)
-                    and not state.holds_whole_history
-                    and _needs_history(state, self._definitions(context_id))
-                ):
-                    # The owner holds its history with only some Messages.
-                    state = await self._contexts.snapshot(context_id)
-                triggered = {
-                    run.invocation.wake_message_id
-                    for run in legacy_runs.retained_runs(state)
-                }
-                triggered.update(
-                    admission.request_message_id
-                    for admission in state.code_runs.admissions
+                state = await self._contexts.snapshot(context_id)
+            elif (
+                not isinstance(state, CurrentContextState)
+                and not state.holds_whole_history
+                and _needs_history(state, self._definitions(context_id))
+            ):
+                # The owner holds its history with only some Messages.
+                state = await self._contexts.snapshot(context_id)
+            triggered = {
+                admission.request_message_id for admission in state.code_runs.admissions
+            }
+            waiting = _waits_for_maintenance(state)
+            opening = (
+                (state.record.creation_message_id or state.record.opened_message_id)
+                if not state.code_runs.admissions
+                and (
+                    state.record.creation_message_id is not None
+                    or (
+                        state.record.layer is not AgentRole.PERSONAL
+                        and bool(state.record.instructions.strip())
+                    )
                 )
-                waiting = _waits_for_maintenance(state)
-                opening = (
-                    (state.record.creation_message_id or state.record.opened_message_id)
-                    if not legacy_runs.retained_runs(state)
-                    and not state.code_runs.admissions
-                    and (
-                        state.record.creation_message_id is not None
-                        or (
-                            state.record.layer is not AgentRole.PERSONAL
-                            and bool(state.record.instructions.strip())
-                        )
-                    )
-                    else None
+                else None
+            )
+            resume = (
+                state.record.control_message_id
+                if state.record.control_action is ContextControlAction.RESUME
+                and state.record.control_message_id not in triggered
+                and _controlled_phase(state) is InferencePhase.PAUSED
+                else None
+            )
+            retry = (
+                state.record.control_message_id
+                if state.record.control_action is ContextControlAction.RETRY
+                and state.record.control_message_id not in triggered
+                and _controlled_phase(state) is InferencePhase.FAILED
+                else None
+            )
+            pending_conversation = any(
+                item.channel_id is not None
+                and state.communication.posted_message(
+                    item.source_message_id
+                ).sender_endpoint_id
+                != context_endpoint_id(context_id)
+                and item.unowned
+                for item in state.inbox.entries
+            )
+            if (
+                resume is not None
+                and state.record.control_occurred_at is not None
+                and not pending_conversation
+            ):
+                await self._admit_wake(state, resume, state.record.control_occurred_at)
+            elif (
+                retry is not None
+                and state.record.control_occurred_at is not None
+                and not pending_conversation
+            ):
+                await self._admit_wake(state, retry, state.record.control_occurred_at)
+            elif events := tuple(
+                item
+                for item in pending_context_event_origins(
+                    state, self._definitions(context_id)
                 )
-                resume = (
-                    state.record.control_message_id
-                    if state.record.control_action is ContextControlAction.RESUME
-                    and state.record.control_message_id not in triggered
-                    and (
-                        state.record.control_execution_id is not None
-                        or state.record.control_inference_id is not None
-                    )
-                    and _controlled_phase(state) == InferencePhase.PAUSED.value
-                    else None
+                if item.message_id not in waiting
+            ):
+                # One inference reads every waking input pending now, such
+                # as the settlements of all the code a Host stop ended. A
+                # pending message leads it: its inference claims them, and
+                # they wake one only if it does not come. Work to go on,
+                # such as that of an inference that ran full, keeps its own
+                # inference first.
+                if pending_conversation and not any(
+                    _goes_on(state, item) for item in events
+                ):
+                    deferred = events
+                else:
+                    await self._admit_events(state, events)
+            elif opening is not None and not (
+                pending_conversation and state.record.layer is AgentRole.WORKSPACE
+            ):
+                await self._admit_wake(
+                    state, opening, self._directory_occurrence(state)
                 )
-                retry = (
-                    state.record.control_message_id
-                    if state.record.control_action is ContextControlAction.RETRY
-                    and state.record.control_message_id not in triggered
-                    and (
-                        state.record.control_execution_id is not None
-                        or state.record.control_inference_id is not None
-                    )
-                    and _controlled_phase(state) == InferencePhase.FAILED.value
-                    else None
+            elif (
+                not pending_conversation
+                and not waiting
+                and (reminder := idle_work_reminder(state)) is not None
+            ):
+                await self._commands.submit_held(
+                    context_id, reminder, deadline=self._deadline()
                 )
-                pending_conversation = any(
-                    item.channel_id is not None
-                    and state.communication.posted_message(
-                        item.source_message_id
-                    ).sender_endpoint_id
-                    != context_endpoint_id(context_id)
-                    and item.unowned
-                    and conversation_origin_can_be_admitted(
-                        state,
-                        RunCommunicationOrigin(
-                            channel_id=item.channel_id,
-                            source_context_id=item.source_context_id,
-                            message_id=item.source_message_id,
-                        ),
-                        resume,
-                    )
-                    for item in state.inbox.entries
-                )
-                if (
-                    resume is not None
-                    and state.record.control_occurred_at is not None
-                    and not pending_conversation
-                ):
-                    await self._admit_wake(
-                        state, resume, state.record.control_occurred_at
-                    )
-                elif (
-                    retry is not None
-                    and state.record.control_occurred_at is not None
-                    and not pending_conversation
-                ):
-                    await self._admit_wake(
-                        state, retry, state.record.control_occurred_at
-                    )
-                elif (
-                    legacy_runs.retained_runs(state)
-                    and not state.code_runs.admissions
-                    and awaits_system_recovery(legacy_runs.retained_runs(state)[-1])
-                ):
-                    # First of all inputs: the replacement answers what its Run
-                    # was started for, and reads what arrived since beside it.
-                    failed = legacy_runs.retained_runs(state)[-1]
-                    if (
-                        failed.transition_message_id is None
-                        or failed.transitioned_at is None
-                    ):
-                        raise ValueError(
-                            "Recovery requires committed execution failure evidence"
-                        )
-                    await self._admit_wake(
-                        state,
-                        failed.transition_message_id,
-                        failed.transitioned_at,
-                        recovery_of=failed.invocation.run_id,
-                    )
-                elif events := tuple(
-                    item
-                    for item in pending_context_event_origins(
-                        state, self._definitions(context_id)
-                    )
-                    if item.message_id not in waiting
-                ):
-                    # One inference reads every waking input pending now, such
-                    # as the settlements of all the code a Host stop ended. A
-                    # pending message leads it: its inference claims them, and
-                    # they wake one only if it does not come. Work to go on,
-                    # such as that of an inference that ran full, keeps its own
-                    # inference first.
-                    if pending_conversation and not any(
-                        _goes_on(state, item) for item in events
-                    ):
-                        deferred = events
-                    else:
-                        await self._admit_events(state, events)
-                elif opening is not None and not (
-                    pending_conversation and state.record.layer is AgentRole.WORKSPACE
-                ):
-                    await self._admit_wake(
-                        state, opening, self._directory_occurrence(state)
-                    )
-                elif (
-                    not pending_conversation
-                    and not waiting
-                    and (reminder := idle_work_reminder(state)) is not None
-                ):
-                    await self._commands.submit_held(
-                        context_id, reminder, deadline=self._deadline()
-                    )
-                state = await self._contexts.current(context_id)
+            state = await self._contexts.current(context_id)
             if state.code_runs.active_inference() is not None:
                 return
             for pending in state.inbox.entries:
@@ -600,13 +521,6 @@ class ContextConversationDispatcher:
                     continue
                 # A Context admits one execution at a time: an input that does
                 # not join the admitted one, such as a Maintenance, follows it.
-                # An input a live Run recorded before native execution would
-                # answer waits for that Run to end.
-                if conversation_candidate_runs(current, posted) or any(
-                    run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
-                    for run in legacy_runs.retained_runs(current)
-                ):
-                    continue
                 origin = RunCommunicationOrigin(
                     channel_id=actual.channel_id,
                     source_context_id=actual.source_context_id,
@@ -616,20 +530,11 @@ class ContextConversationDispatcher:
                     current.record.control_message_id
                     if current.record.control_action is ContextControlAction.RESUME
                     and not any(
-                        run.invocation.wake_message_id
-                        == current.record.control_message_id
-                        for run in legacy_runs.retained_runs(current)
-                    )
-                    and not any(
                         item.request_message_id == current.record.control_message_id
                         for item in current.code_runs.admissions
                     )
                     else None
                 )
-                if not conversation_origin_can_be_admitted(
-                    current, origin, resume_wake
-                ):
-                    continue
                 source = RuntimeMessageSource(
                     kind=MessageSourceKind.RUNTIME,
                     content_authority=MessageAuthority.RUNTIME,
@@ -697,7 +602,7 @@ class ContextConversationDispatcher:
                 # The message's inference also reads every other input
                 # pending now, so none of them wakes another inference.
                 claimed = _claimed_beside(
-                    current, actual, resume_wake, self._definitions(context_id)
+                    current, actual, self._definitions(context_id)
                 )
                 command = Command(
                     command_id=command_id,
@@ -1339,12 +1244,7 @@ class ContextConversationDispatcher:
                             endpoints=endpoints,
                             members=member_ids,
                             attachments=attachments,
-                            request_flags=posted_flags(
-                                await self._configurations.with_flags_of(
-                                    state, posting_request(state, posted)
-                                ),
-                                posted,
-                            ),
+                            request_flags=posted_flags(state, posted),
                             routing=DeliveryRouting(
                                 source_context_id=source_context_id,
                                 source_message_id=posted.message_id,
@@ -1372,7 +1272,7 @@ class ContextConversationDispatcher:
         """Start Maintenance when it is asked for or the Context is idle.
 
         A recorded request starts Maintenance as soon as
-        no Run is queued or active, whatever the context's size: Maintenance
+        no Inference is active, whatever the context's size: Maintenance
         reads its tail page by page. A failed Maintenance is not retried for
         the same request; a new request or a new idle period starts another.
         An idle period without a request starts it only for a tail of at least
@@ -1385,16 +1285,9 @@ class ContextConversationDispatcher:
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
-                or not (legacy_runs.retained_runs(state) or state.code_runs.admissions)
+                or not state.code_runs.admissions
                 or state.code_runs.active_inference() is not None
                 or (state.code_runs.pending and not _waits_for_maintenance(state))
-                or (not state.code_runs.admissions and steps_ended(state))
-                or any(
-                    run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
-                    and state.code_runs.admission_for_legacy_run(run.invocation.run_id)
-                    is None
-                    for run in legacy_runs.retained_runs(state)
-                )
             ):
                 return None
             return await self._native_maintenance(state, now)
@@ -1411,36 +1304,23 @@ class ContextConversationDispatcher:
         if urgent:
             wake = urgent[-1].request_id
         else:
-            if state.code_runs.admissions:
-                last_admission = state.code_runs.admissions[-1]
-                lifecycle = last_admission.lifecycle
-                if (
-                    lifecycle is None
-                    or lifecycle.phase
-                    in {
-                        InferencePhase.QUEUED,
-                        InferencePhase.CANCELLED,
-                        InferencePhase.PAUSED,
-                    }
-                    or last_admission.maintenance
-                    or lifecycle.settled_at is None
-                    or lifecycle.terminal_message_id is None
-                ):
-                    return None
-                settled_at = lifecycle.settled_at
-                wake = lifecycle.terminal_message_id
-            else:
-                last = legacy_runs.retained_runs(state)[-1]
-                if (
-                    last.phase in {RunPhase.CANCELLED, RunPhase.PAUSED}
-                    or is_idle_maintenance(last.invocation)
-                    or awaits_system_recovery(last)
-                    or last.settled_at is None
-                    or last.transition_message_id is None
-                ):
-                    return None
-                settled_at = last.settled_at
-                wake = last.transition_message_id
+            last_admission = state.code_runs.admissions[-1]
+            lifecycle = last_admission.lifecycle
+            if (
+                lifecycle is None
+                or lifecycle.phase
+                in {
+                    InferencePhase.QUEUED,
+                    InferencePhase.CANCELLED,
+                    InferencePhase.PAUSED,
+                }
+                or last_admission.maintenance
+                or lifecycle.settled_at is None
+                or lifecycle.terminal_message_id is None
+            ):
+                return None
+            settled_at = lifecycle.settled_at
+            wake = lifecycle.terminal_message_id
             if not sections.head.requests and (
                 sum(len(entry.text) for entry in sections.tail)
                 < self._execution.maintenance_idle_min_tail_chars
@@ -1451,10 +1331,7 @@ class ContextConversationDispatcher:
             if now < due_at:
                 return due_at
         identity = idle_maintenance_inference_id(context_id, wake)
-        if state.code_runs.inference_admission(identity) is not None or any(
-            run.invocation.run_id == idle_maintenance_run_id(context_id, wake)
-            for run in legacy_runs.retained_runs(state)
-        ):
+        if state.code_runs.inference_admission(identity) is not None:
             return None
         try:
             await self._configurations.require_context_access_held(context_id)
@@ -1488,7 +1365,6 @@ class ContextConversationDispatcher:
         message_id: MessageId,
         occurred_at: OccurredAt,
         *,
-        recovery_of: RunId | None = None,
         idle_maintenance: bool = False,
         claimed: tuple[MessageId, ...] = (),
     ) -> None:
@@ -1500,7 +1376,7 @@ class ContextConversationDispatcher:
             raise ContextCommandRefused("Context responsibility is not Context-owned")
         lineage = await self._configurations.lineage_for_held(state)
         configuration = await self._configurations.configuration_for_admission_held(
-            state, recovery_of=recovery_of, input_message_id=message_id
+            state, input_message_id=message_id
         )
         context_id = state.record.context_id
         if idle_maintenance:
@@ -1513,7 +1389,6 @@ class ContextConversationDispatcher:
             context_id=context_id,
             operation_id=inference_id,
             wake_message_id=message_id,
-            recovery_of=recovery_of,
             maintenance=idle_maintenance,
         )
         command_id = CommandId(str(inference_id))

@@ -12,7 +12,6 @@ completes.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -32,9 +31,7 @@ from helpers.queued_inference import (
 )
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_shared_root
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-)
+from perdura.infra.runtime import context_artifacts
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
@@ -88,27 +85,17 @@ def _refused_records() -> None:
     ContextState.model_validate({"corrupt": True})
 
 
-def _plugin_fault() -> None:
-    raise RuntimeError("injected Plugin definition loading failure")
+def _fail_opening(monkeypatch: pytest.MonkeyPatch, workspace: str) -> None:
+    """Make the workspace's owner find a refused record while it opens."""
 
+    original = context_artifacts.require_context_packages
 
-def _fail_opening(
-    monkeypatch: pytest.MonkeyPatch, workspace: str, fault: Callable[[], None]
-) -> None:
-    """Make the workspace's owner fail while it loads its Plugin definitions."""
+    def require(state, catalog, *, builtin_names):
+        if str(state.record.context_id) == workspace:
+            _refused_records()
+        original(state, catalog, builtin_names=builtin_names)
 
-    original = PinnedPluginMessageDefinitionPublicationLoader.load_current
-
-    async def load_current(loader, state):
-        if isinstance(state, ContextState) and str(state.record.context_id) == (
-            workspace
-        ):
-            fault()
-        return await original(loader, state)
-
-    monkeypatch.setattr(
-        PinnedPluginMessageDefinitionPublicationLoader, "load_current", load_current
-    )
+    monkeypatch.setattr(context_artifacts, "require_context_packages", require)
 
 
 _UNAVAILABLE = (
@@ -126,21 +113,16 @@ def _expected_detail(workspace: str, failure: str) -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize(
-    ("fault", "failure"),
-    ((_refused_records, "records_invalid"), (_plugin_fault, "plugin_failed")),
-)
 async def test_a_failed_load_states_its_failure_kind(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fault: Callable[[], None],
-    failure: str,
 ) -> None:
+    failure = "records_invalid"
     root = tmp_path / "instance"
     async with scripted_inference(root, monkeypatch, ()):
         async with open_lane_host(root) as host:
             workspace = await _create_workspace(host)
-        _fail_opening(monkeypatch, workspace, fault)
+        _fail_opening(monkeypatch, workspace)
         async with open_lane_host(root) as host:
             for _ in range(2):
                 read = await host.http.get(f"/ui-api/v1/contexts/{workspace}")
@@ -185,7 +167,7 @@ async def test_personal_keeps_running_past_an_unavailable_workspace(
             )
             assert held.namespace_head is not None
             assert held.namespace_head.code_run_claim_id == code.claim_id
-        _fail_opening(monkeypatch, workspace, _refused_records)
+        _fail_opening(monkeypatch, workspace)
         async with open_lane_host(root) as host:
             inference_id = InferenceAddress(
                 await converse(host, personal, "Are the notes current?")
@@ -292,7 +274,7 @@ async def test_a_delegation_to_an_unavailable_workspace_stays_listed_with_its_ca
             assert readable["goal"] == "Summarize the notes"
             assert readable["phase"] is not None
             assert readable.get("unavailable") is None
-        _fail_opening(monkeypatch, workspace, _refused_records)
+        _fail_opening(monkeypatch, workspace)
         async with open_lane_host(root) as host:
             (kept,) = await _delegations(host, request)
     # Only the workspace knows the phase of a delegation Personal has seen no

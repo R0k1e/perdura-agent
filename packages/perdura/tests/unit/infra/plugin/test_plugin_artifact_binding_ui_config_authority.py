@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from perdura.abi.plugin.manifest import PluginManifest
+from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginBinding,
@@ -217,9 +218,19 @@ class Query:
             self.fixture.registry,
             RuntimeDriverRegistry(None, browser_driver=None),
             VFSDispatcher(),
-            (
-                (self.fixture.inherited, Path("/packages") / ROOT / "1.0.0"),
-                (self.fixture.local, Path("/packages") / CHILD / "2.0.0"),
+            tuple(
+                (
+                    binding,
+                    PluginModulePackage(
+                        name=binding.name,
+                        content_digest=binding.content_digest,
+                        root=Path("/packages") / name / version,
+                    ),
+                )
+                for binding, name, version in (
+                    (self.fixture.inherited, ROOT, "1.0.0"),
+                    (self.fixture.local, CHILD, "2.0.0"),
+                )
             ),
         )
 

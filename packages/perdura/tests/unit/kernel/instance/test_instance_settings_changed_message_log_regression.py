@@ -36,7 +36,6 @@ from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.primitive.identities import (
     CommandId,
@@ -55,9 +54,7 @@ _OWNER_ID = ActorStateOwnerId("local")
 def _resolver() -> EffectiveMessageDefinitionRegistry:
     """The real production instance Message registry, not a synthetic one."""
 
-    resolver, _installer = compose_effective_message_definition_registry(
-        build_instance_message_definitions()
-    )
+    resolver = EffectiveMessageDefinitionRegistry(build_instance_message_definitions())
     return resolver
 
 

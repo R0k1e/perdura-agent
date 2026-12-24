@@ -91,8 +91,7 @@ def build_tool_directory_tree(
     first segment. Child order is sorted by segment for a deterministic tree.
 
     Raises ``ValueError`` when two input specs share a ``qualified_name`` --
-    the Plugin Registry already forbids this at registration time
-    (``PluginRegistry._register_tool_spec_if_missing``), so a caller sourcing
+    the Plugin Registry already forbids this at registration time, so a caller sourcing
     ``specs`` from the live registry never triggers it; this only guards
     direct callers (e.g. property tests) that assemble a spec sequence
     themselves.

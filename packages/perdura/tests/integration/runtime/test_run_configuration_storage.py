@@ -71,7 +71,7 @@ from perdura.kernel.messaging.actor_current_state import (
 )
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.json_codec import canonical_model_json
@@ -124,7 +124,7 @@ def _definitions():
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, _ = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     return definitions
 
 

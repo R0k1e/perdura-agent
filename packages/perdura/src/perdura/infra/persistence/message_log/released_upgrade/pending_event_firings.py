@@ -45,7 +45,6 @@ from perdura.primitive.identities import (
 from pydantic import TypeAdapter
 
 from ..current_state_record import context_goal_revision_on
-from ..partition_rewrite import reseal_partition_root
 from ..payload_bytes import decode_payload_bytes
 from ..record_payload import pack_record_payload
 from .retired import captured_payload, retired_payloads, stored_under
@@ -208,7 +207,6 @@ def materialize_pending_event_firings(connection: sqlite3.Connection) -> None:
             "UPDATE actor_state_partition SET record_count = ? WHERE partition = ?",
             (count, partition),
         )
-        reseal_partition_root(connection)
 
 
 __all__ = ["materialize_pending_event_firings"]

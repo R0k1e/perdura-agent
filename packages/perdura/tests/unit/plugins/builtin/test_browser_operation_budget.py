@@ -12,7 +12,7 @@ from perdura.abi.execution.syscall_budget import (
     SyscallCeiling,
 )
 from perdura.abi.plugin.sandbox_bindings import PluginHandleClassSpec
-from perdura.app.plugin_host.tool_contract_binder import handle_class_spec
+from perdura.app.plugin_host.tool_admission import handle_class_spec
 from perdura.plugins.builtin.browser.browser import PageHandle
 from perdura.plugins.builtin.browser.locator_handle import LocatorHandle
 from perdura.plugins.builtin.browser.locator_members import ResultAdapter

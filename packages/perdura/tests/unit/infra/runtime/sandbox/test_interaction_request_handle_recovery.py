@@ -60,7 +60,7 @@ from perdura.kernel.execution.namespace_transport import (
 from perdura.kernel.execution.namespace_value_graph import load_value_graph
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.plugins.builtin.shell.driver import ShellSessionHandle
@@ -202,7 +202,7 @@ async def test_replacement_restores_the_intents_handle_without_dropping_values(
     for definition in context_message_definitions():
         registry.register(definition)
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     path = tmp_path / "interaction.db"
     created = await SQLiteMessageLog.create_exclusive(
         path,
