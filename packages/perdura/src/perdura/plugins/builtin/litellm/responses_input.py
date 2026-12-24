@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping, Sequence
 
 from perdura.abi.json import is_string_object_mapping
 from perdura.abi.notice.message_transform import AgentContentBlockKind
 from perdura.abi.plugin.provider import (
     LLMMessage,
+)
+from perdura.plugins.provider_inference import (
+    responses_call_id,
+    responses_function_call,
 )
 
 ResponsesMediaRenderer = Callable[[dict[str, object]], list[dict[str, object]] | None]
@@ -250,27 +253,15 @@ def _function_call_items(message: LLMMessage, *, index: int) -> list[dict[str, o
                 f"LiteLLM Responses message[{index}] tool_calls[{call_index}] "
                 "function name must be non-empty."
             )
-        call_id = _call_id(raw_tool_call.get("id"))
-        if call_id is None:
-            call_id = _call_id(raw_tool_call.get("call_id"))
-        if call_id is None:
+        call_id = responses_call_id(raw_tool_call.get("id"))
+        if not call_id:
+            call_id = responses_call_id(raw_tool_call.get("call_id"))
+        if not call_id:
             raise ValueError(
                 f"LiteLLM Responses message[{index}] tool_calls[{call_index}] "
                 "is missing a call id."
             )
-        arguments = function.get("arguments", "{}")
-        if is_string_object_mapping(arguments):
-            arguments = json.dumps(arguments, ensure_ascii=False)
-        elif not isinstance(arguments, str):
-            arguments = str(arguments or "{}")
-        items.append(
-            {
-                "type": "function_call",
-                "call_id": call_id,
-                "name": name.strip(),
-                "arguments": arguments.strip() or "{}",
-            }
-        )
+        items.append(responses_function_call(call_id, name, function.get("arguments")))
     return items
 
 
@@ -280,10 +271,10 @@ def _function_call_output_item(
     index: int,
     media_renderer: ResponsesMediaRenderer | None,
 ) -> dict[str, object]:
-    call_id = _call_id(message.get("tool_call_id"))
-    if call_id is None:
-        call_id = _call_id(message.get("call_id"))
-    if call_id is None:
+    call_id = responses_call_id(message.get("tool_call_id"))
+    if not call_id:
+        call_id = responses_call_id(message.get("call_id"))
+    if not call_id:
         raise ValueError(
             f"LiteLLM Responses message[{index}] {message.get('role')!r} "
             "message is missing a call id."
@@ -301,19 +292,6 @@ def _function_call_output_item(
     elif not isinstance(output, str):
         output = str(output)
     return {"type": "function_call_output", "call_id": call_id, "output": output}
-
-
-def _call_id(raw_id: object) -> str | None:
-    if not isinstance(raw_id, str):
-        return None
-    value = raw_id.strip()
-    if not value:
-        return None
-    if "|" in value:
-        value = value.split("|", 1)[0].strip()
-    if value.startswith("fc_") and len(value) > 3:
-        value = f"call_{value[3:]}"
-    return value or None
 
 
 __all__ = ["project_responses_input"]

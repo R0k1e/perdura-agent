@@ -9,16 +9,12 @@ catalog is provider-owned and can change independently of Perdura releases.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 
 import httpx
-from loguru import logger
-from perdura.abi.json import is_string_object_mapping
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.provider import (
     CREDENTIAL_REJECTED_STATUS_CODES,
-    ModelListSource,
     ProviderErrorCode,
     ProviderModelListRequest,
     ProviderModelListResult,
@@ -35,12 +31,12 @@ from perdura.plugins.builtin.claude_code_provider.service import (
     ANTHROPIC_MODELS_URL,
     ANTHROPIC_OAUTH_BETA,
 )
-from perdura.plugins.network_httpx import (
-    host_configured_blocking_client,
-)
 from perdura.plugins.provider_http import (
-    get_with_reloaded_credentials,
+    list_subscription_models,
+    models_unavailable,
     read_replacement_credentials,
+    require_object,
+    require_object_list,
 )
 
 _ALL_EFFORTS: tuple[ReasoningEffort, ...] = (
@@ -52,33 +48,13 @@ _ALL_EFFORTS: tuple[ReasoningEffort, ...] = (
 )
 
 
-def _require_object(value: object, *, location: str) -> dict[str, object]:
-    if not is_string_object_mapping(value):
-        raise ValueError(
-            f"{location}: expected a string-keyed object; "
-            f"actual_type={type(value).__name__!r} value={value!r}"
-        )
-    return dict(value)
-
-
-def _require_object_list(value: object, *, location: str) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        raise ValueError(
-            f"{location}: expected a list; actual_type={type(value).__name__!r}"
-        )
-    return [
-        _require_object(item, location=f"{location}[{index}]")
-        for index, item in enumerate(value)
-    ]
-
-
 def _parse_supported_efforts(
     capabilities: dict[str, object],
 ) -> tuple[ReasoningEffort, ...]:
     effort_section = capabilities.get("effort")
     if effort_section is None:
         return ()
-    normalized_effort = _require_object(
+    normalized_effort = require_object(
         effort_section,
         location="parse_models_payload.capabilities.effort",
     )
@@ -89,7 +65,7 @@ def _parse_supported_efforts(
         raw_level = normalized_effort.get(level.value)
         if raw_level is None:
             continue
-        level_config = _require_object(
+        level_config = require_object(
             raw_level,
             location=f"parse_models_payload.capabilities.effort.{level.value}",
         )
@@ -111,7 +87,7 @@ def parse_models_payload(
 ) -> tuple[ProviderModelOption, ...]:
     """Parse an Anthropic ``/v1/models`` payload into model options (pure)."""
     options: list[ProviderModelOption] = []
-    for entry in _require_object_list(
+    for entry in require_object_list(
         payload.get("data"),
         location="parse_models_payload.data",
     ):
@@ -129,7 +105,7 @@ def parse_models_payload(
                 display_name=display_name,
                 max_output_tokens=_output_tokens(entry.get("max_tokens")),
                 supported_efforts=_parse_supported_efforts(
-                    _require_object(
+                    require_object(
                         entry.get("capabilities"),
                         location="parse_models_payload.data[].capabilities",
                     )
@@ -139,15 +115,6 @@ def parse_models_payload(
             )
         )
     return tuple(options)
-
-
-def _unavailable(error: str, error_code: ProviderErrorCode) -> ProviderModelListResult:
-    return ProviderModelListResult(
-        models=(),
-        source=ModelListSource.UNAVAILABLE,
-        error=error,
-        error_code=error_code,
-    )
 
 
 def list_claude_code_models(
@@ -165,84 +132,46 @@ def list_claude_code_models(
     )
     token = resolve()
     if token is None:
-        return _unavailable(
+        return models_unavailable(
             "Claude Code subscription token unavailable. Log in via `claude login`, "
             "then refresh.",
             ProviderErrorCode.INVALID_CONFIGURATION,
         )
-    headers = {
-        "anthropic-version": ANTHROPIC_API_VERSION,
-        "anthropic-beta": ANTHROPIC_OAUTH_BETA,
-        "Accept": "application/json",
-        **claude_code_fingerprint_headers(),
-    }
-    try:
-        with host_configured_blocking_client(
-            egress, ANTHROPIC_MODELS_URL, headers=headers
-        ) as client:
 
-            def send(access_token: str) -> httpx.Response:
-                response = client.get(
-                    ANTHROPIC_MODELS_URL,
-                    headers={"Authorization": f"Bearer {access_token}"},
-                )
-                if (
-                    credentials is not None
-                    and response.status_code in CREDENTIAL_REJECTED_STATUS_CODES
-                ):
-                    credentials.invalidate(access_token)
-                return response
+    def send(client: httpx.Client, access_token: str) -> httpx.Response:
+        response = client.get(
+            ANTHROPIC_MODELS_URL,
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        if (
+            credentials is not None
+            and response.status_code in CREDENTIAL_REJECTED_STATUS_CODES
+        ):
+            credentials.invalidate(access_token)
+        return response
 
-            def replacement(rejected: str) -> str | None:
-                return read_replacement_credentials(
-                    resolve,
-                    rejected,
-                    access_token=lambda value: value,
-                )
-
-            response, _ = get_with_reloaded_credentials(send, token, replacement)
-    except httpx.HTTPError as exc:
-        logger.warning("Claude Code model discovery request failed: {}", exc)
-        return _unavailable(
-            f"Model discovery request failed: {exc}",
-            ProviderErrorCode.TRANSPORT_FAILED,
-        )
-    if response.status_code >= 400:
-        if response.status_code in CREDENTIAL_REJECTED_STATUS_CODES:
-            return _unavailable(
-                "Claude Code subscription login is not authorized for model "
-                "discovery. Refresh the local Claude Code login, then retry.",
-                ProviderErrorCode.AUTHENTICATION_FAILED,
-            )
-        return _unavailable(
-            f"Model discovery failed: HTTP {response.status_code} from {ANTHROPIC_MODELS_URL}",
-            ProviderErrorCode.UNAVAILABLE,
-        )
-    try:
-        payload_raw = json.loads(response.text)
-    except json.JSONDecodeError as exc:
-        return _unavailable(
-            f"Model discovery returned invalid JSON: {exc}",
-            ProviderErrorCode.INVALID_RESPONSE,
-        )
-    if not is_string_object_mapping(payload_raw):
-        return _unavailable(
-            "Model discovery returned an unexpected payload shape.",
-            ProviderErrorCode.INVALID_RESPONSE,
-        )
-    try:
-        models = parse_models_payload(dict(payload_raw))
-    except ValueError as exc:
-        return _unavailable(
-            f"Model discovery returned an invalid payload: {exc}",
-            ProviderErrorCode.INVALID_RESPONSE,
-        )
-    if not models:
-        return _unavailable(
-            "Model discovery returned no models.",
-            ProviderErrorCode.UNAVAILABLE,
-        )
-    return ProviderModelListResult(models=models, source=ModelListSource.DYNAMIC)
+    return list_subscription_models(
+        egress,
+        ANTHROPIC_MODELS_URL,
+        provider="Claude Code",
+        headers={
+            "anthropic-version": ANTHROPIC_API_VERSION,
+            "anthropic-beta": ANTHROPIC_OAUTH_BETA,
+            "Accept": "application/json",
+            **claude_code_fingerprint_headers(),
+        },
+        send=send,
+        credentials=token,
+        replacement=lambda rejected: read_replacement_credentials(
+            resolve, rejected, access_token=lambda value: value
+        ),
+        parse=parse_models_payload,
+        unauthorized=(
+            "Claude Code subscription login is not authorized for model "
+            "discovery. Refresh the local Claude Code login, then retry."
+        ),
+        refused_by=f" from {ANTHROPIC_MODELS_URL}",
+    )
 
 
 __all__ = [
