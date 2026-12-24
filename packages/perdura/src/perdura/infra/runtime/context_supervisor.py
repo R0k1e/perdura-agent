@@ -50,6 +50,7 @@ from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
 )
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.message_log.current_state_record import (
     CurrentStateRecordMissing,
     read_current_state_partitions,
@@ -96,6 +97,7 @@ from perdura.kernel.context.models import (
     ContextRecord,
     retain_definition_pins,
 )
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.partitions.configuration import (
     CONTEXT_RUN_CONFIGURATION,
     CONTEXT_RUN_CONFIGURATION_PART,
@@ -119,6 +121,7 @@ from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.partitions.work import CONTEXT_WORK_ITEM
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState, CurrentContextState
@@ -160,6 +163,7 @@ from perdura.kernel.messaging.message_log import (
     MessageLogValidationFailed,
     MessageTimeKey,
     PositionedMessage,
+    StoredRowInvalid,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -257,6 +261,14 @@ def _owner_failure(
     if any(isinstance(item, MessageLogOperationFailed) for item in chain):
         return ContextOwnerFailure.STORE_FAILED
     return ContextOwnerFailure.OTHER
+
+
+def _unreadable(
+    context_id: ContextId, failure: ContextOwnerFailure
+) -> ContextRuntimeUnavailableError:
+    return ContextRuntimeUnavailableError(
+        context_id, cause=ContextUnavailableCause.OWNER_FAILED, failure=failure
+    )
 
 
 class ContextSupervisor:
@@ -480,6 +492,51 @@ class ContextSupervisor:
             except Exception as error:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        """Answer one question from the Context's stored rows.
+
+        It asks no owner and opens none, so a Context that is closed, quiet or
+        whose owner failed answers like any other. Whoever submitted a Command
+        and got its receipt reads what that Command wrote. An unreadable store
+        fails this caller alone; what the question itself raises is its answer.
+        """
+
+        entry = self._entry(context_id)
+        if context_id in self._quiescing:
+            raise ContextRuntimeUnavailableError(context_id)
+
+        def asked(rows: ContextRows) -> AnswerT:
+            try:
+                require_context_metadata_owner(rows.context, entry)
+            except ValueError as error:
+                raise _unreadable(
+                    context_id, ContextOwnerFailure.RECORDS_INVALID
+                ) from error
+            return question(rows)
+
+        try:
+            return await to_thread.run_sync(
+                partial(
+                    read_context_rows,
+                    context_store_path(self._instance_root, context_id),
+                    context_id,
+                    asked,
+                )
+            )
+        except MessageLogOperationFailed as error:
+            raise _unreadable(context_id, ContextOwnerFailure.STORE_FAILED) from error
+        except (StoredRowInvalid, ActorCurrentStateInvalid) as error:
+            raise _unreadable(
+                context_id, ContextOwnerFailure.RECORDS_INVALID
+            ) from error
+
+    async def now(self, context_id: ContextId) -> ContextNow:
+        """Who the Context is and what it declares, read when it is asked."""
+
+        return await self.read(context_id, context_now)
 
     async def snapshot(self, context_id: ContextId) -> ContextState:
         """The complete state: loads the Context's history on its first read."""
