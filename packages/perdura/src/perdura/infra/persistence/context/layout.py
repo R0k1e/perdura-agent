@@ -284,7 +284,6 @@ def context_protected_storage_files(instance_root: Path) -> tuple[Path, ...]:
     return files
 
 
-BOOT_STATE_FILENAME = "sandbox-boot.json"
 BOOT_PROFILE_FILENAME = "sandbox-profile.txt"
 BOOT_PATCH_CONFIG_FILENAME = "patch-config.json"
 
@@ -315,13 +314,6 @@ def sandbox_boot_root(runtime_artifacts_root: Path, runtime_identity: str) -> Pa
     ):
         raise ValueError("Sandbox runtime identity must be one path segment")
     return runtime_boot_root(runtime_artifacts_root) / runtime_identity
-
-
-def sandbox_boot_path(runtime_artifacts_root: Path, runtime_identity: str) -> Path:
-    return (
-        sandbox_boot_root(runtime_artifacts_root, runtime_identity)
-        / BOOT_STATE_FILENAME
-    )
 
 
 def sandbox_profile_path(runtime_artifacts_root: Path, runtime_identity: str) -> Path:
