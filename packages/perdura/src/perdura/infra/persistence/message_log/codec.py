@@ -57,7 +57,7 @@ from perdura.primitive.json import canonical_json as encode_canonical_json
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from .payload_bytes import decode_payload_bytes
-from .result_blobs import hydrate_result_payload
+from .result_bodies import hydrate_result_payload
 from .schema import CURRENT_MESSAGE_LOG_GENERATION, EXPECTED_COLUMNS
 
 _SOURCE_ADAPTER = TypeAdapter(MessageSource)

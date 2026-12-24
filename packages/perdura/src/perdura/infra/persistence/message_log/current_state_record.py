@@ -69,7 +69,8 @@ from .message_index import POSTING_STEPS_QUERY
 from .payload_bytes import decode_payload_bytes
 from .prompt_reference import is_prompt_reference, resolve_prompt_reference
 from .record_payload import unpack_record_payload
-from .result_blobs import RESULT_BODY_PARTITIONS, hydrate_result_payload
+from .result_blobs import RESULT_BODY_PARTITIONS
+from .result_bodies import hydrate_result_payload
 from .schema import readonly_uri, validate_existing_store
 
 CURRENT_STATE_ROOT_QUERY = """
