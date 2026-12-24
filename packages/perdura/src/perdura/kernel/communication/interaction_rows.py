@@ -151,7 +151,17 @@ def admit_permission_approval(
     selected = {
         requirement: None if held is None else held.message_id
         for requirement in dict.fromkeys(permission.requirements)
-        for held in (pending_card(tx, requirement, content, request, among=among),)
+        for held in (
+            pending_card(
+                tx,
+                requirement,
+                goal_epoch=request.goal_epoch,
+                subscription_id=content.subscription_id,
+                blocks=request.blocks,
+                waits_for_decision=request.waits_for_decision,
+                among=among,
+            ),
+        )
     }
     uncovered = tuple(item for item, held in selected.items() if held is None)
     if uncovered:

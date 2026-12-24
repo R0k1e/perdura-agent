@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
 from perdura.abi.plugin.gateway import IMOperationPort, gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_owner
@@ -41,11 +40,8 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
 )
-from perdura.kernel.communication.queries import channel_by_id, message_by_id
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
@@ -53,7 +49,6 @@ from perdura.primitive.identities import (
     EndpointId,
     InstanceId,
     PluginName,
-    RunId,
     SecretRevision,
 )
 
@@ -260,104 +255,6 @@ class RequesterApprovalTargets(Protocol):
     ) -> PreparedRequesterApprovalRoute | None: ...
 
 
-def requester_approval_source(
-    state: ContextState, asker: ContextInferenceOrigin
-) -> tuple[ChannelId, CommunicationEndpoint] | None:
-    """The one person's conversation that asked for this work, when it is proven."""
-
-    context_id = state.record.context_id
-    communication = state.communication
-    admission = state.code_runs.inference_admission(asker.operation_id)
-    if admission is None or admission.origin != asker:
-        return None
-    origin = admission.communication_origin
-    if origin is None or origin.source_context_id != context_id:
-        return None
-    answering = admission.responsible_endpoint_id
-    message = message_by_id(communication, origin.message_id)
-    channel_id = origin.channel_id
-    predecessors = {str(admission.origin.operation_id)}
-    previous = admission.continued_from
-    while previous is not None:
-        prior = state.code_runs.inference_admission(previous)
-        if (
-            prior is None
-            or str(previous) in predecessors
-            or prior.origin.input_message_id != admission.origin.input_message_id
-            or prior.communication_origin != origin
-        ):
-            return None
-        predecessors.add(str(previous))
-        previous = prior.continued_from
-    inputs = tuple(
-        item
-        for item in state.inbox.all_entries()
-        if item.claimed_by is not None
-        and item.claimed_by.kind is InputClaimKind.INFERENCE
-        and item.claimed_by.consumer_id in predecessors
-    )
-    if (
-        not inputs
-        and admission.legacy_proof_message_id is not None
-        and admission.origin.run_id is not None
-    ):
-        inputs = tuple(
-            item
-            for item in state.inbox.all_entries()
-            if _read_by_run(item, admission.origin.run_id)
-        )
-    elif not any(
-        item.source_message_id == origin.message_id
-        and item.source_context_id == context_id
-        and item.channel_id == channel_id
-        for item in inputs
-    ):
-        return None
-    if (
-        message is None
-        or message.channel_id != channel_id
-        or message.origin is not None
-        or message.code_run_id is not None
-    ):
-        return None
-    channel_id = message.channel_id
-    if {(item.source_context_id, item.channel_id) for item in inputs} - {
-        (context_id, channel_id)
-    }:
-        return None
-    channel = channel_by_id(communication, channel_id)
-    if channel is None or not channel.is_open:
-        return None
-    if not communication.is_member(channel_id, message.sender_endpoint_id):
-        return None
-    sender = communication.endpoint(message.sender_endpoint_id).endpoint
-    descriptor = sender.descriptor
-    if (
-        not isinstance(descriptor, ImEndpointDescriptor)
-        or descriptor.platform == DASHBOARD_PLATFORM
-        or descriptor.owner_context_id != state.record.context_id
-        or descriptor.profile_owner is None
-        or descriptor.profile_id is None
-        or not descriptor.session
-        or descriptor.profile_id
-        != gateway_profile_id(
-            descriptor.profile_owner, descriptor.platform, descriptor.connection
-        )
-    ):
-        return None
-    # A session is routed to exactly one current Channel. Reattachment must
-    # not send a private approval back to the old conversation.
-    if tuple(
-        member.channel_id
-        for member in communication.memberships
-        if member.endpoint_id == sender.endpoint_id
-    ) != (channel_id,):
-        return None
-    if not communication.is_member(channel_id, answering):
-        return None
-    return channel_id, sender
-
-
 @dataclass(frozen=True)
 class CurrentRequesterApprovalTargets:
     """Prepare only the authenticated user conversation that asked for this work."""
@@ -454,13 +351,3 @@ class CurrentRequesterApprovalTargets:
             ),
             members=tuple(sorted({*asked.members, reader.endpoint_id})),
         )
-
-
-def _read_by_run(item: InboxEntry, run_id: RunId) -> bool:
-    """Whether a Run recorded before native execution read this input."""
-
-    return (
-        item.claimed_by is not None
-        and item.claimed_by.kind is InputClaimKind.RUN
-        and item.claimed_by.consumer_id == str(run_id)
-    )

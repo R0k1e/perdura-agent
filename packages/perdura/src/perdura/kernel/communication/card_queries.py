@@ -14,12 +14,13 @@ from typing import NamedTuple
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, allow_covers
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
     ApprovalResponse,
 )
-from perdura.abi.plugin.permission import PermissionRequirement
+from perdura.abi.plugin.permission import AuthorizationBlock, PermissionRequirement
 from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -102,27 +103,28 @@ def approval_answer(rows: RowReader, card_id: MessageId) -> ApprovalResponse | N
 def pending_card(
     rows: RowReader,
     requirement: PermissionRequirement,
-    asked: InteractionRequestContent,
-    request: ApprovalRequest,
     *,
+    goal_epoch: int,
+    subscription_id: SubscriptionId | None = None,
+    blocks: tuple[AuthorizationBlock, ...] | None = None,
+    waits_for_decision: bool | None = None,
     among: tuple[MessageId, ...] | None = None,
 ) -> ApprovalCard | None:
-    """An open card that can decide this requirement for the one who asks.
+    """An open card that asks a person for this requirement in this goal.
 
-    It was raised by the same kind of asker, shows the same blocks, and waits
-    for a decision or not as this one does. `among` limits the search to the
-    cards one call already waits on.
+    Code and each subscription raise their own cards. `blocks` and
+    `waits_for_decision` select the card that can decide one admission, and
+    `among` limits the search to the cards one call already waits on.
     """
 
-    for card in cards_of_goal(rows, request.goal_epoch):
+    for card in cards_of_goal(rows, goal_epoch):
         if (
             (among is None or card.message_id in among)
-            and card.content.context_id == asked.context_id
-            and card.content.subscription_id == asked.subscription_id
+            and card.content.subscription_id == subscription_id
             and card.content.run_id is None
             and card.asks_for(requirement)
-            and card.request.blocks == request.blocks
-            and card.request.waits_for_decision is request.waits_for_decision
+            and (blocks is None or card.request.blocks == blocks)
+            and waits_for_decision in {None, card.request.waits_for_decision}
             and response_to(rows, card.message_id) is None
         ):
             return card

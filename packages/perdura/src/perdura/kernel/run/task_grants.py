@@ -8,16 +8,17 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.permission import PermissionRuleLifetime
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.code_run_state import (
-    CodeRunId,
     InferenceAdmission,
     InferencePhase,
 )
+from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE, context_of
+from perdura.kernel.messaging.rows import RowReader
 
 if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
 
 
-def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> bool:
+def refusal_stands(rows: RowReader, card: PostedCommunicationMessage) -> bool:
     """Whether a refused card still answers for the work that asked.
 
     A refusal of a CodeRun's card lasts until that code settled and an
@@ -29,10 +30,10 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
     record = (
         None
         if card.code_run_id is None
-        else state.code_runs.record(CodeRunId(card.code_run_id))
+        else rows.get(CODE_RUN_RECORD, str(card.code_run_id))
     )
     if record is None:
-        ended_at = state.record.refusals_ended_at
+        ended_at = context_of(rows).refusals_ended_at
         return ended_at is None or card.occurred_at > ended_at
     settled_at = record.settled_at
     if settled_at is None:
@@ -46,7 +47,7 @@ def refusal_stands(state: ContextState, card: PostedCommunicationMessage) -> boo
             admission.origin.operation_id == record.inference_id
             or admission.admitted_at >= settled_at
         )
-        for admission in state.code_runs.admissions
+        for admission in rows.where(INFERENCE, "ended_turn", "1")
     )
 
 
@@ -57,10 +58,9 @@ def _inference_ends_refusals(admission: InferenceAdmission) -> bool:
     """
 
     lifecycle = admission.lifecycle
-    return (
-        not admission.maintenance
-        and lifecycle is not None
-        and lifecycle.phase in (InferencePhase.SUCCEEDED, InferencePhase.FAILED)
+    return lifecycle is not None and lifecycle.phase in (
+        InferencePhase.SUCCEEDED,
+        InferencePhase.FAILED,
     )
 
 

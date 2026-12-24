@@ -89,7 +89,6 @@ from perdura.abi.plugin.channel import (
     ChannelOperation,
     ChannelSendIntent,
     IMSessionBinding,
-    InteractionRequestLifecycleState,
     SentMessageDelivery,
 )
 from perdura.abi.plugin.configuration import PluginConfigInheritanceUnit
@@ -891,14 +890,17 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             self.services.filesystem_projection,
             files,
             self.services.im_admission,
-            operation_origin=CodeRunOperationSource(
-                context_id=self.context_id,
-                claim_message_id=self.code_claim_id,
-                operation_id=self.operation_id,
-                goal_epoch=self.read_at_once(self._goal_epoch)
-                if goal_epoch is None
-                else goal_epoch,
-            ),
+            operation_origin=self._call_source(goal_epoch),
+        )
+
+    def _call_source(self, goal_epoch: int | None) -> CodeRunOperationSource:
+        return CodeRunOperationSource(
+            context_id=self.context_id,
+            claim_message_id=self.code_claim_id,
+            operation_id=self.operation_id,
+            goal_epoch=self.read_at_once(self._goal_epoch)
+            if goal_epoch is None
+            else goal_epoch,
         )
 
     def _interactions(
@@ -906,6 +908,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> RunInteractionOperations:
         return RunInteractionOperations(
             self,
+            self._call_source(goal_epoch),
             self._communication(goal_epoch=goal_epoch),
             self.services.interaction_support,
             self.services.live_permissions,
@@ -1466,10 +1469,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                         )
                         interactions = self._interactions()
                         result = await interactions.query_result(query, execution)
-                        if interactions.lifecycle(query.query)["state"] not in {
-                            InteractionRequestLifecycleState.DELIVERY_PENDING,
-                            InteractionRequestLifecycleState.AWAITING_RESPONSE,
-                        }:
+                        if not await interactions.is_open(query.query):
                             return result
                     await subscription.receive()
 
