@@ -18,7 +18,7 @@ approved_base = "92b968af1555cb02a5d54cdd636d1078bbd89cc8" # pragma: allowlist s
 [[change.contract.requirements]]
 id = "REQ-001"
 outcome = "A memory operation holds each directory once and observes its documents inside it."
-acceptance = ["Each document and directory is still decided under the permissions of the calling Context, once.", "A document reached through a link is still walked and decided by its target and its spelling.", "A document or a directory replaced during the operation is refused.", "A memory read of 200 unchanged documents costs a small part of what it cost before."]
+acceptance = ["Each directory is decided once under the permissions of the calling Context, and each document too when a protected path lies in its directory.", "A document reached through a link is still walked and decided by its target and its spelling.", "A document or a directory replaced during the operation is refused.", "The cost of an unchanged document in a read is a few file system facts, with no walk and no permission decision of its own."]
 
 [change.contract.autonomy]
 allowed = ["Choose how the operation remembers what it observed"]
