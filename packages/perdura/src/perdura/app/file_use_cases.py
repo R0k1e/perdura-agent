@@ -8,7 +8,7 @@ from enum import StrEnum, unique
 from functools import partial
 from mimetypes import guess_type
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 from urllib.parse import unquote
 
 from anyio import to_thread
@@ -28,8 +28,9 @@ from perdura.app.application_boundary import (
     boundary_result,
     boundary_result_passthrough,
 )
-from perdura.app.code_run_facts import require_code_run, require_inference
+from perdura.app.code_run_facts import require_code_run
 from perdura.app.code_run_files import code_run_files_view
+from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunFilesView
@@ -57,15 +58,20 @@ from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
 )
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.rows import addressed_inference
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
+from perdura.kernel.resource.context_rows import registered_resource
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     InferenceAddress,
     OccurredAt,
     ResourceId,
+    RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field
 from returns.result import Failure, Result, Success
@@ -73,11 +79,26 @@ from returns.result import Failure, Result, Success
 _MAX_READ_BYTES = 1_048_576
 
 
-class FileRuntime(PluginCatalogRuntime, Protocol):
+class _FilesAsked(NamedTuple):
+    now: ContextNow
+    legacy_run_id: RunId | None
+
+
+def _files_asked(
+    rows: ContextRows, *, inference_id: InferenceAddress | None
+) -> _FilesAsked:
+    """The Context, and the released Run an Inference was, whose folder it used."""
+
+    if inference_id is None:
+        return _FilesAsked(now=context_now(rows), legacy_run_id=None)
+    inference = addressed_inference(rows, inference_id)
+    if inference is None:
+        raise ValueError(f"Inference is absent: {inference_id}")
+    return _FilesAsked(now=context_now(rows), legacy_run_id=inference.origin.run_id)
+
+
+class FileRuntime(PluginCatalogRuntime, OperatorRowReads, Protocol):
     async def snapshot(
-        self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
-    async def current(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextState: ...
 
@@ -87,10 +108,7 @@ class FileRuntime(PluginCatalogRuntime, Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
     async def configuration_for(
-        self, state: ContextState, run_id: InferenceAddress | None = None
-    ) -> ResolvedContext: ...
-    async def configuration_for_held(
-        self, state: ContextState, run_id: InferenceAddress | None = None
+        self, state: ContextNow, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
     def filesystem_roots(
         self, context_id: ContextId, run_id: InferenceAddress | None = None
@@ -299,12 +317,11 @@ class FileUseCases:
         call_context: BoundaryCallContext,
         context_id: ContextId,
         inference_id: InferenceAddress | None = None,
-    ) -> tuple[ContextState, ContextFilesystemProjection]:
+    ) -> tuple[ContextNow, ContextFilesystemProjection]:
         # Roots follow the selected immutable configuration, or current declarations.
-        state = await self._runtime.current(call_context, context_id)
-        legacy_run_id = None
-        if inference_id is not None:
-            legacy_run_id = require_inference(state, inference_id).origin.run_id
+        state, legacy_run_id = await self._runtime.read(
+            call_context, context_id, partial(_files_asked, inference_id=inference_id)
+        )
         configuration = await self._runtime.configuration_for(state, inference_id)
         workspace_owner = (
             configuration.workspace_id or configuration.lineage[0].context_id
@@ -348,7 +365,7 @@ class FileUseCases:
             )
             return FilesystemRootsView(
                 context_id=context_id,
-                cursor=encode_message_log_cursor(state.log_position),
+                cursor=encode_message_log_cursor(state.position),
                 observed_at=self._clock(),
                 roots=(
                     FilesystemRootView(
@@ -387,7 +404,7 @@ class FileUseCases:
                 else Success(
                     FilesystemTreeView(
                         context_id=context_id,
-                        cursor=encode_message_log_cursor(state.log_position),
+                        cursor=encode_message_log_cursor(state.position),
                         observed_at=self._clock(),
                         nodes=tuple(result.unwrap()),
                     )
@@ -549,10 +566,11 @@ class FileUseCases:
         async def read() -> DashboardCodeRunFilesView:
             state = await self._runtime.snapshot(call_context, context_id)
             fact = require_code_run(state, code_run_id)
+            now = await self._runtime.read(call_context, context_id, context_now)
             return code_run_files_view(
                 state,
                 fact,
-                await self._runtime.configuration_for(state, fact.inference_id),
+                await self._runtime.configuration_for(now, fact.inference_id),
                 await self.projection(call_context, context_id, fact.inference_id),
             )
 
@@ -566,11 +584,14 @@ class FileUseCases:
         call_context: BoundaryCallContext,
     ) -> Result[FileContent, BoundaryError]:
         async def read() -> FileContent:
-            state = await self._runtime.snapshot(call_context, context_id)
             service = self._runtime.context_resource_service(context_id)
-            record = state.resources.require(resource_id)
+            record = await self._runtime.read(
+                call_context,
+                context_id,
+                partial(registered_resource, resource_id=resource_id),
+            )
             return FileContent(
-                content=await to_thread.run_sync(service.read, resource_id),
+                content=await to_thread.run_sync(service.content, record),
                 media_type=str(record.media_type),
             )
 
