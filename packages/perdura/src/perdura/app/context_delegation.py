@@ -342,6 +342,10 @@ class ContextDelegationActorPort(ContextCommandActorPort, Protocol):
 
     async def read_routing_metadata(self, context_id: ContextId) -> ContextMetadata: ...
 
+    async def read_work_end(
+        self, context_id: ContextId, work_item_id: WorkItemId
+    ) -> MessageId | None: ...
+
     async def first_work_terminal_after(
         self,
         context_id: ContextId,
@@ -576,6 +580,14 @@ class ContextDelegations:
                     metadata.revision,
                 )
                 if drained in self._drained:
+                    return
+                if (
+                    await self._contexts.read_work_end(
+                        record.receiver_context_id, record.work_item_id
+                    )
+                    == record.outcome.terminal_message_id
+                ):
+                    self._drained.add(drained)
                     return
         receiver = await self._contexts.current(record.receiver_context_id)
         item = receiver.work.get(record.work_item_id)

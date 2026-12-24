@@ -118,6 +118,7 @@ from perdura.kernel.context.partitions.legacy_execution import (
 )
 from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
+from perdura.kernel.context.partitions.work import CONTEXT_WORK_ITEM
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ResolvedContext
@@ -614,6 +615,44 @@ class ContextSupervisor:
         except Exception as error:
             raise ContextRuntimeUnavailableError(context_id) from error
         return CONTEXT_RESOURCE_GRANT.payloads(materialization)
+
+    async def read_work_end(
+        self, context_id: ContextId, work_item_id: WorkItemId
+    ) -> MessageId | None:
+        """Read the fact that last ended a WorkItem, without opening its owner.
+
+        None when the item has not ended or its record does not name the fact.
+        """
+        entry = self._entry(context_id)
+        actor = self._actors.get(context_id)
+        if actor is not None:
+            item = actor.state.work.get(work_item_id)
+            return None if item is None else item.terminal_message_id
+        try:
+            materialization = await to_thread.run_sync(
+                partial(
+                    read_current_state_partitions,
+                    context_store_path(self._instance_root, context_id),
+                    scope=MessageScope.CONTEXT,
+                    partitions=(
+                        CONTEXT_METADATA.partition,
+                        CONTEXT_WORK_ITEM.partition,
+                    ),
+                )
+            )
+            require_context_metadata_owner(
+                read_context_metadata(materialization), entry
+            )
+        except Exception as error:
+            raise ContextRuntimeUnavailableError(context_id) from error
+        return next(
+            (
+                item.terminal_message_id
+                for item in CONTEXT_WORK_ITEM.payloads(materialization)
+                if item.work_item_id == work_item_id
+            ),
+            None,
+        )
 
     async def read_current_operation(
         self, context_id: ContextId, operation_id: OperationId

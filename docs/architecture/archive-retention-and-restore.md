@@ -115,8 +115,10 @@ workspace and memory are state. The one exception is the Python environment's
 venv holds (`uv pip freeze`) in a Host-private install record beside the
 environment birth receipt and discards the venv by one rename; Host start does
 the same for any CLOSED Context that still has one. Host start reads that a
-Context is CLOSED from its committed metadata and opens no owner for it; the
-first read, restore or message that needs the Context opens it. Restore leaves the record in
+Context is CLOSED from its committed metadata and opens no owner for it.
+Creation recovery, the list of Contexts that share memory and a delegator whose
+helper's end is already recorded also read committed records only. The first
+read, restore or message that needs the Context opens it. Restore leaves the record in
 place, and the next residency reinstalls it before the first sandbox starts.
 
 Public and Dashboard list, read, archive, restore and delete use

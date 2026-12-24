@@ -208,7 +208,14 @@ async def test_a_task_given_after_a_restart_wakes_the_helper_perdura_closed(
             )
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
-            await server.services.runtime.current(ContextId(workspace_id))
+            # Answering brings the workspace's settled delegation up to date.
+            asked = await post_directed_message(host, workspace_id, "Still there?")
+            await wait_for_context_state(
+                server,
+                context_id=workspace_id,
+                predicate=lambda state: answered(state, asked),
+                what="the workspace to answer after the restart",
+            )
             with pytest.raises(ContextRuntimeUnavailableError):
                 server.services.runtime.resident_state(helper_id)
             await post_directed_message(host, workspace_id, "Hand over the second")
