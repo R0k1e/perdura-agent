@@ -54,6 +54,7 @@ from perdura.kernel.context.archived_code_run import (
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_TITLE_CHARS,
+    FAILED_REQUEST_FINISH_REASON,
     CodeRunOrigin,
     CodeRunRecord,
     ContextInferenceOrigin,
@@ -101,7 +102,6 @@ _MODEL_INFER = "model.infer"
 _ADMISSIONS = "context.inference_admission"
 _PROVIDER_CODES = frozenset(code.value for code in ProviderErrorCode)
 _STOPPED = "Execution stopped before it finished"
-FAILED_REQUEST_FINISH_REASON = "error"
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -446,8 +446,7 @@ def model_call_turn(
 
     Its usages are those of every provider call the request made, the failed
     ones first and in call order, with the reason each failed call ended; a
-    request that failed outright has no other. The reasons go to the turn's
-    `failure_codes` once the turn record keeps them. None for a call never answered,
+    request that failed outright has no other. None for a call never answered,
     which no provider call measured.
     """
 

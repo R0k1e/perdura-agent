@@ -19,7 +19,7 @@ from perdura.abi.execution.syscall import (
     SyscallError,
 )
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.plugin.provider import UsageMetrics
+from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
@@ -35,7 +35,12 @@ from perdura.kernel.context.archived_code_run import ArchivedCodeRunStatus
 from perdura.kernel.context.code_run_state import InferencePhase, InferenceTurnRecord
 from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.usage import context_inference_totals, total_usage
+from perdura.kernel.execution.usage import (
+    ModelCall,
+    job_spend,
+    spend_of,
+    turn_calls,
+)
 from perdura.kernel.legacy.runs import run_names
 from perdura.kernel.legacy.steps import retained_steps
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
@@ -102,12 +107,7 @@ def _work(store: Path) -> RetiredWork:
 
 
 def _turns(work: RetiredWork) -> tuple[InferenceTurnRecord, ...]:
-    return tuple(
-        InferenceTurnRecord.model_validate(
-            {key: value for key, value in turn.items() if key != "failure_codes"}
-        )
-        for turn in work.turns
-    )
+    return tuple(InferenceTurnRecord.model_validate(turn) for turn in work.turns)
 
 
 @pytest.mark.parametrize("scenario", _SCENARIOS)
@@ -128,16 +128,19 @@ async def test_retired_work_keeps_every_step_call_and_cost(
         ]
         answered = {turn.code_run_id for turn in turns}
         assert all(item.code for item in work.archive if item.code_run_id in answered)
-        before = context_inference_totals(state, state.record.context_id)
-        after = (
-            *(usage for turn in turns for usage in turn.usages),
-            *(usage for turn in state.code_runs.turns for usage in turn.usages),
-            *(entry.record.usage for entry in run_names(state)),
+        # Every provider call, its tokens, cost and failures, as each usage
+        # output sums them: the Steps' requests before, their turns after.
+        after = spend_of(
+            (
+                *(call for turn in turns for call in turn_calls(turn)),
+                *(call for turn in state.code_runs.turns for call in turn_calls(turn)),
+                *(
+                    ModelCall(model_id=entry.record.model_id, usage=entry.record.usage)
+                    for entry in run_names(state)
+                ),
+            )
         )
-        assert before.request_count == len(after)
-        assert before.usage == total_usage(
-            tuple(usage for usage in after if isinstance(usage, UsageMetrics))
-        )
+        assert after == job_spend(state)
         kept = tuple(
             operation
             for operations in work.operations.values()
@@ -260,3 +263,17 @@ async def test_a_model_call_states_each_failed_provider_call_first(
         for usage in refused["usages"]  # type: ignore[union-attr]
     ] == [None, UsageMetrics.model_validate(spent)]
     assert "failure_codes" not in turn(unnamed)
+    # Every usage output reads each call failed, with its reason when known.
+    assert [
+        (call.failed, call.reason)
+        for result in (answered, refused, turn(unnamed))
+        for call in turn_calls(InferenceTurnRecord.model_validate(result))
+    ] == [
+        (True, ProviderErrorCode.RATE_LIMITED),
+        (True, ProviderErrorCode.TIMEOUT),
+        (False, None),
+        (True, ProviderErrorCode.RATE_LIMITED),
+        (True, ProviderErrorCode.TRANSPORT_FAILED),
+        (True, None),
+        (True, None),
+    ]
