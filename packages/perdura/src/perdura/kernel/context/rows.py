@@ -49,6 +49,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     InferenceTurnRecord,
     NamespaceView,
+    NamingFigures,
     TurnFigures,
 )
 from perdura.kernel.context.context_sections import (
@@ -141,6 +142,19 @@ def _text(value: object) -> str | None:
 
 def _figures(model: type[BaseModel], row: BaseModel) -> str:
     return model.model_validate(row).model_dump_json(exclude_defaults=True)
+
+
+def _naming_figures(row: InferenceAdmission) -> str | None:
+    if row.name is None or row.origin.run_id is None:
+        return None
+    ended = None if row.lifecycle is None else row.lifecycle.settled_at
+    return NamingFigures(
+        inference_id=row.origin.operation_id,
+        run_id=row.origin.run_id,
+        at=row.admitted_at if ended is None else ended,
+        model_id=row.name.model_id,
+        usage=row.name.usage,
+    ).model_dump_json(exclude_defaults=True)
 
 
 def _message_figures(row: PostedCommunicationMessage) -> str | None:
@@ -331,6 +345,7 @@ INFERENCE = RowKind(
             else str(row.communication_origin.message_id)
         ),
         "continues": lambda row: _text(row.continued_from),
+        "figures": _naming_figures,
         "legacy_run": lambda row: _text(row.origin.run_id),
         "ended_by": lambda row: (
             None if row.lifecycle is None else _text(row.lifecycle.terminal_message_id)
