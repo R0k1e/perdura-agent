@@ -142,6 +142,12 @@ def media_input_ref(block: dict[str, object]) -> MediaInputRef:
     )
 
 
+def selects_the_whole_pdf(plan: MediaPresentationPlan) -> bool:
+    """Whether the planned pages are every page, so the source goes as it is."""
+    page_count = plan.source.page_count
+    return page_count is not None and plan.pages == tuple(range(1, page_count + 1))
+
+
 class MediaArtifactRef(BaseModel):
     """One materialized media presentation artifact."""
 
@@ -585,7 +591,19 @@ def render_presentation_artifacts(
     artifact_root = runtime_media_presentations_root(
         _task_runtime_artifacts_root_for_media_path(provenance_path)
     )
-    result = MediaRenderer(artifact_root).render(plan)
+    try:
+        result = MediaRenderer(artifact_root).render(plan)
+    except pdfium.PdfiumError as exc:
+        raise MediaBoundaryError(
+            MediaProviderDiagnostic(
+                location="render_presentation_artifacts",
+                reason=str(exc),
+                path=plan.source.path,
+                expected_media_type=plan.source.media_type,
+                actual_media_type=plan.source.media_type,
+                plan_kind=plan.kind,
+            )
+        ) from exc
     if result.diagnostics:
         diagnostic = result.diagnostics[0]
         raise MediaBoundaryError(
@@ -639,4 +657,5 @@ __all__ = [
     "media_input_ref",
     "prepare_media_bytes",
     "render_presentation_artifacts",
+    "selects_the_whole_pdf",
 ]
