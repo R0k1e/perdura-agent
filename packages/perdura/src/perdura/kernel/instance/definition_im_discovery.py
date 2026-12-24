@@ -4,7 +4,7 @@ from perdura.abi.notice.message import Message, require_closed_frozen_model_inst
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.kernel.instance.definition_state import (
     instance_state,
-    reduce_instance_observation_only,
+    refuse_instance_object_fact_reducer,
 )
 from perdura.kernel.instance.im_discovery import (
     CONSUME_IM_DISCOVERY,
@@ -135,27 +135,27 @@ def im_discovery_message_definitions() -> tuple[MessageDefinition, ...]:
             scope=MessageScope.INSTANCE,
             payload=IMDiscoveryReserved,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=IM_DISCOVERY_RETAINED,
             scope=MessageScope.INSTANCE,
             payload=IMDiscoveryRetained,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=IM_DISCOVERY_CONSUMED,
             scope=MessageScope.INSTANCE,
             payload=IMDiscoveryConsumed,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=IM_DISCOVERY_DISCARDED,
             scope=MessageScope.INSTANCE,
             payload=IMDiscoveryDiscarded,
             schema_version=SchemaVersion(1),
-            reducer=reduce_instance_observation_only,
+            reducer=refuse_instance_object_fact_reducer,
         ),
     )
