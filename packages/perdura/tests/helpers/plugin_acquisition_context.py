@@ -253,7 +253,7 @@ async def context(
             shared_dir=None,
             settings=ExecutionSettings(),
             effective_sandbox_profile=SandboxProfile(profile_id="archive"),
-            process_boundary=SHARED_LOOPBACK_BOUNDARY,
+            process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),
             memory_runtime_resolver=MagicMock(),
