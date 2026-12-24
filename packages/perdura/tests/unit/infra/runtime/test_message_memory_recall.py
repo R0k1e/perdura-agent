@@ -48,7 +48,7 @@ from perdura.infra.persistence.context.layout import (
     ContextDirectories,
     context_memory_root,
 )
-from perdura.infra.plugin.manager import PluginManager
+from perdura.infra.plugin.manager import load_plugins
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
@@ -142,14 +142,18 @@ class _Snapshots:
 
 def _registry() -> PluginRegistry:
     registry = PluginRegistry()
-    statuses = PluginManager(
+    statuses = load_plugins(
         PluginContext(
             plugin_name="builtin",
             registry=registry,
             driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
         ),
-        package_loader=builtin_plugin_package_snapshot,
-    ).load_plugins(target_names=frozenset({"llm-wiki"}))
+        tuple(
+            package
+            for package in builtin_plugin_package_snapshot()
+            if str(package.manifest.name) == "llm-wiki"
+        ),
+    )
     assert statuses and all(item.status is PluginLoadStatus.LOADED for item in statuses)
     return registry
 

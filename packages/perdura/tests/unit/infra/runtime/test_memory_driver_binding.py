@@ -84,7 +84,7 @@ from perdura.infra.persistence.context.layout import (
     context_memory_root,
     context_runtime_root,
 )
-from perdura.infra.plugin.manager import PluginManager
+from perdura.infra.plugin.manager import load_plugins
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.data_plane_resolution import MemoryIndexProvider
 from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
@@ -153,7 +153,7 @@ class _View:
 
 @dataclass(frozen=True)
 class _SelectedRegistry:
-    """Provider materialization edge; real PluginManager loaded this exact registry."""
+    """Provider materialization edge; the real loader filled this exact registry."""
 
     registry: PluginRegistry
 
@@ -344,14 +344,18 @@ class _Snapshots:
 
 def _registry() -> PluginRegistry:
     registry = PluginRegistry()
-    statuses = PluginManager(
+    statuses = load_plugins(
         PluginContext(
             plugin_name="builtin",
             registry=registry,
             driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
         ),
-        package_loader=builtin_plugin_package_snapshot,
-    ).load_plugins(target_names=frozenset({"llm-wiki"}))
+        tuple(
+            package
+            for package in builtin_plugin_package_snapshot()
+            if str(package.manifest.name) == "llm-wiki"
+        ),
+    )
     assert all(status.status is PluginLoadStatus.LOADED for status in statuses)
     return registry
 

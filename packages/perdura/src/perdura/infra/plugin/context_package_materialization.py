@@ -24,7 +24,7 @@ from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.status import PluginLoadStatus
-from perdura.infra.plugin.manager import PluginManager
+from perdura.infra.plugin.manager import load_package, record_package
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.stop_budget import unwind_seconds
@@ -361,19 +361,14 @@ class ContextPluginRuntime:
             if registry.has_owner(key.registry_key):
                 continue
             plugin = self._open_package(binding, resources)
-            manager = PluginManager(
-                self._context_factory(
-                    key,
-                    registry=registry,
-                    driver_registry=drivers,
-                    context_secret_resolver_factory=self._secret_resolvers(
-                        configuration
-                    ),
-                ),
-                package_loader=lambda: (),
+            context = self._context_factory(
+                key,
+                registry=registry,
+                driver_registry=drivers,
+                context_secret_resolver_factory=self._secret_resolvers(configuration),
             )
-            status = manager.load_package(plugin)
-            manager.record_package(plugin, status=status)
+            status = load_package(context, plugin)
+            record_package(context, plugin, status=status)
             if status.status is not PluginLoadStatus.LOADED:
                 raise ValueError(f"Context Plugin registration failed: {status.error}")
             resources.callback(registry.unregister_owner, key.registry_key)

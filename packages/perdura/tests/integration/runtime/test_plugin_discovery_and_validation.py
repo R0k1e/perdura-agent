@@ -42,16 +42,16 @@ from perdura.app.config.service import ConfigService
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.status import PluginLoadStatus
+from perdura.app.plugin_host.status import PluginLoadStatus, PluginStatus
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import SetupDashboardPort
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
 from perdura.infra.plugin.manager import (
-    PluginManager,
     PluginPackage,
     PluginPackageLoadError,
     PluginRequiredConfigMissingError,
+    load_plugins,
 )
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginArchiveAdapter,
@@ -643,13 +643,13 @@ class _FakeSecretService:
         return name in self._configured
 
 
-def _manager(
+def _load(
     packages: tuple[PluginPackage, ...],
     registry: PluginRegistry,
     *,
     configured_secrets: frozenset[str] = frozenset(),
-) -> PluginManager:
-    return PluginManager(
+) -> tuple[PluginStatus, ...]:
+    return load_plugins(
         PluginContext(
             plugin_name="host",
             egress=host_configured_egress,
@@ -659,7 +659,7 @@ def _manager(
                 {PluginSurface.TOOL, PluginSurface.IM, PluginSurface.DATA_PLANE}
             ),
         ),
-        package_loader=lambda: packages,
+        packages,
     )
 
 
@@ -673,9 +673,7 @@ def test_cycles_and_missing_required_dependencies_block_with_contextual_diagnost
         ),
     )
     registry = PluginRegistry()
-    statuses = _manager(
-        (_package(tmp_path / "missing", missing),), registry
-    ).load_plugins()
+    statuses = _load((_package(tmp_path / "missing", missing),), registry)
 
     assert statuses[0].status is PluginLoadStatus.FAILED
     blocking = tuple(
@@ -707,10 +705,10 @@ def test_cycles_and_missing_required_dependencies_block_with_contextual_diagnost
     cycle_root.mkdir()
 
     with pytest.raises(PluginPackageLoadError, match="circular plugin dependency"):
-        _manager(
+        _load(
             (_package(cycle_root, left), _package(cycle_root, right)),
             PluginRegistry(),
-        ).load_plugins()
+        )
 
 
 def test_missing_optional_dependency_is_diagnostic_only(tmp_path: Path) -> None:
@@ -726,7 +724,7 @@ def test_missing_optional_dependency_is_diagnostic_only(tmp_path: Path) -> None:
     )
     registry = PluginRegistry()
 
-    statuses = _manager((_package(tmp_path, optional),), registry).load_plugins()
+    statuses = _load((_package(tmp_path, optional),), registry)
 
     assert statuses[0].status is PluginLoadStatus.LOADED
     assert any(
@@ -759,10 +757,10 @@ def test_missing_required_config_refuses_admitted_metadata_without_reimport(
     )
     assert import_marker.read_text() == "admitted"
     import_marker.write_text("metadata only")
-    statuses = _manager(
+    statuses = _load(
         (package,),
         registry,
-    ).load_plugins()
+    )
 
     assert statuses[0].status is PluginLoadStatus.FAILED
     missing_config = tuple(
@@ -778,7 +776,7 @@ def test_missing_required_config_refuses_admitted_metadata_without_reimport(
     )
 
     # Configuring the declared field lets the same package load normally.
-    configured_statuses = _manager(
+    configured_statuses = _load(
         (
             _package(
                 tmp_path / "configured",
@@ -788,7 +786,7 @@ def test_missing_required_config_refuses_admitted_metadata_without_reimport(
         ),
         PluginRegistry(),
         configured_secrets=frozenset({"api_key"}),
-    ).load_plugins()
+    )
     assert configured_statuses[0].status is PluginLoadStatus.LOADED
 
 
@@ -837,10 +835,10 @@ def test_im_provider_activates_only_after_its_required_shared_plugin(
     alone_root.mkdir()
     alone_registry = PluginRegistry()
 
-    alone_statuses = _manager(
+    alone_statuses = _load(
         (_package(alone_root, gateway, body=_GATEWAY_ENTRYPOINT_BODY),),
         alone_registry,
-    ).load_plugins()
+    )
 
     assert alone_statuses[0].status is PluginLoadStatus.FAILED
     assert alone_registry.list_gateway_specs() == ()
@@ -849,13 +847,13 @@ def test_im_provider_activates_only_after_its_required_shared_plugin(
     together_root.mkdir()
     together_registry = PluginRegistry()
 
-    together_statuses = _manager(
+    together_statuses = _load(
         (
             _package(together_root, gateway, body=_GATEWAY_ENTRYPOINT_BODY),
             _package(together_root, shared),
         ),
         together_registry,
-    ).load_plugins()
+    )
 
     assert all(status.status is PluginLoadStatus.LOADED for status in together_statuses)
     assert tuple(spec.platform for spec in together_registry.list_gateway_specs()) == (
@@ -1015,7 +1013,7 @@ async def test_typed_failures_name_the_offending_path_and_carry_remediation(
     assert "dependent" in message
     assert "absent" in message
 
-    loader_statuses = _manager(
+    loader_statuses = _load(
         (
             _package(
                 tmp_path / "loader",
@@ -1031,7 +1029,7 @@ async def test_typed_failures_name_the_offending_path_and_carry_remediation(
             ),
         ),
         PluginRegistry(),
-    ).load_plugins()
+    )
     remediation = tuple(
         diagnostic.message
         for diagnostic in loader_statuses[0].diagnostics
@@ -1075,10 +1073,10 @@ async def test_install_admits_one_exact_package_and_cannot_replace_a_builtin(
     builtin_manifest = PluginManifest.model_validate(
         json.loads(manifest_path.read_text(encoding="utf-8"))
     )
-    _manager(
+    _load(
         (_admitted_package(builtin_root, builtin_manifest),),
         registry,
-    ).load_plugins()
+    )
 
     runtime = _Runtime(tmp_path / "resources")
     use_cases = _use_cases(registry)

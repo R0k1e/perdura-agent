@@ -222,7 +222,8 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.install import PluginContextFactory, load_plugins
+from perdura.infra.plugin.install import PluginContextFactory
+from perdura.infra.plugin.manager import load_plugins
 from perdura.infra.plugin.mcp_oauth import InstalledPackageMcpOAuthAdapter
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.package_root_store import (
@@ -951,13 +952,7 @@ async def _open_validated_application_services_with_process_broker(
         egress=host_egress,
     )
     plugin_loader = partial(
-        load_plugins,
-        plugin_registry=plugin_registry,
-        driver_registry=driver_registry,
-        secret_service=config_service,
-        package_loader=lambda: builtin_plugin_packages,
-        shell_runtime=shell_runtime,
-        egress=host_egress,
+        load_plugins, plugin_context_factory(None), builtin_plugin_packages
     )
     with active_startup().phase(RuntimeStartupPhaseName.PROVIDER_INIT):
         await _run_builtin_plugin_loader(plugin_loader)

@@ -14,7 +14,7 @@ from pathlib import Path
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus
-from perdura.infra.plugin.manager import PluginManager, PluginPackage
+from perdura.infra.plugin.manager import PluginPackage, load_package
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginPackage,
@@ -125,9 +125,7 @@ def test_loading_from_an_entry_leaves_it_verifiable(tmp_path: Path) -> None:
         with ExitStack() as holds:
             package = store.open(canonical, holds=holds)
             root = package.root
-            status = PluginManager(
-                context, package_loader=lambda: (package,)
-            ).load_package(package)
+            status = load_package(context, package)
             assert (
                 PLUGIN_MODULE_LOADER.resolve(
                     package.module, "dev.perdura/plugin.py:LOADED"

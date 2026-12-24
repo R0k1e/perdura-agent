@@ -27,7 +27,7 @@ from perdura.infra.plugin.declaration_store import (
     PluginDeclarationStore,
     shipped_declaration_documents_root,
 )
-from perdura.infra.plugin.manager import PluginManager
+from perdura.infra.plugin.manager import load_package, load_plugins
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginPackage,
@@ -194,10 +194,7 @@ def register_standard_plugins(ctx: PluginContext) -> tuple[PluginStatus, ...]:
         default_shell_runtime=default_shell_runtime_services(),
         default_egress=host_configured_egress,
     )
-    statuses = PluginManager(
-        runtime_ctx,
-        package_loader=builtin_plugin_package_snapshot,
-    ).load_plugins()
+    statuses = load_plugins(runtime_ctx, builtin_plugin_package_snapshot())
     failures = tuple(
         status for status in statuses if status.status is not PluginLoadStatus.LOADED
     )
@@ -214,10 +211,14 @@ def register_builtin_plugin(
 ) -> tuple[PluginStatus, ...]:
     """Load one builtin through its canonical package entrypoint."""
 
-    return PluginManager(
+    return load_plugins(
         ctx,
-        package_loader=builtin_plugin_package_snapshot,
-    ).load_plugins(target_names=frozenset({name}))
+        tuple(
+            package
+            for package in builtin_plugin_package_snapshot()
+            if str(package.manifest.name) == name
+        ),
+    )
 
 
 def load_builtin_plugin(ctx: PluginContext, name: str) -> PluginStatus:
@@ -233,10 +234,7 @@ def load_builtin_plugin(ctx: PluginContext, name: str) -> PluginStatus:
     )
     if package is None:
         raise LookupError(f"builtin plugin package is absent; name={name!r}")
-    return PluginManager(
-        ctx,
-        package_loader=lambda: (package,),
-    ).load_package(package)
+    return load_package(ctx, package)
 
 
 def builtin_registry() -> PluginRegistry:
