@@ -1,0 +1,496 @@
+"""The Commands on WorkItems: create, reopen, update, complete, cancel.
+
+A WorkItem is one row. Ending it writes, in one transaction, the row, the
+versions of the files it delivers, the facts, and what waited for that end:
+other items of this Context and its subscribers. The delegator of an item
+reads the terminal fact and records it once, in its own store.
+"""
+
+from __future__ import annotations
+
+from perdura.abi.notice.message import Message
+from perdura.abi.plugin.events import WorkItemEventPhase, WorkItemEventValue
+from perdura.abi.result_reference import ResultVersionRef
+from perdura.kernel.context.change import (
+    ContextChanged,
+    WorkChangeCause,
+    WorkChangeLine,
+    WorkChangeTransition,
+    context_changed_messages,
+)
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.events.firing_rows import fire_for_work
+from perdura.kernel.context.inference_commands import next_number
+from perdura.kernel.context.rows import (
+    MESSAGE,
+    RESULT_PUBLICATION,
+    RESULT_VERSION,
+    WORK_ITEM,
+    ContextTransaction,
+)
+from perdura.kernel.context.section_rows import request_for_changed_work
+from perdura.kernel.context.work.commands import (
+    CANCEL_WORK,
+    COMPLETE_WORK,
+    CREATE_WORK,
+    START_WORK,
+    UPDATE_WORK,
+)
+from perdura.kernel.context.work.messages import (
+    WORK_CANCELLED,
+    WORK_COMPLETED,
+    WORK_CREATED,
+    WORK_STARTED,
+    WORK_UPDATED,
+)
+from perdura.kernel.context.work.models import (
+    CancelWorkItem,
+    CompleteWorkItem,
+    CreateWorkItem,
+    StartWorkItem,
+    UpdateWorkItem,
+    WorkCancelled,
+    WorkCompleted,
+    WorkCreated,
+    WorkResultVersion,
+    WorkStarted,
+    WorkUpdated,
+)
+from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.context.work.publications import (
+    RESULT_VERSION_PUBLISHED,
+    PublishedResult,
+    ResultPublication,
+    StoredResultPublication,
+    StoredResultVersion,
+)
+from perdura.kernel.context.work.records import (
+    WORK_CANCELLATION_NOTE_CHARS,
+    WorkCancellationReason,
+    WorkItemDefinition,
+    WorkItemRecord,
+    WorkPhase,
+    WorkRef,
+    WorkResultHead,
+    WorkWaitKind,
+)
+from perdura.kernel.context.work.refusal_sentences import (
+    over_long_cancel_note_sentence,
+    phase_refusal_sentence,
+)
+from perdura.kernel.context.work.returns import WorkReturnRefused, check_work_return
+from perdura.kernel.context.work.runtime_message import message
+from perdura.kernel.context.work.state import (
+    WorkRefusal,
+    WorkTransitionError,
+    require_phase,
+)
+from perdura.kernel.context.work.wait_rows import end_waits, wait_ended
+from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.row_commands import RowCommand, row_command
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.resource.context_rows import registered_resource
+from perdura.primitive.identities import CommandId, CommandName, MessageId, WorkItemId
+
+
+def require_item(rows: RowReader, work_item_id: WorkItemId) -> WorkItemRecord:
+    item = rows.get(WORK_ITEM, str(work_item_id))
+    if item is None:
+        raise KeyError(
+            f"WorkState.require: WorkItem does not exist; work_item_id={work_item_id!r}"
+        )
+    return item
+
+
+def create_item(
+    tx: ContextTransaction, data: CreateWorkItem, refs: tuple[WorkRef, ...]
+) -> WorkCreated:
+    """Write a new item, active from here on; the fact that states it."""
+
+    if tx.get(WORK_ITEM, str(data.work_item_id)) is not None:
+        raise WorkTransitionError(
+            f"decide_create_work_item: WorkItem already exists; id={data.work_item_id!r}"
+        )
+    if len(data.initial_refs) != len(frozenset(data.initial_refs)):
+        raise WorkTransitionError("initial WorkItem refs require unique MessageIds")
+    definition = WorkItemDefinition(
+        work_item_id=data.work_item_id,
+        context_id=data.context_id,
+        goal=data.goal,
+        done_when=data.done_when,
+        origin=data.origin,
+        delegation=data.delegation,
+    )
+    tx.put(
+        WorkItemRecord(
+            work_item_id=definition.work_item_id,
+            context_id=definition.context_id,
+            goal=definition.goal,
+            done_when=definition.done_when,
+            origin=definition.origin,
+            delegation=definition.delegation,
+            refs=refs,
+        )
+    )
+    return WorkCreated(work_item=definition, initial_refs=data.initial_refs)
+
+
+def create_work(tx: ContextTransaction, data: CreateWorkItem) -> None:
+    if data.context_id != tx.context.context_id:
+        raise ContextCommandRefused("The command names another Context")
+    created = create_item(
+        tx, data, tuple(_ref(tx, message_id) for message_id in data.initial_refs)
+    )
+    line = WorkChangeLine(
+        transition=WorkChangeTransition.CREATED,
+        goal=data.goal,
+        owner_context_id=data.context_id,
+        cause=WorkChangeCause.OWNER_CALL
+        if data.origin is WorkItemOrigin.AGENT
+        else WorkChangeCause.RUNTIME,
+    )
+    tx.append(
+        message(
+            WORK_CREATED,
+            data.message_id,
+            data.occurred_at,
+            created.model_copy(
+                update={"context_change": ContextChanged(lines=(line,))}
+            ),
+        )
+    )
+
+
+def start_work(tx: ContextTransaction, data: StartWorkItem) -> None:
+    """Reopen a completed item."""
+
+    item = require_item(tx, data.work_item_id)
+    require_phase(item, "start", call="reopen")
+    tx.put(
+        item.model_copy(update={"phase": WorkPhase.ACTIVE, "terminal_message_id": None})
+    )
+    tx.append(
+        message(
+            WORK_STARTED,
+            data.message_id,
+            data.occurred_at,
+            WorkStarted(
+                work_item_id=item.work_item_id,
+                context_change=_owner_change(item, WorkChangeTransition.STARTED),
+            ),
+        )
+    )
+
+
+def update_work(tx: ContextTransaction, data: UpdateWorkItem) -> None:
+    item = require_item(tx, data.work_item_id)
+    if item.phase.is_terminal:
+        raise WorkRefusal(
+            "cannot update a terminal WorkItem",
+            agent_sentence=phase_refusal_sentence("update", item.goal, item.phase),
+            phase=item.phase,
+            trigger="update",
+        )
+    changes = {
+        "goal": data.goal,
+        "done_when": data.done_when,
+        "waiting_for": data.waiting_for,
+        "progress": data.progress,
+    }
+    updated = item.model_copy(
+        update={name: value for name, value in changes.items() if value is not None}
+    )
+    wait = updated.waiting_for
+    # A reply that came before the wait was declared is the caller's to see.
+    if (
+        wait is not None
+        and wait.kind is not WorkWaitKind.MESSAGE
+        and wait_ended(tx, wait)
+    ):
+        updated = updated.model_copy(update={"waiting_for": None})
+    tx.put(updated)
+    tx.append(
+        message(
+            WORK_UPDATED,
+            data.message_id,
+            data.occurred_at,
+            WorkUpdated.model_validate({"work_item_id": item.work_item_id, **changes}),
+        )
+    )
+    request_for_changed_work(tx, str(item.work_item_id), tx.facts[-1].meta)
+
+
+def complete_work(tx: ContextTransaction, data: CompleteWorkItem) -> None:
+    """Complete an open item with what it delivers.
+
+    No model judges it: the phase and the declared shape of the returned value
+    decide. `done_when` states the results the Agent wrote, not a condition.
+    """
+
+    item = require_item(tx, data.work_item_id)
+    publication = _publish(tx, data, data.title or item.goal) if data.files else None
+    require_phase(item, "complete", call="complete")
+    _require_return(item, data)
+    result = (
+        None
+        if data.result is None
+        else WorkResultVersion(
+            title=data.result.title,
+            resources=data.result.resources,
+            version=len(item.results) + 1,
+            goal=item.goal,
+            done_when=item.done_when,
+        )
+    )
+    completed = item.model_copy(
+        update={
+            "phase": WorkPhase.COMPLETED,
+            "waiting_for": None,
+            "returned": data.returned,
+            "sources": data.sources,
+            "terminal_message_id": data.message_id,
+            "cancellation_note": None,
+            "results": item.results
+            if result is None
+            else (
+                *item.results,
+                WorkResultHead(
+                    version=result.version,
+                    message_id=data.message_id,
+                    title=result.title,
+                    completed_at=data.occurred_at,
+                    file_count=len(result.resources),
+                    files=tuple(resource.name for resource in result.resources),
+                ),
+            ),
+        }
+    )
+    tx.put(completed)
+    tx.append(
+        message(
+            WORK_COMPLETED,
+            data.message_id,
+            data.occurred_at,
+            WorkCompleted(
+                work_item_id=item.work_item_id,
+                result=result,
+                publication=publication,
+                returned=data.returned,
+                sources=data.sources,
+                context_change=_owner_change(item, WorkChangeTransition.COMPLETED),
+            ),
+        )
+    )
+    _tell_ended(
+        tx,
+        completed,
+        tx.facts[-1],
+        WorkItemEventPhase.COMPLETED,
+        attachments=()
+        if publication is None
+        else tuple(f"result:{ref.version_id}" for ref in publication.refs),
+    )
+
+
+def cancel_work(tx: ContextTransaction, data: CancelWorkItem) -> None:
+    """Cancel an open item, stating how the work ended."""
+
+    item = require_item(tx, data.work_item_id)
+    require_phase(item, "cancel", call="cancel")
+    note = data.note
+    if note is not None and len(note) > WORK_CANCELLATION_NOTE_CHARS:
+        raise WorkRefusal(
+            "decide_cancel_work_item: cancel note exceeds "
+            f"WORK_CANCELLATION_NOTE_CHARS; length={len(note)} "
+            f"bound={WORK_CANCELLATION_NOTE_CHARS}",
+            agent_sentence=over_long_cancel_note_sentence(
+                item.goal, note_chars=WORK_CANCELLATION_NOTE_CHARS
+            ),
+        )
+    cancelled = item.model_copy(
+        update={
+            "phase": WorkPhase.CANCELLED,
+            "cancellation_outcome": data.result,
+            "cancellation_note": note,
+            "terminal_message_id": data.message_id,
+            "waiting_for": None,
+        }
+    )
+    tx.put(cancelled)
+    fact = message(
+        WORK_CANCELLED,
+        data.message_id,
+        data.occurred_at,
+        WorkCancelled(
+            work_item_id=item.work_item_id,
+            reason=data.reason,
+            result=data.result,
+            note=note,
+        ),
+    )
+    tx.append(fact)
+    line = _change_line(
+        item,
+        WorkChangeTransition.CANCELLED,
+        WorkChangeCause.OWNER_CALL
+        if data.reason is WorkCancellationReason.REQUESTED
+        else WorkChangeCause.RUNTIME,
+    )
+    for changed in context_changed_messages((fact,), (line,)):
+        tx.append(changed)
+    _tell_ended(tx, cancelled, fact, WorkItemEventPhase.CANCELLED)
+
+
+def _tell_ended(
+    tx: ContextTransaction,
+    item: WorkItemRecord,
+    fact: Message,
+    phase: WorkItemEventPhase,
+    *,
+    attachments: tuple[str, ...] = (),
+) -> None:
+    """End what waited for this item, and fire its subscribers once."""
+
+    end_waits(tx, WorkWaitKind.WORK_ITEM, str(item.work_item_id))
+    request_for_changed_work(tx, str(item.work_item_id), fact.meta)
+    fire_for_work(
+        tx,
+        WorkItemEventValue(
+            work_item_id=item.work_item_id,
+            terminal_message_id=fact.meta.id,
+            phase=phase,
+            attachments=attachments,
+            occurred_at=fact.meta.at,
+        ),
+    )
+
+
+def _publish(
+    tx: ContextTransaction, data: CompleteWorkItem, title: str
+) -> ResultPublication:
+    """Give each delivered file a version, and record the delivery.
+
+    A path is one series over the whole Context. A file its item already
+    delivered with the same bytes keeps its version.
+    """
+
+    refs: list[ResultVersionRef] = []
+    files = {file.path: file for file in data.files}
+    for index, file in enumerate(files.values()):
+        digest = registered_resource(tx, file.resource.resource_id).digest
+        page = RowPage(lookup=("path", file.path), limit=1, newest_first=True)
+        head = next((row.version for _, row in tx.page(RESULT_VERSION, page)), None)
+        if (
+            head is not None
+            and head.work_item_id == data.work_item_id
+            and registered_resource(tx, head.file.resource.resource_id).digest == digest
+        ):
+            refs.append(head.ref)
+            continue
+        version_id = derive_message_id(CommandId(f"result:{data.message_id}"), index)
+        version = PublishedResult(
+            ref=ResultVersionRef(
+                context_id=tx.context.context_id,
+                result_id=version_id if head is None else head.ref.result_id,
+                version_id=version_id,
+                version=1 if head is None else head.ref.version + 1,
+                name=file.resource.name,
+            ),
+            file=file,
+            occurred_at=data.occurred_at,
+            run_id=None,
+            title=title,
+            work_item_id=data.work_item_id,
+        )
+        refs.append(version.ref)
+        tx.put(
+            StoredResultVersion(
+                seq=next_number(tx, RESULT_VERSION, lambda row: row.seq),
+                version=version,
+            )
+        )
+        tx.append(
+            message(RESULT_VERSION_PUBLISHED, version_id, data.occurred_at, version)
+        )
+    publication = ResultPublication(
+        refs=tuple(refs), title=title, work_item_id=data.work_item_id
+    )
+    tx.put(
+        StoredResultPublication(
+            seq=next_number(tx, RESULT_PUBLICATION, lambda row: row.seq),
+            publication=publication,
+        )
+    )
+    return publication
+
+
+def _require_return(item: WorkItemRecord, data: CompleteWorkItem) -> None:
+    returns = None if item.delegation is None else item.delegation.returns
+    if data.returned is None:
+        if returns is None:
+            return
+        raise WorkRefusal(
+            "completion lacks the declared result",
+            agent_sentence=(
+                "This WorkItem was delegated with returns=; pass result= to "
+                "complete it. It stays active."
+            ),
+            phase=item.phase,
+            trigger="complete",
+        )
+    try:
+        check_work_return(data.returned.value, returns)
+    except WorkReturnRefused as refusal:
+        raise WorkRefusal(
+            str(refusal),
+            agent_sentence=f"{refusal} The WorkItem stays active.",
+            phase=item.phase,
+            trigger="complete",
+        ) from None
+
+
+def _ref(tx: ContextTransaction, message_id: MessageId) -> WorkRef:
+    posted = tx.get(MESSAGE, str(message_id))
+    return WorkRef(
+        message_id=message_id, channel_id=None if posted is None else posted.channel_id
+    )
+
+
+def _change_line(
+    item: WorkItemRecord, transition: WorkChangeTransition, cause: WorkChangeCause
+) -> WorkChangeLine:
+    return WorkChangeLine(
+        transition=transition,
+        goal=item.goal,
+        owner_context_id=item.context_id,
+        cause=cause,
+    )
+
+
+def _owner_change(
+    item: WorkItemRecord, transition: WorkChangeTransition
+) -> ContextChanged:
+    return ContextChanged(
+        lines=(_change_line(item, transition, WorkChangeCause.OWNER_CALL),)
+    )
+
+
+WORK_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
+    CREATE_WORK: row_command(CreateWorkItem, create_work),
+    START_WORK: row_command(StartWorkItem, start_work),
+    UPDATE_WORK: row_command(UpdateWorkItem, update_work),
+    COMPLETE_WORK: row_command(CompleteWorkItem, complete_work),
+    CANCEL_WORK: row_command(CancelWorkItem, cancel_work),
+}
+
+
+__all__ = [
+    "WORK_COMMANDS",
+    "cancel_work",
+    "complete_work",
+    "create_item",
+    "create_work",
+    "require_item",
+    "start_work",
+    "update_work",
+]
