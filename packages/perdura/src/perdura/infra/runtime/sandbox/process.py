@@ -110,7 +110,10 @@ from perdura.infra.process.managed_process import (
     ProcessRegistry,
 )
 from perdura.infra.process.process_broker import ProcessBrokerLost
-from perdura.infra.process.process_liveness import process_identity_is_stopped
+from perdura.infra.process.process_liveness import (
+    kill_process_identity,
+    process_identity_is_stopped,
+)
 from perdura.infra.runtime.execution.python_runtime_source import PythonRuntimeSource
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
@@ -2371,8 +2374,14 @@ class SandboxProcess:
         handler wrote its core dump; the signal then changes nothing. A
         process that closed its end alive can do no more work. Either way the
         exit watcher reports the loss.
+
+        The signal goes to the sandbox's Python, not to a launcher around it:
+        bubblewrap reports that exit status only after the channel has ended.
         """
-        if self._bootstrap is not None and self._bootstrap.is_alive:
+        view = self._bootstrap_view
+        if view is not None and view.sender != view.spawn:
+            kill_process_identity(view.sender)
+        elif self._bootstrap is not None and self._bootstrap.is_alive:
             self._bootstrap.kill()
 
     def abandon_step_for_suspended_authorization(self) -> None:

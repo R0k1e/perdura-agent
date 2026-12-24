@@ -9,6 +9,7 @@ import sys
 from unittest.mock import Mock
 
 import anyio
+import psutil
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
@@ -25,6 +26,7 @@ from perdura.infra.process.process_broker import (
 )
 from perdura.infra.process.process_liveness import (
     capture_process_identity,
+    kill_process_identity,
     process_identity_still_alive,
 )
 from perdura.infra.process.protocol import ProcessStreamMode, ReapSource
@@ -43,8 +45,8 @@ def test_bootstrap_view_reports_eof_even_when_spawn_identity_was_not_captured() 
     process = Mock(spec=ManagedProcess)
     process.kind = ManagedProcessKind.AGENT_BOOTSTRAP
     process.identity = None
-    # Exercise the decoder's empty-read path. Linux Unix datagrams do not
-    # deliver EOF on peer close; production also watches the bootstrap process.
+    # Exercise the decoder's empty-read path; production also watches the
+    # bootstrap process.
     receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     with receiver:
         sender.close()
@@ -536,6 +538,56 @@ async def test_only_the_sandbox_process_holds_its_channel_open() -> None:
                 receiver.send(isolated_bootstrap.VIEW_EXPORT_ACK)
                 assert await asyncio.to_thread(receiver.recv, 1) == b""
                 assert process.is_alive
+            finally:
+                await process.hard_kill(wait_timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    finally:
+        receiver.close()
+        sender.close()
+
+
+_SANDBOX_THAT_EXITS = """
+import runpy, sys
+runpy.run_path(sys.argv[1])['export_initial_view'](int(sys.argv.pop()))
+raise SystemExit(17)
+"""
+
+
+@pytest.mark.anyio
+async def test_ending_a_dying_sandbox_keeps_the_status_its_launcher_reports() -> None:
+    """The channel ends before a launcher has reported the sandbox's own exit."""
+
+    receiver, sender = bootstrap_view_channel()
+    receiver.settimeout(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    try:
+        async with ProcessBroker.running() as broker:
+            process = await ManagedProcess.spawn_bootstrap(
+                (
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    _LAUNCHER_THAT_WAITS,
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    _SANDBOX_THAT_EXITS,
+                    isolated_bootstrap.__file__,
+                ),
+                view_export=sender,
+                registry=ProcessRegistry(broker),
+            )
+            sender.close()
+            try:
+                assert await asyncio.to_thread(receiver.recv, 128)
+                (sandbox,) = psutil.Process(process.pid).children()
+                identity = capture_process_identity(sandbox.pid)
+                assert identity is not None
+                receiver.send(isolated_bootstrap.VIEW_EXPORT_ACK)
+                assert await asyncio.to_thread(receiver.recv, 1) == b""
+                kill_process_identity(identity)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    assert await process.wait() == 17
             finally:
                 await process.hard_kill(wait_timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
     finally:

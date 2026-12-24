@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import os
 import select
+import signal
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 
 import psutil
@@ -93,6 +95,17 @@ def process_identity_is_stopped(identity: ProcessIdentity) -> bool:
         return False
 
 
+def kill_process_identity(identity: ProcessIdentity) -> None:
+    """Kill the exact process this identity names, and no reused pid.
+
+    One that is already exiting keeps its own exit status.
+    """
+    if capture_process_identity(identity.pid) != identity:
+        return
+    with suppress(ProcessLookupError):
+        os.kill(identity.pid, signal.SIGKILL)
+
+
 async def wait_for_process_identity_exit(identity: ProcessIdentity) -> None:
     """Join an acquired process identity through the kernel's exit event."""
     if not process_identity_still_alive(identity):
@@ -166,6 +179,7 @@ async def wait_for_process_identity_exit(identity: ProcessIdentity) -> None:
 __all__ = [
     "ProcessIdentity",
     "capture_process_identity",
+    "kill_process_identity",
     "process_identity_is_stopped",
     "process_identity_still_alive",
     "wait_for_process_identity_exit",

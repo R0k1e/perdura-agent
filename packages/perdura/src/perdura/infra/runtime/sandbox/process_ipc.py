@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import math
 import os
 from collections.abc import Callable
 from contextlib import nullcontext
