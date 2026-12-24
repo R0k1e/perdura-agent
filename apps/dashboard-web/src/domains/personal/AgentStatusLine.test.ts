@@ -53,11 +53,11 @@ it("gives the chat footer the state the header states, for a finished job and fo
 
 it("states an archived workspace as archived whatever its last Run recorded", () => {
   for (const phase of ["waiting", "running", "succeeded"]) {
-    const status = presentedAgentStatus(progress({ inferences: [run(phase)] }), "closed");
+    const status = presentedAgentStatus(progress({ inferences: [run(phase)] }), { lifecycle: "closed" });
     expect(status?.state).toBe("archived");
     expect(processingStateOf(status)).toBe("idle");
   }
-  expect(presentedAgentStatus(progress({ inferences: [run("running")] }), "open")?.state).toBe("working");
+  expect(presentedAgentStatus(progress({ inferences: [run("running")] }), { lifecycle: "open" })?.state).toBe("working");
 });
 
 const listed = (fields: object) => ({ context_id: "work", lifecycle: "open", pending_request_count: 0, failed_inference_count: 0, latest_inference: null, waits_only_for_reply: false, ...fields }) as unknown as Parameters<typeof presentedDirectoryStatus>[0];
@@ -131,4 +131,14 @@ it.each([Locale.EN, Locale.ZH_CN])("states a paused workspace as paused in %s, n
     // A question for the person still comes first.
     expect(presentedAgentStatus(progress({ inferences: [run("waiting")], paused: true, pending_requests: [{}] }))?.state).toBe("needs_you");
   } finally { setLocale(previous); }
+});
+
+it("tells an Agent that a message reopens from one that a person archived", () => {
+  const finished = progress({ inferences: [run("succeeded")] });
+  const closed = presentedAgentStatus(finished, { lifecycle: "closed", reopens_on_message: true });
+  const archived = presentedAgentStatus(finished, { lifecycle: "closed", reopens_on_message: false });
+  expect([closed?.state, archived?.state]).toEqual(["closed", "archived"]);
+  expect(closed?.label).not.toBe(archived?.label);
+  expect(processingStateOf(closed)).toBe("idle");
+  expect(presentedStatusTone("closed")).toBe("neutral");
 });

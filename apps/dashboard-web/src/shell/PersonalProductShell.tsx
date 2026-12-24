@@ -104,8 +104,8 @@ export function PersonalProductShell({ children, conversation }: { children: Rea
 
   const request = shell.conversationRequest !== null && sameContext(panelTarget, shell.conversationRequest.target) ? shell.conversationRequest : null;
   const progress = useContextProgressQuery(panelApi, panelTarget);
-  const panelLifecycle = useContextDetailQuery(panelApi, panelTarget).data?.lifecycle;
-  const recipientStatus = useHeaderAgentStatus(panelTarget, progress.data, panelLifecycle);
+  const panelAgent = useContextDetailQuery(panelApi, panelTarget).data;
+  const recipientStatus = useHeaderAgentStatus(panelTarget, progress.data, panelAgent);
   const unread = useContextHasUnread(panelApi, panelTarget?.connectionId, panelTarget?.contextId);
   const showPanel = inline || panelOpen;
   const closePanel = () => {
