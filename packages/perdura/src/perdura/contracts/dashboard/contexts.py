@@ -10,7 +10,11 @@ from perdura.abi.context import (
     ContextTitleSource,
 )
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
+from perdura.abi.observability import (
+    ContextOwnerFailure,
+    ContextUnavailableCause,
+    FailedModelCallsView,
+)
 from perdura.abi.plugin.events import (
     FileEventSource,
     SubscriptionId,
@@ -420,6 +424,9 @@ class DashboardContextSummaryView(_ContextView):
     cost_basis: DashboardJobCostBasis
     # None exactly when the basis is unknown.
     cost: float | None = Field(default=None, ge=0)
+    # Provider calls that gave their request no answer; the tokens and the cost
+    # above include them.
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
 
     @model_validator(mode="after")
     def valid_totals(self) -> DashboardContextSummaryView:

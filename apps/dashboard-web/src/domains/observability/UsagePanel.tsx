@@ -1,5 +1,5 @@
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
-import { ChartLine, Coins, Database, Gauge } from "@phosphor-icons/react";
+import { ChartLine, Coins, Database, Gauge, Warning } from "@phosphor-icons/react";
 import { ListDisclosure } from "@/primitives/ListDisclosure";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { providerDisplayName } from "@/domains/modelRegistry/subscriptionImport";
@@ -15,6 +15,7 @@ import {
 } from "./SystemViewPrimitives";
 import { useUsageQuery } from "./observabilityQueries";
 import type {
+  FailedModelCallsViewOutput,
   UsageHistoryBucketViewOutput,
   UsageViewOutput,
 } from "@/generated/ui/schemas";
@@ -104,8 +105,48 @@ function ModelUsageRows({ rows }: { rows: UsageViewOutput["by_model"] }) {
   </Grid>;
 }
 
+// The calls that gave their request no answer. The totals above include them,
+// so this says which part of the spending bought nothing.
+function FailedCalls({ failed }: { failed: FailedModelCallsViewOutput }) {
+  const measured = failed.call_count - failed.unmeasured_call_count;
+  return (
+    <Grid as="section" columns="single" gap="tight" className="observability-subpanel" aria-label={t("observability.usage.failedTitle")}>
+      <Cluster gap="normal" className="panel-title">
+        <Warning size={16} />
+        <h3>{t("observability.usage.failedTitle")}</h3>
+        <Text as="small" role="metadata" className="observability-usage-window">
+          {t("observability.usage.failedIncluded")}
+        </Text>
+      </Cluster>
+      <Row align="center" gap="normal" className="quiet-row">
+        <span>{t("observability.usage.failedCalls", { calls: fmtNum(failed.call_count) })}</span>
+        <code>
+          {measured > 0
+            ? t("observability.usage.failedSpend", {
+                input: fmtTokens(failed.input_tokens),
+                output: fmtTokens(failed.output_tokens),
+                cost: costLabel(failed.cost_basis, failed.total_cost ?? 0),
+              })
+            : null}
+          {measured > 0 && failed.unmeasured_call_count > 0 ? <br /> : null}
+          {failed.unmeasured_call_count > 0
+            ? t("observability.usage.failedUnmeasured", { calls: fmtNum(failed.unmeasured_call_count) })
+            : null}
+        </code>
+      </Row>
+      {failed.by_reason.map((row) => (
+        <Row align="center" gap="normal" className="quiet-row" key={row.reason ?? "unknown"}>
+          <span>{t(`observability.usage.failedReason.${row.reason ?? "unknown"}`)}</span>
+          <code>{fmtNum(row.call_count)}</code>
+        </Row>
+      ))}
+    </Grid>
+  );
+}
+
 function UsageContent({ view }: { view: UsageViewOutput }) {
   const summary = view.summary;
+  const failed = summary.failed_calls;
   return (
     <>
       <Grid columns="implicit" gap="0" className="metric-grid">
@@ -138,6 +179,7 @@ function UsageContent({ view }: { view: UsageViewOutput }) {
           })}
         />
       </Grid>
+      {failed !== undefined && failed.call_count > 0 ? <FailedCalls failed={failed} /> : null}
       <Grid columns="single" gap="tight" className="observability-subpanel">
         <Cluster gap="normal" className="panel-title">
           <ChartLine size={16} />

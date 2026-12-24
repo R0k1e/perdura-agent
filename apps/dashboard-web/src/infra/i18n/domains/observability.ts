@@ -1,5 +1,7 @@
 // UI copy for the observability domain. Keep keys grouped by component/section; values are
 // plain strings with {param} placeholders (no concatenation) — see infra/i18n/t.ts.
+import type { ProviderErrorCodeOutput } from "@/generated/ui/schemas";
+
 export const observability = {
   checkMessages: {
     runtimeAvailable: "Resident runtime state is available.",
@@ -189,6 +191,24 @@ export const observability = {
     byModelEmptyTitle: "No model usage",
     byModelEmptyDetail: "Model totals appear once an inference is recorded.",
     unknownModel: "unknown",
+    failedTitle: "Failed calls",
+    failedIncluded: "Included in the totals above",
+    failedCalls: "{calls} calls gave no answer",
+    failedSpend: "{input} in · {output} out · {cost}",
+    failedUnmeasured: "{calls} without reported usage",
+    failedReason: {
+      authentication_failed: "Credential not accepted",
+      timeout: "Timed out",
+      rate_limited: "Rate limited",
+      transport_failed: "Connection failed",
+      invalid_response: "Unreadable reply",
+      empty_completion: "Empty reply",
+      invalid_configuration: "Request refused",
+      client_outdated: "Perdura version too old",
+      unavailable: "Provider unavailable",
+      context_overflow: "Context window exceeded",
+      unknown: "Reason not recorded",
+    } satisfies Record<ProviderErrorCodeOutput | "unknown", string>,
   },
   tracesPanel: {
     title: "Traces",

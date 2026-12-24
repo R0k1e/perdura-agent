@@ -16,6 +16,7 @@ from perdura.abi.execution.syscall import (
     OperationOutcomeCertainty,
 )
 from perdura.abi.json import JsonObject
+from perdura.abi.observability import FailedModelCallsView
 from perdura.contracts.dashboard.filesystem import DashboardRecordedFileTouch
 from perdura.contracts.dashboard.model_failure import DashboardModelFailureView
 from perdura.contracts.messaging.cursor import MessageLogCursor
@@ -107,6 +108,10 @@ class DashboardTurnUsageView(_CodeRunView):
     cached_input_tokens: int = Field(default=0, ge=0)
     cache_write_input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
+    # The provider calls of the request, failed ones included; the tokens above
+    # sum them all.
+    model_call_count: int = Field(default=0, ge=0)
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
 
 
 class DashboardCodeRunView(_CodeRunView):
@@ -122,7 +127,7 @@ class DashboardCodeRunView(_CodeRunView):
     submitted_at: OccurredAt
     started_at: OccurredAt | None
     settled_at: OccurredAt | None
-    # The model call that submitted it; absent when none did.
+    # The model request that submitted it; absent when none did.
     usage: DashboardTurnUsageView | None = None
     inference_ms: int | None = Field(default=None, ge=0)
     execution_ms: int | None = Field(default=None, ge=0)

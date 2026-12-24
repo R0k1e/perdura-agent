@@ -288,6 +288,17 @@ class ProviderRefusal:
 
 
 @dataclass(frozen=True)
+class CutAfterUsageTurn:
+    """One streamed Chat reply whose connection breaks after it stated its usage.
+
+    The provider has measured the call, and the client has no answer from it.
+    """
+
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass(frozen=True)
 class ItemCeilingTurn:
     """One Responses reply the provider stopped at the output-item ceiling.
 
@@ -334,6 +345,7 @@ type ScriptedTurn = (
     | int
     | ProviderRefusal
     | OutputLimitTurn
+    | CutAfterUsageTurn
     | ItemCeilingTurn
     | SeveralCallsTurn
 )
@@ -931,6 +943,31 @@ class QueuedInferenceServer:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                    if not outer._responses:
+                        outer.all_scripted_responses_sent.set()
+                    return
+                if isinstance(content, CutAfterUsageTurn):
+                    chunk = {
+                        "id": f"chatcmpl-{outer.request_count}",
+                        "object": "chat.completion.chunk",
+                        "created": 1,
+                        "model": SCRIPTED_MODEL_ID,
+                        "choices": [],
+                        "usage": {
+                            "prompt_tokens": content.input_tokens,
+                            "completion_tokens": content.output_tokens,
+                            "total_tokens": content.input_tokens
+                            + content.output_tokens,
+                        },
+                    }
+                    body = f"data: {json.dumps(chunk)}\n\n".encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    # More than is sent, so the client sees the reply break off.
+                    self.send_header("Content-Length", str(len(body) + 1))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.close_connection = True
                     if not outer._responses:
                         outer.all_scripted_responses_sent.set()
                     return
@@ -1668,6 +1705,7 @@ __all__ = [
     "SCRIPTED_MODEL_ID",
     "SCRIPTED_PROVIDER_API_KEY",
     "UNSTREAMED_ROUTE",
+    "CutAfterUsageTurn",
     "ExecutePythonTurn",
     "ItemCeilingTurn",
     "OutputLimitTurn",

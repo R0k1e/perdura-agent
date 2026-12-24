@@ -5,6 +5,11 @@ one hour, computed from its committed Inference turns. The running Host appends
 the buckets that changed; a later line for the same bucket replaces an earlier
 one. The all-time totals are never read from here: they come from committed
 Context state, and this file serves time windows and long-run curves.
+
+A bucket with `failed_calls` counts every provider call. One without it was
+written by an earlier build: it counts one call per request and only the tokens
+of the request's last call. A Host recomputes the hours it still adds turns to,
+so older lines keep the count they were written with.
 """
 
 from __future__ import annotations
@@ -15,9 +20,10 @@ from pathlib import Path
 from threading import Lock
 
 from loguru import logger
+from perdura.abi.observability import FailedModelCallsView
 from perdura.abi.plugin.provider import CostBasis
 from perdura.kernel.context.code_run_state import InferenceTurnRecord
-from perdura.kernel.execution.usage import ModelPrices, turn_spend_usages
+from perdura.kernel.execution.usage import ModelPrices, UsageTally, turn_calls
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -69,6 +75,9 @@ class UsageBucket(BaseModel):
     # The epoch second the hour starts.
     hour: int
     model_calls: int = 0
+    unmeasured_calls: int | None = None
+    # Calls that gave their request no answer; the sums here include them.
+    failed_calls: FailedModelCallsView | None = None
     input_tokens: int = 0
     cached_input_tokens: int = 0
     cache_write_input_tokens: int = 0
@@ -93,34 +102,27 @@ def _bucket(
     turns: Iterable[InferenceTurnRecord],
     prices: ModelPrices,
 ) -> UsageBucket:
-    calls = input_tokens = cached = cache_write = output = unpriced = 0
-    cost = 0.0
-    estimated = False
+    tally = UsageTally()
     for turn in turns:
-        calls += 1
-        usage = turn.usage
-        if usage is not None:
-            input_tokens += usage.input_tokens or 0
-            cached += usage.cached_input_tokens or 0
-            cache_write += usage.cache_write_input_tokens or 0
-            output += usage.output_tokens or 0
-        for spend in turn_spend_usages(turn, prices.by_id.get):
-            if spend.cost_basis is CostBasis.NONE:
-                unpriced += 1
-            else:
-                cost += spend.total_cost
-                estimated |= spend.cost_basis is CostBasis.ESTIMATED
+        tally.add_calls(turn_calls(turn))
+    spend = tally.spend(prices)
+    usage = spend.usage
+    priced = tally.priced(prices)
     return UsageBucket(
         context_id=context_id,
         hour=hour,
-        model_calls=calls,
-        input_tokens=input_tokens,
-        cached_input_tokens=cached,
-        cache_write_input_tokens=cache_write,
-        output_tokens=output,
-        priced_cost=cost,
-        unpriced_calls=unpriced,
-        estimated=estimated,
+        model_calls=spend.model_calls,
+        unmeasured_calls=spend.unmeasured_calls,
+        failed_calls=spend.failed,
+        input_tokens=usage.input_tokens or 0,
+        cached_input_tokens=usage.cached_input_tokens or 0,
+        cache_write_input_tokens=usage.cache_write_input_tokens or 0,
+        output_tokens=usage.output_tokens or 0,
+        priced_cost=sum(part.total_cost for _, part in priced),
+        unpriced_calls=sum(
+            total.calls for total, part in priced if part.cost_basis is CostBasis.NONE
+        ),
+        estimated=any(part.cost_basis is CostBasis.ESTIMATED for _, part in priced),
     )
 
 

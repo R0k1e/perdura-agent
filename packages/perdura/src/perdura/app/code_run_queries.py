@@ -81,7 +81,7 @@ from perdura.kernel.context.inference_prompt_record import (
     InferencePromptRecorded,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.usage import turn_duration_ms
+from perdura.kernel.execution.usage import turn_calls, turn_duration_ms
 from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.message_log import MessageTimeKey, PositionedMessage
 from perdura.primitive.identities import (
@@ -485,7 +485,7 @@ def _turn_view(
         duration_ms=turn_duration_ms(turn),
         text=None,
         finish_reason=turn.finish_reason,
-        usage=usage_view(turn.model_id, turn.usage),
+        usage=usage_view(turn_calls(turn)),
         code_run=None
         if turn.code_run_id is None
         else DashboardCodeRunRef(
