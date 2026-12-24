@@ -34,7 +34,7 @@ def owned_session_members(identity: ProcessIdentity) -> tuple[ProcessIdentity, .
                 continue
             if member == identity:
                 continue
-            if member.create_time < identity.create_time:
+            if member.started_before(identity):
                 continue
             members.append(member)
         except (ProcessLookupError, psutil.NoSuchProcess):
