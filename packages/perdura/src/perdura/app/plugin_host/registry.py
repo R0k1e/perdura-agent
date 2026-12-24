@@ -22,9 +22,6 @@ from perdura.abi.plugin.configuration import (
 from perdura.abi.plugin.declaration_document import PluginHandleClassSpec
 from perdura.abi.plugin.gateway import IMProviderSpec
 from perdura.abi.plugin.memory_provider import MemoryRuntime
-from perdura.abi.plugin.ownership import (
-    PluginInstanceKey,
-)
 from perdura.abi.plugin.port import (
     PluginPort,
     PluginPortBinding,
@@ -65,9 +62,6 @@ from perdura.app.plugin_host.ui_registry import (
     UiContributionRegistry,
 )
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.primitive.identities import PluginName
 
 
@@ -143,17 +137,6 @@ class PluginRegistry:
     _data_plane_binder: data_plane_binder._DataPlaneSurfaceBinder = field(
         default_factory=data_plane_binder._DataPlaneSurfaceBinder
     )
-    _tool_spec_count: int = 0
-    _handle_spec_count: int = 0
-    _gateway_provider_count: int = 0
-    _hook_count: int = 0
-    _provider_spec_count: int = 0
-    _memory_provider_count: int = 0
-    _ui_contribution_count: int = 0
-    _module_handle_factory_count: int = 0
-    _port_count: int = 0
-    _port_provider_count: int = 0
-    _data_plane_spec_count: int = 0
     _plugin_packages_by_version: dict[
         str, dict[str, registry_contracts.PluginPackageRegistration]
     ] = field(default_factory=lambda: defaultdict(dict))
@@ -184,16 +167,6 @@ class PluginRegistry:
     )
     contract_registry: ContractRegistry = field(default_factory=ContractRegistry)
     handle_classes: HandleClassRegistry = field(default_factory=HandleClassRegistry)
-    message_guide_registry: MessageGuideContributionRegistry = field(
-        default_factory=MessageGuideContributionRegistry
-    )
-    _message_guide_instance_keys_by_owner: dict[str, PluginInstanceKey] = field(
-        default_factory=dict
-    )
-
-    register_message_guide_contribution = (
-        package_binder.register_message_guide_contribution
-    )
     register_tool_result_source_name = package_binder.register_tool_result_source_name
     register_tool_module = tool_contract_binder.register_tool_module
     register_top_level_tools = tool_contract_binder.register_top_level_tools
@@ -288,8 +261,6 @@ class PluginRegistry:
     build_module_specs = tool_contract_binder.build_module_specs
     build_handle_class_module_spec = tool_contract_binder.build_handle_class_module_spec
     build_top_level_tool_specs = tool_contract_binder.build_top_level_tool_specs
-    snapshot = registration_lifecycle.snapshot
-    _provided_surfaces_since = registration_lifecycle._provided_surfaces_since
     list_plugin_ports_for_owner = capability_binder.list_plugin_ports_for_owner
     list_plugin_hooks_for_owner = capability_binder.list_plugin_hooks_for_owner
     list_plugin_tools_for_owner = tool_contract_binder.list_plugin_tools_for_owner

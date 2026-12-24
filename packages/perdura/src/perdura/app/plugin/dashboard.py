@@ -58,9 +58,6 @@ from perdura.contracts.dashboard.plugins import (
     PluginAssetContent,
     ToolDirectoryCatalogView,
 )
-from perdura.kernel.messaging.presentation_registry import (
-    RegisteredMessageGuideContribution,
-)
 from perdura.primitive.identities import (
     CapabilityToken,
     PluginName,
@@ -95,16 +92,6 @@ def _dashboard_plugin_hook_view(binding: OwnedHookBinding) -> DashboardPluginHoo
         phase=binding.phase,
         hook_name=binding.hook_name,
         tool_names=tuple(sorted(binding.tool_names)),
-    )
-
-
-def _dashboard_plugin_message_guide_view(
-    contribution: RegisteredMessageGuideContribution,
-) -> DashboardPluginMessageGuideView:
-    return DashboardPluginMessageGuideView(
-        target=contribution.contribution.target,
-        contributor_id=contribution.contribution.contributor_id,
-        injection_rule=contribution.contribution.injection_rule,
     )
 
 
@@ -384,9 +371,17 @@ def plugin_detail(
         tools=self._registry.list_plugin_tools_for_owner(name),
         handles=self._registry.list_plugin_handles_for_owner(name),
         message_guides=tuple(
-            _dashboard_plugin_message_guide_view(contribution)
-            for contribution in self._registry.message_guide_registry.registrations()
-            if contribution.owner == name
+            DashboardPluginMessageGuideView(
+                target=guide.target,
+                contributor_id=guide.contributor_id,
+                injection_rule=guide.injection_rule,
+            )
+            for surface in (
+                ()
+                if registration is None or registration.declarations is None
+                else registration.declarations.message_guides
+            )
+            for guide in surface.contributions
         ),
         providers=tuple(
             _dashboard_plugin_provider_view(spec)

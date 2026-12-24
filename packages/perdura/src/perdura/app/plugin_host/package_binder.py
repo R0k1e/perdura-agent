@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from perdura.abi.notice.message_transform import (
-    MessageGuideContribution,
-)
 from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginInstanceKey,
@@ -19,25 +16,6 @@ from perdura.primitive.identities import PluginName
 
 if TYPE_CHECKING:
     from perdura.app.plugin_host.registry import PluginRegistry
-
-
-def register_message_guide_contribution(
-    self: PluginRegistry,
-    contribution: MessageGuideContribution,
-    *,
-    owner: str,
-    instance_key: PluginInstanceKey | None = None,
-) -> None:
-    existing_key = self._message_guide_instance_keys_by_owner.get(owner)
-    if existing_key is not None and existing_key != instance_key:
-        raise ValueError(
-            "PluginRegistry.register_message_guide_contribution: owner has "
-            f"conflicting PluginInstanceKey; owner={owner!r} "
-            f"existing={existing_key!r} received={instance_key!r}"
-        )
-    if instance_key is not None:
-        self._message_guide_instance_keys_by_owner[owner] = instance_key
-    self.message_guide_registry.register(contribution, owner=owner)
 
 
 def register_tool_result_source_name(

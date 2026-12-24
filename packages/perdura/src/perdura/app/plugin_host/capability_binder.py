@@ -73,7 +73,6 @@ def register_gateway(
     self._gateway_provider_declarers[spec.platform] = declared_by
     if owner:
         self._gateway_provider_owners[spec.platform] = owner
-    self._gateway_provider_count += 1
 
 
 def require_gateway_spec(self: PluginRegistry, platform: str) -> IMProviderSpec:
@@ -129,7 +128,6 @@ def register_hook(
     owner: str = "",
 ) -> None:
     self.hook_registry.register_hook(phase, hook, tool_names=tool_names, owner=owner)
-    self._hook_count += 1
 
 
 def register_provider(
@@ -140,7 +138,6 @@ def register_provider(
     scope: PluginContributionOwner,
 ) -> None:
     self.provider_registry.register(spec, owner=owner, scope=scope)
-    self._provider_spec_count += 1
 
 
 def register_memory(
@@ -172,7 +169,6 @@ def register_memory(
     self.memory_providers[registry_name] = provider
     if owner:
         self._memory_provider_owners[registry_name] = owner
-    self._memory_provider_count += 1
 
 
 def register_ui(
@@ -193,7 +189,6 @@ def register_ui(
         plugin_root=plugin_root,
         dashboard_debug_only=dashboard_debug_only,
     )
-    self._ui_contribution_count += 1
 
 
 def register_port(
@@ -211,7 +206,6 @@ def register_port(
             f"owner={owner!r} name={port.name!r}"
         )
     self._ports_by_owner[owner][port.name] = port
-    self._port_count += 1
 
 
 def list_plugin_ui_contributions(
@@ -253,8 +247,6 @@ def register_port_provider(
             "PluginRegistry.register_port_provider: duplicate provider "
             f"owner={owner!r} port_name={provider.port_name!r}"
         )
-    if existing is None:
-        self._port_provider_count += 1
     self._port_providers_by_owner[owner][provider.port_name] = provider
 
 

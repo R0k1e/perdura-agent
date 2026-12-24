@@ -1418,8 +1418,7 @@ async def test_hook_surface_is_gated_by_the_surface_grant(tmp_path: Path) -> Non
     )
     hook_registry = _CountingHookRegistry()
     registry = PluginRegistry(hook_registry=hook_registry)
-    before = registry.snapshot()
-    context = _register_hook_plugin(
+    _register_hook_plugin(
         registry,
         plugin_name="gate-plugin",
         bindings=(_binding(HookPhase.TOOL_PRE_USE, hook),),
@@ -1427,7 +1426,6 @@ async def test_hook_surface_is_gated_by_the_surface_grant(tmp_path: Path) -> Non
     )
 
     assert hook_registry.hooks_for(HookPhase.TOOL_PRE_USE, _WRITE_TOOL) == ()
-    assert PluginSurface.HOOK not in context.provided_surfaces_since(before)
 
     log = await _open_log(tmp_path)
     try:

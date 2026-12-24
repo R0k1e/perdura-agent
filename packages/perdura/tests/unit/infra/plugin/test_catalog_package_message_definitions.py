@@ -16,11 +16,19 @@ from unittest.mock import MagicMock
 import pytest
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
+from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.plugin.declaration_document import (
+    PluginDeclarationDocument,
+    PluginMessageGuideDocument,
+    PluginMessageGuideSurfaceDocument,
+)
 from perdura.abi.plugin.manifest import (
     PluginManifest,
 )
-from perdura.abi.plugin.module_reference import PluginModulePackage
+from perdura.abi.plugin.module_reference import (
+    PluginCallableReference,
+    PluginModulePackage,
+)
 from perdura.app.config.service import ConfigService
 from perdura.app.plugin.activation import PluginRuntimeLifecycle
 from perdura.app.plugin.use_cases import PluginUseCases
@@ -174,6 +182,22 @@ def _admitted_package(root: Path, manifest: PluginManifest) -> PluginPackage:
         content_digest=canonical.content_digest,
         message_definitions=definitions,
         message_presentations=presentations,
+        message_guides=(
+            PluginMessageGuideSurfaceDocument(
+                contributions=(
+                    PluginMessageGuideDocument(
+                        target=parse_message_name(_MESSAGE_NAME),
+                        contributor_id="revised-forecast",
+                        contributor=PluginCallableReference(
+                            module="dev.perdura/plugin.py", attribute="guide"
+                        ),
+                        injection_rule="A revised forecast names its revision.",
+                    ),
+                )
+            ),
+        )
+        if manifest.definitions
+        else (),
     )
     return PluginPackage(
         manifest=manifest,
@@ -270,6 +294,10 @@ def test_the_detail_response_carries_the_catalog_payload_shape(
         "revised",
     }
     assert [model["name"] for model in published["nested_models"]] == ["Station"]
+    assert [
+        (guide.target, guide.contributor_id, guide.injection_rule)
+        for guide in detail.message_guides
+    ] == [(_MESSAGE_NAME, "revised-forecast", "A revised forecast names its revision.")]
 
 
 def test_a_package_declaring_no_message_carries_no_schema(tmp_path: Path) -> None:

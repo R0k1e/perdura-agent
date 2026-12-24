@@ -57,14 +57,8 @@ class _DataPlaneSurfaceBinder:
             )
         return tuple(owned)
 
-    def count(self) -> int:
-        return sum(
-            len(declarations) for declarations in self.declarations_by_owner.values()
-        )
-
-    def unregister_owner(self, owner: str) -> int:
-        owner_declarations = self.declarations_by_owner.pop(owner, ())
-        return len(owner_declarations)
+    def unregister_owner(self, owner: str) -> None:
+        self.declarations_by_owner.pop(owner, None)
 
 
 def register_data_plane_surface(
@@ -81,7 +75,6 @@ def register_data_plane_surface(
         declaration,
         owner=owner,
     )
-    self._data_plane_spec_count += 1
 
 
 def list_data_plane_surface_declarations(

@@ -26,24 +26,6 @@ type PluginShutdownCallback = Callable[[], object]
 type PluginActivationCallbackFn = PluginActivationCallback
 
 
-@dataclass
-class PluginRegistrationSnapshot:
-    """Observed plugin registration counts at one point in time."""
-
-    tool_specs: int
-    handle_specs: int
-    gateway_providers: int
-    hooks: int
-    provider_specs: int
-    memory_providers: int
-    ui_contributions: int
-    module_handle_factories: int
-    ports: int
-    port_providers: int
-    data_plane_specs: int
-    message_guide_contributions: int
-
-
 class PluginNotFoundError(LookupError, ValueError):
     """The referenced Plugin package is absent from the registry or catalog.
 

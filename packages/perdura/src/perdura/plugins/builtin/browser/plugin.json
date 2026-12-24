@@ -19,12 +19,6 @@
           "optional": true
         }
       ],
-      "definitions": [
-        {
-          "name": "plugin.tool-browser.tool_result",
-          "schema_version": 1
-        }
-      ],
       "config": {}
     }
   }

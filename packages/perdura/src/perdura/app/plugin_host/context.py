@@ -8,7 +8,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from types import ModuleType
 
-from perdura.abi.notice.message_transform import MessageGuideContribution
 from perdura.abi.plugin.configuration import RegisteredPluginConfigProvider
 from perdura.abi.plugin.context import (
     PluginSecretService,
@@ -56,7 +55,6 @@ from perdura.app.plugin_host.deferred_bindings import (
     DeferredBrowserReader,
     DeferredConfigProvider,
     DeferredContent,
-    DeferredGuide,
     DeferredHook,
     DeferredMcpReader,
     DeferredMemory,
@@ -68,7 +66,6 @@ from perdura.app.plugin_host.deferred_bindings import (
 )
 from perdura.app.plugin_host.implementation import PluginImplementations
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.registry_contracts import PluginRegistrationSnapshot
 from perdura.app.plugin_host.runtime_context import PluginRuntimeContext
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
@@ -423,21 +420,6 @@ class PluginContext:
                     ),
                     owner=self._registration_owner,
                 )
-        if self._allows("message_guide"):
-            for declaration in document.message_guides:
-                for contribution in declaration.contributions:
-                    self._registry.register_message_guide_contribution(
-                        MessageGuideContribution(
-                            target=contribution.target,
-                            contributor_id=contribution.contributor_id,
-                            contributor=DeferredGuide(
-                                package, contribution.contributor, resolve_reference
-                            ),
-                            injection_rule=contribution.injection_rule,
-                        ),
-                        owner=self._registration_owner,
-                        instance_key=self.instance_key,
-                    )
         if self._allows("config"):
             for declaration in document.config:
                 for provider in declaration.config_providers:
@@ -546,14 +528,19 @@ class PluginContext:
             )
         return context
 
-    def registration_snapshot(self) -> PluginRegistrationSnapshot:
-        return self._registry.snapshot()
-
-    def provided_surfaces_since(
-        self,
-        before: PluginRegistrationSnapshot,
+    def installed_surfaces(
+        self, document: PluginDeclarationDocument
     ) -> PluginSurfaceSet:
-        return self._registry._provided_surfaces_since(before)
+        """The declared surfaces this Host admits, without the withdrawn modules."""
+
+        surfaces = document.provided_surfaces() - {PluginSurface.CONFIG}
+        if not any(
+            (item.tools or item.handles) and not self._module_is_withdrawn(item.module)
+            for item in document.tools
+        ):
+            surfaces -= {PluginSurface.TOOL}
+        allowed = self._allowed_surfaces
+        return surfaces if allowed is None else surfaces & allowed
 
     def validate_all_contract_references(self) -> None:
         """Validate cross-handle references across all registered tools and handles."""

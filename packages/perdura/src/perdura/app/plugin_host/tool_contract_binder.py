@@ -460,8 +460,6 @@ def register_module_handle_factory(
             "PluginRegistry.register_module_handle_factory: duplicate factory "
             f"module={module_name!r}"
         )
-    if existing is None:
-        self._module_handle_factory_count += 1
     self._module_handle_factories[module_name] = factory
     if owner:
         self._module_handle_factory_owners[module_name] = owner
@@ -1083,10 +1081,8 @@ def register_handle_spec(
         declaring_module
     )
     _append_handle_class(self._handle_classes, declaration)
-    if registered:
-        self._handle_spec_count += 1
-        if owner:
-            self._handle_class_owners[_tool_class_key(declaration)] = owner
+    if registered and owner:
+        self._handle_class_owners[_tool_class_key(declaration)] = owner
 
 
 def register_tool_spec(
@@ -1101,10 +1097,8 @@ def register_tool_spec(
         )
     else:
         _append_tool_class(self._top_level_tool_classes, declaration)
-    if registered:
-        self._tool_spec_count += 1
-        if owner:
-            self._tool_class_owners[_tool_class_key(declaration)] = owner
+    if registered and owner:
+        self._tool_class_owners[_tool_class_key(declaration)] = owner
 
 
 class _NativeContextTarget(StrEnum):

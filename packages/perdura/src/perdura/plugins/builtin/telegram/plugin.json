@@ -10,13 +10,7 @@
       "description": {
         "en": "Connects Telegram so Agents can chat with you there.",
         "zh-CN": "连接 Telegram，让 Agent 在那里与你对话。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.telegram.tool_result",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }

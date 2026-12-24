@@ -245,7 +245,6 @@ class PluginManager:
                     plugin_name=str(plugin.manifest.name),
                     missing_fields=missing_config,
                 )
-            before = self._context.registration_snapshot()
             context.apply_document(
                 document,
                 package=PluginModulePackage(
@@ -264,7 +263,7 @@ class PluginManager:
                     plugin.manifest,
                     content=plugin.content,
                     content_digest=digest,
-                    registered=self._context.provided_surfaces_since(before),
+                    registered=context.installed_surfaces(document),
                 ),
                 diagnostics=diagnostics,
             )
