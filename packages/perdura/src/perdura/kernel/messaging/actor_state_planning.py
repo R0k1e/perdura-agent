@@ -82,12 +82,21 @@ class PartitionSegment:
 
 
 class ActorStatePartitionProjection[StateT: BaseModel](BaseModel):
-    """How one partition is read out of the Actor state it is planned from."""
+    """How one partition is read out of the Actor state it is planned from.
+
+    `plan_delta`, when set, plans a commit's delta of an append-only partition
+    directly from the two states, so a state that holds only some of its
+    records plans without reading the others; `read_segments` then serves
+    only whole reads, such as an initial plan.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
     partition: ActorStatePartition
     read_segments: Callable[[StateT], tuple[PartitionSegment, ...]]
+    plan_delta: Callable[[StateT, StateT], ActorStatePartitionDelta | None] | None = (
+        None
+    )
 
     def read_values(self, state: StateT) -> ActorStatePartitionValues:
         """Every record of this partition, in ordinal order."""
@@ -140,8 +149,21 @@ def prepare_projected_partition_keys[StateT: BaseModel](
         {
             projection.partition: _full_key_index(projection, state)
             for projection in projections
+            if projection.plan_delta is None
         },
     )
+
+
+def carry_projected_partition_keys(previous: BaseModel, resulting: BaseModel) -> None:
+    """Give `resulting` the key indexes of `previous`.
+
+    Only for a state that differs from `previous` in no partition planned by
+    keys: one that holds another Message of an append-only partition planned
+    directly.
+    """
+    indexes = _key_indexes_of(previous)
+    if indexes and resulting is not previous:
+        _remember_key_indexes(resulting, indexes)
 
 
 def plan_projected_partition_deltas[StateT: BaseModel](
@@ -158,6 +180,13 @@ def plan_projected_partition_deltas[StateT: BaseModel](
     deltas: list[ActorStatePartitionDelta] = []
     for projection in projections:
         partition = projection.partition
+        if projection.plan_delta is not None:
+            direct = projection.plan_delta(previous, resulting)
+            if cross_check:
+                _cross_check_direct_plan(projection, previous, resulting, direct)
+            if direct is not None:
+                deltas.append(direct)
+            continue
         plan = partial(
             _plan_projection,
             projection,
@@ -193,21 +222,24 @@ def _plan_projection[StateT: BaseModel](
 ) -> _PlannedPartition:
     previous_segments = projection.read_segments(previous)
     resulting_segments = projection.read_segments(resulting)
-    span = _segments_span(previous_segments, resulting_segments)
-    if span is None:
+    spans = _segments_spans(previous_segments, resulting_segments)
+    if not spans:
         return _PlannedPartition(delta=None, resulting_index=previous_index)
     partition = projection.partition
     leaving: dict[ActorStateRecordKey, tuple[int, BaseModel]] = {}
-    for ordinal, record_key, payload in _records(
-        previous_segments, span.start, span.previous_stop
-    ):
-        leaving[record_key] = (ordinal, payload)
+    for span in spans:
+        for ordinal, record_key, payload in _records(
+            previous_segments, span.start, span.previous_stop
+        ):
+            leaving[record_key] = (ordinal, payload)
     arriving: dict[ActorStateRecordKey, int] = {}
     upserts: list[ActorStateRecordValue] = []
     moves: list[ActorStateRecordMove] = []
     index = previous_index
-    for ordinal, record_key, payload in _records(
-        resulting_segments, span.start, span.resulting_stop
+    for ordinal, record_key, payload in (
+        record
+        for span in spans
+        for record in _records(resulting_segments, span.start, span.resulting_stop)
     ):
         if record_key in arriving:
             _refuse_duplicate_key(record_key, ordinal)
@@ -246,6 +278,52 @@ def _plan_projection[StateT: BaseModel](
         ),
         resulting_index=resulting_index,
     )
+
+
+def _segments_spans(
+    previous: tuple[PartitionSegment, ...],
+    resulting: tuple[PartitionSegment, ...],
+) -> tuple[IdentitySpan, ...]:
+    """The spans of flattened ordinals where the two partitions differ.
+
+    Segments that keep their place are compared one pair at a time, so a
+    changed singleton before a grown tail costs the two changes, not every
+    member between them. From the first segment whose place moved, or when
+    the segments themselves differ, the rest is one span.
+    """
+
+    if len(previous) != len(resulting) or any(
+        left.context != right.context
+        for left, right in zip(previous, resulting, strict=True)
+    ):
+        span = _segments_span(previous, resulting)
+        return () if span is None else (span,)
+    spans: list[IdentitySpan] = []
+    offset = 0
+    for position, (left, right) in enumerate(zip(previous, resulting, strict=True)):
+        if left.members is not right.members:
+            if len(left.members) != len(right.members) and position + 1 < len(previous):
+                rest = _segments_span(previous[position:], resulting[position:])
+                if rest is not None:
+                    spans.append(
+                        IdentitySpan(
+                            start=offset + rest.start,
+                            previous_stop=offset + rest.previous_stop,
+                            resulting_stop=offset + rest.resulting_stop,
+                        )
+                    )
+                return tuple(spans)
+            span = _segments_span((left,), (right,))
+            if span is not None:
+                spans.append(
+                    IdentitySpan(
+                        start=offset + span.start,
+                        previous_stop=offset + span.previous_stop,
+                        resulting_stop=offset + span.resulting_stop,
+                    )
+                )
+        offset += len(left.members)
+    return tuple(spans)
 
 
 def _segments_span(
@@ -421,6 +499,37 @@ def _cross_checked_plan[StateT: BaseModel](
     return planned
 
 
+def _cross_check_direct_plan[StateT: BaseModel](
+    projection: ActorStatePartitionProjection[StateT],
+    previous: StateT,
+    resulting: StateT,
+    direct: ActorStatePartitionDelta | None,
+) -> None:
+    """Refuse a direct plan the full diff disagrees with, where both are whole.
+
+    A state that holds only some records refuses the whole read with a
+    `LookupError`; such a plan has no full diff to compare with.
+    """
+
+    try:
+        previous_values = projection.read_values(previous)
+        resulting_values = projection.read_values(resulting)
+    except LookupError:
+        return
+    full = plan_partition_delta(
+        partition=projection.partition,
+        previous=previous_values,
+        resulting=resulting_values,
+        force=False,
+    )
+    if full != direct:
+        raise IncrementalStateDiverged(
+            "actor_state_planning: the direct partition delta differs from the "
+            f"full diff; partition={projection.partition.value!r} "
+            f"direct={direct!r} full={full!r}"
+        )
+
+
 def plan_partition_delta(
     *,
     partition: ActorStatePartition,
@@ -514,6 +623,7 @@ __all__ = [
     "KeptRecord",
     "PartitionRecord",
     "PartitionSegment",
+    "carry_projected_partition_keys",
     "initial_partition_delta",
     "plan_partition_delta",
     "plan_projected_partition_deltas",

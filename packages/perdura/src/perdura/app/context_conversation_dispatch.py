@@ -477,6 +477,13 @@ class ContextConversationDispatcher:
                         state, self._definitions(context_id)
                     ):
                         state = await self._contexts.snapshot(context_id)
+                elif (
+                    not isinstance(state, CurrentContextState)
+                    and not state.holds_whole_history
+                    and _needs_history(state, self._definitions(context_id))
+                ):
+                    # The owner holds its history with only some Messages.
+                    state = await self._contexts.snapshot(context_id)
                 conversations = {
                     item.message_id
                     for item in state.conversation_inputs

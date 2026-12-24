@@ -13,6 +13,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import MessageName
+from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.messaging.actor_current_state import ActorStateCommitPlan
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -73,12 +74,14 @@ def _decision_phase(command: Command) -> Iterator[None]:
 
     Nothing is written while a Command is authorized, decided or pre-reduced,
     so an untyped ``ValueError`` or ``LookupError`` there refuses its request
-    instead of faulting the owner; a typed refusal keeps its own type.
+    instead of faulting the owner; a typed refusal keeps its own type. A
+    decision on a view that lacks history it reads stops with
+    ``ContextHistoryNotLoaded``: its owner reads that history and decides again.
     """
 
     try:
         yield
-    except CommandRefusal:
+    except (CommandRefusal, ContextHistoryNotLoaded):
         raise
     except (ValueError, LookupError) as error:
         raise CommandDecisionRefused(

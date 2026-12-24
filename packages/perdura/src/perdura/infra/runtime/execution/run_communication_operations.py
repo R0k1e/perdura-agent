@@ -122,7 +122,10 @@ from perdura.kernel.communication.reply_queries import reply_thread_for_channel
 from perdura.kernel.communication.stored_messages import StoredMessageReads
 from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.history_not_loaded import messages_not_loaded
+from perdura.kernel.context.history_not_loaded import (
+    MessageNotLoaded,
+    messages_not_loaded,
+)
 from perdura.kernel.context.operation_source import (
     CodeRunOperationSource,
     LiveOperationSource,
@@ -694,8 +697,12 @@ class RunCommunicationOperations:
         communication = state.communication
         if communication.holds_message(message_id):
             return self._channel_send_receipt(communication.posted_message(message_id))
-        if not communication.stores_message(message_id):
-            return None
+        try:
+            if not communication.stores_message(message_id):
+                return None
+        except MessageNotLoaded:
+            # Only the store knows whether a view that lacks it has it.
+            pass
         # A current view no longer holds the send once its Channel moved on.
         if not isinstance(self.context, RunStoredMessages):
             raise messages_not_loaded()

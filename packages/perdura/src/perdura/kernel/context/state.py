@@ -27,7 +27,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.communication.reducer import CommunicationState, message_index
+from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
@@ -405,6 +405,16 @@ class ContextState(BaseModel):
         """The Operations the current Steps originated, in Step order."""
         return _CURRENT.of(self, lambda: _current_history(self)).operations
 
+    @property
+    def holds_whole_history(self) -> bool:
+        """Whether this state holds every partition and every Message.
+
+        A Context owner decides Commands on its history with only the held
+        Messages; a reader that walks them all asks for the complete state.
+        """
+
+        return self.communication.is_complete
+
     def current_view(self) -> CurrentContextState:
         """This state without its history: what a Context opens with.
 
@@ -438,6 +448,14 @@ class ContextState(BaseModel):
         """The same state, its current view also holding one Message read by id."""
 
         communication = self.communication.with_read_message(message, order)
+        if communication is self.communication:
+            return self
+        return self.model_copy(update={"communication": communication})
+
+    def with_absent_message(self, message_id: MessageId) -> ContextState:
+        """The same state, its current view knowing it has no such Message."""
+
+        communication = self.communication.with_absent_message(message_id)
         if communication is self.communication:
             return self
         return self.model_copy(update={"communication": communication})
@@ -1825,14 +1843,12 @@ def _current_history(state: ContextState) -> _CurrentHistory:
     # A message a Step posted is owned by that Step's Work.
     # The index names each posting Step once, however many Messages it posted.
     context_id = state.record.context_id
-    communication = state.communication
-    if not communication.is_complete:
-        raise ContextHistoryNotLoaded(context_id, "communication.messages")
-    chosen.update(
-        step_id
-        for owner, step_id in message_index(communication).posting_steps()
-        if owner == context_id and step_id in index.steps
-    )
+    if index.steps:
+        chosen.update(
+            step_id
+            for owner, step_id in state.communication.posting_steps()
+            if owner == context_id and step_id in index.steps
+        )
     positions = sorted(index.steps[step_id] for step_id in chosen)
     runs = {run.invocation.run_id: run for run in state.runs}
     operations = state.operations
@@ -1938,6 +1954,10 @@ class CurrentContextState(ContextState):
     def current_operations(self) -> NativeOperationState:
         return self.__dict__["operations"]
 
+    @property
+    def holds_whole_history(self) -> bool:
+        return False
+
     def current_view(self) -> CurrentContextState:
         return self
 
@@ -2032,7 +2052,10 @@ def _communication_appended(previous: ContextState, admitted: ContextState) -> b
     """
 
     before, after = previous.communication, admitted.communication
-    if after.held is not None or len(after.messages) < len(before.messages):
+    if (before.held is None) != (after.held is None) or (
+        after.message_count < before.message_count
+        or len(after.messages) < len(before.messages)
+    ):
         return False
     if after.endpoints is before.endpoints:
         return True

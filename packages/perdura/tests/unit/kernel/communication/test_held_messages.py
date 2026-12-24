@@ -205,18 +205,30 @@ def test_a_current_view_follows_reply_parents_to_the_root() -> None:
     assert view.find_message(MessageId("root")) is not None
 
 
-def test_a_current_view_refuses_what_it_does_not_hold() -> None:
+def test_a_current_view_asks_the_store_about_what_it_does_not_hold() -> None:
     complete = _complete(*(_post(f"a{index}", _CHANNEL) for index in range(30)))
     view = held_communication(complete, frozenset())
 
-    assert view.find_message(MessageId("missing")) is None
-    assert view.stores_message(MessageId("a0"))
+    # The view knows how many Messages are stored, not their identities.
+    assert view.message_count == 30
     with pytest.raises(MessageNotLoaded):
         view.find_message(MessageId("a0"))
+    with pytest.raises(MessageNotLoaded):
+        view.find_message(MessageId("missing"))
     with pytest.raises(ContextHistoryNotLoaded):
         view.all_messages()
-    with pytest.raises(ContextHistoryNotLoaded):
+    # Posting needs to know the identity is new; the store answers it.
+    with pytest.raises(MessageNotLoaded):
         reduce_communication(view, _post("late", _CHANNEL))
+    answered = view.with_absent_message(MessageId("late"))
+    assert answered.find_message(MessageId("late")) is None
+    assert not answered.stores_message(MessageId("late"))
+
+    posted = reduce_communication(answered, _post("late", _CHANNEL))
+
+    assert posted.message_count == 31
+    assert posted.holds_message(MessageId("late"))
+    assert posted.message_order(MessageId("late")) == 30
 
 
 def test_a_message_read_by_id_joins_the_view_in_order() -> None:

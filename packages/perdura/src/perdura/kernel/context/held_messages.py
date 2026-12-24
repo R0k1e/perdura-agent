@@ -56,7 +56,13 @@ from perdura.kernel.context.work.records import WorkItemRecord, WorkWaitKind
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunFacts
 from perdura.primitive.derived_index import DerivedIndex
-from perdura.primitive.identities import ChannelId, EndpointId, MessageId
+from perdura.primitive.identities import (
+    ChannelId,
+    ContextId,
+    EndpointId,
+    MessageId,
+    StepId,
+)
 
 # How many of each Channel's newest Messages a current view holds.
 RECENT_MESSAGES_PER_CHANNEL = 20
@@ -396,20 +402,27 @@ def held_communication(
         counted=counted,
         goal_epoch=goal_epoch,
     )
-    stored = frozenset(message.message_id for message in messages)
-    return held_view(communication, selected, stored=stored, counted=counted)
+    return held_view(
+        communication,
+        selected,
+        count=len(messages),
+        counted=counted,
+        posting_steps=communication.posting_steps(),
+    )
 
 
 def held_view(
     communication: CommunicationState,
     selected: Mapping[int, PostedCommunicationMessage],
     *,
-    stored: frozenset[MessageId],
+    count: int,
     counted: frozenset[MessageId] = frozenset(),
+    posting_steps: frozenset[tuple[ContextId, StepId]] | None = None,
 ) -> CommunicationState:
-    """A communication slice that holds these Messages of all those `stored`.
+    """A communication slice that holds these Messages of all `count` stored.
 
-    `counted` names the Messages the selection held with all their replies.
+    `counted` names the Messages the selection held with all their replies;
+    `posting_steps` the (Context, Step) origins of every stored Message.
     """
 
     orders = tuple(sorted(selected))
@@ -421,9 +434,12 @@ def held_view(
         channel_read_cursors=communication.channel_read_cursors,
         held=HeldMessages.model_construct(
             orders=orders,
-            stored=stored,
+            count=count,
             read=frozenset(),
-            counted=counted & stored,
+            absent=frozenset(),
+            counted=counted,
+            posting_steps=posting_steps,
+            posted=0,
         ),
     )
 

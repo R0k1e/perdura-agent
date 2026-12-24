@@ -208,12 +208,13 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         if received.request_flags is None
         else received.request_flags,
     )
-    projected = communication.model_copy(
+    if communication.stores_message(posted.message_id):
+        raise ValueError("Canonical source Message was already received")
+    projected = communication.with_posted(posted).model_copy(
         update={
             "endpoints": endpoints,
             "channels": channels,
             "memberships": memberships,
-            "messages": (*communication.messages, posted),
         }
     )
     owner = next(

@@ -1456,6 +1456,18 @@ class SQLiteMessageLog:
             "SQLiteMessageLog.read_complete_state", self._complete_state_on
         )
 
+    async def read_decision_state(self) -> ActorCurrentStateMaterialization:
+        """Read current state with its history, but only the held Messages.
+
+        A Context owner decides its Commands on this: every partition but the
+        Messages is whole, and of the Messages only those its current view
+        holds are read (`perdura.kernel.context.held_messages`).
+        """
+
+        return await self._read_state(
+            "SQLiteMessageLog.read_decision_state", self._decision_state_on
+        )
+
     async def _read_state(
         self,
         location: str,
@@ -2227,6 +2239,18 @@ class SQLiteMessageLog:
             }
             if self._scope is MessageScope.CONTEXT
             else None,
+            held_messages=True,
+        )
+
+    def _decision_state_on(
+        self,
+        connection: sqlite3.Connection,
+    ) -> ActorCurrentStateMaterialization:
+        return read_current_state_on(
+            connection,
+            path=self._path,
+            scope=self._scope,
+            owner_database=self._owner_database,
             held_messages=True,
         )
 

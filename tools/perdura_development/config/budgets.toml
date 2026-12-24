@@ -70,3 +70,9 @@ max_loop_lag_seconds = 3.0
 [dashboard_step_filter]
 budget_ms = 50.0
 
+
+[held_commit]
+# The median steady post into a 10,000-Message history against one into 100
+# Messages; the allowance absorbs timer and scheduler noise of a few-ms commit.
+long_to_short_ratio = 1.2
+allowance_ms = 0.5

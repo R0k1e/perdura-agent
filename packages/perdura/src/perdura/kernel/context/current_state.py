@@ -145,7 +145,6 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateInitialPlan,
     ActorStateOwnerId,
     ActorStateStoredRecord,
-    parse_actor_state_record_key,
 )
 from perdura.kernel.messaging.actor_state_contracts import ActorStatePartitionContract
 from perdura.kernel.messaging.actor_state_partitions import (
@@ -155,6 +154,7 @@ from perdura.kernel.messaging.actor_state_partitions import (
 )
 from perdura.kernel.messaging.actor_state_planning import (
     KeptRecord,
+    carry_projected_partition_keys,
     initial_partition_delta,
     plan_projected_partition_deltas,
     prepare_projected_partition_keys,
@@ -170,7 +170,13 @@ from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunNameEntry, RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
-from perdura.primitive.identities import LogPosition, MessageId, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    RunId,
+    StepId,
+)
 from pydantic import BaseModel
 
 
@@ -263,6 +269,15 @@ def _run_configurations(
 
 def prepare_context_state_keys(state: ContextState) -> None:
     prepare_projected_partition_keys(CONTEXT_PARTITION_PROJECTIONS, state)
+
+
+def carry_context_state_keys(previous: ContextState, resulting: ContextState) -> None:
+    """Keep the writer's key indexes across a Message read by id.
+
+    Holding one more Message, or knowing one absent, changes only the Message
+    partition, which is planned without keys.
+    """
+    carry_projected_partition_keys(previous, resulting)
 
 
 def plan_initial_context_state(state: ContextState) -> ActorStateInitialPlan:
@@ -590,19 +605,25 @@ def _communication(
     ):
         return communication
     records = materialization.records_for_partition(partition)
+    root = materialization.root
+    origins = materialization.message_posting_steps
     return held_view(
         communication,
         {
             record.ordinal: message
             for record, message in zip(records, communication.messages, strict=True)
         },
-        stored=frozenset(
-            MessageId(parse_actor_state_record_key(key)[0])
-            for key in materialization.record_keys(partition)
+        count=next(
+            descriptor.record_count
+            for descriptor in (() if root is None else root.partitions)
+            if descriptor.partition is partition
         ),
         counted=counted_messages(
             next(iter(CONTEXT_NAMESPACE_VIEW.payloads(materialization)), None)
         ),
+        posting_steps=None
+        if origins is None
+        else frozenset((ContextId(context), StepId(step)) for context, step in origins),
     )
 
 
