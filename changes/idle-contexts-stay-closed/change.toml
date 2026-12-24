@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "idle-contexts-stay-closed"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: a Host start stops opening every ready Context, and one log advance stops walking every Context."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized reducing what a Host opens at start and what each log advance reconciles, without a new durable index, without changing a decision constraint and without losing a wake-up, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "a57e41fbbe4d0af7ad759179956b497d8c1b0c23" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Host start opens no Context that its committed metadata records as CLOSED, and still evicts the Python environment of one that has it."
+acceptance = ["After a restart, a CLOSED Context and its CLOSED children have no resident owner and hold no descriptor.", "An environment left by an interrupted eviction is gone after the next start.", "A read or a restore of such a Context serves it, and its restored Agent works again."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A log advance of one Context reconciles that Context, its ancestors and descendants, and the Contexts whose residency is unfinished; an advance that names no Context reconciles every Context."
+acceptance = ["A message to one Context visits no unrelated Context.", "A Context that failed to open, is closing, or is an open child Agent is visited again at every advance, as before."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Every source that serves or wakes a Context still does so after a Host start."
+acceptance = ["Messages, bound IM conversations, webhooks, timers, file watches, unfinished code and Operations, unsent deliveries, delegation results and pending closes each reach their Context after a restart."]
+
+[change.contract.autonomy]
+allowed = ["Choose the interfaces and names", "Update tests that assert a full walk on every advance", "Update the architecture pages that describe the walk"]
+requires_confirmation = ["A new durable index", "A change to a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Judge CLOSED Contexts from committed metadata, reconcile only the Contexts an advance concerns, and run the restart scenarios of every wake source."
