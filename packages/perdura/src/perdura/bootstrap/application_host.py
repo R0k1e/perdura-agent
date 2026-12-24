@@ -552,13 +552,17 @@ class DefaultApplicationServicesFactory:
         config: BaseModel | None,
         store_root: Path,
         backend_server_state: BackendServerState,
-        shutdown_deadline: float = HOST_STOP_DEADLINE_SECONDS,
+        shutdown_deadline: float | None = None,
         shutdown_clock: ShutdownClock | None = None,
     ) -> AsyncIterator[ApplicationServices]:
         async with self.open_http(
             config=config,
             store_root=store_root,
-            shutdown_deadline=shutdown_deadline,
+            shutdown_deadline=(
+                HOST_STOP_DEADLINE_SECONDS
+                if shutdown_deadline is None
+                else shutdown_deadline
+            ),
             shutdown_clock=shutdown_clock,
             backend_server_state=backend_server_state,
         ) as opened:
