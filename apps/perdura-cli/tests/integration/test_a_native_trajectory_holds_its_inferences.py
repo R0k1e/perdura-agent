@@ -400,7 +400,8 @@ def _hold_the_secret_store(monkeypatch: pytest.MonkeyPatch, release: Event) -> N
         binding: SecretBindingKey,
         plaintext: str,
     ) -> SecretRevision:
-        release.wait()
+        if binding.name == "held_key":
+            release.wait()
         return original(self, command_id, binding, plaintext)
 
     monkeypatch.setattr(SecretOperationBackend, "set", held)
