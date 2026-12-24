@@ -17,10 +17,15 @@ the provider API root (for example `https://openrouter.ai/api/v1`), rather than
 a completion endpoint; an Anthropic base such as `https://api.anthropic.com` has
 no `/v1`. Model availability depends on your provider account.
 
-A model's API key is sent only to its API base, or to the provider's own API
-when the base is empty. Variables such as `OPENAI_BASE_URL` or `OPENAI_API_KEY`
-do not change that: to use a gateway, enter its address as the API base. If an
-endpoint redirects to another host, enter that host instead.
+A model's API key is sent only to its API base. When the base is empty, the
+provider's own variable gives it (`OPENAI_BASE_URL`, then `OPENAI_API_BASE`;
+`ANTHROPIC_API_BASE`, then `ANTHROPIC_BASE_URL`), and otherwise it is the
+provider's own API. The connection test shows the address it called.
+
+A model without an API key uses `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` and then
+`ANTHROPIC_AUTH_TOKEN`, only at the provider's own API or at the base from its
+variable. At any other API base it sends no key, as a local server expects. If
+an endpoint redirects to another host, enter that host as the API base.
 
 To use a subscription, sign in with `codex login` or `claude login` first, then
 select **Check for subscriptions again** in setup. Perdura reads the local

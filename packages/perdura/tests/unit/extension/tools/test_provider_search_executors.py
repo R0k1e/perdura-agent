@@ -255,7 +255,7 @@ async def test_prepared_subscription_uses_its_snapshot_and_can_resend_once(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("provider", ("responses", "openai", "anthropic"))
-@pytest.mark.parametrize("source", ("model", "argument", "default"))
+@pytest.mark.parametrize("source", ("model", "argument", "environment", "default"))
 async def test_prepared_litellm_route_matches_the_actual_sdk_request(
     monkeypatch: pytest.MonkeyPatch, provider: str, source: str
 ) -> None:
@@ -266,7 +266,10 @@ async def test_prepared_litellm_route_matches_the_actual_sdk_request(
         "ANTHROPIC_BASE_URL",
     )
     for name in endpoint_variables:
-        monkeypatch.setenv(name, "https://ambient-environment.invalid")
+        if source == "default":
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, "https://ambient-environment.invalid")
     for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         monkeypatch.setenv(name, "isolated-route-key")
     monkeypatch.setenv("LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX", "true")
@@ -274,6 +277,9 @@ async def test_prepared_litellm_route_matches_the_actual_sdk_request(
     configured_base = "https://route-peer.example/custom"
     if provider == "anthropic":
         configured_base += "/v1/messages"
+    if source == "environment":
+        own = "ANTHROPIC_API_BASE" if provider == "anthropic" else "OPENAI_BASE_URL"
+        monkeypatch.setenv(own, configured_base)
     model_name = (
         "claude-sonnet-4-6"
         if provider == "anthropic"

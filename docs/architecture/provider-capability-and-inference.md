@@ -482,7 +482,8 @@ inference. A cap there needs a recorded live acceptance first.
   matching `httpx` transport error, so a streaming adapter classifies it as
   `transport_failed` or `timeout` and the shared retry retries it.
 - **A configured key reaches only the configured endpoint**: the model's API
-  base, or the provider's own API when it has none. Codex and Claude Code send
+  base, else the one the provider's own variable states, else the provider's
+  own API. Codex and Claude Code send
   through a Host client that is closed over that one endpoint and follows no
   redirect. LiteLLM picks the host itself, from the model name, the request
   parameters and the environment, so
@@ -492,8 +493,10 @@ inference. A cap there needs a recorded live acceptance first.
   `invalid_configuration`, naming both hosts. A redirect within the host is
   followed. The check reads the request's own address, so an environment proxy
   is unaffected. The `aiohttp_openai` route does not use `httpx` and is refused.
-  The same check refuses a request that carries a key when the model has none,
-  since LiteLLM took it from the environment.
+  A model without a key uses the provider's own key variable at the provider's
+  own API or at the base from its variable. At any other base the request is
+  sent without a key, and one that would carry another provider's key is
+  refused.
 - **Server-side web search** is a provider capability. When a provider declares
   `search_executor` on its `ProviderCapability`, the web plugin runs it through
   the `ProviderSearchExecutor` contract in `perdura.abi.plugin.provider_search`,

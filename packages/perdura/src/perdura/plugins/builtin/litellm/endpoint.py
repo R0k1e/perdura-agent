@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from threading import Lock
+from typing import Concatenate
 
 import httpx
 
@@ -47,16 +48,22 @@ def _another_host(
 
 def _another_key(configured: str) -> RequestLeavesConfiguration:
     return RequestLeavesConfiguration(
-        "This model has no API key, and the request would carry one from the "
-        f"environment to {configured}. Nothing was sent, because that key may "
-        "belong to another provider. Set the model's API key."
+        "This model has no API key, and the request would carry one to "
+        f"{configured} that belongs elsewhere. Nothing was sent. Set the model's "
+        "API key."
     )
 
 
-def _carries_a_key(request: httpx.Request) -> bool:
-    values = (request.headers.get(name, "") for name in _KEY_HEADERS)
+def _keys(request: httpx.Request) -> tuple[str, ...]:
+    values = (request.headers.get(name, "").strip() for name in _KEY_HEADERS)
     # LiteLLM writes the absence of a key into the header on some routes.
-    return any(value.strip() not in ("", "Bearer", "Bearer None") for value in values)
+    return tuple(value for value in values if value not in _NO_KEY_HEADERS)
+
+
+def _leave_out(keys: tuple[str, ...], request: httpx.Request) -> None:
+    for name in _KEY_HEADERS:
+        if any(key in request.headers.get(name, "") for key in keys):
+            del request.headers[name]
 
 
 def _origin(url: httpx.URL) -> str:
@@ -64,8 +71,24 @@ def _origin(url: httpx.URL) -> str:
     return f"{url.scheme}://{url.raw_host.decode('ascii')}{port}"
 
 
+def _origin_of(api_base: str) -> str | None:
+    """The scheme, host and port of a base, or None when it names no web host."""
+
+    try:
+        url = httpx.URL(api_base.strip())
+    except httpx.InvalidURL:
+        return None
+    return _origin(url) if url.scheme in ("http", "https") and url.host else None
+
+
+# Given to LiteLLM as the key when none may be sent. Without any key it takes
+# one from the environment or refuses to send; the check removes this one.
+NO_API_KEY = "perdura-no-api-key"  # pragma: allowlist secret
+
+
 # Where the three protocols carry an API key.
 _KEY_HEADERS = ("authorization", "x-api-key", "api-key")
+_NO_KEY_HEADERS = ("", "Bearer", "Bearer None")
 
 # The one completion route of LiteLLM that sends without ``httpx``.
 _UNCHECKED_ROUTE = "aiohttp_openai"
@@ -85,41 +108,61 @@ def require_a_checked_route(arguments: Mapping[str, object]) -> None:
 class ConfiguredEndpoint:
     """The one endpoint a LiteLLM request may reach."""
 
-    def __init__(self, api_base: str, *, has_key: bool) -> None:
-        try:
-            url = httpx.URL(api_base.strip())
-        except httpx.InvalidURL:
-            url = httpx.URL("")
-        if url.scheme not in ("http", "https") or not url.host:
+    def __init__(
+        self,
+        api_base: str,
+        *,
+        keys: tuple[str, ...] | None,
+        withheld: tuple[str, ...] = (),
+        sign_in: tuple[str, ...] = (),
+    ) -> None:
+        """Hold requests to this base.
+
+        ``keys`` are the only ones a request may carry; ``None`` permits what
+        LiteLLM chose. Those ``withheld`` are left out of it. ``sign_in`` names
+        where LiteLLM may exchange an identity for a token first.
+        """
+
+        origin = _origin_of(api_base)
+        if origin is None:
             raise ValueError(
                 "The model's API base must be a URL that starts with http:// or "
                 "https:// and names a host."
             )
-        self._origin = _origin(url)
+        url = httpx.URL(origin)
+        self._origin = origin
         # The same host over TLS, both on their default ports.
         self._upgraded = (
             _origin(url.copy_with(scheme="https"))
             if url.scheme == "http" and url.port is None
             else self._origin
         )
-        self._has_key = has_key
+        self._keys = keys
+        self._withheld = (NO_API_KEY, *withheld)
+        self._sign_in = sign_in
         self._reached = False
         self._refused: RequestLeavesConfiguration | None = None
 
     def check(self, request: httpx.Request) -> None:
         origin = _origin(request.url)
+        if origin in self._sign_in and not self._reached:
+            return
         if origin not in (self._origin, self._upgraded):
             self._refused = _another_host(
                 self._origin, origin, redirected=self._reached
             )
             raise self._refused
-        if not self._has_key and _carries_a_key(request):
+        _leave_out(self._withheld, request)
+        if not all(map(self._may_carry, _keys(request))):
             self._refused = _another_key(self._origin)
             raise self._refused
         self._reached = True
         # LiteLLM goes on without a side lookup it could not make, such as a
         # tokenizer file; what this request fails of is then its own.
         self._refused = None
+
+    def _may_carry(self, carried: str) -> bool:
+        return self._keys is None or any(key in carried for key in self._keys)
 
     @contextmanager
     def held(self) -> Iterator[None]:
@@ -166,31 +209,37 @@ def check_litellm_requests() -> None:
         if _installed:
             return
         _installed = True
-        _hook_on_send(httpx.AsyncClient, _check_async)
-        _hook_on_send(httpx.Client, _check)
+        type.__setattr__(
+            httpx.AsyncClient, "send", _hooked(httpx.AsyncClient.send, _check_async)
+        )
+        type.__setattr__(httpx.Client, "send", _hooked(httpx.Client.send, _check))
 
 
-def _hook_on_send(
-    client_type: type[httpx.AsyncClient] | type[httpx.Client],
-    hook: Callable[[httpx.Request], object],
-) -> None:
-    send = client_type.send
-
+def _hooked[C: httpx.AsyncClient | httpx.Client, **P, R](
+    send: Callable[Concatenate[C, P], R], hook: Callable[[httpx.Request], object]
+) -> Callable[Concatenate[C, P], R]:
     @wraps(send)
-    def checked_send(
-        client: httpx.AsyncClient | httpx.Client, *args: object, **kwargs: object
-    ) -> object:
+    def checked_send(client: C, /, *args: P.args, **kwargs: P.kwargs) -> R:
         if _current.get() is not None and hook not in client.event_hooks["request"]:
             hooks = client.event_hooks
             client.event_hooks = {**hooks, "request": [*hooks["request"], hook]}
         return send(client, *args, **kwargs)
 
-    type.__setattr__(client_type, "send", checked_send)
+    return checked_send
+
+
+def takes_its_providers_own_key(api_base: str, own_api_bases: tuple[str, ...]) -> bool:
+    """Whether a base is the provider's own API or the one its variable states."""
+
+    origin = _origin_of(api_base)
+    return origin is not None and origin in map(_origin_of, own_api_bases)
 
 
 __all__ = [
+    "NO_API_KEY",
     "ConfiguredEndpoint",
     "RequestLeavesConfiguration",
     "check_litellm_requests",
     "require_a_checked_route",
+    "takes_its_providers_own_key",
 ]

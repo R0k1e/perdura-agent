@@ -132,7 +132,7 @@ def _on_the_configured_endpoint(
         )
     )
     try:
-        with ConfiguredEndpoint(api_base, has_key=True).held():
+        with ConfiguredEndpoint(api_base, keys=None).held():
             yield
     except RequestLeavesConfiguration as error:
         raise ProviderSearchError(str(error), retryable=False) from error

@@ -7,6 +7,9 @@ imports litellm -- is resolved only when a completion first needs it.
 
 from __future__ import annotations
 
+import os
+from dataclasses import dataclass
+
 from perdura.abi.plugin.media import MediaPresentationKind, ProviderMediaCapability
 from perdura.abi.plugin.provider import ProviderModelMetadata, WireProtocol
 
@@ -71,25 +74,75 @@ LITELLM_WIRE_PROTOCOL_BY_PROVIDER: dict[str, WireProtocol] = {
 }
 
 
-_DEFAULT_API_BASE: dict[str, str] = {
-    "anthropic": "https://api.anthropic.com",
-    "openai": "https://api.openai.com/v1",
-    "responses": "https://api.openai.com/v1",
+@dataclass(frozen=True, slots=True)
+class _OwnEndpoint:
+    """A provider's own API, and the variables that state its base and its key.
+
+    The variables stand in the order in which litellm reads them.
+    """
+
+    api_base: str
+    base_variables: tuple[str, ...]
+    key_variables: tuple[str, ...]
+    # Where a workload identity is exchanged for a token, when not at the API.
+    sign_in: tuple[str, ...] = ()
+
+
+_OPENAI = _OwnEndpoint(
+    api_base="https://api.openai.com/v1",
+    base_variables=("OPENAI_BASE_URL", "OPENAI_API_BASE"),
+    key_variables=("OPENAI_API_KEY",),
+    sign_in=("https://auth.openai.com",),
+)
+_OWN_ENDPOINTS: dict[str, _OwnEndpoint] = {
+    "anthropic": _OwnEndpoint(
+        api_base="https://api.anthropic.com",
+        base_variables=("ANTHROPIC_API_BASE", "ANTHROPIC_BASE_URL"),
+        key_variables=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+    ),
+    "openai": _OPENAI,
+    "responses": _OPENAI,
 }
+
+
+def _set_variables(names: tuple[str, ...]) -> tuple[str, ...]:
+    values = (os.environ.get(name, "").strip() for name in names)
+    return tuple(value for value in values if value)
+
+
+def own_api_bases(provider: str) -> tuple[str, ...]:
+    """The bases a provider's own key belongs to: its variable's, then its API."""
+
+    own = _OWN_ENDPOINTS.get(provider.strip().casefold())
+    return () if own is None else (*_set_variables(own.base_variables), own.api_base)
+
+
+def own_api_keys(provider: str) -> tuple[str, ...]:
+    """The keys that a provider's own variables hold."""
+
+    own = _OWN_ENDPOINTS.get(provider.strip().casefold())
+    return () if own is None else _set_variables(own.key_variables)
+
+
+def own_sign_in(provider: str) -> tuple[str, ...]:
+    """Where a provider signs a workload in that has no key."""
+
+    own = _OWN_ENDPOINTS.get(provider.strip().casefold())
+    return () if own is None else own.sign_in
 
 
 def configured_api_base(configuration: ProviderModelMetadata) -> str:
     """Where this model's requests go, for inference and search alike.
 
     The API base of the model, else the one its request parameters state, else
-    the provider's own API. The process environment is not configuration.
+    the one the provider's own variable states, else the provider's own API.
     """
 
     stated = (configuration.api_base, configuration.args.get("base_url"))
     for base in stated:
         if isinstance(base, str) and base.strip():
             return base.strip()
-    return _DEFAULT_API_BASE.get(configuration.provider.strip().casefold(), "")
+    return next(iter(own_api_bases(configuration.provider)), "")
 
 
 def litellm_model_name(litellm_provider: str, model_name: str) -> str:
@@ -122,5 +175,8 @@ __all__ = [
     "LITELLM_WIRE_PROTOCOL_BY_PROVIDER",
     "configured_api_base",
     "litellm_model_name",
+    "own_api_bases",
+    "own_api_keys",
+    "own_sign_in",
     "protocol_default_media_capabilities",
 ]

@@ -8,6 +8,7 @@ is looked up, so a request that tries to leave is seen and never sent.
 from __future__ import annotations
 
 import json
+import shutil
 import socket
 import threading
 from collections.abc import Awaitable, Callable, Iterator
@@ -24,6 +25,7 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.network_egress import configured_transport_egress
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
+    UNSTREAMED_ROUTE,
     ProviderRefusal,
     ProviderRequest,
     QueuedInferenceServer,
@@ -47,9 +49,12 @@ from perdura.abi.plugin.provider_search import (
     ProviderSearchRequest,
     ProviderSearchRow,
 )
+from perdura.app.config.derive import project_instance_model
 from perdura.app.config.experiment import ExperimentConfig
+from perdura.bootstrap.settings_command import open_settings_command
 from perdura.contracts.config.models import ModelEntryPatch
 from perdura.contracts.dashboard.setup import ProviderTestRequest
+from perdura.infra.runtime.inference.registry import project_provider_model_metadata
 from perdura.infra.setup.provider_testing import ProviderSmokeTester
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.execution.profile_config import ModelConfig
@@ -86,6 +91,7 @@ _KEY = "configured-test-key"  # pragma: allowlist secret
 _CONFIGURED_HOST = "127.0.0.1"
 _OTHER_HOST = "localhost"
 _MOVED = "/moved"
+_RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_keyless_models_1"
 _PROVIDERS = ("openai", "anthropic", "responses")
 _EXECUTORS: dict[
     str,
@@ -365,11 +371,140 @@ async def test_the_route_with_its_own_client_is_refused(
     assert looked_up == []
 
 
-async def test_an_endpoint_that_needs_no_key_is_asked_without_one(
-    server: _Server, monkeypatch: pytest.MonkeyPatch
+# The variables of each provider, in the order in which they are read.
+_BASE_VARIABLES = {
+    "openai": ("OPENAI_BASE_URL", "OPENAI_API_BASE"),
+    "responses": ("OPENAI_BASE_URL", "OPENAI_API_BASE"),
+    "anthropic": ("ANTHROPIC_API_BASE", "ANTHROPIC_BASE_URL"),
+}
+_KEY_VARIABLES = {
+    "openai": ("OPENAI_API_KEY",),
+    "responses": ("OPENAI_API_KEY",),
+    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+}
+_OWN_VARIABLES = tuple(
+    (provider, base, key)
+    for provider in _PROVIDERS
+    for base in _BASE_VARIABLES[provider]
+    for key in _KEY_VARIABLES[provider]
+)
+
+
+@pytest.fixture(autouse=True)
+def no_provider_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    for variables in (*_BASE_VARIABLES.values(), *_KEY_VARIABLES.values()):
+        for name in variables:
+            monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+async def released_models(tmp_path: Path) -> dict[str, ProviderModelMetadata]:
+    """The models that v0.1.4 stored without a key, read after the upgrade."""
+
+    root = tmp_path / "released"
+    shutil.copytree(_RELEASED / "instance", root)
+    async with open_settings_command(config=None, store_root=root) as services:
+        return {
+            str(model.model_id): project_provider_model_metadata(
+                project_instance_model(model)
+            )
+            for model in services.runtime.state.settings.models
+        }
+
+
+def _stored(model: ProviderModelMetadata) -> LiteLLMService:
+    config = ProviderModelConfig(**model.model_dump(), api_key=None)
+    return LiteLLMService(
+        ProviderInferenceConfig(
+            default_model_id=_MODEL, seed=0, models={_MODEL: config}
+        ),
+        _MODEL,
+    )
+
+
+@pytest.mark.parametrize(("provider", "base", "key"), _OWN_VARIABLES)
+async def test_a_stored_model_without_a_base_or_key_uses_its_providers_variables(
+    provider: str,
+    base: str,
+    key: str,
+    released_models: dict[str, ProviderModelMetadata],
+    server: _Server,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    config = _config("responses", "m", _base(server.url, "responses"), api_key=None)
+    monkeypatch.setenv(base, _base(server.url, provider))
+    monkeypatch.setenv(key, _KEY)
+
+    service = _stored(released_models[f"{provider}-without-a-base"])
+    completion = (await _complete(service)).unwrap()
+
+    assert completion.content == "hi"
+    assert server.received == [(_CONFIGURED_HOST, True)]
+
+
+@pytest.mark.parametrize("provider", _PROVIDERS)
+async def test_a_stored_model_without_a_base_searches_where_it_infers(
+    provider: str,
+    released_models: dict[str, ProviderModelMetadata],
+    server: _Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = _BASE_VARIABLES[provider]
+    monkeypatch.setenv(first, _base(server.url, provider))
+    monkeypatch.setenv(second, _base(server.other_url, provider))
+    monkeypatch.setenv(_KEY_VARIABLES[provider][0], _KEY)
+    model = released_models[f"{provider}-without-a-base"]
+
+    (await _complete(_stored(model))).unwrap()
+    route = prepare_litellm_search_route(model)
+
+    assert server.received == [(_CONFIGURED_HOST, True)]
+    assert route.endpoint_identity.startswith(server.url)
+
+
+@pytest.mark.parametrize(
+    ("provider", "key"),
+    [(provider, key) for provider in _PROVIDERS for key in _KEY_VARIABLES[provider]],
+)
+async def test_a_stored_base_without_a_key_is_sent_none_from_the_environment(
+    provider: str,
+    key: str,
+    released_models: dict[str, ProviderModelMetadata],
+    server: _Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HTTP_PROXY", server.url)
+    monkeypatch.setenv("http_proxy", server.url)
+    monkeypatch.setenv(key, _KEY)
+
+    service = _stored(released_models[f"{provider}-with-a-base"])
+    completion = (await _complete(service)).unwrap()
+
+    assert completion.content == "hi"
+    assert server.received == [("local-model.example", False)]
+
+
+async def test_a_released_instance_answers_through_the_providers_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "released"
+    shutil.copytree(_RELEASED / "instance", root)
+    with QueuedInferenceServer(("Answered.",)) as inference:
+        monkeypatch.setenv(
+            "OPENAI_BASE_URL",
+            f"http://{_CONFIGURED_HOST}:{inference.port}{UNSTREAMED_ROUTE}/v1",
+        )
+        monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+        async with open_lane_host(root) as host:
+            await converse(host, await personal_context_id(host), "Hello")
+
+    assert inference.all_scripted_responses_sent.is_set()
+
+
+@pytest.mark.parametrize("provider", _PROVIDERS)
+async def test_an_endpoint_that_needs_no_key_is_asked_without_one(
+    provider: str, server: _Server
+) -> None:
+    config = _config(provider, "m", _base(server.url, provider), api_key=None)
 
     completion = (await _complete(LiteLLMService(config, _MODEL))).unwrap()
 
@@ -377,43 +512,48 @@ async def test_an_endpoint_that_needs_no_key_is_asked_without_one(
     assert server.received == [(_CONFIGURED_HOST, False)]
 
 
-@pytest.mark.parametrize(
-    ("provider", "variable", "own_host"),
-    [
-        ("openai", "OPENAI_BASE_URL", "api.openai.com"),
-        ("openai", "OPENAI_API_BASE", "api.openai.com"),
-        ("responses", "OPENAI_BASE_URL", "api.openai.com"),
-        ("anthropic", "ANTHROPIC_API_BASE", "api.anthropic.com"),
-        ("anthropic", "ANTHROPIC_BASE_URL", "api.anthropic.com"),
-    ],
-)
-async def test_a_variable_never_redirects_a_model_without_an_api_base(
+@pytest.mark.parametrize("header", ["Authorization", "x-api-key"])
+async def test_a_key_that_the_model_states_as_a_header_is_sent(
+    header: str, server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a-key-for-another-endpoint")
+    args: dict[str, object] = {"extra_headers": {header: _KEY}}
+    config = _config("anthropic", "m", server.url, args=args, api_key=None)
+
+    (await _complete(LiteLLMService(config, _MODEL))).unwrap()
+
+    assert server.received == [(_CONFIGURED_HOST, True)]
+
+
+@pytest.mark.parametrize("provider", _PROVIDERS)
+async def test_another_routes_variables_do_not_choose_the_host(
     provider: str,
-    variable: str,
-    own_host: str,
     server: _Server,
     looked_up: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(variable, _base(server.url, provider))
-    config = _config(provider, "m", None)
+    monkeypatch.setenv("USE_LITELLM_PROXY", "true")
+    monkeypatch.setenv("LITELLM_PROXY_API_BASE", server.url)
+    monkeypatch.setenv("LITELLM_PROXY_API_KEY", _KEY)
 
-    error = (await _complete(LiteLLMService(config, _MODEL))).failure()
+    error = (
+        await _complete(LiteLLMService(_config(provider, "m", None), _MODEL))
+    ).failure()
 
     assert error.code is ProviderErrorCode.INVALID_CONFIGURATION
-    assert own_host in error.summary
     assert server.url in error.summary
     assert server.received == []
     assert looked_up == []
 
 
-@pytest.mark.parametrize("provider", _PROVIDERS)
-async def test_a_model_without_a_key_takes_none_from_the_environment(
-    provider: str, server: _Server, monkeypatch: pytest.MonkeyPatch
+async def test_another_providers_key_is_not_sent(
+    looked_up: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
-        monkeypatch.setenv(name, _KEY)
-    config = _config(provider, "m", _base(server.url, provider), api_key=None)
+    monkeypatch.setenv("GROQ_API_KEY", _KEY)
+    args: dict[str, object] = {"custom_llm_provider": "groq"}
+    config = _config(
+        "openai", "m", "https://api.openai.com/v1", args=args, api_key=None
+    )
 
     error = (await _complete(LiteLLMService(config, _MODEL))).failure()
 
@@ -421,7 +561,7 @@ async def test_a_model_without_a_key_takes_none_from_the_environment(
     assert error.provider_called is False
     assert "API key" in error.summary
     assert _KEY not in error.model_dump_json()
-    assert server.received == []
+    assert looked_up == []
 
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
@@ -493,10 +633,8 @@ async def test_a_proxy_from_the_environment_carries_the_request(
     assert looked_up == []
 
 
-async def test_the_connection_test_names_both_hosts(
-    server: _Server, looked_up: list[str]
-) -> None:
-    tester = ProviderSmokeTester(
+def _tester() -> ProviderSmokeTester:
+    return ProviderSmokeTester(
         plugin_registry=build_test_provider_registry(),
         inference_config_reader=lambda: ExperimentConfig(
             observation_window_ceiling=40,
@@ -507,7 +645,11 @@ async def test_the_connection_test_names_both_hosts(
         read_secret_values=lambda: {},
     )
 
-    response = await tester.test_provider(
+
+async def test_the_connection_test_names_both_hosts(
+    server: _Server, looked_up: list[str]
+) -> None:
+    response = await _tester().test_provider(
         ProviderTestRequest(
             model_entry=ModelEntryPatch(
                 model_id="tested",
@@ -526,6 +668,39 @@ async def test_the_connection_test_names_both_hosts(
     assert _KEY not in response.model_dump_json()
     assert server.received == []
     assert "api.replicate.com" not in looked_up
+
+
+@pytest.mark.parametrize("redirected", [False, True], ids=["passed", "failed"])
+@pytest.mark.parametrize("provider", _PROVIDERS)
+async def test_the_connection_test_shows_the_address_from_the_variable(
+    provider: str,
+    redirected: bool,
+    server: _Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_BASE_VARIABLES[provider][0], _base(server.url, provider))
+    server.redirect_to = server.other_url if redirected else ""
+
+    response = await _tester().test_provider(
+        ProviderTestRequest(
+            model_entry=ModelEntryPatch(
+                model_id="tested",
+                model_name="m",
+                protocol=provider,
+                api_key=_KEY,
+                stream=False,
+            )
+        )
+    )
+
+    shown = (
+        response.model_failure.request_url
+        if response.model_failure is not None
+        else response.request_url
+    )
+    assert response.ok is not redirected
+    assert shown is not None
+    assert shown.startswith(_base(server.url, provider))
 
 
 def _search(provider: str, model_name: str, api_base: str) -> ProviderSearchRequest:
