@@ -211,9 +211,9 @@ renderer formats already-projected values and cannot change visibility; it
 performs no second timestamp conversion, ID pruning, truncation, or semantic
 projection.
 
-A row's guide is exactly what the guide contributors registered for its target
-produced, in registration order; the pipeline adds no text of its own. A row
-whose fact determines no call has an empty guide and renders no `# guide` block.
+The pipeline adds no text of its own and no advice beside a row. What the
+Agent should do next stands where its cause is read: in the text of a refusal
+or a failure, in the module summary of the prompt, or in `man()`.
 That a record has no reply handle is enforced by the sandbox item class and
 stated in the system section, not restated per row; reading a reply member from
 a record raises an error naming it as a runtime record.
@@ -221,7 +221,7 @@ a record raises an error naming it as a runtime record.
 ## Protection
 
 Which entries a full section keeps is one declared property of the entry, not
-a rule inferred from guide presence. `context_entry_protection`
+a rule inferred from what the entry says. `context_entry_protection`
 (`kernel/execution/agent_prompt_mailbox_protection.py`) is a pure function of
 an entry's kind, and it protects exactly the items that must stay visible: the
 instructions, the open WorkItems the Agent owns, running code, unanswered

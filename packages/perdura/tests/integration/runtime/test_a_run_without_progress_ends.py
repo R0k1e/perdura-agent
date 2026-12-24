@@ -139,6 +139,17 @@ async def test_native_code_progress_controls_whether_the_next_turn_can_call_code
     payload = recorded.inference.received_payloads[-1]
     assert isinstance(payload, dict)
     assert bool(payload.get("tools")) is (streaks[-1] < 3)
+    # The result of each CodeRun, as the request after it carries it: a note
+    # warns one step before the limit, and another says that code is off.
+    results = [
+        json.loads(sent["messages"][-1]["content"])
+        for sent in recorded.inference.received_payloads[1:]
+    ]
+    assert ["note" in result for result in results] == [
+        streak >= 2 for streak in streaks
+    ]
+    if streaks[-1] == 3:
+        assert results[-2]["note"] != results[-1]["note"]
     assert [note.text for note in recorded.state.notes] == ["Finished observing."]
 
 

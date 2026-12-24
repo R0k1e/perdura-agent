@@ -21,7 +21,14 @@ from pathlib import Path
 import pytest
 from helpers.authorized_memory_store import AuthorizedMemoryStore
 from helpers.builtin_plugins import builtin_implementations
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
+from perdura.abi.execution.syscall import (
+    OperationFailed,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
+)
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_provider import MemoryRuntime
@@ -657,3 +664,34 @@ async def test_a_search_row_is_every_path_it_found(
         for hit in found
     )
     assert nothing == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("category", [*SyscallErrorCategory])
+async def test_only_a_refused_permission_names_no_other_way_to_save(
+    category: SyscallErrorCategory,
+) -> None:
+    class _Refusing(_SandboxContextBase):
+        async def sys_call(
+            self, op: str, args: dict[str, object] | None = None
+        ) -> object:
+            raise OperationFailed(
+                SyscallError(
+                    category=category,
+                    code=SyscallErrorCode("fixture_refusal"),
+                    developer=DeveloperDiagnostic(summary="fixture"),
+                    agent_sentence="The store refused it.",
+                    details={},
+                )
+            )
+
+    tool = WriteMemoryTool()
+    tool.setup(_Refusing())
+    with pytest.raises(OperationFailed) as failure:
+        await tool("fact.md", "A fact.", scope="personal")
+    told = str(failure.value)
+    assert told.startswith("The store refused it.")
+    assert "not saved" in told
+    assert ("me.userdir/memory" in told) is (
+        category is not SyscallErrorCategory.POLICY
+    )
