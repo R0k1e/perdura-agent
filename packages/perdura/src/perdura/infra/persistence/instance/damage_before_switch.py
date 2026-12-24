@@ -118,7 +118,7 @@ def _was_ready(instance_root: Path, context_id: ContextId) -> bool:
 
     The version before the switch may have kept the directory in its own
     revision 5 partition, under the bare Context id, or in the directory
-    partition of revision 6.
+    partition of the current revision.
     """
 
     store = upgrade_snapshot_store(

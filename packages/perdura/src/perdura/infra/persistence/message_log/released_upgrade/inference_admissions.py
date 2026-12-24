@@ -1,6 +1,6 @@
 """Derive historical native Inference authority from actual retained requests.
 
-Part of the revision 6 step.
+Part of the upgrade of a released store.
 """
 
 from __future__ import annotations

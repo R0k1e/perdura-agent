@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from perdura.infra.persistence.message_log.revision6.instance_merge import (
+from perdura.infra.persistence.message_log.released_upgrade.instance_merge import (
     RETIRED_INSTANCE_PARTITIONS,
 )
 from perdura.kernel.actor.instance_state_contracts import INSTANCE_OBJECT_PARTITIONS

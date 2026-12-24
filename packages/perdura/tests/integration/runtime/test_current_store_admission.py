@@ -145,7 +145,7 @@ async def test_a_revision_other_than_the_release_is_refused_without_a_source_wri
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("revision", (2, 3, 4, 5))
+@pytest.mark.parametrize("revision", tuple(range(2, CURRENT_MESSAGE_LOG_GENERATION)))
 async def test_a_store_a_development_build_left_is_refused_with_how_to_upgrade(
     tmp_path: Path,
     revision: int,

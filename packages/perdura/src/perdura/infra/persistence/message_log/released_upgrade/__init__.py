@@ -1,6 +1,8 @@
-"""Revision 1 to 6: the current state the native runtime reads.
+"""Revision 1 to the current one: the state the native runtime reads.
 
-Released builds wrote revision 1; revisions 2 to 5 were never released. One
+Released builds wrote revision 1; no other revision was released before the
+current one, and until a release ships it any change to the stored format
+moves the current revision rather than adding a step. One
 step runs every transform below on the unpublished upgrade copy, in this fixed
 order, and leaves the log as it was. Each transform is its own module and acts
 only on a store whose scope it concerns. The first transforms bring the
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from ..format_identity import PERSISTENCE_FORMAT_REVISION
 from ..generation_upgrade import StructuralUpgrade, register_generation_migrator
 from ..grounded_write_upgrade import materialize_grounded_write_versions
 from ..packed_history_upgrade import pack_history_and_current_steps
@@ -27,12 +30,12 @@ from .message_index import index_context_messages
 from .object_merge import merge_context_objects
 from .pending_event_firings import materialize_pending_event_firings
 from .results import move_results
-from .seal import seal_revision6
+from .seal import seal_released_upgrade
 from .settled_inbox import settle_inbox
 from .value_index import index_values
 from .work_terminal_index import materialize_work_terminal_index
 
-REVISION6_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
+RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     release_settled_input_and_prompt_copies,
     pack_history_and_current_steps,
     retire_waits_and_event_actions,
@@ -48,14 +51,16 @@ REVISION6_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     merge_context_objects,
     merge_instance_objects,
     settle_inbox,
-    seal_revision6,
+    seal_released_upgrade,
 )
 
 
-@register_generation_migrator(from_generation=1, to_generation=6)
+@register_generation_migrator(
+    from_generation=1, to_generation=PERSISTENCE_FORMAT_REVISION
+)
 def upgrade_to_native_runtime(connection: sqlite3.Connection) -> None:
-    for transform in REVISION6_TRANSFORMS:
+    for transform in RELEASED_UPGRADE_TRANSFORMS:
         transform(connection)
 
 
-__all__ = ["REVISION6_TRANSFORMS", "upgrade_to_native_runtime"]
+__all__ = ["RELEASED_UPGRADE_TRANSFORMS", "upgrade_to_native_runtime"]

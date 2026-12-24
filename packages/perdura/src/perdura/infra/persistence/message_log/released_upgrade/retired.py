@@ -22,7 +22,7 @@ from ..record_payload import pack_record_payload, unpack_record_payload
 
 
 def stored_under(contract: PartitionKind) -> str:
-    """The partition name a kind's records had before revision 6."""
+    """The partition name a kind's records had before the upgrade."""
 
     name = contract.retired_partition
     if name is None:

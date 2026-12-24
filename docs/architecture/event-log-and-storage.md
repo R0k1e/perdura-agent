@@ -319,9 +319,11 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the format released builds wrote
-and the upgrade baseline. Revision 6 is the current one, reached by one step
-(`revision6`); revisions 2 to 5 were development revisions, and a store at one
-of them is refused with the instruction to open a copy a released build left.
+and the upgrade baseline. Revision 7 is the current one, reached by one step
+(`released_upgrade`); revisions 2 to 6 were development revisions, and a store
+at one of them is refused with the instruction to open a copy a released build
+left. Until a release ships the current revision, a change to the stored format
+moves the current revision and changes that one step; it adds no step.
 The step's first transforms bring a revision 1 Context store to the shapes the
 later ones read. The first (`settled_input_upgrade`) does two things. It
 releases the pending deliveries an ended execution carried and never read,
@@ -354,7 +356,7 @@ packed, and the log is again untouched. The fourth
 file path and byte digest versions from successful Operation records, with the
 measured size needed for the write capture bound. It materializes the version
 projection and reseals the current-state root without
-rewriting the log. The remaining transforms of `revision6` are
+rewriting the log. The remaining transforms of `released_upgrade` are
 transforms, one module each, that run on the unpublished copy in one fixed
 order and leave the log as it was; the order also names transforms that change
 nothing yet. It first

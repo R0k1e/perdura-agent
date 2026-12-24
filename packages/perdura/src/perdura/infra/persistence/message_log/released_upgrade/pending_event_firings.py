@@ -1,4 +1,4 @@
-"""Materialize outstanding native callback firings, in the revision 6 step."""
+"""Materialize outstanding native callback firings, in the upgrade of a released store."""
 
 from __future__ import annotations
 

@@ -4,12 +4,12 @@ id = "released-stores-upgrade-in-one-step"
 
 [change.source]
 kind = "human_direction"
-summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (section 8.x, decided 2026-12-24; section 8.w): released stores (main, v0.1.x) are persistence revision 1 and upgrade in one step to revision 6; retired Runs and Steps become native records and an Agent-level archive during that step; the partition ordinal contiguity requirement goes; the old readers and the step-by-step transforms are then deleted without losing a feature."
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (section 8.x, decided 2026-12-24; section 8.w): released stores (main, v0.1.x) are persistence revision 1 and upgrade in one step to the current revision, 7, which moves rather than gaining a step until a release ships it; retired Runs and Steps become native records and an Agent-level archive during that step; the partition ordinal contiguity requirement goes; the old readers and the step-by-step transforms are then deleted without losing a feature."
 
 [change.approval]
 actor = "repository owner"
 recorded_at = 2026-12-24
-statement = "Authorized a one-step upgrade from released revision 1 stores to revision 6 that refuses development stores at revisions 2 to 6, converts retired Runs and Steps into native records plus an Agent-level archive of what the Agent received and did, settles unfinished Runs inside the upgrade, drops the dense ordinal requirement of partitions, and then deletes the retired readers and transforms, as an approved member of the architecture consolidation plan."
+statement = "Authorized a one-step upgrade from released revision 1 stores to the current revision, 7, that refuses development stores at revisions 2 to 6, converts retired Runs and Steps into native records plus an Agent-level archive of what the Agent received and did, settles unfinished Runs inside the upgrade, drops the dense ordinal requirement of partitions, and then deletes the retired readers and transforms, as an approved member of the architecture consolidation plan."
 
 [change.contract]
 version = 1
@@ -17,8 +17,8 @@ approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist s
 
 [[change.contract.requirements]]
 id = "REQ-001"
-outcome = "A store a released build wrote (revision 1) upgrades in one step to revision 6; a store at revision 2 to 5, or a revision 6 store a development build wrote, is refused with a message to upgrade again from a released copy."
-acceptance = ["Every revision 1 fixture, including a store a v0.1.4 Host wrote, upgrades and every record of the upgraded store decodes.", "A revision 2 to 5 store is refused with that message and left unchanged."]
+outcome = "A store a released build wrote (revision 1) upgrades in one step to the current revision, 7; a store at revisions 2 to 6, which only development builds wrote, is refused with a message to upgrade again from a released copy."
+acceptance = ["Every revision 1 fixture, including a store a v0.1.4 Host wrote, upgrades and every record of the upgraded store decodes.", "A revision 2 to 6 store is refused with that message and left unchanged."]
 
 [[change.contract.requirements]]
 id = "REQ-002"
@@ -36,13 +36,13 @@ outcome = "The retired Run and Step readers, kernel/legacy, Step modules that se
 acceptance = ["No product module imports the deleted modules.", "Neighbouring tests and the repository static checks pass, and the member report states lines added and removed."]
 
 [change.contract.autonomy]
-allowed = ["Choose the archive record shape and the transform module structure inside revision6/", "Regenerate or replace retained fixtures with revision 1 stores and keep their scenarios", "Delete code the requirements retire and the tests that only exercised it, and port tests that seed Step-era state", "Coordinate deletion order with other open members by synchronizing with the batch"]
-requires_confirmation = ["Losing any user-visible feature or reading of old work", "A storage format change outside the unreleased revision 6", "Keeping the system prompt or fixed prompt front of old Steps"]
+allowed = ["Choose the archive record shape and the transform module structure inside the released_upgrade package", "Regenerate or replace retained fixtures with revision 1 stores and keep their scenarios", "Delete code the requirements retire and the tests that only exercised it, and port tests that seed Step-era state", "Coordinate deletion order with other open members by synchronizing with the batch"]
+requires_confirmation = ["Losing any user-visible feature or reading of old work", "A storage format change other than moving the current revision of the one upgrade step", "Keeping the system prompt or fixed prompt front of old Steps"]
 
 [[change.execution.steps]]
 id = "STEP-001"
 requirements = ["REQ-001"]
-action = "Capture revision 1 stores with v0.1.4, register one 1 to 6 step and refuse revisions 2 to 6 from development builds."
+action = "Capture revision 1 stores with v0.1.4, register one step from revision 1 to the current revision, 7, and refuse revisions 2 to 6 from development builds."
 
 [[change.execution.steps]]
 id = "STEP-002"

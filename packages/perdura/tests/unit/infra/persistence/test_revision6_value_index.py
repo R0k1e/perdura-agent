@@ -10,8 +10,10 @@ from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
 )
-from perdura.infra.persistence.message_log.revision6.retired import stored_under
-from perdura.infra.persistence.message_log.revision6.value_index import index_values
+from perdura.infra.persistence.message_log.released_upgrade.retired import stored_under
+from perdura.infra.persistence.message_log.released_upgrade.value_index import (
+    index_values,
+)
 from perdura.kernel.context.partitions.value import CONTEXT_VALUE
 from perdura.kernel.context.value_index import ResultBodyValue, value_record_key
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key

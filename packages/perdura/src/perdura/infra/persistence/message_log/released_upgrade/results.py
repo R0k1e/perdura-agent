@@ -1,7 +1,7 @@
 """Move result versions and publications under their WorkItems.
 
 Revision 5 kept every result version and publication of a Context in one
-record. Revision 6 keeps each in its own: those of a WorkItem in the work
+record. The current revision keeps each in its own: those of a WorkItem in the work
 partition under its id, the goal results recorded without one in the legacy
 partition. Each carries its place in the one sequence the record held.
 """

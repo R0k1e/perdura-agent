@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from perdura.infra.persistence.message_log.revision6.instance_merge import (
+from perdura.infra.persistence.message_log.released_upgrade.instance_merge import (
     merge_instance_objects,
 )
 

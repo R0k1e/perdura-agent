@@ -2,7 +2,7 @@
 
 Revision 5 kept three records for an input: the conversation input naming
 its source and claim, the frame holding the Message, and one delivery for
-each Run recorded before native execution that it was given to. Revision 6
+each Run recorded before native execution that it was given to. The upgrade
 keeps one Inbox entry: the input with its frame, its claim and those Runs.
 
 - A Run that read an input claims it, when nothing else did.

@@ -1,4 +1,4 @@
-"""Index a Context's Message records and rest them packed, in the revision 6 step."""
+"""Index a Context's Message records and rest them packed, in the upgrade of a released store."""
 
 from __future__ import annotations
 

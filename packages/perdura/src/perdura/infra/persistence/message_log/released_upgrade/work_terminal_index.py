@@ -1,4 +1,4 @@
-"""Index actual Work terminals and native wait positions, in the revision 6 step."""
+"""Index actual Work terminals and native wait positions, in the upgrade of a released store."""
 
 from __future__ import annotations
 

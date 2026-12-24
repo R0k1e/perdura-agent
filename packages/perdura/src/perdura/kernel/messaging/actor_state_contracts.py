@@ -84,8 +84,8 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
     # The kind this contract's records take in a partition that holds several:
     # every record key of the kind starts with it. None for a partition of one.
     kind: str | None = None
-    # The partition the kind's records were stored under before revision 6,
-    # read only by the revision 1 to 6 upgrade steps.
+    # The partition the kind's records were stored under before the current revision,
+    # read only by the upgrade of a released store.
     retired_partition: str | None = None
 
     @model_validator(mode="after")

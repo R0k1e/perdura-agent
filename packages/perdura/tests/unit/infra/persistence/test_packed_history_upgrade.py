@@ -41,7 +41,7 @@ from perdura.infra.persistence.message_log.record_payload import (
     pack_record_payload,
     unpack_record_payload,
 )
-from perdura.infra.persistence.message_log.revision6.retired import stored_under
+from perdura.infra.persistence.message_log.released_upgrade.retired import stored_under
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     read_store_generation,

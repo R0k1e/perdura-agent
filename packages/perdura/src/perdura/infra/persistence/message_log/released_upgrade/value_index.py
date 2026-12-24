@@ -1,6 +1,6 @@
-"""Index committed result bodies as Context values, in the revision 6 step.
+"""Index committed result bodies as Context values, in the upgrade of a released store.
 
-Before revision 6 the partition held each result body as `{sha256, size}`
+Before the upgrade the partition held each result body as `{sha256, size}`
 keyed by its digest. It becomes the Context value index, whose entries carry
 their kind; each stored body is rewritten in place as a result-body entry.
 Python values join the index when the Context first opens, since their files

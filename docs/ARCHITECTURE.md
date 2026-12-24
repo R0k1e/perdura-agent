@@ -141,7 +141,7 @@ history remains readable through the definition-independent raw-history path.
 
 Each persisted format carries an explicit revision. Revision 1 is the format
 released builds wrote: the SQLite upgrade baseline is 1 and its current revision
-is 6, reached by one registered step. Revisions 2 to 5 were never released; a
+is 7, reached by one registered step. Revisions 2 to 6 were never released; a
 store at one of them is refused with the instruction to open a copy a released
 build left. Exact current shape validation refuses incompatible
 sources even at the same revision; a Catalog package whose stored manifest the

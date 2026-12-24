@@ -23,7 +23,7 @@ from ..partition_rewrite import reseal_partition_root
 _UPDATE_BATCH = 10_000
 _MERGING = "merging:"
 
-# The partition each kind's records were stored in before revision 6.
+# The partition each kind's records were stored in before the upgrade.
 RETIRED_INSTANCE_PARTITIONS: dict[tuple[str, str], str] = {
     ("instance.directory", "context"): "instance.context_directory_entry",
     ("instance.directory", "root"): "instance.context_root",
