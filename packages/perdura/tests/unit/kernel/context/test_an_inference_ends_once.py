@@ -3,6 +3,7 @@
 import pytest
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
 from helpers.inbox_entries import inbox_entry
+from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.endpoint import context_endpoint_id
@@ -24,6 +25,8 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.context_sections import ContextEntry
+from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
+from perdura.kernel.context.control_commands import CONTROL_COMMANDS
 from perdura.kernel.context.inference_admission import (
     TERMINATE_INFERENCE,
     TerminateInference,
@@ -34,6 +37,11 @@ from perdura.kernel.context.inference_commands import (
     work_input,
 )
 from perdura.kernel.context.interrupted_request import OpenModelRequest
+from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
+    ChangeContextMetadata,
+)
+from perdura.kernel.context.rows import CONTEXT as CONTEXT_KIND
 from perdura.kernel.context.rows import INFERENCE, INPUT, TURN, ContextTransaction
 from perdura.kernel.context.section_rows import (
     append_to_tail,
@@ -109,6 +117,16 @@ def _stops(name: str, phase: InferencePhase) -> TerminateInference:
         phase=phase,
         message_id=MessageId(f"{name}-stopped"),
         occurred_at=OccurredAt(2.0),
+        source=SOURCE,
+    )
+
+
+def _control(action: ContextControlAction, number: int) -> ControlContext:
+    return ControlContext(
+        context_id=CONTEXT,
+        action=action,
+        message_id=MessageId(f"control-{number}"),
+        occurred_at=OccurredAt(2.0 + number),
         source=SOURCE,
     )
 
@@ -290,4 +308,79 @@ async def test_a_maintenance_publishes_its_revision_or_drops_it(
     assert [entry.id for entry in sections.tail] == (
         ["kept", "new", "later"] if finishes else ["old", "kept", "new", "later"]
     )
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    ("action", "phase"),
+    (
+        (ContextControlAction.PAUSE, InferencePhase.PAUSED),
+        (ContextControlAction.CANCEL, InferencePhase.CANCELLED),
+    ),
+)
+async def test_a_control_ends_the_running_inference_in_its_own_commit(
+    tmp_path, action: ContextControlAction, phase: InferencePhase
+) -> None:
+    store = await open_context_store(
+        tmp_path / "domain.db", _admitted("first"), _held_input("first")
+    )
+
+    committed = await store.run(
+        CONTROL_COMMANDS, CONTROL_CONTEXT, _control(action, 1), command_id="control"
+    )
+
+    assert committed.transaction is not None
+    assert [str(fact.meta.name) for fact in committed.transaction.facts] == [
+        "context.controlled",
+        "inference.terminated",
+    ]
+    assert await _phase(store, "first") is phase
+    assert await _input_ended(store, "first") is (phase is InferencePhase.CANCELLED)
+
+    if action is ContextControlAction.PAUSE:
+        await store.run(
+            CONTROL_COMMANDS,
+            CONTROL_CONTEXT,
+            _control(ContextControlAction.RESUME, 2),
+            command_id="resume",
+        )
+        context = await store.read(lambda rows: rows.get(CONTEXT_KIND, "singleton"))
+        assert context is not None and not context.paused
+        assert context.control_inference_id == "first"
+    await store.log.close()
+
+
+async def test_new_instructions_wake_the_agent_and_end_what_followed_the_old(
+    tmp_path,
+) -> None:
+    store = await open_context_store(
+        tmp_path / "domain.db", _admitted("first"), _held_input("first")
+    )
+
+    await store.run(
+        CONTROL_COMMANDS,
+        CHANGE_CONTEXT_METADATA,
+        ChangeContextMetadata(
+            context_id=CONTEXT,
+            expected_revision=0,
+            title="  Garden ",
+            instructions="Keep the garden.",
+            message_id=MessageId("instructed"),
+            occurred_at=OccurredAt(2.0),
+            source=SOURCE,
+        ),
+        command_id="instruct",
+    )
+
+    assert await _phase(store, "first") is InferencePhase.CANCELLED
+    context = await store.read(lambda rows: rows.get(CONTEXT_KIND, "singleton"))
+    assert context is not None
+    assert (context.title, context.instructions) == ("Garden", "Keep the garden.")
+    waiting = await store.read(lambda rows: rows.where(INPUT, "unclaimed", "1"))
+    assert [entry.message_id for entry in waiting] == ["instructed"]
+    # What was submitted under the old instructions can no longer end anything.
+    with pytest.raises(ContextCommandRefused):
+        await store.run(
+            INFERENCE_COMMANDS, END_INFERENCE, _ends("first"), command_id="end"
+        )
     await store.log.close()

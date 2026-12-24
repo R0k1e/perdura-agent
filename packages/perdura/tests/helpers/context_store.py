@@ -12,13 +12,15 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.interrupted_request import OpenModelRequest
-from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.models import ContextMetadata, ContextRecord
 from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
 from perdura.kernel.context.settings_commands import (
     CONTEXT_SETTINGS_CHANGED,
     ContextSettingsChanged,
 )
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.row_commands import (
@@ -121,23 +123,22 @@ class ContextStore:
 async def open_context_store(path: Path, *rows: BaseModel) -> ContextStore:
     """A new store holding one open Context and these rows."""
 
-    log = await SQLiteMessageLog.open(
+    context = ContextMetadata(
+        context_id=CONTEXT,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        instructions="",
+        opened_message_id=MessageId("opened"),
+    )
+    log = await SQLiteMessageLog.create_exclusive(
         path,
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
         owner_id=ActorStateOwnerId(str(CONTEXT)),
+        initial_plan=plan_initial_context_state(
+            ContextState(record=ContextRecord.model_validate(context.model_dump()))
+        ),
     )
     store = ContextStore(log)
-    await store.step(
-        lambda tx: tx.put(
-            ContextMetadata(
-                context_id=CONTEXT,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                instructions="",
-                opened_message_id=MessageId("opened"),
-            ),
-            *rows,
-        )
-    )
+    await store.step(lambda tx: tx.put(context, *rows))
     return store
