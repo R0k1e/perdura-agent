@@ -102,10 +102,28 @@ def require_item(rows: RowReader, work_item_id: WorkItemId) -> WorkItemRecord:
     return item
 
 
-def create_item(
+def commit_fact(
+    tx: ContextTransaction, item: WorkItemRecord, fact: Message
+) -> WorkItemRecord:
+    """Append one fact of an item, and put the item with its clock moved on."""
+
+    at, position = fact.meta.at, tx.append(fact)
+    clock = item.clock.model_copy(update={"updated_at": at, "position": position})
+    if not isinstance(fact.data, WorkUpdated):
+        clock = clock.model_copy(update={"events": (*clock.events, at)})
+    if isinstance(fact.data, WorkCreated):
+        clock = clock.model_copy(update={"created_at": at})
+    if isinstance(fact.data, (WorkCompleted, WorkCancelled)):
+        clock = clock.model_copy(update={"terminal_at": at})
+    stored = item.model_copy(update={"clock": clock})
+    tx.put(stored)
+    return stored
+
+
+def new_item(
     tx: ContextTransaction, data: CreateWorkItem, refs: tuple[WorkRef, ...]
-) -> WorkCreated:
-    """Write a new item, active from here on; the fact that states it."""
+) -> tuple[WorkItemRecord, WorkCreated]:
+    """A new item, active from here on, and what its first fact says."""
 
     if tx.get(WORK_ITEM, str(data.work_item_id)) is not None:
         raise WorkTransitionError(
@@ -121,7 +139,7 @@ def create_item(
         origin=data.origin,
         delegation=data.delegation,
     )
-    tx.put(
+    return (
         WorkItemRecord(
             work_item_id=definition.work_item_id,
             context_id=definition.context_id,
@@ -130,15 +148,15 @@ def create_item(
             origin=definition.origin,
             delegation=definition.delegation,
             refs=refs,
-        )
+        ),
+        WorkCreated(work_item=definition, initial_refs=data.initial_refs),
     )
-    return WorkCreated(work_item=definition, initial_refs=data.initial_refs)
 
 
 def create_work(tx: ContextTransaction, data: CreateWorkItem) -> None:
     if data.context_id != tx.context.context_id:
         raise ContextCommandRefused("The command names another Context")
-    created = create_item(
+    item, created = new_item(
         tx, data, tuple(_ref(tx, message_id) for message_id in data.initial_refs)
     )
     line = WorkChangeLine(
@@ -149,7 +167,9 @@ def create_work(tx: ContextTransaction, data: CreateWorkItem) -> None:
         if data.origin is WorkItemOrigin.AGENT
         else WorkChangeCause.RUNTIME,
     )
-    tx.append(
+    commit_fact(
+        tx,
+        item,
         message(
             WORK_CREATED,
             data.message_id,
@@ -157,7 +177,7 @@ def create_work(tx: ContextTransaction, data: CreateWorkItem) -> None:
             created.model_copy(
                 update={"context_change": ContextChanged(lines=(line,))}
             ),
-        )
+        ),
     )
 
 
@@ -166,10 +186,11 @@ def start_work(tx: ContextTransaction, data: StartWorkItem) -> None:
 
     item = require_item(tx, data.work_item_id)
     require_phase(item, "start", call="reopen")
-    tx.put(
-        item.model_copy(update={"phase": WorkPhase.ACTIVE, "terminal_message_id": None})
-    )
-    tx.append(
+    commit_fact(
+        tx,
+        item.model_copy(
+            update={"phase": WorkPhase.ACTIVE, "terminal_message_id": None}
+        ),
         message(
             WORK_STARTED,
             data.message_id,
@@ -178,7 +199,7 @@ def start_work(tx: ContextTransaction, data: StartWorkItem) -> None:
                 work_item_id=item.work_item_id,
                 context_change=_owner_change(item, WorkChangeTransition.STARTED),
             ),
-        )
+        ),
     )
 
 
@@ -208,14 +229,15 @@ def update_work(tx: ContextTransaction, data: UpdateWorkItem) -> None:
         and wait_ended(tx, wait)
     ):
         updated = updated.model_copy(update={"waiting_for": None})
-    tx.put(updated)
-    tx.append(
+    commit_fact(
+        tx,
+        updated,
         message(
             WORK_UPDATED,
             data.message_id,
             data.occurred_at,
             WorkUpdated.model_validate({"work_item_id": item.work_item_id, **changes}),
-        )
+        ),
     )
     request_for_changed_work(tx, str(item.work_item_id), tx.facts[-1].meta)
 
@@ -265,8 +287,9 @@ def complete_work(tx: ContextTransaction, data: CompleteWorkItem) -> None:
             ),
         }
     )
-    tx.put(completed)
-    tx.append(
+    commit_fact(
+        tx,
+        completed,
         message(
             WORK_COMPLETED,
             data.message_id,
@@ -279,7 +302,7 @@ def complete_work(tx: ContextTransaction, data: CompleteWorkItem) -> None:
                 sources=data.sources,
                 context_change=_owner_change(item, WorkChangeTransition.COMPLETED),
             ),
-        )
+        ),
     )
     _tell_ended(
         tx,
@@ -316,7 +339,6 @@ def cancel_work(tx: ContextTransaction, data: CancelWorkItem) -> None:
             "waiting_for": None,
         }
     )
-    tx.put(cancelled)
     fact = message(
         WORK_CANCELLED,
         data.message_id,
@@ -328,7 +350,7 @@ def cancel_work(tx: ContextTransaction, data: CancelWorkItem) -> None:
             note=note,
         ),
     )
-    tx.append(fact)
+    commit_fact(tx, cancelled, fact)
     line = _change_line(
         item,
         WorkChangeTransition.CANCELLED,
@@ -487,9 +509,10 @@ WORK_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
 __all__ = [
     "WORK_COMMANDS",
     "cancel_work",
+    "commit_fact",
     "complete_work",
-    "create_item",
     "create_work",
+    "new_item",
     "require_item",
     "start_work",
     "update_work",

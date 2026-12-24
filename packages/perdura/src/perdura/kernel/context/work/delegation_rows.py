@@ -51,7 +51,7 @@ from perdura.kernel.context.rows import (
     ContextTransaction,
     latest,
 )
-from perdura.kernel.context.work.item_rows import create_item
+from perdura.kernel.context.work.item_rows import commit_fact, new_item
 from perdura.kernel.context.work.messages import WORK_CREATED, WORK_STARTED
 from perdura.kernel.context.work.models import CreateWorkItem, WorkStarted
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -121,7 +121,7 @@ def receive_delegation(tx: ContextTransaction, data: ReceiveDelegation) -> None:
     )
     if tx.get(MEMBERSHIP, str(channel_id), str(sender)) is None:
         raise ContextCommandRefused("The delegation channel is not open")
-    created = create_item(
+    item, created = new_item(
         tx,
         CreateWorkItem(
             work_item_id=data.work_item_id,
@@ -162,8 +162,10 @@ def receive_delegation(tx: ContextTransaction, data: ReceiveDelegation) -> None:
         )
         for transition in (WorkChangeTransition.CREATED, WorkChangeTransition.STARTED)
     )
-    for fact in (*facts, *context_changed_messages(facts, lines)):
-        tx.append(fact)
+    for fact in facts:
+        item = commit_fact(tx, item, fact)
+    for changed in context_changed_messages(facts, lines):
+        tx.append(changed)
     write_post(
         tx,
         PostCommunicationMessage(

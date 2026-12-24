@@ -73,6 +73,7 @@ from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import (
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     WorkItemId,
@@ -151,6 +152,38 @@ async def test_an_item_is_created_once_and_cites_the_message_it_came_from(
         ),
     ):
         await refuse(store, WORK_COMMANDS, CREATE_WORK, data, error=error, match=match)
+    await store.log.close()
+
+
+async def test_an_item_keeps_when_it_was_created_changed_and_ended(
+    tmp_path: Path,
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db")
+    steps = (
+        (CREATE_WORK, _creates("plan", "created"), 2.0),
+        (UPDATE_WORK, _updates("plan", "updated", progress="Half"), 3.0),
+        (COMPLETE_WORK, completes("plan", "ended", at=5.0), 5.0),
+        (START_WORK, _reopens("plan", "again"), 4.0),
+    )
+    positions: list[LogPosition] = []
+    for command, data, at in steps:
+        await store.run(WORK_COMMANDS, command, data, command_id=data.message_id)
+        stored = await store.log.get(data.message_id)
+        assert stored is not None
+        positions.append(stored[0])
+        clock = (await held_item(store, "plan")).clock
+        assert (clock.updated_at, clock.position) == (at, positions[-1])
+
+    clock = (await held_item(store, "plan")).clock
+    # An update is no event of its own, and a restart keeps the last end.
+    assert (clock.created_at, clock.terminal_at) == (2.0, 5.0)
+    assert clock.events == (2.0, 5.0, 4.0)
+    assert positions == sorted(set(positions))
+    await store.run(
+        WORK_COMMANDS, CANCEL_WORK, _cancels("plan", "stopped"), command_id="stop"
+    )
+    clock = (await held_item(store, "plan")).clock
+    assert (clock.terminal_at, clock.events) == (3.0, (2.0, 5.0, 4.0, 3.0))
     await store.log.close()
 
 
