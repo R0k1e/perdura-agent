@@ -22,6 +22,7 @@ the current revision reads. `identities.json` names each store's Contexts.
 | `retired_subscriptions` | A Task watched a folder with a message action and kept a timer with a command action, created a WorkItem it never started, then waited. |
 | `child_published` | Personal opened a workspace; the workspace completed a WorkItem with a file and was killed while its Run went on, before the build told Personal. |
 | `child_unpublished` | Personal opened a workspace, which was killed while its first Run worked, before it published anything. |
+| `children_told` | Personal opened three workspaces one after another; each completed a WorkItem with a file and suspended, the build told Personal, which read each result, and the Host stopped with nothing open. |
 
 ## Capture
 
@@ -741,6 +742,48 @@ async def test_capture_child_running(cut: str) -> None:
         await kill_host_at_cut(_hold_while_child_runs, store, cut)
     )
     _keep(store, name, personal_id=personal_id, workspace_id=workspace_id)
+
+
+_TOLD_CHILDREN = 3
+
+
+def _hand_off(number: int) -> object:
+    return execute_python_turn(
+        f"Hand app {number} to a workspace.",
+        f"ws = await workspace.open('Build tiny app number {number}.')\nreturn",
+    )
+
+
+async def test_capture_children_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _store("children_told")
+    turns = []
+    for number in range(1, _TOLD_CHILDREN + 1):
+        turns += [
+            _hand_off(number),
+            execute_python_turn("Deliver and wait.", _DELIVERS + _SUSPENDS),
+            _NOTED,
+        ]
+    async with scripted_inference(store, monkeypatch, tuple(turns)) as inference:
+        async with open_lane_host(store) as host:
+            state = host_server_state(host.app)
+            personal_id = await personal_context_id(host)
+            for number in range(1, _TOLD_CHILDREN + 1):
+                await post_directed_message(host, personal_id, f"Build app {number}.")
+                await _reached(
+                    host,
+                    personal_id,
+                    lambda current, number=number: len(current.runs) == 2 * number
+                    and current.runs[-1].phase in _ENDED,
+                    f"Personal told of workspace {number}",
+                )
+            assert inference.unserved_turns == 0
+            workspace_ids = [
+                str(entry.intent.context_id)
+                for entry in state.services.runtime.state.contexts.entries
+                if entry.intent.parent_context_id == ContextId(personal_id)
+            ]
+    assert len(workspace_ids) == _TOLD_CHILDREN
+    _keep(store, "children_told", personal_id=personal_id, workspace_ids=workspace_ids)
 ```
 
 The copy kept each Instance and Context `domain.db`, with the WAL a killed Host

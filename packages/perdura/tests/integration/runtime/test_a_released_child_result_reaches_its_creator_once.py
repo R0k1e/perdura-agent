@@ -5,7 +5,8 @@ WorkItem once the workspace's Run parked or ended. A Host stopped while that
 Run went on had not told it. After the upgrade, opening the workspace tells
 Personal, which wakes and reads it; a restart tells it nothing again, and it
 does not matter which store was upgraded first. A workspace stopped before
-it published anything tells nothing.
+it published anything tells nothing, and results the build told and Personal
+read wake nothing again.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -173,3 +175,53 @@ async def test_a_workspace_stopped_before_it_published_tells_nothing(
     assert stopped.lifecycle.phase is InferencePhase.FAILED
     assert _delivered(opener) == []
     assert len(_inferences(opener)) == 1
+
+
+def _native(state: ContextState) -> int:
+    """How many Inferences this build ran; converted ones asked nothing."""
+
+    return sum(1 for item in _inferences(state) if item.origin.run_id is None)
+
+
+async def test_results_the_build_already_told_wake_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Personal read each told result before the Host stopped; the upgrade
+    # keeps those notices as read, so neither opening nor a restart wakes it.
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / "children_told/instance", root)
+    identities = json.loads((_RELEASED / "children_told/identities.json").read_text())
+    personal = ContextId(identities["personal_id"])
+    workspaces = [ContextId(item) for item in identities["workspace_ids"]]
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 8) as inference:
+        for asked, text in enumerate(("Anything new?", "And now?"), start=1):
+            async with open_lane_host(root) as host:
+                server = host_server_state(host.app)
+                for workspace in workspaces:
+                    await _reached(
+                        server,
+                        context_id=workspace,
+                        predicate=parked,
+                        what="a told workspace to open",
+                    )
+                await _reached(
+                    server,
+                    context_id=personal,
+                    predicate=parked,
+                    what="Personal to open",
+                )
+                await post_directed_message(host, personal, text)
+                answered = await wait_for_context_state(
+                    server,
+                    context_id=personal,
+                    # Each native Inference asks once, so a state that holds
+                    # one for every request is not older than the last one.
+                    predicate=lambda state, asked=asked: _native(state) == asked
+                    and inference.request_count == asked
+                    and parked(state),
+                    what="Personal to answer",
+                )
+            assert inference.request_count == asked
+            told = answered.inbox.ids_named(CONTEXT_RESULT_DELIVERED)
+            assert len(told) == len(workspaces)
+            assert [answered.inbox.live(item) for item in told] == [None] * len(told)
