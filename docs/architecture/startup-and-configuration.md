@@ -405,6 +405,9 @@ names.
 - [`perdura.bootstrap.application_host`](../../packages/perdura/src/perdura/bootstrap/application_host.py)
   is the final in-process composition root. It retains provider preparation,
   publication and shutdown order while composing named capability families.
+- [`perdura.bootstrap.host_services`](../../packages/perdura/src/perdura/bootstrap/host_services.py)
+  states `HostServices`, the one value every composition function takes for what
+  the open Host shares.
 - [`perdura.bootstrap.host_runtime_services`](../../packages/perdura/src/perdura/bootstrap/host_runtime_services.py)
   prepares Host process, browser, Plugin and security services.
 - [`perdura.bootstrap.context_services`](../../packages/perdura/src/perdura/bootstrap/context_services.py)
