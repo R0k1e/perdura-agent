@@ -302,7 +302,6 @@ async def test_a_death_between_the_turns_of_waiting_code_leaves_its_dump(
         store_root,
         monkeypatch,
         responses=(_DIE_BETWEEN_TURNS_CODE, _AFTER_CPU_CEILING_RETURN),
-        runtime=_no_system_restart_overlay(),
         task="die while the event loop does its own work",
     ) as died:
         assert died.status is RunOutcomeStatus.RETURNED, died.error
