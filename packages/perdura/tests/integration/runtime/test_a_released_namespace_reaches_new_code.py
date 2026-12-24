@@ -56,6 +56,7 @@ _SCENARIOS = (
     "children_told",
     "delegated",
     "killed_cancel",
+    "namespace_kinds",
     "killed_effect",
     "killed_pause",
     "killed_last",

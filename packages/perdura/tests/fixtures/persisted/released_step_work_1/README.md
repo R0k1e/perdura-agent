@@ -24,6 +24,7 @@ the current revision reads. `identities.json` names each store's Contexts.
 | `child_unpublished` | Personal opened a workspace, which was killed while its first Run worked, before it published anything. |
 | `children_told` | Personal opened three workspaces one after another; each completed a WorkItem with a file and suspended, the build told Personal, which read each result, and the Host stopped with nothing open. |
 | `card_held` | A Task asked for a confirmation, kept the card in its namespace and ended its Step; nobody answered. |
+| `namespace_kinds` | Personal kept a value, a helper function, two imported modules, a card and two workspaces in its namespace over five Runs, then closed one workspace; the other was archived. Each workspace kept a value. |
 
 ## Capture
 
@@ -808,6 +809,96 @@ async def test_capture_card_held(monkeypatch: pytest.MonkeyPatch) -> None:
                 "the Run that asked to end",
             )
     _keep(store, "card_held", context_id=context_id)
+
+
+_KEEPS_EVERY_KIND = execute_python_turn(
+    "Keep a ledger, a helper, modules and a card, then hand notes to a workspace.",
+    "import itertools\n"
+    "import math as maths\n"
+    "def double(value):\n"
+    "    return value * 2\n"
+    "ledger = {'total': 42}\n"
+    'card = await me.dashboard.request_confirmation(title="Ship it?", body="Ship the build.")\n'
+    "notes = await workspace.open('Keep notes.')\n"
+    "return",
+)
+_NOTES_KEEP = execute_python_turn("Notes kept.", "kept_notes = ['first']\nreturn")
+_SAYS_NOTED = execute_python_turn("Noted.", 'await me.dashboard.send("Noted.")\nreturn')
+_HANDS_PLAN = execute_python_turn(
+    "Hand a plan to a workspace.", "plan = await workspace.open('Draft a plan.')\nreturn"
+)
+_PLAN_KEEPS = execute_python_turn("Plan drafted.", "outline = ['a', 'b']\nreturn")
+_CLOSES_NOTES = execute_python_turn("Close the notes.", "await notes.close()\nreturn")
+
+
+def _children(host: LaneHost, personal_id: str) -> list[str]:
+    entries = host_server_state(host.app).services.runtime.state.contexts.entries
+    return [
+        str(entry.intent.context_id)
+        for entry in entries
+        if entry.intent.parent_context_id == ContextId(personal_id)
+    ]
+
+
+async def test_capture_namespace_kinds(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _store("namespace_kinds")
+    turns = (
+        _KEEPS_EVERY_KIND,
+        _NOTES_KEEP,
+        _SAYS_NOTED,
+        _HANDS_PLAN,
+        _PLAN_KEEPS,
+        _SAYS_NOTED,
+        _CLOSES_NOTES,
+    )
+    async with scripted_inference(store, monkeypatch, turns) as inference:
+        async with open_lane_host(store) as host:
+            personal_id = await personal_context_id(host)
+            await post_directed_message(host, personal_id, "Set things up.")
+            await _reached(
+                host,
+                personal_id,
+                lambda state: len(state.runs) == 2
+                and state.runs[-1].phase in _ENDED,
+                "Personal told the notes are kept",
+            )
+            await post_directed_message(host, personal_id, "Draft a plan too.")
+            await _reached(
+                host,
+                personal_id,
+                lambda state: len(state.runs) == 4
+                and state.runs[-1].phase in _ENDED,
+                "Personal told the plan is drafted",
+            )
+            await post_directed_message(host, personal_id, "Close the notes.")
+            await _reached(
+                host,
+                personal_id,
+                lambda state: len(state.runs) == 5
+                and state.runs[-1].phase in _ENDED
+                and inference.unserved_turns == 0,
+                "Personal closing the notes",
+            )
+            notes_id, plan_id = _children(host, personal_id)
+            lifecycle = await host.http.get(
+                f"/ui-api/v1/workspaces/{plan_id}/lifecycle",
+                headers=headers("plan-lifecycle", "plan-lifecycle"),
+            )
+            assert lifecycle.status_code == 200, lifecycle.text
+            archived = await host.http.post(
+                f"/ui-api/v1/workspaces/{plan_id}:archive",
+                params={"wait_for_archived": "true"},
+                json={"expected_revision": lifecycle.json()["revision"]},
+                headers=headers("archive-plan", "archive-plan"),
+            )
+            assert archived.status_code == 200, archived.text
+    _keep(
+        store,
+        "namespace_kinds",
+        personal_id=personal_id,
+        closed_workspace_id=notes_id,
+        archived_workspace_id=plan_id,
+    )
 ```
 
 The copy kept each Instance and Context `domain.db`, with the WAL a killed Host
