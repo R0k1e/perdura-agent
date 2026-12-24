@@ -3,8 +3,8 @@
 Called once for every committed Context message, in the same transaction:
 a message, the model's own closing text, submitted code and its settlement
 append to the tail; a Maintenance inference's admission freezes a staged
-revision and its end publishes or discards it; a WorkItem milestone, or a
-change of a WorkItem an entry cites, asks for Maintenance. Nothing here reads
+revision and its end publishes or discards it; a change of a WorkItem an
+entry cites asks for Maintenance. Nothing here reads
 raw records: every input is the committed message or the current state.
 """
 
@@ -55,6 +55,7 @@ from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.primitive.endpoint_identity import CONTEXT_ENDPOINT_ROOT
 from perdura.primitive.identities import MessageId, OperationId, RunId
 
 MESSAGE_KIND = "message"
@@ -64,6 +65,9 @@ SETTLEMENT_KIND = "settlement"
 _SUBMITTED = "code_run.submitted"
 _SETTLED = "code_run.settled"
 _INFERENCE_ENDED = "inference.reply_recorded"
+
+
+_CONTEXT_ENDPOINT_PREFIX = CONTEXT_ENDPOINT_ROOT
 
 
 def fact_entry_id(kind: str, source: str) -> str:
@@ -78,11 +82,12 @@ def _sender(state: ContextState, posted: PostedCommunicationMessage) -> str:
     if sender == context_endpoint_id(context_id):
         return "you"
     if sender == dashboard_endpoint_id(context_id):
-        return "user"
+        return "the person"
     parent = state.record.parent_context_id
     if parent is not None and sender == context_endpoint_id(parent):
         return "parent"
-    return str(sender)
+    # Another Agent is named by its Context id, which me.get resolves.
+    return str(sender).removeprefix(_CONTEXT_ENDPOINT_PREFIX)
 
 
 def message_entry(
@@ -138,7 +143,8 @@ def _code_entry(submission: CodeRunSubmission) -> ContextEntry:
 def settlement_text(settlement: CodeRunSettlement) -> str:
     lines = [f"{settlement.claim.code_run_id} {settlement.outcome.value}"]
     if settlement.value_excerpt is not None:
-        lines.append(f"value: {settlement.value_excerpt}")
+        value = settlement.value_excerpt
+        lines.append(f"value:\n{value}" if "\n" in value else f"value: {value}")
     if settlement.stdout_tail:
         lines.append(f"stdout:\n{settlement.stdout_tail}")
     if settlement.stderr_tail:
@@ -311,14 +317,6 @@ def _work_requests(
     if work_item_id is None:
         return sections
     name = message.meta.name
-    if name in {WORK_COMPLETED, WORK_CANCELLED}:
-        sections = sections.requested(
-            MaintenanceRequest(
-                request_id=message.meta.id,
-                reason=f"milestone: WorkItem {work_item_id} {str(name).split('.')[-1]}",
-                at=message.meta.at,
-            )
-        )
     citing = [
         entry.id
         for entry in (*sections.standing, *sections.history)

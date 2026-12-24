@@ -385,6 +385,9 @@ settings, setup, and CLI provider listing all reuse it.
 The Host's `runtime.execution.maintenance_idle_seconds` configuration
 defaults to 1800 seconds. It measures from the latest committed inference or
 CodeRun settlement to the idle Maintenance trigger using the Host wall clock.
+Without a recorded request, idle Maintenance starts only when the tail holds
+at least `runtime.execution.maintenance_idle_min_tail_chars` characters
+(default 16000).
 Idle Maintenance is a maintenance-mode inference and preserves the reported
 status of the Context's WorkItems.
 

@@ -52,7 +52,6 @@ _RAISE_OVER_OPEN_WORK = code_tool_turn(
     refs=[],
     done_when=["the record is found"],
 )
-await lookup_work.start()
 raise RunFailed("{_REASON}")""",
     wait=120.0,
 )

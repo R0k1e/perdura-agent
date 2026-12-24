@@ -5,12 +5,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Final
 
-from perdura.abi.execution import work_claim
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.done_when import DoneWhenDeclaration
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.work_claim import (
-    ClaimValidationError,
     claim_clauses,
     require_declared_claim,
 )
@@ -55,7 +53,7 @@ def work_item_handle_from_data(item: JsonObject) -> WorkItemHandle:
         context_id=str(item["context_id"]),
         goal=str(item["goal"]),
         done_when=claim_clauses(item.get("done_when")),
-        phase=str(item.get("phase") or "ready"),
+        phase=str(item.get("phase") or "active"),
         ref_records=refs,
         ref_displays=(
             tuple(display for display in raw_displays if isinstance(display, str))
@@ -92,21 +90,12 @@ class WorkCreateTool(Tool):
             kernel_ops=frozenset({"work.create"}),
         ),
         description=(
-            "Create the item before starting the work it covers. "
-            "Time and cost count toward an item only while it is open. "
-            "goal is the one-line label for the item, not the completion "
-            "condition. "
-            "done_when is one sentence stating the result that must hold -- "
-            "never a restatement of goal, never Python, never executed; a "
-            f"list of exactly {work_claim.MAX_CLAIM_CLAUSES} sentence is accepted. The sentence "
-            f"is limited to {work_claim.MAX_CLAIM_UTF8_BYTES} UTF-8 bytes; empty "
-            "or a mapping is refused. "
-            "refs cites the messages this work answers, by message id or by the "
-            "Handle of each. The receipt shows the cited request. "
-            "Bind the returned Handle to a public name."
+            "Create an active WorkItem. goal is a one-line label; done_when, "
+            "when given, is one sentence saying what will be true when it is "
+            "done. refs cites the messages this work answers, by id or Handle."
         ),
         signature=(
-            "await work.create(goal: str, *, done_when: str | list[str], "
+            "await work.create(goal: str, *, done_when: str | None = None, "
             "refs: list[object] = []) -> WorkItemHandle"
         ),
         tier=ToolTier.SIGNED,
@@ -125,15 +114,16 @@ class WorkCreateTool(Tool):
         self,
         goal: str,
         *,
-        done_when: str | list[str],
+        done_when: str | None = None,
         refs: list[object] = _EMPTY_REFS,
     ) -> WorkItemHandle:
-        try:
-            claim = require_declared_claim(
+        claim = (
+            ()
+            if done_when is None
+            else require_declared_claim(
                 done_when, declared_by=DoneWhenDeclaration.WORK_CREATE
             )
-        except ClaimValidationError:
-            raise
+        )
         cited = _require_refs(refs)
         result = await get_sandbox_ctx().sys_call(
             "work.create",

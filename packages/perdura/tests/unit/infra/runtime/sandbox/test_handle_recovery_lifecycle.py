@@ -154,7 +154,7 @@ async def test_replacement_restores_work_and_resource_handles_without_dropping_v
         context_id=_CONTEXT_ID,
         work_item_id=_WORK_ITEM_ID,
         goal="Confirm the old snapshot.",
-        phase=WorkPhase.READY.value,
+        phase=WorkPhase.ACTIVE.value,
     )
     first[_SHELL_PATH] = ShellSessionHandle(
         session_id="shell-session-1",

@@ -843,7 +843,6 @@ cancelled_item = await work.create(
 completed_item = await work.create(
     goal="an item to complete then cancel", refs=[opening_request], done_when=["done"]
 )
-await completed_item.start()
 inactive_skill = next(
     item["name"] for item in await skill.list() if item["state"] == "inactive"
 )

@@ -925,11 +925,11 @@ async def test_recorded_boundary_adapter_binds_each_request_to_its_step(
     ) -> dict[str, object]:
         del arguments, context
         raise WorkTransitionError(
-            "next_phase: illegal WorkItem transition; phase='ready' "
-            "trigger='complete' allowed_triggers=('start', 'cancel')",
-            phase=WorkPhase.READY,
+            "next_phase: illegal WorkItem transition; phase='completed' "
+            "trigger='complete' allowed_triggers=('start',)",
+            phase=WorkPhase.COMPLETED,
             trigger="complete",
-            allowed_triggers=("start", "cancel"),
+            allowed_triggers=("start",),
         )
 
     dispatcher.register_kernel_op(
@@ -1054,9 +1054,9 @@ async def test_recorded_boundary_adapter_binds_each_request_to_its_step(
     assert isinstance(refusal, RecordedSyscallFailure)
     assert refusal.error.code == "work_transition_invalid"
     assert refusal.error.details == {
-        "phase": "ready",
+        "phase": "completed",
         "trigger": "complete",
-        "allowed_triggers": ["start", "cancel"],
+        "allowed_triggers": ["start"],
     }
 
 

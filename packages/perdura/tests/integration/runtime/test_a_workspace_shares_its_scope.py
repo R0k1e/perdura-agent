@@ -40,20 +40,20 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
             "assert me.workspace == me.userdir\n"
             '(me.agentdir / "private.txt").write_text("personal bytes")\n'
             'await wiki.write("private.md", type="insight", title="Personal note", content="isolation-marker personal", description="Personal only")\n'
-            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "personal.md").write_text("Personal only")\nawait result_item.complete(title="Personal result", files=[str(me.agentdir / "personal.md")])\nNone  # perdura-test: report returned',
+            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\n(me.agentdir / "personal.md").write_text("Personal only")\nawait result_item.complete(title="Personal result", files=[str(me.agentdir / "personal.md")])\nNone  # perdura-test: report returned',
         ),
         execute_python_turn(
             "Keep a sibling workspace separate.",
             '(me.workspace / "private.txt").write_text("sibling bytes")\n'
             'await wiki.write("private.md", type="insight", title="Sibling note", content="isolation-marker sibling", description="Sibling only")\n'
-            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "sibling.md").write_text("Sibling only")\nawait result_item.complete(title="Sibling result", files=[str(me.agentdir / "sibling.md")])\nTrue  # perdura-test: report returned',
+            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\n(me.agentdir / "sibling.md").write_text("Sibling only")\nawait result_item.complete(title="Sibling result", files=[str(me.agentdir / "sibling.md")])\nTrue  # perdura-test: report returned',
         ),
         execute_python_turn(
             "Start shared workspace work.",
             'x = "root namespace"\n'
             '(me.workspace / "brief.txt").write_text("shared brief")\n'
             'await wiki.write("shared.md", type="insight", title="Workspace note", content="isolation-marker workspace", description="Workspace shared evidence")\n'
-            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "workspace.md").write_text("Root deliverable")\nawait result_item.complete(title="Workspace result", files=[str(me.agentdir / "workspace.md")])\n'
+            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\n(me.agentdir / "workspace.md").write_text("Root deliverable")\nawait result_item.complete(title="Workspace result", files=[str(me.agentdir / "workspace.md")])\n'
             'child = await agents.create(me.instructions)\n{"child_id": str(child.context_id)}  # perdura-test: report returned',
         ),
         execute_python_turn(
@@ -82,7 +82,7 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
             "    except PermissionError as refusal:\n"
             "        assert refusal.errno == 13\n"
             "        denied.append(path)\n"
-            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "descendant.md").write_text(brief)\nawait result_item.complete(title="Descendant result", files=[str(me.agentdir / "descendant.md")])\n'
+            'result_item = await work.create("Publish result", refs=[], done_when="The result is published.")\n(me.agentdir / "descendant.md").write_text(brief)\nawait result_item.complete(title="Descendant result", files=[str(me.agentdir / "descendant.md")])\n'
             'report = {"context_id": me.context_id, "brief": brief, "memory": note["content"], "hits": [hit["context_id"] for hit in hits], "denied": denied, "fresh_namespace": "x" not in globals(), "own_directory": me.agentdir != me.workspace}\n(me.agentdir / "report.json").write_text(json.dumps(report))\nNone  # perdura-test: report returned',
         ),
     )

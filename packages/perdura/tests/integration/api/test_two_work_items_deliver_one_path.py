@@ -36,14 +36,12 @@ _DELIVER_TWICE = execute_python_turn(
     'done_when=["A draft is ready."])\n'
     'second = await work.create(goal="Revise the report", refs=[opening_request], '
     'done_when=["A revision is ready."])\n'
-    "await first.start()\n"
-    "await second.start()\n"
     'report = me.agentdir / "report.md"\n'
     'report.write_text("Draft")\n'
     'await first.complete(title="Draft", files=[str(report)])\n'
     'report.write_text("Revision")\n'
     'await second.complete(title="Revision", files=[str(report)])\n'
-    "await second.start()\n"
+    "await second.reopen()\n"
     'await second.complete(title="Revision again", files=[str(report)])\n'
     + return_expression("True"),
     opening_reference=True,

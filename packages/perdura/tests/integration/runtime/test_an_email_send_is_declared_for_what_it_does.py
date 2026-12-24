@@ -106,7 +106,6 @@ scenario_work = await work.create(
     refs=[],
     done_when=["the quarterly numbers are sent"],
 )
-await scenario_work.start()
 account = await comms.email.connect(name="default")
 report = Path(me.agentdir) / "{_ATTACHMENT_NAME}"
 report.write_bytes(bytes(range(256)) * 4096)

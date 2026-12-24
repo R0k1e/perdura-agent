@@ -53,8 +53,8 @@ def _use_the_chat(channel_id: str, *, ask: bool) -> str:
         "read = await attempt(chat.messages(limit=1))\n"
         f"sent = await attempt(chat.send({_FROM_CODE!r}))\n"
         + (
-            "asked = await attempt(chat.request_choice('Choose', 'Pick one.', "
-            "question='Which?', options=[{'value': 'a', 'label': 'A'}, "
+            "asked = await attempt(chat.request_choice('Choose', body='Pick one.', "
+            "options=[{'value': 'a', 'label': 'A'}, "
             "{'value': 'b', 'label': 'B'}]))\n"
             if ask
             else "asked = None\n"

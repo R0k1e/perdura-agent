@@ -157,7 +157,6 @@ async def test_completion_snapshots_each_reopened_version(
         execute_python_turn(
             "Deliver the first version.",
             "report = await work.create('Write a report', done_when='The report exists.')\n"
-            "await report.start()\n"
             "path = me.agentdir / 'report.md'\n"
             "path.write_text('First conclusion')\n"
             "await report.complete(files=[str(path)])\n"
@@ -166,7 +165,7 @@ async def test_completion_snapshots_each_reopened_version(
         ),
         execute_python_turn(
             "Reopen and deliver another version.",
-            "await report.start()\n"
+            "await report.reopen()\n"
             "await report.update(done_when='The report is revised.')\n"
             "path.write_text('Second conclusion')\n"
             "await report.complete(files=[str(path)], title='Revised report')\n"
@@ -175,7 +174,7 @@ async def test_completion_snapshots_each_reopened_version(
         ),
         execute_python_turn(
             "Cancel later work while retaining its published versions.",
-            "await report.start()\nawait report.cancel()",
+            "await report.reopen()\nawait report.cancel()",
         ),
         _RETURN,
     )
@@ -206,7 +205,6 @@ async def test_a_draft_and_completion_without_files_record_no_result(
             execute_python_turn(
                 "Record work and write a draft.",
                 "draft = await work.create('Draft notes', done_when='The notes exist.')\n"
-                "await draft.start()\n"
                 "(me.agentdir / 'notes.md').write_text('Ordinary draft')",
             ),
             execute_python_turn(
@@ -230,11 +228,6 @@ path = me.agentdir / 'refusal.md'
 path.write_text('A file is not a result by itself')
 refused = 0
 try:
-    await item.complete(files=[str(path)])
-except OperationFailed:
-    refused += 1
-await item.start()
-try:
     await item.complete(files=[str(me.agentdir / 'missing.md')])
 except OperationFailed:
     refused += 1
@@ -247,10 +240,10 @@ try:
     await item.update(goal='Change a completed commitment')
 except OperationFailed:
     refused += 1
-await item.start()
+await item.reopen()
 await item.cancel()
 try:
-    await item.start()
+    await item.reopen()
 except OperationFailed:
     refused += 1
 try:
@@ -268,4 +261,6 @@ print('refused=[' + str(refused) + ']')
             _RETURN,
         ),
     )
-    assert _printed(payloads[1], "refused") == "6"
+    # A WorkItem is active once created, so five calls are refused:
+    # a missing file, then each change to a completed or cancelled item.
+    assert _printed(payloads[1], "refused") == "5"

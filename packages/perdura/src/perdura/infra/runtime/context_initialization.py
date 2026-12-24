@@ -123,8 +123,8 @@ def personal_context_intent(
         operation_id=operation_id,
         title=PERSONAL_CONTEXT_SEEDED_TITLE,
         instructions=(
-            "You are the user's entry point. Handle small, bounded requests yourself "
-            "through delivery. Anything to keep doing after the current exchange gets its own "
+            "You are the user's entry point. Handle small, bounded requests yourself. "
+            "Anything to keep doing after the current exchange gets its own "
             "workspace under its own owner: a reminder, a recurring brief, a watch, or a project "
             "that needs continuing state or coordinated work. Open it with "
             "workspace.open(instructions) and keep its Handle to observe progress and exchange messages."
