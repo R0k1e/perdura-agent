@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.syscall import MessageOperationOrigin, OperationOutcome
 from perdura.kernel.communication.messages import (
     ImDeliveryTarget,
     PreparedAccountDeliveryBinding,
@@ -12,6 +12,14 @@ from perdura.kernel.communication.messages import (
 from perdura.kernel.delivery.models import ProviderReceipt
 from perdura.kernel.messaging.rows import row_key
 from perdura.kernel.operation.records import NativeOperationRecord
+
+
+def _sends_message(row: NativeOperationRecord) -> str | None:
+    """The Message this Operation sends, one row for each external recipient."""
+
+    if row.delivery is None or not isinstance(row.origin, MessageOperationOrigin):
+        return None
+    return row_key(row.origin.message_id)
 
 
 def _receipt(row: NativeOperationRecord) -> str | None:
@@ -73,6 +81,7 @@ def _awaited_person(row: NativeOperationRecord) -> str | None:
 
 
 SEND_LOOKUPS: Mapping[str, Callable[[NativeOperationRecord], str | None]] = {
+    "sends_message": _sends_message,
     "receipt": _receipt,
     "greeted_channel": _greeted_channel,
     "greeted_person": _greeted_person,
