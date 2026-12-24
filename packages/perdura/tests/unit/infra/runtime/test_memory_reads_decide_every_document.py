@@ -103,9 +103,9 @@ def test_a_policy_answers_for_a_directory_without_protected_paths(
         home=tmp_path / "home",
     )
 
-    assert policy.protects_nothing_in(tmp_path / "memory/other")
+    assert policy.reads_every_entry_of(tmp_path / "memory/other")
     for directory in (blocked, blocked.parent, tmp_path, tmp_path / "home/.ssh/keys"):
-        assert not policy.protects_nothing_in(directory)
+        assert not policy.reads_every_entry_of(directory)
 
 
 @pytest.mark.parametrize("name", ("area/one.md", "area/deep"))
