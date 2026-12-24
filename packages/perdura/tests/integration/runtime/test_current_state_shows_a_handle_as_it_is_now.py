@@ -4,6 +4,7 @@ Code binds a timer subscription and ends. The timer then fires once, and the
 inference it wakes reads the Handle with that firing counted.
 """
 
+import re
 from pathlib import Path
 from time import time
 
@@ -46,11 +47,12 @@ def _handle_lines(payload: object) -> list[str]:
     text = str(payload["messages"][-1]["content"])
     _, separator, tail = text.partition("[Current state]\n")
     assert separator, text
-    return [
-        line
+    # A one-line entry leads with its id; the row follows it.
+    rows = (
+        re.sub(r"^\[[^\]]+\] ", "", line)
         for line in tail.split("\n\n[", 1)[0].splitlines()
-        if line.startswith("poll_timer: ")
-    ]
+    )
+    return [row for row in rows if row.startswith("poll_timer: ")]
 
 
 async def test_a_wake_reads_the_firing_of_a_timer_handle(

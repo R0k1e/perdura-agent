@@ -8,7 +8,7 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_SUBSCRIPTION: PersistedStructure(
-        digest="a7186a51643f29b7f04b016fb0d96094bbd3fb5785e602187ed7287923ea7818"  # pragma: allowlist secret
+        digest="8a93e712841251493ec775c55d3735e51cd052952a57c695c9c3774aacae6412"  # pragma: allowlist secret
     ),
     MessageName("event.fired"): PersistedStructure(
         digest="656d3de959714fd1f0d0314ccfbbd96507b37e9d76953a9fc9b89818089fa82c"
@@ -32,13 +32,13 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
         digest="f78e03deda291509776bef7775950c9f26d0c2a241d3d3fd9b8398e354d91a55"
     ),
     MessageName("event.subscription_registered"): PersistedStructure(
-        digest="c3121c83a46366457aa1eda2ca48d6000bc1e44c9ea3fbebca3fb6443e549414"  # pragma: allowlist secret
+        digest="ed6d1ea94fdb91827cf111039922000a6e0745f600c1784d05bb414eb159226f"  # pragma: allowlist secret
     ),
     MessageName("event.subscription_resumed"): PersistedStructure(
         digest="f78e03deda291509776bef7775950c9f26d0c2a241d3d3fd9b8398e354d91a55"  # pragma: allowlist secret
     ),
     MessageName("event.subscription_updated"): PersistedStructure(
-        digest="8e5f2b60bec87b7123ef0b28ce5e0c841ee54ef410e6125082456b478b535d30"  # pragma: allowlist secret
+        digest="9ccea26c2730ef1323029bac9c9f002ced581e9f2692510fe5420f9f429e3665"  # pragma: allowlist secret
     ),
     MessageName("schedule.cancelled"): PersistedStructure(
         digest="190b4cc397e19c24a3bd3014590975e6c3fabace88a4f57d8fc18e78e6494e5b"
