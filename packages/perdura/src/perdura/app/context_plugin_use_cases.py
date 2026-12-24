@@ -1520,7 +1520,11 @@ class ContextPluginUseCases:
         if not replay:
             await self._prepare_candidate(state, edit)
         await submit(Command(command_id=command_id, name=command_name, data=edit))
-        await self._settings.finalize_secret_batch(prepared)
+        if prepared:
+            settled = await self._queries.current(state.record.context_id)
+            await self._settings.finalize_secret_batch(
+                prepared, before=state.record, after=settled.record
+            )
 
     async def binding(
         self,

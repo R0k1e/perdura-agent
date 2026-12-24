@@ -635,6 +635,10 @@ class ContextRuntimeQueries:
             raise ValueError("Configuration snapshot returned another Context")
         return state
 
+    async def current(self, context_id: ContextId) -> ContextState:
+        """The Context's committed current state, without configuration work."""
+        return await self._current(context_id)
+
     async def _current(self, context_id: ContextId) -> ContextState:
         """Declarations, lineage and current records: no history is loaded."""
         state = await self._port.current(context_id)

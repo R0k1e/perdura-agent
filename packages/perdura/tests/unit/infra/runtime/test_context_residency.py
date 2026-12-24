@@ -254,9 +254,6 @@ class Ports:
     async def stop(self, owner: ContextId) -> None:
         self.events.append(("observer-stop", owner))
 
-    async def recover_context(self, owner: ContextId) -> None:
-        self.events.append(("secret-recovery", owner))
-
     def publish(self, diagnostic: RuntimeDiagnosticDraft) -> None:
         self.diagnostics.append(diagnostic)
 
@@ -301,7 +298,6 @@ class Ports:
             memory=MemoryPorts(self),
             transports=self,
             observers=self,
-            secrets=self,
             closing=self,
             reclaim_workspace=self.reclaim_workspace,
             reclaim_cache=self.reclaim_cache,
@@ -365,9 +361,6 @@ async def test_subscribe_precedes_catchup_and_each_driver_is_opened_once() -> No
     for owner in ports.states:
         assert ports.events.count(("driver-open", owner)) == 1
         assert ports.events.count(("driver-release", owner)) == 1
-        assert ports.events.index(("secret-recovery", owner)) < ports.events.index(
-            ("observer-start", owner)
-        )
         assert ports.events.index(("observer-stop", owner)) < ports.events.index(
             ("driver-release", owner)
         )

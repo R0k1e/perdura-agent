@@ -43,14 +43,9 @@ from perdura.app.application_boundary import (
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
-from perdura.app.context_provisioning import context_provisioning_command_id
-from perdura.app.secret_operations import SecretOperationState
 from perdura.contracts.public.context_creation import (
     ContextCreateRequest,
     ContextCreateSpec,
-)
-from perdura.infra.persistence.security.secrets.operation_backend import (
-    SecretOperationBackend,
 )
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -564,15 +559,14 @@ async def test_paused_inputs_queue_through_restart_until_context_resume(
 
 
 @pytest.mark.anyio
-async def test_local_creation_recovers_its_secret_preparation_from_the_instance_receipt(
+async def test_a_restarted_host_finishes_a_creation_from_its_stored_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "local-creation-secret-recovery"
-    backends: list[SecretOperationBackend] = []
 
-    def interrupt_finalize(self, command_id):
-        backends.append(self)
-        raise ContextRuntimeUnavailableError(ContextId("interrupted-profile"))
+    async def interrupt(self, call, request, context_id, *, im_profile=None):
+        del self, call, request, im_profile
+        raise ContextRuntimeUnavailableError(context_id)
 
     async with open_lane_host(root) as host:
         call = MutationCallContext(
@@ -586,9 +580,7 @@ async def test_local_creation_recovers_its_secret_preparation_from_the_instance_
             idempotency_key=IdempotencyKey("local-profile"),
         )
         with monkeypatch.context() as interruption:
-            interruption.setattr(
-                SecretOperationBackend, "mark_committed", interrupt_finalize
-            )
+            interruption.setattr(ExternalContextBootstrap, "prepare", interrupt)
             refused = await host_server_state(
                 host.app
             ).services.context_creation.create(
@@ -608,16 +600,8 @@ async def test_local_creation_recovers_its_secret_preparation_from_the_instance_
             for row in directory.entries
             if row.intent.creation_preparation is not None
         ]
-        command_id = context_provisioning_command_id(entry.intent)
-        (backend,) = backends
-        prepared = backend.receipt(command_id)
-        assert prepared is not None
-        assert prepared.state is SecretOperationState.PREPARED
         child_id = entry.intent.context_id
     async with open_lane_host(root) as recovered:
-        finalized = backend.receipt(command_id)
-        assert finalized is not None
-        assert finalized.state is SecretOperationState.FINALIZED
         state = host_server_state(recovered.app).services.runtime.resident_state(
             child_id
         )

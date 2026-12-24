@@ -917,7 +917,13 @@ class SecretInteractionUseCases:
                     reply.reply_to_message_id,
                     response_message_id,
                 )
-                await self._settings.finalize_secret_batch(prepared)
+                if prepared:
+                    settled = await self._runtime.snapshot(
+                        call_context.call, context_id
+                    )
+                    await self._settings.finalize_secret_batch(
+                        prepared, before=state.record, after=settled.record
+                    )
                 return _result(
                     context_id=context_id,
                     run_id=run_id,

@@ -26,9 +26,6 @@ from perdura.app.messaging_credential_admission import (
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import ContextPluginConfigPatchRequest
-from perdura.infra.persistence.security.secrets.operation_backend import (
-    SecretCommandIdReuseDetected,
-)
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
@@ -495,7 +492,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
             }
         )
     )
-    with pytest.raises(SecretCommandIdReuseDetected):
+    with pytest.raises(PermissionError, match="changed its original secret revisions"):
         await replay(IMPluginConfig(profiles=(changed_bytes,)).model_dump(mode="json"))
     assert value_reads == 0
     assert runtime.states[context_id] == newer_state
