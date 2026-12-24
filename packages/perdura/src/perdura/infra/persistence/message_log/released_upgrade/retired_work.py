@@ -292,6 +292,7 @@ class _Completion(_Frozen):
     """What a Step's model call answered."""
 
     content: str | None = None
+    reasoning_content: str | None = None
     finish_reason: str | None = None
     tool_calls: tuple[_SubmittedCall, ...] = ()
     usage: UsageMetrics | None = None
@@ -579,6 +580,9 @@ def _archived(
             for call in execution.tool_calls
         ),
         reply=None if completion is None else (completion.content or None),
+        reasoning=None
+        if completion is None
+        else (completion.reasoning_content or None),
         finish_reason=None if completion is None else completion.finish_reason,
         history_summary=history.compacted_text or None
         if step.seq == summary_at
@@ -593,12 +597,33 @@ def _archived(
 
 
 def _record(
-    step: _Step, run: _Run | None, *, seq: int, ended_by: MessageId | None, at: float
+    step: _Step,
+    run: _Run | None,
+    *,
+    seq: int,
+    ended_by: MessageId | None,
+    at: float,
+    answered_at: float | None,
 ) -> CodeRunRecord:
-    """The CodeRun a Step was; an open one ends with its Run's settlement."""
+    """The CodeRun a Step was; an open one ends with its Run's settlement.
+
+    A Step began with its model call; its code began once the model answered.
+    The CodeRun starts where its code did: the recorded execution time before
+    its end, or the answer of a Step killed while its code ran. A Step whose
+    model never answered ran no code.
+    """
 
     title = None if step.execution is None else step.execution.intent_summary
     ended = step.terminal is not None
+    settled_at = (step.terminal_at or at) if ended else at
+    execution_ms = None if step.execution is None else step.execution.execution_ms
+    if ended and execution_ms is not None:
+        code_began = settled_at - execution_ms / 1000
+    elif answered_at is not None:
+        code_began = answered_at
+    else:
+        code_began = settled_at
+    started_at = min(settled_at, max(step.started_at, code_began))
     return CodeRunRecord(
         seq=seq,
         code_run_id=step.step_id,
@@ -611,7 +636,7 @@ def _record(
         inference_id=None if run is None else run.invocation.operation_id,
         run_id=step.run_id,
         claim_id=MessageId(step.started_message_id),
-        started_at=OccurredAt(step.started_at),
+        started_at=OccurredAt(started_at),
         settled_message_id=(
             None
             if step.terminal_message_id is None
@@ -619,7 +644,7 @@ def _record(
         )
         if ended
         else ended_by,
-        settled_at=OccurredAt(step.terminal_at or at) if ended else OccurredAt(at),
+        settled_at=OccurredAt(settled_at),
         work_item_ids=step.work_item_ids,
     )
 
@@ -846,6 +871,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         and runs[run_id].invocation.operation_id not in admitted
     )
     completions: dict[str, _Completion] = {}
+    answered: dict[str, float] = {}
     turns: list[InferenceTurnRecord] = []
     per_run: dict[str, int] = {}
     for operation in sorted(models.values(), key=lambda item: item.requested_at):
@@ -858,6 +884,8 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         )
         if completion is not None:
             completions[step.step_id] = completion
+            if operation.terminal_at is not None:
+                answered[step.step_id] = float(operation.terminal_at)
         turn = (
             None
             if run is None
@@ -885,6 +913,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             if step.run_id not in endings
             else endings[step.run_id].lifecycle.terminal_message_id,
             at=at,
+            answered_at=answered.get(step.step_id),
         ).model_copy(update={"turn_message_id": turn_of.get(step.step_id)})
         for step in steps
     )

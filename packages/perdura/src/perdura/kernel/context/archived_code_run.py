@@ -87,8 +87,10 @@ class ArchivedCodeRun(BaseModel):
     error: ArchivedCodeRunError | None = None
     execution_ms: float | None = Field(default=None, ge=0)
     tool_calls: tuple[ArchivedToolCall, ...] = ()
-    # What the model answered with the code, and how its call finished.
+    # What the model answered with the code, its reasoning, and how its call
+    # finished.
     reply: str | None = None
+    reasoning: str | None = None
     finish_reason: str | None = None
     # The summary that replaced the code of this CodeRun and every earlier one
     # in the Agent's prompt.
