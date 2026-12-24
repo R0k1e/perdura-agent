@@ -23931,6 +23931,14 @@
                 "type": "null"
               }
             ]
+          },
+          "revoke_always_allow": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AlwaysAllowEntry"
+            },
+            "title": "Revoke Always Allow",
+            "type": "array"
           }
         },
         "title": "ScopedSettingsPatch",

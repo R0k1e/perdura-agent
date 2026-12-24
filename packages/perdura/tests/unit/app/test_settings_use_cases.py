@@ -598,7 +598,9 @@ async def test_full_access_requires_no_capability(
     assert runtime.state.settings.sandbox is SandboxMode.FULL_ACCESS
 
 
-async def test_revoking_always_allow_replaces_the_stored_list(tmp_path: Path) -> None:
+async def test_revoking_always_allow_removes_the_named_entry_alone(
+    tmp_path: Path,
+) -> None:
     kept = AlwaysAllowEntry(kind=EscalationKind.NETWORK, target="example.com")
     dropped = AlwaysAllowEntry(kind=EscalationKind.SHELL_EXTERNAL, target="*")
     runtime = _Runtime()
@@ -614,7 +616,7 @@ async def test_revoking_always_allow_replaces_the_stored_list(tmp_path: Path) ->
     ).dashboard_patch_instance(
         _policy_context(BoundarySourcePlane.DASHBOARD),
         runtime,
-        ScopedSettingsPatch.of({"always_allow": (kept,)}),
+        ScopedSettingsPatch(revoke_always_allow=(dropped,)),
     )
     assert isinstance(result, Success)
     assert runtime.state.settings.always_allow == (kept,)

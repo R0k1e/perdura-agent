@@ -8,6 +8,7 @@ from typing import Protocol
 from anyio import to_thread
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.security import SecretLocalDecision
+from perdura.app.always_allow_settings import change_always_allow
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundaryError,
@@ -360,6 +361,10 @@ class SettingsUseCases:
         idempotency_key: IdempotencyKey,
     ) -> None:
         require_patch_scope_support(scope=OwnerScopeKind.INSTANCE, patch=patch)
+        if patch.revoke_always_allow:
+            await change_always_allow(
+                runtime, idempotency_key, remove=patch.revoke_always_allow
+            )
         stated = patch.stated()
         entries = stated.get("models")
         if isinstance(entries, tuple):

@@ -399,7 +399,7 @@ await me.dashboard.send(f"Then: {{await say()}}")
             assert held.kind is EscalationKind.SHELL_EXTERNAL
             removed = await host.http.patch(
                 "/ui-api/v1/settings/instance",
-                json={"execution": {"always_allow": []}},
+                json={"revoke_always_allow": [held.model_dump(mode="json")]},
                 headers=headers("remove-the-grant", "remove-the-grant"),
             )
             assert removed.status_code == 200, removed.text

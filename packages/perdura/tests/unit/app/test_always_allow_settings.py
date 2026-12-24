@@ -13,7 +13,11 @@ from perdura.app.always_allow_settings import (
     saved_before_the_answer,
 )
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.instance.settings_models import ChangeInstanceSettings
+from perdura.kernel.instance.settings import decide_always_allow_change
+from perdura.kernel.instance.settings_models import (
+    ChangeAlwaysAllow,
+    InstanceSettingsState,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import CommandId, LogPosition, MessageId, OccurredAt
@@ -47,9 +51,12 @@ class _Instance:
     async def submit_instance(self, command: Command) -> AppendReceipt:
         if command.command_id not in self._stored:
             self._stored.add(command.command_id)
-            change = ChangeInstanceSettings.model_validate(command.data)
-            assert change.patch.always_allow is not None
-            self.entries = change.patch.always_allow
+            change = ChangeAlwaysAllow.model_validate(command.data)
+            decided = decide_always_allow_change(
+                change, InstanceSettingsState(always_allow=self.entries)
+            )
+            assert decided.patch.always_allow is not None
+            self.entries = decided.patch.always_allow
         return AppendReceipt(
             first_position=LogPosition(1),
             last_position=LogPosition(1),

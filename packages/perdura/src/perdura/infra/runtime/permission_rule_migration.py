@@ -155,9 +155,11 @@ async def _migrate_context(
     if not entries:
         return
     identity = ",".join(sorted(rule.id for rule in rules))
-    await AlwaysAllowSettings(instance).save(
-        entries, seed=f"permission-rules:{context_id}:{identity}"
-    )
+    # An archived Context keeps its rules, so this is read again at each start.
+    if not set(entries) <= set(instance.state.settings.always_allow):
+        await AlwaysAllowSettings(instance).save(
+            entries, seed=f"permission-rules:{context_id}:{identity}"
+        )
     if (
         record.lifecycle is not ContextLifecycle.OPEN
         or record.opened_message_id is None

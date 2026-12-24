@@ -169,6 +169,8 @@ def require_patch_scope_support(
         for name in patch.stated()
         if scope not in (entry := _ENTRY_BY_NAME[name]).scopes
     )
+    if patch.revoke_always_allow and scope is not OwnerScopeKind.INSTANCE:
+        unsupported.append("revoke_always_allow")
     if unsupported:
         raise ScopedSettingsPatchRejected(
             f"Scoped settings patch declares unsupported field(s) for {scope.value}: "

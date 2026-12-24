@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, Self
 
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.settings_fields import OPERATOR_FIELDS
 from perdura.contracts.config.models import ModelEntryPatch
 from perdura.kernel.execution.profile_config import RetryConfig
@@ -98,6 +99,8 @@ class ScopedSettingsPatch(_SettingsSection):
     execution: ExecutionSettingsPatch | None = None
     notifications: ScopedNotificationSettingsPatch | None = None
     diagnostics: ScopedDiagnosticsSettingsPatch | None = None
+    revoke_always_allow: tuple[AlwaysAllowEntry, ...] = ()
+    """Single entries to remove, whatever else the list holds by then."""
 
     @classmethod
     def of(cls, stated: Mapping[str, object]) -> Self:

@@ -12,17 +12,27 @@ from collections.abc import Iterator
 from multiprocessing.connection import Connection
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.person_at_the_host import AgentScript, Person
 from helpers.queued_inference import configure_local_provider
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.execution.sandbox_policy import (
+    AlwaysAllowEntry,
+    EscalationKind,
+    GrantExtent,
+)
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.kernel.communication.interaction_commands import RESOLVE_INTERACTION
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.instance.settings_models import ChangeInstanceSettings
+from perdura.kernel.instance.settings_models import (
+    ChangeAlwaysAllow,
+    ChangeInstanceSettings,
+)
 from perdura.kernel.messaging.command import Command
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -63,10 +73,11 @@ def _is_answer(command: Command) -> bool:
 
 
 def _is_entry(command: Command) -> bool:
-    return (
-        isinstance(command.data, ChangeInstanceSettings)
-        and command.data.patch.always_allow is not None
-    )
+    return isinstance(command.data, ChangeAlwaysAllow)
+
+
+def _names_the_command(command: Command) -> bool:
+    return "lines.txt" in command.data.model_dump_json()
 
 
 def _hold_between_the_two_writes(root: Path, connection: Connection, cut: str) -> None:
@@ -191,7 +202,78 @@ async def test_an_answer_that_is_not_recorded_leaves_settings_as_they_were(
             await person.change(
                 "PATCH",
                 "/ui-api/v1/settings/instance",
-                {"execution": {"always_allow": []}},
+                {"revoke_always_allow": [entry.model_dump(mode="json")]},
             )
             assert await answer("answer") == 200
             assert settings.state.settings.always_allow == ()
+
+
+_REMOVED = AlwaysAllowEntry(kind=EscalationKind.NETWORK, target="removed.test:443")
+_KEPT = AlwaysAllowEntry(
+    kind=EscalationKind.WRITE_OUTSIDE,
+    target="/var/tmp/kept",
+    extent=GrantExtent.CONTAINING,
+)
+
+
+@pytest.mark.parametrize("first", ["save", "removal"])
+async def test_a_save_and_a_removal_at_the_same_moment_both_stay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path, first: str
+) -> None:
+    """Both are on their way before either is stored, and ``first`` is stored first."""
+
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when("Write it", _write_a_line(host_files))
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            await person.change(
+                "PATCH",
+                "/ui-api/v1/settings/instance",
+                {
+                    "execution": {
+                        "always_allow": [
+                            entry.model_dump(mode="json") for entry in (_REMOVED, _KEPT)
+                        ]
+                    }
+                },
+            )
+            agent = await person.personal()
+            await person.write(agent, "Write it")
+            [card] = await person.asked(agent)
+            settings = host_server_state(host.app).services.runtime
+            store = InstanceLifecycle.submit_instance
+            on_their_way = {"save": anyio.Event(), "removal": anyio.Event()}
+            stored = anyio.Event()
+
+            async def store_in_order(self, command):
+                if not isinstance(
+                    command.data, ChangeAlwaysAllow | ChangeInstanceSettings
+                ):
+                    return await store(self, command)
+                adds = _names_the_command(command)
+                on_their_way["save" if adds else "removal"].set()
+                for each in on_their_way.values():
+                    await each.wait()
+                if ("save" if adds else "removal") != first:
+                    await stored.wait()
+                    return await store(self, command)
+                receipt = await store(self, command)
+                stored.set()
+                return receipt
+
+            monkeypatch.setattr(InstanceLifecycle, "submit_instance", store_in_order)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                async with anyio.create_task_group() as both:
+                    both.start_soon(person.approve, agent, card, "always")
+                    both.start_soon(
+                        person.change,
+                        "PATCH",
+                        "/ui-api/v1/settings/instance",
+                        {"revoke_always_allow": [_REMOVED.model_dump(mode="json")]},
+                    )
+            kept, saved = settings.state.settings.always_allow
+            assert kept == _KEPT
+            assert saved.kind is EscalationKind.SHELL_EXTERNAL
+            await person.rests(agent)
+            assert _lines(host_files) == 1

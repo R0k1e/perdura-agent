@@ -18,9 +18,8 @@ from loguru import logger
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.settings_models import (
-    CHANGE_INSTANCE_SETTINGS_NAME,
-    ChangeInstanceSettings,
-    InstanceSettingsPatch,
+    CHANGE_ALWAYS_ALLOW_NAME,
+    ChangeAlwaysAllow,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -50,42 +49,62 @@ class AlwaysAllowSettings:
     async def save(
         self, entries: tuple[AlwaysAllowEntry, ...], *, seed: str
     ) -> tuple[AlwaysAllowEntry, ...]:
-        """Store the union; return the entries that were not there before."""
+        """Add the entries; return those that were not there before.
 
-        current = self.runtime.state.settings.always_allow
-        added = tuple(entry for entry in dict.fromkeys(entries) if entry not in current)
-        if added:
-            await self._write((*current, *added), seed=seed)
-        return added
+        An entry that seems to be there is added too: a removal may already be
+        on its way to the Instance.
+        """
+
+        if not entries:
+            return ()
+        before = self.runtime.state.settings.always_allow
+        await self._change(add=entries, seed=seed)
+        return tuple(entry for entry in entries if entry not in before)
 
     async def take_back(
         self, entries: tuple[AlwaysAllowEntry, ...], *, seed: str
     ) -> None:
-        current = self.runtime.state.settings.always_allow
-        kept = tuple(entry for entry in current if entry not in entries)
-        if kept != current:
-            await self._write(kept, seed=seed)
+        await self._change(remove=entries, seed=seed)
 
-    async def _write(self, entries: tuple[AlwaysAllowEntry, ...], *, seed: str) -> None:
-        # The entries decide whether anything is written. The time keeps a
-        # later write of an entry removed since from being read as a repeat.
-        occurred_at = self.runtime.command_time()
-        key = IdempotencyKey(
-            sha256(f"always-allow:{seed}:{occurred_at}".encode()).hexdigest()
+    async def _change(
+        self,
+        *,
+        add: tuple[AlwaysAllowEntry, ...] = (),
+        remove: tuple[AlwaysAllowEntry, ...] = (),
+        seed: str,
+    ) -> None:
+        # The time keeps an entry that is saved again after its removal from
+        # being read as a repeat of the first time.
+        key = f"always-allow:{seed}:{self.runtime.command_time()}"
+        await change_always_allow(
+            self.runtime,
+            IdempotencyKey(sha256(key.encode()).hexdigest()),
+            add=add,
+            remove=remove,
         )
-        command_id = derive_ingress_command_id(key, CHANGE_INSTANCE_SETTINGS_NAME)
-        await self.runtime.submit_instance(
-            Command(
-                command_id=command_id,
-                name=CHANGE_INSTANCE_SETTINGS_NAME,
-                data=ChangeInstanceSettings(
-                    patch=InstanceSettingsPatch(always_allow=entries),
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=occurred_at,
-                    caused_by=None,
-                ),
-            )
+
+
+async def change_always_allow(
+    runtime: AlwaysAllowRuntime,
+    idempotency_key: IdempotencyKey,
+    *,
+    add: tuple[AlwaysAllowEntry, ...] = (),
+    remove: tuple[AlwaysAllowEntry, ...] = (),
+) -> None:
+    command_id = derive_ingress_command_id(idempotency_key, CHANGE_ALWAYS_ALLOW_NAME)
+    await runtime.submit_instance(
+        Command(
+            command_id=command_id,
+            name=CHANGE_ALWAYS_ALLOW_NAME,
+            data=ChangeAlwaysAllow(
+                add=add,
+                remove=remove,
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=runtime.command_time(),
+                caused_by=None,
+            ),
         )
+    )
 
 
 @asynccontextmanager
@@ -124,4 +143,8 @@ async def saved_before_the_answer(
         raise
 
 
-__all__ = ["AlwaysAllowSettings", "saved_before_the_answer"]
+__all__ = [
+    "AlwaysAllowSettings",
+    "change_always_allow",
+    "saved_before_the_answer",
+]

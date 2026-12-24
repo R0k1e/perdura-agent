@@ -20,7 +20,7 @@ from helpers.queued_inference import configure_local_provider
 from helpers.scripted_chat_vendors import Phone, TelegramPhone, WeChatPhone
 from helpers.scripted_vendors import ScriptedVendors
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
-from perdura.kernel.instance.settings_models import ChangeInstanceSettings
+from perdura.kernel.instance.settings_models import ChangeAlwaysAllow
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 
@@ -187,10 +187,7 @@ async def test_an_answer_for_good_in_the_chat_is_asked_for_once(
     save = InstanceLifecycle.submit_instance
 
     async def save_late(self: InstanceLifecycle, command: Command) -> AppendReceipt:
-        if (
-            isinstance(command.data, ChangeInstanceSettings)
-            and command.data.patch.always_allow is not None
-        ):
+        if isinstance(command.data, ChangeAlwaysAllow):
             await anyio.sleep(1)
         return await save(self, command)
 
