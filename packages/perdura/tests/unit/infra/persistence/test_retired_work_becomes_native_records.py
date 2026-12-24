@@ -69,6 +69,7 @@ from perdura.kernel.context.partitions.legacy_execution import CONTEXT_RUN_NAME
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.execution.usage import job_spend, turn_calls
 from perdura.kernel.legacy.steps import retained_steps
+from perdura.kernel.messaging.actor_current_state import KIND_BAND_BITS
 from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.models import RunNameEntry
@@ -388,6 +389,32 @@ def _stored(store: Path) -> tuple[list[tuple[object, ...]], list[tuple[object, .
         ).fetchall()
         log = connection.execute("SELECT * FROM message_log ORDER BY seq").fetchall()
     return records, log
+
+
+@pytest.mark.parametrize("scenario", _SCENARIOS)
+async def test_each_record_keeps_its_place_after_dropped_ones(
+    tmp_path: Path, scenario: str
+) -> None:
+    # The current reader plans writes by each record's place in its kind's
+    # band, so a record the upgrade drops leaves no gap behind it.
+    for store in await _upgraded(tmp_path, scenario):
+        with closing(
+            sqlite3.connect(f"file:{store}?immutable=1", uri=True)
+        ) as connection:
+            bands: dict[tuple[str, int], list[int]] = {}
+            for partition, ordinal in connection.execute(
+                "SELECT partition, ordinal FROM actor_state_record "
+                "ORDER BY partition, ordinal"
+            ):
+                band = ordinal >> KIND_BAND_BITS
+                bands.setdefault((partition, band), []).append(
+                    ordinal - (band << KIND_BAND_BITS)
+                )
+        assert {
+            key: places
+            for key, places in bands.items()
+            if places != list(range(len(places)))
+        } == {}
 
 
 @pytest.mark.parametrize("scenario", _SCENARIOS)

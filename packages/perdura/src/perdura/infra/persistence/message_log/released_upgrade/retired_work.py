@@ -1239,13 +1239,19 @@ def _rewrite_operations(
     *,
     position: int,
 ) -> None:
-    """Keep these Operations of a partition, rewritten, and drop the rest."""
+    """Keep these Operations of a partition, rewritten, and drop the rest.
+
+    The kept records close up behind a dropped one: the current reader
+    plans a partition's writes by each record's place in it.
+    """
 
     rows = connection.execute(
-        "SELECT record_key, payload_json FROM actor_state_record WHERE partition = ?",
+        "SELECT record_key, payload_json, ordinal FROM actor_state_record "
+        "WHERE partition = ? ORDER BY ordinal",
         (partition,),
     ).fetchall()
-    for key, stored in rows:
+    held = 0
+    for key, stored, ordinal in rows:
         payload = unpack_record_payload(stored)
         operation_id = str(json.loads(payload)["operation_id"])
         operation = kept.get(operation_id)
@@ -1255,6 +1261,13 @@ def _rewrite_operations(
                 (partition, key),
             )
             continue
+        if ordinal != held:
+            connection.execute(
+                "UPDATE actor_state_record SET ordinal = ?, last_changed_position = ? "
+                "WHERE partition = ? AND record_key = ?",
+                (held, position, partition, key),
+            )
+        held += 1
         text, digest = captured_payload(operation)
         if text == payload:
             continue
