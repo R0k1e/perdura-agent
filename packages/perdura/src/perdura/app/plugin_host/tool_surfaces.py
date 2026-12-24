@@ -29,7 +29,6 @@ from perdura.abi.tool.specification import (
     HandleMethodSpec,
     HandleSpec,
     ModuleTier,
-    ToolResultEmission,
     ToolSpec,
 )
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
@@ -437,49 +436,6 @@ class ToolSurfaceRegistry:
 
     def _performers(self, operation: str) -> Iterator[_Callable]:
         return (item for item in self._callables() if operation in item.kernel_ops)
-
-    def resolve_callable_owner(self, callable_name: str) -> PluginName | None:
-        """Resolve one registered visible callable to its unique Plugin owner."""
-
-        normalized = callable_name.strip()
-        if not normalized:
-            raise ValueError("resolve_callable_owner requires a name")
-        owners = sorted(
-            {
-                item.owner
-                for item in self._callables()
-                if item.owner and item.name == normalized
-            }
-        )
-        if len(owners) > 1:
-            raise ValueError(
-                "Two owners register one visible callable; "
-                f"callable_name={normalized!r} owners={owners!r}"
-            )
-        if not owners:
-            return None
-        return self._tool_result_source_names_by_owner.get(
-            owners[0], PluginName(owners[0])
-        )
-
-    def resolve_visible_tool_result_owner(
-        self, callable_name: str
-    ) -> PluginName | None:
-        """The owner that emits this callable's visible tool_result fact.
-
-        A Tool that declares ``result_emission = SUPPRESS`` emits none. This is
-        the single authority the recorded syscall dispatcher consults to decide
-        whether a syscall terminal produces a visible tool_result message.
-        """
-
-        found = self._callable(callable_name)
-        if (
-            found is not None
-            and isinstance(found.contract, ToolSpec)
-            and found.contract.result_emission is ToolResultEmission.SUPPRESS
-        ):
-            return None
-        return self.resolve_callable_owner(callable_name)
 
     def resolve_callable_result_authority(self, callable_name: str) -> MessageAuthority:
         """The result authority one registered visible callable declares.

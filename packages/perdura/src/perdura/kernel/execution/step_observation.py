@@ -9,8 +9,8 @@ new observation even when its answer is the same. Output is compared as
 written; nothing is normalised.
 
 For a Step that ended in a failure the observation is the attempt only: the
-outcome, the failure as `failure_signature` states it (category, location and
-the kind of the raise, never its message), the requests and the code. What a
+outcome, the failure (its category, its location and the kind of the raise,
+never its message), the requests and the code. What a
 failed Step printed or showed before it failed is not part of it, because a
 value that changes on every attempt, such as a timestamp, would make the same
 failure new each time.

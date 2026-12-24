@@ -93,7 +93,6 @@ from perdura.kernel.inbox.models import InboxEntry, InboxState
 from perdura.kernel.legacy.runs import (
     open_runs,
     run_by_id,
-    run_for_operation,
     run_position,
 )
 from perdura.kernel.messaging.actor_state_planning import KeptRecord
@@ -365,25 +364,6 @@ class ContextState(BaseModel):
     def has_conversation_origin(self, origin: RunCommunicationOrigin) -> bool:
         return origin in _INDEXES.of(self, lambda: _index(self)).run_origins or any(
             item.communication_origin == origin for item in self.code_runs.admissions
-        )
-
-    def with_admitted_run(
-        self, run: RunRecord, *, definition_pins: tuple[ContextDefinitionPin, ...]
-    ) -> ContextState:
-        """Append a typed Run and its pins to the existing ownership graph."""
-        if (
-            run.invocation.context_id != self.record.context_id
-            or run_position(self, run.invocation.run_id) is not None
-            or run_for_operation(self, run.invocation.operation_id) is not None
-            or run.step_ids
-            or (
-                run.phase in MUTATING_RUN_PHASES
-                and any(other.phase in MUTATING_RUN_PHASES for other in open_runs(self))
-            )
-        ):
-            raise ValueError("Run admission requires a new owned Run with no Steps")
-        return self.model_copy(
-            update={"runs": (*self.runs, run), "definition_pins": definition_pins}
         )
 
     def find_step(self, step_id: StepId) -> StepProjection | None:

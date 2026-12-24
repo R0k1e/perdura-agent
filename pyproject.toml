@@ -746,8 +746,6 @@ source_modules = [
     "perdura.kernel.execution.agent_prompt_rendering",
     "perdura.kernel.execution.agent_prompt_segments",
     "perdura.kernel.execution.agent_prompt_turn_visibility",
-    "perdura.kernel.execution.code_history_entry",
-    "perdura.kernel.execution.code_history_state",
     "perdura.abi.plugin.tool_result",
 ]
 forbidden_modules = [

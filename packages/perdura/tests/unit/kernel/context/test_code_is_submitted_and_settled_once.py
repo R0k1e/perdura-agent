@@ -2,6 +2,7 @@
 
 import pytest
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
+from helpers.conversation_rows import code_call
 from helpers.inbox_entries import instructions_input
 from helpers.python_values import encoded_python_value
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -16,12 +17,14 @@ from perdura.abi.execution.source_version import (
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
+    OperationOutcomeCertainty,
     OperationPhase,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
     SyscallName,
     SyscallRequest,
+    SyscallResult,
 )
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
@@ -403,6 +406,67 @@ async def test_a_settlement_that_dies_midway_leaves_the_code_running(tmp_path) -
     done = await _settle(store, data)
     assert done.transaction is not None
     assert await store.read(lambda rows: rows.get(INPUT, "one-settled")) is not None
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [CodeRunOutcome.FAILED, CodeRunOutcome.CANCELLED, CodeRunOutcome.INTERRUPTED],
+)
+async def test_code_that_did_not_finish_tells_what_it_had_done(
+    tmp_path, outcome: CodeRunOutcome
+) -> None:
+    ended = {
+        "phase": OperationPhase.SETTLED,
+        "outcome": OperationOutcome.SUCCEEDED,
+        "terminal_message_id": MessageId("created:ended"),
+        "terminal_at": OccurredAt(2.5),
+        "result": SyscallResult(value={"external_ref": "created-1"}),
+    }
+    created = code_call("created", "tool.create", {})
+    sending = code_call("sending", "im.send", {})
+    waiting = code_call("waiting", "web.fetch", {})
+    origin = {"origin": CodeRunOperationOrigin(claim_message_id=MessageId("one-claim"))}
+    store = await _running(
+        tmp_path,
+        NativeOperationRecord.model_validate({**dict(created), **origin, **ended}),
+        NativeOperationRecord.model_validate(
+            {**dict(sending), **origin, "phase": OperationPhase.EXECUTING}
+        ),
+        NativeOperationRecord.model_validate(
+            {**dict(waiting), **origin, "phase": OperationPhase.REQUEST_COMMITTED}
+        ),
+    )
+
+    await _settle(
+        store,
+        _settles(
+            "one",
+            outcome=outcome,
+            stdout_tail="created created-1\nbefore failure\n",
+            traceback="RuntimeError: boom",
+        ),
+    )
+
+    settled = await _settled(store)
+    assert settled.outcome is outcome
+    assert {
+        str(call.operation_id): (call.outcome, call.certainty)
+        for call in settled.operations
+    } == {
+        "call-created": (
+            OperationOutcome.SUCCEEDED,
+            OperationOutcomeCertainty.TERMINAL_RESULT,
+        ),
+        "call-sending": (None, OperationOutcomeCertainty.MAY_HAVE_RUN),
+        "call-waiting": (None, OperationOutcomeCertainty.NOT_STARTED),
+    }
+    # The Inference goes on, and its model reads what the code printed and why
+    # it stopped.
+    assert settled.claimed_inline
+    told = (await store.read(read_sections)).tail[-1].text
+    assert "before failure" in told and "RuntimeError: boom" in told
+    assert all(name in told for name in ("tool.create", "im.send", "web.fetch"))
     await store.log.close()
 
 

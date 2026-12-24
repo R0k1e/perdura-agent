@@ -1,6 +1,7 @@
 """Native Channel capabilities retain exact Context identity on reconstruction."""
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from perdura.abi.plugin.channel import AgentChannelMessageView
 from perdura.abi.tool.visible_handles import (
     ChannelHandle,
@@ -89,7 +90,7 @@ def test_a_stored_channel_handle_of_a_retired_type_decodes_with_its_flags(
     stored_type: str, person_present: bool
 ) -> None:
     registry = HandleClassRegistry()
-    registry.register_class(ChannelHandle)
+    hold_handle_class(registry, ChannelHandle)
     decoded = registry.decode(
         stored_type,
         {

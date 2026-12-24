@@ -1,7 +1,7 @@
 """Context closure is durable only after its own execution has settled."""
 
 import pytest
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -9,7 +9,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.conversation import InferenceInvocation
@@ -35,13 +34,11 @@ from perdura.kernel.context.open_lineage import (
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     RuntimeComponentId,
 )
 
@@ -114,26 +111,9 @@ def test_close_request_commits_closing_and_preserves_history_and_declarations() 
     assert updated.record.declarations == state.record.declarations
 
 
-def test_finalization_requires_closing_and_every_own_run_settled() -> None:
-    state = _state()
+def test_only_a_closing_context_can_finalize_its_close() -> None:
     with pytest.raises(ContextCommandRefused):
-        _apply(state, _request(FinalizeContextClose))
-    lineage = ContextLineage(nodes=(state.record,))
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=OWNER,
-            run_id=RunId("one"),
-            operation_id=OperationId("admit"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
-    closing = _apply(state, _request(RequestContextClose))
-    with pytest.raises(ContextCommandRefused):
-        _apply(closing, _request(FinalizeContextClose, revision=1))
+        _apply(_state(), _request(FinalizeContextClose))
 
 
 def test_empty_context_finalizes_without_deleting_owned_history() -> None:
@@ -180,7 +160,6 @@ def test_closed_transition_preserves_recorded_owner_contents(model, expected) ->
     assert (changed.record.lifecycle, changed.record.revision) == (expected, 3)
     assert changed.communication == closed.communication
     assert changed.record.declarations == closed.record.declarations
-    assert changed.runs == closed.runs
     assert tuple(head for item in changed.work.items for head in item.results) == tuple(
         head for item in closed.work.items for head in item.results
     )
@@ -199,33 +178,9 @@ def test_reopen_accepts_only_closed_owners(lifecycle) -> None:
         _apply(state, _request(ReopenContext))
 
 
-def test_reopen_refuses_unsettled_run_state() -> None:
-    initial = _state()
-    lineage = ContextLineage(nodes=(initial.record,))
-    admitted = admit_run(
-        initial,
-        RunInvocation(
-            context_id=OWNER,
-            run_id=RunId("pending"),
-            operation_id=OperationId("pending-admission"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(initial),
-        system_recovery_ceiling=3,
-    )
-    state = admitted.model_copy(
-        update={
-            "record": admitted.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
-    with pytest.raises(ContextCommandRefused):
-        _apply(state, _request(ReopenContext))
+def _answering() -> tuple[ContextState, InferenceInvocation]:
+    """The Context while one Inference of it is active."""
 
-
-def test_close_cannot_finalize_an_active_native_inference() -> None:
     initial = _state()
     endpoint = initial.record.responsible_endpoint_id
     assert endpoint is not None
@@ -250,7 +205,25 @@ def test_close_cannot_finalize_an_active_native_inference() -> None:
     active = inference_admission_message_definition().reducer(initial, fact)
     assert isinstance(active, ContextState)
     assert active.code_runs.active_inference() is not None
-    assert not active.runs
+    return active, invocation
+
+
+def test_reopen_refuses_an_unsettled_inference() -> None:
+    active, _invocation = _answering()
+    closed = active.model_copy(
+        update={
+            "record": active.record.model_copy(
+                update={"lifecycle": ContextLifecycle.CLOSED}
+            )
+        }
+    )
+    with pytest.raises(ContextCommandRefused, match="settle"):
+        _apply(closed, _request(ReopenContext))
+
+
+def test_close_cannot_finalize_an_active_native_inference() -> None:
+    active, invocation = _answering()
+    request = _request(RequestContextClose)
     closing = _apply(active, request)
     close = _request(FinalizeContextClose, revision=1)
     with pytest.raises(ContextCommandRefused):
@@ -271,19 +244,6 @@ def test_close_cannot_finalize_an_active_native_inference() -> None:
     closed = _apply(settled, close)
     assert closed.record.lifecycle is ContextLifecycle.CLOSED
     assert closed.code_runs.admissions == settled.code_runs.admissions
-
-
-def test_lifecycle_has_no_archive_state_or_command() -> None:
-    assert {phase.value for phase in ContextLifecycle} == {
-        "open",
-        "closing",
-        "closed",
-    }
-    assert {item.name for item in lifecycle_command_definitions()} == {
-        "context.request_close",
-        "context.finalize_close",
-        "context.reopen",
-    }
 
 
 def _child_under(parent: ContextLifecycle) -> tuple[ContextRecord, ContextState]:

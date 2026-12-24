@@ -618,15 +618,6 @@ def _is_strict_ancestor(ancestor: str, descendant: str) -> bool:
     return descendant.startswith(ancestor.rstrip("/") + "/")
 
 
-class SuspendSignal(BaseException):
-    """Unwind one sandbox step after its suspend request is recorded."""
-
-    def __init__(self, mailbox_match: dict[str, object] | None = None) -> None:
-        normalized_match = mailbox_match or {}
-        super().__init__(normalized_match)
-        self.mailbox_match = normalized_match
-
-
 class StepDeadlineExceeded(BaseException):
     """Raised into a block's own code when its compute deadline is reached.
 
