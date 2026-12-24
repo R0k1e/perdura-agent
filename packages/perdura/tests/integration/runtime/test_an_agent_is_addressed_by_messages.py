@@ -610,7 +610,7 @@ async def test_a_parent_reads_child_setup_and_refreshes_frozen_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "child-observation"
-    child_route = "instructions]\\nKeep the field log"
+    child_route = "Keep the field log"
     with GoalRoutedInferenceServer(
         (
             code_tool_turn(
@@ -826,8 +826,8 @@ async def test_roles_share_catalog_admission_and_the_workspace_directory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = tmp_path / "role-boundaries"
-    workspace_route = "instructions]\\nCoordinate shared-file work"
-    worker_route = "instructions]\\nCheck the shared workspace "
+    workspace_route = "Coordinate shared-file work"
+    worker_route = "Check the shared workspace "
     with GoalRoutedInferenceServer(
         (
             code_tool_turn(

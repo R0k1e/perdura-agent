@@ -19,6 +19,7 @@ from helpers.queued_inference import (
     ScriptedTurn,
     code_tool_turn,
     configure_local_provider,
+    instructed_with,
 )
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
@@ -33,8 +34,6 @@ pytestmark = [
 
 _PARENT_GOAL = "Ask the child and wait for its answer"
 _CHILD_GOAL = "Answer the parent with pong."
-_PARENT_ROUTE = f"instructions]\\n{_PARENT_GOAL}"
-_CHILD_ROUTE = f"instructions]\\n{_CHILD_GOAL}"
 _READ_MARKER = "Read the waiting answer."
 
 
@@ -70,9 +69,12 @@ class _ReadsWhatWaits(GoalRoutedInferenceServer):
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
-        payload = json.dumps(request.payload)
         waiting = _waiting_ids(request.payload)
-        if _PARENT_ROUTE in payload and waiting and self.waiting is None:
+        if (
+            instructed_with(request.payload, _PARENT_GOAL)
+            and waiting
+            and self.waiting is None
+        ):
             self.waiting = waiting
             return code_tool_turn(
                 _READ_MARKER,
@@ -88,7 +90,7 @@ async def test_a_child_reply_that_ends_a_window_is_read_by_its_id(
     with _ReadsWhatWaits() as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
         inference.enqueue_for(
-            _PARENT_ROUTE,
+            _PARENT_GOAL,
             code_tool_turn(
                 "Ask the child and wait.",
                 "import asyncio\n"
@@ -99,10 +101,10 @@ async def test_a_child_reply_that_ends_a_window_is_read_by_its_id(
             ),
         )
         for text in ("The answer is read.", "Nothing more.", "Nothing more."):
-            inference.enqueue_for(_PARENT_ROUTE, text)
-        inference.enqueue_for(_CHILD_ROUTE, "Ready for the parent.")
+            inference.enqueue_for(_PARENT_GOAL, text)
+        inference.enqueue_for(_CHILD_GOAL, "Ready for the parent.")
         inference.enqueue_for(
-            _CHILD_ROUTE,
+            _CHILD_GOAL,
             code_tool_turn(
                 "Answer the parent.",
                 "page = await me.parent.messages()\n"
@@ -112,7 +114,7 @@ async def test_a_child_reply_that_ends_a_window_is_read_by_its_id(
             ),
         )
         for text in ("Answered the parent.", "Nothing more.", "Nothing more."):
-            inference.enqueue_for(_CHILD_ROUTE, text)
+            inference.enqueue_for(_CHILD_GOAL, text)
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             created = await host.http.post(
@@ -144,7 +146,7 @@ async def test_a_child_reply_that_ends_a_window_is_read_by_its_id(
             child = await view_context(server.services.runtime, child_id)
             (pong,) = [
                 message
-                for message in child.messages
+                for message in child.recent_messages
                 if isinstance(message.content, TextMessageContent)
                 and message.content.text == "pong"
             ]

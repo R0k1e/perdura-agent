@@ -39,6 +39,7 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 
+from helpers.dashboard_queries import StateReceipts
 from helpers.long_context_history import MODEL_ID, LongContext
 
 
@@ -53,7 +54,7 @@ def call_context() -> BoundaryCallContext:
 
 
 @dataclass
-class LongContextStepReads:
+class LongContextStepReads(StateReceipts):
     fixture: LongContext
     snapshots: int = 0
     message_reads: list[MessageId] = field(default_factory=list)

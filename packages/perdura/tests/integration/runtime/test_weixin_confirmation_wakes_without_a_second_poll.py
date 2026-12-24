@@ -474,7 +474,7 @@ def _known_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
     try:
         return tuple(snapshot.operations)
     except ContextHistoryNotLoaded:
-        return tuple(snapshot.operations)
+        return tuple(snapshot.recent_operations)
 
 
 def _lifecycle_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:

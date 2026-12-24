@@ -49,6 +49,12 @@ class _FrozenContextRuntime:
         return self.subscription
 
 
+class _UnopenedContextRuntime(_FrozenContextRuntime):
+    async def current(self, context_id: ContextId) -> ContextState:
+        await anyio.sleep_forever()
+        return self.resident_state(context_id)
+
+
 def _settled(phase: RunPhase) -> ContextState:
     original = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
     run = original.runs[-1].model_copy(update={"phase": phase})
@@ -120,3 +126,21 @@ async def test_a_wait_that_runs_out_says_what_it_waited_for(
             what="a second inference",
         )
     assert runtime.subscription.closed
+
+
+@pytest.mark.anyio
+async def test_a_context_that_never_opens_fails_the_wait_at_its_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = _settled(RunPhase.SUCCEEDED)
+    runtime = _UnopenedContextRuntime(snapshot)
+    host = SimpleNamespace(services=SimpleNamespace(runtime=runtime))
+    monkeypatch.setattr(observation, "RUNTIME_OBSERVATION_BUDGET_SECONDS", 0.0)
+    with pytest.raises(AssertionError, match="did not open"):
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await wait_for_run_phase(
+                host,
+                context_id=str(snapshot.record.context_id),
+                run_id=_inference_id(snapshot),
+                phase=RunPhase.SUCCEEDED,
+            )

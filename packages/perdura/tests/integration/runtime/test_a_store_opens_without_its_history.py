@@ -263,7 +263,19 @@ async def test_current_state_is_what_its_history_rebuilds(tmp_path: Path) -> Non
     with pytest.raises(ContextHistoryNotLoaded):
         _ = current.steps
     with pytest.raises(ContextHistoryNotLoaded):
-        _ = current.operations
+        _ = current.operations.operations
+    # An Operation it holds is answered by id. Whether it lacks another one or
+    # none was requested is history.
+    held = {item.operation_id for item in current.current_operations.operations}
+    lacking = [
+        item for item in aged.operations.operations if item.operation_id not in held
+    ]
+    assert lacking
+    for operation in aged.operations.operations:
+        if operation.operation_id in held:
+            assert current.operations.get(operation.operation_id) is not None
+    with pytest.raises(ContextHistoryNotLoaded):
+        current.operations.get(lacking[0].operation_id)
 
 
 def _crash_writer(root: Path, connection: Connection, cut: str) -> None:

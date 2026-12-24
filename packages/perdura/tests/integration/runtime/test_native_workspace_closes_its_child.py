@@ -36,7 +36,7 @@ def _last_inference_succeeded(state: ContextView) -> bool:
 async def test_a_workspace_closes_its_child_using_a_retained_handle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    child_route = "instructions]\\nKeep a timer until closed."
+    child_route = "Keep a timer until closed."
     with GoalRoutedInferenceServer(
         (
             code_tool_turn(

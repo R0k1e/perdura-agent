@@ -15,6 +15,7 @@ import anyio
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from helpers.bubblewrap_sources import record_launch_sources
 from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -1056,12 +1057,13 @@ async def test_command_bridge_uses_the_exact_port_and_releases_the_app_slot(
 
 @pytest.mark.anyio
 @pytest.mark.skipif(
-    shutil.which("sandbox-exec") is None,
-    reason="This acceptance case exercises the native macOS shell boundary",
+    shutil.which("sandbox-exec") is None and shutil.which("bwrap") is None,
+    reason="This acceptance case exercises the native shell boundary",
 )
 async def test_an_app_command_records_one_native_invocation_and_keeps_its_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    recorded = record_launch_sources(monkeypatch)
     launch_entered = anyio.Event()
     recovered = anyio.Event()
     catch_up = RecordedOperationRecovery.catch_up
@@ -1196,6 +1198,9 @@ else:
                     assert origin.port_name == port
                     origins.append(origin.call_id)
                 assert len(set(origins)) == 3
+                # No code ran here, so nothing provisioned a Python environment.
+                assert recorded.launches
+                recorded.require_every_source()
 
 
 @pytest.mark.anyio

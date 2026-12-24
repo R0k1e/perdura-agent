@@ -248,7 +248,7 @@ async def test_own_dashboard_report_preserves_explicit_object_none(
                         for permission in message.content.request.permissions
                         for requirement in permission.requirements
                     )
-                    for message in state.messages
+                    for message in state.recent_messages
                 )
 
             # The explicit none stays in force: the report waits on the card

@@ -4,7 +4,9 @@ A Context has no goal outcome. Tests that start work and need its end read
 committed state: the work stops when an inference ended and neither one nor
 any code is left, or when the Context is paused. An inference returns nothing,
 so the value is that of the last expression its last succeeded CodeRun
-evaluated, read back from the recorded excerpt.
+evaluated, read back from the recorded excerpt. An inference whose last program
+raised, was interrupted or was cancelled did not do its work, whatever the
+model answered: it reads as failed, with what the program's settlement says.
 """
 
 from __future__ import annotations
@@ -30,6 +32,9 @@ from helpers.http_app import read_client_context_state, read_test_context_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
 _POLL_SECONDS = 0.02
+_UNFINISHED_PROGRAM = frozenset(
+    {CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED, CodeRunOutcome.CANCELLED}
+)
 
 
 @unique
@@ -108,6 +113,23 @@ def _json_value(value: object, excerpt: str) -> JsonValue:
     return excerpt
 
 
+def _last_program_failure(view: ContextView, address: InferenceAddress) -> str | None:
+    records = view.code_runs_of(address)
+    settlement = view.code_run_end(records[-1].code_run_id) if records else None
+    if settlement is None or settlement.outcome not in _UNFINISHED_PROGRAM:
+        return None
+    return "\n".join(
+        part
+        for part in (
+            f"The last program is {settlement.outcome.value}.",
+            settlement.detail,
+            settlement.traceback,
+            settlement.stderr_tail,
+        )
+        if part
+    )
+
+
 def run_outcome(view: ContextView) -> RunOutcome:
     """How the latest Run of a Context ended, read from committed state."""
 
@@ -117,15 +139,23 @@ def run_outcome(view: ContextView) -> RunOutcome:
         if latest is None
         else _ENDED.get(latest.phase, RunOutcomeStatus.PENDING)
     )
+    output = None
+    error = (
+        None
+        if latest is None or latest.error is None
+        else latest.error.developer.summary
+    )
+    if latest is not None and status is RunOutcomeStatus.RETURNED:
+        failure = _last_program_failure(view, latest.inference_id)
+        if failure is not None:
+            status, error = RunOutcomeStatus.FAILED, failure
+        else:
+            output = _last_code_run_value(view, latest.inference_id)
     return RunOutcome(
         context_id=view.record.context_id,
         status=status,
-        output=_last_code_run_value(view, latest.inference_id)
-        if latest is not None and status is RunOutcomeStatus.RETURNED
-        else None,
-        error=None
-        if latest is None or latest.error is None
-        else latest.error.developer.summary,
+        output=output,
+        error=error,
         state=view,
     )
 

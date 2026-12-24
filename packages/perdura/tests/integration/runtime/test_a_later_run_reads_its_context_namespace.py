@@ -352,8 +352,8 @@ async def test_a_child_context_starts_without_its_parents_namespace(
     store_root = tmp_path / "instance"
     # Each Context's turns are routed by its instructions: the parent and its
     # child ask at the same time.
-    parent_route = "instructions]\\nprobe a child"
-    child_route = "instructions]\\nReport whether x is bound."
+    parent_route = "probe a child"
+    child_route = "Report whether x is bound."
     with GoalRoutedInferenceServer() as inference:
         for turn in (_BIND_X, _CREATE_CHILD, "The child is started."):
             inference.enqueue_for(parent_route, turn)

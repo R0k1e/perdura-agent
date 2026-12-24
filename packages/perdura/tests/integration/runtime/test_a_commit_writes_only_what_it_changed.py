@@ -287,7 +287,7 @@ async def test_live_code_state_equals_the_state_recovered_from_the_store(
         )
         live = await view_context(opened.contexts, context_id)
         assert len(live.operations_of(claim.claim_id)) == 9
-        assert len(live.operations) == 1
+        assert len(live.recent_operations) == 1
         definitions = opened.contexts.artifacts_for(context_id).message_definitions
     log = await SQLiteMessageLog.open(
         context_store_path(tmp_path, context_id),
@@ -377,7 +377,7 @@ async def test_committed_messages_add_records_only_for_the_entities_they_create(
         }
         assert grown == {_OPERATION_PARTITION: 6}
         state = await view_context(opened.contexts, context_id)
-        assert not state.operations
+        assert not state.recent_operations
         assert len(state.operations_of(claim.claim_id)) == 6
 
 

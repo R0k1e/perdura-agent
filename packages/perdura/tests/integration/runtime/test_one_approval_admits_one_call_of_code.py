@@ -42,7 +42,7 @@ def _calls(state: ContextView) -> tuple[OperationRecord, ...]:
 
     return tuple(
         operation
-        for operation in state.operations
+        for operation in state.recent_operations
         if operation.request.name == "web.download"
         and operation.authorization is not None
     )

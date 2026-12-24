@@ -28,8 +28,6 @@ pytestmark = [
 
 _PARENT_GOAL = "Ask the child and acknowledge its answer"
 _CHILD_GOAL = "Answer the parent with pong."
-_PARENT_ROUTE = f"instructions]\\n{_PARENT_GOAL}"
-_CHILD_ROUTE = f"instructions]\\n{_CHILD_GOAL}"
 
 
 async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
@@ -39,16 +37,16 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
     with GoalRoutedInferenceServer() as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
         inference.enqueue_for(
-            _PARENT_ROUTE,
+            _PARENT_GOAL,
             code_tool_turn(
                 "Create a child and ask it.",
                 f"child = await agents.create({_CHILD_GOAL!r})\n"
                 'await child.send(text="ping")',
             ),
         )
-        inference.enqueue_for(_PARENT_ROUTE, "The child is asked.")
+        inference.enqueue_for(_PARENT_GOAL, "The child is asked.")
         inference.enqueue_for(
-            _PARENT_ROUTE,
+            _PARENT_GOAL,
             code_tool_turn(
                 "Acknowledge the child's answer.",
                 'entry = next(entry for entry in me.context.tail if entry["kind"] == '
@@ -59,10 +57,10 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
                 'await me.get(message_id).reply("ack", files=["ack.txt"])',
             ),
         )
-        inference.enqueue_for(_PARENT_ROUTE, "The answer is acknowledged.")
-        inference.enqueue_for(_CHILD_ROUTE, "Ready for the parent.")
+        inference.enqueue_for(_PARENT_GOAL, "The answer is acknowledged.")
+        inference.enqueue_for(_CHILD_GOAL, "Ready for the parent.")
         inference.enqueue_for(
-            _CHILD_ROUTE,
+            _CHILD_GOAL,
             code_tool_turn(
                 "Answer the parent.",
                 "page = await me.parent.messages()\n"
@@ -71,8 +69,8 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
                 'await me.get(request["message_id"]).reply("pong")',
             ),
         )
-        inference.enqueue_for(_CHILD_ROUTE, "Answered the parent.")
-        inference.enqueue_for(_CHILD_ROUTE, "The parent acknowledged.")
+        inference.enqueue_for(_CHILD_GOAL, "Answered the parent.")
+        inference.enqueue_for(_CHILD_GOAL, "The parent acknowledged.")
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             created = await host.http.post(

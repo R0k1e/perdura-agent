@@ -75,7 +75,7 @@ await item.complete(result=(await card)["value"])"""
 def _card(state: ContextView) -> str:
     (card,) = (
         str(message.message_id)
-        for message in state.messages
+        for message in state.recent_messages
         if isinstance(message.content, InteractionRequestContent)
     )
     return card

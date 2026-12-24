@@ -238,14 +238,16 @@ class ContextView:
         return self._state.operations.operations
 
     @property
+    def recent_operations(self) -> tuple[NativeOperationRecord, ...]:
+        """The newest and every open call; an idle Context answers this too."""
+
+        return self._state.current_operations.operations
+
+    @property
     def open_operations(self) -> tuple[NativeOperationRecord, ...]:
         """The calls that have not ended; held even while the history is not."""
 
-        return tuple(
-            item
-            for item in self._state.current_operations.operations
-            if item.outcome is None
-        )
+        return tuple(item for item in self.recent_operations if item.outcome is None)
 
     def operation(self, operation_id: OperationId) -> NativeOperationRecord:
         return _required(self.operations, "operation_id", operation_id)
@@ -282,6 +284,12 @@ class ContextView:
         """Every message, in the order it was posted."""
 
         return self._state.communication.all_messages()
+
+    @property
+    def recent_messages(self) -> tuple[PostedCommunicationMessage, ...]:
+        """The newest messages; an idle Context answers this at any time."""
+
+        return self._state.communication.messages
 
     def message(self, message_id: MessageId) -> PostedCommunicationMessage:
         return self._state.communication.posted_message(message_id)

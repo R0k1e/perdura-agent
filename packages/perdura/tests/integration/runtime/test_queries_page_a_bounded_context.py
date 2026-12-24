@@ -341,13 +341,13 @@ async def test_queries_over_a_bounded_context_page_the_store(
                 predicate=lambda state: any(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == f"side entry {_POSTED - 1}"
-                    for message in state.messages
+                    for message in state.recent_messages
                 ),
                 what="the child's log to reach Personal",
             )
             (last_side,) = (
                 message.message_id
-                for message in posted.messages
+                for message in posted.recent_messages
                 if isinstance(message.content, TextMessageContent)
                 and message.content.text == f"side entry {_POSTED - 1}"
             )

@@ -23,9 +23,8 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     MutationCallContext,
 )
+from perdura.app.application_services import ApplicationServices
 from perdura.app.config.scoped_settings_document import ScopedSettingsPatch
-from perdura.app.config.sections.execution import ExecutionSettingsPatch
-from perdura.app.execution.sandbox_capability import DANGEROUS_SANDBOX_CAPABILITY
 from perdura.bootstrap.application_host import ShutdownClock
 from perdura.bootstrap.http_server import open_host_server_state
 from perdura.contracts.dashboard.code_runs import (
@@ -243,7 +242,7 @@ async def open_test_http_client(
                 call=BoundaryCallContext(
                     request_id=RequestId("test-operator-sandbox"),
                     principal_id=PrincipalId("local-cli"),
-                    capabilities=frozenset({DANGEROUS_SANDBOX_CAPABILITY}),
+                    capabilities=frozenset(),
                     source_plane=BoundarySourcePlane.LOCAL_CLI,
                     trace_context=BoundaryTraceContext(),
                 ),
@@ -252,7 +251,7 @@ async def open_test_http_client(
             configured = await state.services.settings.dashboard_patch_instance(
                 operator,
                 state.services.runtime,
-                ScopedSettingsPatch(execution=ExecutionSettingsPatch(sandbox=sandbox)),
+                ScopedSettingsPatch.of({"sandbox": sandbox}),
             )
             assert isinstance(configured, Success), configured
         token = InstanceApiToken(store_root).read()
@@ -422,11 +421,39 @@ async def read_test_context_state(
     The store must belong to a currently live test Host.
     """
 
-    app, host_loop = _live_test_app(store_root)
-    read = view_context(host_server_state(app).services.runtime, context_id)
-    if host_loop is asyncio.get_running_loop():
-        return await read
-    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(read, host_loop))
+    app, _ = _live_test_app(store_root)
+    services = host_server_state(app).services
+    return await on_host_loop(
+        services, lambda: view_context(services.runtime, context_id)
+    )
+
+
+async def on_host_loop[T](
+    services: ApplicationServices, call: Callable[[], Awaitable[T]]
+) -> T:
+    """Await a call on a Host's own objects on the loop that Host runs on.
+
+    Its locks and streams wake only waiters of their own loop: a release on the
+    Host's thread leaves a waiter of another loop asleep. A Host that
+    `create_test_http_app` did not open runs on the loop of its caller.
+    """
+
+    with _LIVE_TEST_APPS_LOCK:
+        host_loop = next(
+            (
+                loop
+                for app, loop in _LIVE_TEST_APPS.values()
+                if host_server_state(app).services is services
+            ),
+            None,
+        )
+    if host_loop is None or host_loop is asyncio.get_running_loop():
+        return await call()
+
+    async def run() -> T:
+        return await call()
+
+    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(run(), host_loop))
 
 
 def _live_test_app(store_root: Path) -> tuple[FastAPI, asyncio.AbstractEventLoop]:

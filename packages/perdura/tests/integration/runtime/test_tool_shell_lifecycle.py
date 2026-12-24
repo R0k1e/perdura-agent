@@ -82,7 +82,6 @@ from perdura.app.application_boundary import (
     MutationCallContext,
 )
 from perdura.app.config.scoped_settings_document import ScopedSettingsPatch
-from perdura.app.config.sections.execution import ExecutionSettingsPatch
 from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
@@ -1591,9 +1590,7 @@ async def test_public_full_access_external_still_asks_on_request(
             configured = await state.services.settings.dashboard_patch_instance(
                 operator,
                 state.services.runtime,
-                ScopedSettingsPatch(
-                    execution=ExecutionSettingsPatch(sandbox=SandboxMode.FULL_ACCESS)
-                ),
+                ScopedSettingsPatch.of({"sandbox": SandboxMode.FULL_ACCESS}),
             )
             assert isinstance(configured, Success), configured
             async with Client.connect(

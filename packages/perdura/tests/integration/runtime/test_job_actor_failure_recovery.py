@@ -25,8 +25,8 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.rejected_commits import accept_commits, reject_commits
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -54,7 +54,6 @@ from perdura.kernel.context.code_run_definitions import (
     InferenceEnded,
 )
 from perdura.kernel.context.code_run_state import (
-    CODE_RUN_SETTLED,
     CodeRunOutcome,
     CodeRunSubmission,
     InferencePhase,
@@ -104,18 +103,15 @@ def _phase(state: ContextView) -> InferencePhase | None:
     return admission.lifecycle.phase
 
 
-def _both_ended(state: ContextView) -> bool:
-    """The recovered Inference and the one its code's settlement woke ended."""
+def _recovered(state: ContextView) -> bool:
+    """The Inference that waited on its code ended, and so did the code."""
 
-    admissions = state.inferences
+    (inference, *_) = state.inferences
     return (
-        len(admissions) == 2
-        and all(
-            item.lifecycle is not None
-            and item.lifecycle.phase is InferencePhase.SUCCEEDED
-            for item in admissions
-        )
+        inference.lifecycle is not None
+        and inference.lifecycle.phase is InferencePhase.SUCCEEDED
         and state.active_inference is None
+        and not state.running_code
     )
 
 
@@ -256,10 +252,7 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
             # The code runs in its residency before the owner faults.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await entered.wait()
-            with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
-                connection.execute(
-                    "CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON actor_state_root BEGIN SELECT RAISE(ABORT, 'injected owner commit failure'); END"
-                )
+            reject_commits(context_store_path(tmp_path, owner))
             with pytest.raises(ActorFaultedError):
                 await runtime.commands.submit(
                     owner,
@@ -287,13 +280,12 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await closed.wait()
             assert opened == [owner]
-        with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
-            connection.execute("DROP TRIGGER reject_actor_state_root")
+        accept_commits(context_store_path(tmp_path, owner))
 
     async with scripted_inference(
         tmp_path,
         monkeypatch,
-        ("The wait was interrupted.", "The code was interrupted."),
+        ("The code was interrupted.", "Never asked."),
     ) as inference:
         async with open_lane_host(tmp_path) as host:
             runtime = _runtime(host)
@@ -301,11 +293,11 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=_both_ended,
-                what="the recovered Inference and the one reading its code to end",
+                predicate=_recovered,
+                what="the recovered Inference to end",
             )
             assert await runtime.read_command_receipt(owner, cancel_id) is None
-        assert len(inference.received_payloads) == 2
+        assert len(inference.received_payloads) == 1
     # Recovery settles the code from what the owner committed: the code
     # was running, and its uncommitted result is not taken as its outcome.
     (settlement,) = settled.code_run_ends
@@ -313,14 +305,11 @@ async def test_an_owner_fault_closes_its_code_then_recovery_settles_what_was_com
     assert settlement.outcome is CodeRunOutcome.INTERRUPTED
     assert not settled.running_code
     assert not settled.open_code_runs
-    # The window the recovered Inference waited in closed with the Host, so
-    # it goes on with the code in the background, and the settlement wakes
-    # the next Inference.
-    assert not settlement.claimed_inline and settlement.wakes
-    (recovered, reading) = settled.inferences
+    # The recovered Inference still waits on its code, so the settlement
+    # answers that call and wakes no other Inference.
+    assert settlement.claimed_inline and not settlement.wakes
+    (recovered,) = settled.inferences
     assert recovered.origin == before.inferences[0].origin
-    (frame,) = settled.inputs_named(CODE_RUN_SETTLED)
-    assert reading.origin.input_message_id == frame.meta.id
     # The code did not run again.
     assert opened == [owner]
 

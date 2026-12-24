@@ -98,7 +98,7 @@ def _program(call: str, *, operation_timeout: float | None = None) -> str:
 def _asking(state: ContextView) -> tuple[MessageId, ...]:
     return tuple(
         card
-        for operation in state.operations
+        for operation in state.recent_operations
         if operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
         and operation.phase is OperationPhase.REQUEST_COMMITTED

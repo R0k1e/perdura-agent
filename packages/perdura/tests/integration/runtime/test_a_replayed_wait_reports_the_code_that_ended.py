@@ -1,9 +1,9 @@
 """A replayed code call reports the CodeRun that ended while the Host stopped.
 
 An inference waits on its code when the Host stops. The stop interrupts the
-code and settles it outside any window. When the next start replays the
-inference, the call's result says the code ended interrupted, never that it
-still runs in the background.
+code. When the next start replays the inference, the call's result says the code
+ended interrupted, never that it still runs in the background, and no other
+inference is asked to read it.
 """
 
 import json
@@ -57,7 +57,7 @@ async def test_a_replayed_wait_reports_its_interrupted_code(
                 and state.active_inference is not None,
                 what="the inference to wait on its running code",
             )
-    replies = ("The job stopped with the Host.", "Nothing more.", "Nothing more.")
+    replies = ("The job stopped with the Host.", "Never asked.")
     async with scripted_inference(root, monkeypatch, replies) as inference:
         async with open_lane_host(root) as host:
             await view_context(
@@ -71,10 +71,11 @@ async def test_a_replayed_wait_reports_its_interrupted_code(
                 and inference.request_count > 0,
                 what="the replayed inference to end",
             )
+            assert len(state.inferences) == 1
             (settled,) = state.code_run_ends
             assert settled.outcome is CodeRunOutcome.INTERRUPTED
-            assert not settled.claimed_inline
+            assert settled.claimed_inline and not settled.wakes
             (result,) = _code_results(inference.received_payloads[0])
             assert result["code_run_id"] == str(settled.claim.code_run_id)
-            assert result["status"] == "ended: interrupted"
+            assert result["outcome"] == "interrupted"
             assert result["detail"] == "The Host stopped while this CodeRun ran"

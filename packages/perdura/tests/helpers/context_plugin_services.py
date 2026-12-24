@@ -48,7 +48,6 @@ from perdura.infra.plugin.context_package_materialization import (
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -59,15 +58,12 @@ from perdura.kernel.context.models import (
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
-    resolve_context,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -79,13 +75,13 @@ from perdura.primitive.identities import (
     OperationId,
     PrincipalId,
     RequestId,
-    RunId,
 )
 
 from helpers.config_service import build_test_config_service
 from helpers.context_definitions import context_commands
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_execution import bind_responsible
 from helpers.instance_state import build_empty_instance_state
+from helpers.native_work import with_code, with_inference
 from helpers.process_scratch import process_scratch_for_tests
 
 
@@ -363,13 +359,11 @@ class _Agent:
         self.runtime.coordinator.require_held()
         if caller != ContextCaller(
             context_id=ContextId("leaf"),
-            run_id=RunId("agent"),
+            run_id=None,
             operation_id=OperationId("configure"),
         ):
             raise PermissionError("The admitted fixture caller is required")
-        state = self.runtime.states[caller.context_id]
-        run_by_id(state, caller.run_id)
-        return state
+        return self.runtime.states[caller.context_id]
 
     async def target(self, caller, context_id, access):
         source = await self.snapshot(caller)
@@ -450,17 +444,8 @@ def _harness(tmp_path, *, agent: bool = False):
         lineage = ContextLineage(
             nodes=(runtime.states[ContextId("parent")].record, source.record)
         )
-        runtime.states[source.record.context_id] = admit_run(
-            source,
-            RunInvocation(
-                context_id=source.record.context_id,
-                run_id=RunId("agent"),
-                operation_id=OperationId("agent-admission"),
-            ),
-            lineage,
-            configuration=resolve_context(lineage),
-            responsible=read_responsible(source),
-            system_recovery_ceiling=3,
+        runtime.states[source.record.context_id] = with_code(
+            with_inference(source, lineage)
         )
         agent_access = _Agent(runtime)
     service = ContextPluginUseCases(

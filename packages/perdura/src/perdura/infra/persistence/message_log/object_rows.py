@@ -5,13 +5,17 @@ from __future__ import annotations
 import sqlite3
 import zlib
 from collections.abc import Iterator
+from functools import cached_property
+from pathlib import Path
 from typing import Final
 
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, StoredRow
+from perdura.kernel.resource.errors import ResourceCorrupt
 from perdura.primitive.identities import LogPosition
 
 from .record_payload import pack_record_payload, unpack_record_payload
+from .result_bodies import stored_body, whole_body
 
 OBJECT_TABLE = "object"
 OBJECT_LOOKUP_TABLE = "object_lookup"
@@ -79,7 +83,7 @@ def _checksum(kind: str, key: str, body: str) -> int:
 
 
 def _read_row(
-    number: int, kind: str, key: str, raw: object, checksum: int
+    number: int, kind: str, key: str, raw: object, checksum: int, database: Path
 ) -> StoredRow:
     try:
         if not isinstance(raw, bytes):
@@ -91,7 +95,8 @@ def _read_row(
         )
         if _checksum(kind, key, body) != checksum:
             raise ValueError("The row differs from its checksum")
-    except ValueError as error:
+        body = whole_body(body, database=database)
+    except (ValueError, ResourceCorrupt) as error:
         raise StoredRowInvalid(kind=kind, key=key, reason=str(error)) from error
     return StoredRow(number, kind, key, body)
 
@@ -104,6 +109,20 @@ class SQLiteRows:
         # What a row written here says of when it last changed.
         self._changed = int(changed)
 
+    @cached_property
+    def _database(self) -> Path:
+        """The store's file. Results too large for a row are files beside it."""
+
+        return Path(
+            next(
+                str(path)
+                for _number, name, path in self._connection.execute(
+                    "PRAGMA database_list"
+                )
+                if name == "main"
+            )
+        )
+
     def get(self, kind: str, key: str) -> StoredRow | None:
         row = self._connection.execute(
             "SELECT number, body, checksum FROM object WHERE kind = ? AND key = ?",
@@ -111,7 +130,7 @@ class SQLiteRows:
         ).fetchone()
         if row is None:
             return None
-        return _read_row(row[0], kind, key, row[1], row[2])
+        return _read_row(row[0], kind, key, row[1], row[2], self._database)
 
     def select(self, kind: str, page: RowPage) -> Iterator[StoredRow]:
         order = "DESC" if page.newest_first else "ASC"
@@ -127,7 +146,7 @@ class SQLiteRows:
         for number, key, body, checksum in self._connection.execute(
             sql.format(order=order), values
         ).fetchall():
-            yield _read_row(number, kind, key, body, checksum)
+            yield _read_row(number, kind, key, body, checksum, self._database)
 
     def kinds(self) -> Iterator[str]:
         for (kind,) in self._connection.execute("SELECT DISTINCT kind FROM object"):
@@ -144,6 +163,7 @@ class SQLiteRows:
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None:
+        body = stored_body(body, database=self._database)
         number = self._connection.execute(
             "INSERT INTO object (kind, key, body, checksum, changed) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, key) DO UPDATE SET "

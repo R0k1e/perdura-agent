@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from helpers.context_execution import responsible_descriptor
 from helpers.context_view import ContextView, view_context
+from helpers.dashboard_queries import dashboard_queries
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.notice.message import (
@@ -20,7 +21,6 @@ from perdura.app.application_boundary import (
     MutationCallContext,
 )
 from perdura.app.context_close_completion import ContextCloseCompletion
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.kernel.context.metadata_commands import (
@@ -194,7 +194,7 @@ async def test_directory_reads_current_closed_metadata_after_restart_without_dom
             owner: await close_context(opened, owner, revisions=2) for owner in owners
         }
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        queries = ContextDashboardQueries(
+        queries = dashboard_queries(
             reopened.reads,
             clock=reopened.instance.command_time,
             result_queries=ContextResultQueries(

@@ -10,8 +10,8 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.instance_rows import views
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.queued_inference import scripted_inference
+from helpers.rejected_commits import accept_commits, reject_commits
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -115,12 +115,6 @@ async def settings_command(
     )
 
 
-def reject_next_commit(path: Path) -> None:
-    with sqlite_transaction(path) as connection:
-        connection.execute("""CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON actor_state_root
-            BEGIN SELECT RAISE(ABORT, 'injected owner commit failure'); END""")
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize("cancel_owner_cleanup", (False, True))
 async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
@@ -148,7 +142,7 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
         command = await settings_command(
             opened, owner, "faulting-write", "never-committed"
         )
-        reject_next_commit(context_store_path(tmp_path, owner))
+        reject_commits(context_store_path(tmp_path, owner))
         with pytest.raises(ActorFaultedError):
             await opened.contexts.submit(
                 owner, command, deadline=create_local_deadline(5)
@@ -188,8 +182,7 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
         ).record.declarations.settings.default_model_id == "healthy-model"
         sibling_committed = True
         assert opened.instance.control_plane_fault is None
-        with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
-            connection.execute("DROP TRIGGER reject_actor_state_root")
+        accept_commits(context_store_path(tmp_path, owner))
     assert sibling_committed
     monkeypatch.setattr(SQLiteMessageLog, "close", original_close)
     async with native_external_runs(tmp_path, recover=True) as reopened:
@@ -277,7 +270,7 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
             instance_settings_command(opened, "instance-next", "last-model")
         )
         before = opened.instance.state
-        reject_next_commit(tmp_path / "instance.db")
+        reject_commits(tmp_path / "instance.db")
         with pytest.raises(MessageLogOperationFailed):
             await opened.instance.submit_instance(
                 instance_settings_command(opened, "instance-fault", "not-committed")
@@ -288,8 +281,7 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
             boundary_error_from_exception(cause), UnavailableBoundaryError
         )
         assert opened.instance.state == before
-        with sqlite_transaction(tmp_path / "instance.db") as connection:
-            connection.execute("DROP TRIGGER reject_actor_state_root")
+        accept_commits(tmp_path / "instance.db")
         with pytest.raises(ActorFaultedError) as later:
             await opened.instance.submit_instance(
                 instance_settings_command(opened, "instance-after-fault", "not-retried")
@@ -437,7 +429,7 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
             path = f"/ui-api/v1/contexts/{owner}"
             before = await host.http.get(path)
             assert before.status_code == 200, before.text
-            reject_next_commit(context_store_path(tmp_path, owner))
+            reject_commits(context_store_path(tmp_path, owner))
             failed = await host.http.patch(
                 path,
                 json={
@@ -476,8 +468,7 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
                 assert groups[0]["inference_id"] is None
             sibling = await host.http.get("/ui-api/v1/personal-context")
             assert sibling.status_code == 200, sibling.text
-            with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
-                connection.execute("DROP TRIGGER reject_actor_state_root")
+            accept_commits(context_store_path(tmp_path, owner))
             still_unavailable = await host.http.get(path)
             assert still_unavailable.status_code == 503, still_unavailable.text
             personal = sibling.json()["context_id"]

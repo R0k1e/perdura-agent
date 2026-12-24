@@ -99,7 +99,7 @@ async def test_a_card_a_released_task_left_waiting_is_closed(
             assert _phase(released) is InferencePhase.FAILED
             (card,) = (
                 message
-                for message in opened.messages
+                for message in opened.recent_messages
                 if isinstance(message.content, InteractionRequestContent)
             )
             attention = await host.http.get("/ui-api/v1/attention")
@@ -211,7 +211,7 @@ async def test_code_reads_a_card_a_released_task_kept_as_unanswerable(
     assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.detail
     (sent,) = (
         message.content.text
-        for message in read.messages
+        for message in read.recent_messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("card: ")
     )

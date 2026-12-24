@@ -213,7 +213,7 @@ def _asking(state: ContextView) -> dict[MessageId, str]:
 
     return {
         card: str(operation.request.name)
-        for operation in state.operations
+        for operation in state.recent_operations
         if operation.authorization is not None
         and operation.authorization.state is OperationAuthorizationState.AWAITING
         and operation.phase is OperationPhase.REQUEST_COMMITTED

@@ -27,7 +27,7 @@ def _succeeded(state: ContextView) -> bool:
 async def test_native_child_observes_its_own_opening_and_shared_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    child_route = "instructions]\\nInspect the shared native workspace."
+    child_route = "Inspect the shared native workspace."
     with GoalRoutedInferenceServer(
         (
             code_tool_turn(

@@ -20,8 +20,8 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.rejected_commits import reject_commits
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
 from perdura.infra.persistence.context.layout import (
     context_store_path,
     context_workspace_root,
@@ -64,14 +64,7 @@ async def test_a_context_whose_restart_fails_stops_alone(
                 predicate=lambda state: bool(state.running_code),
                 what="the code to run",
             )
-            with sqlite_transaction(
-                context_store_path(root, ContextId(workspace))
-            ) as connection:
-                connection.execute(
-                    "CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON "
-                    "actor_state_root BEGIN SELECT RAISE(ABORT, "
-                    "'injected owner commit failure'); END"
-                )
+            reject_commits(context_store_path(root, ContextId(workspace)))
             # The code ends; its result has no owner that can commit it.
             (context_workspace_root(root, ContextId(workspace)) / "release").touch()
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):

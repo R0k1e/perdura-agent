@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness, _Runtime
-from helpers.declared_waker_fixtures import project_context_batch
 from helpers.file_watch_authority import file_watch_authority
 from helpers.instance_rows import after_commands, instance_rows
 from helpers.long_context_history import long_context
+from helpers.native_work import folded
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.event_operations import (
     WebhookRegisterRequest,
@@ -297,7 +297,7 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
     assert isinstance(registered.data, EventSubscriptionRegistered)
     assert registered.data.subscription.name == "Morning export"
     assert registered.data.subscription.action is None
-    context.state = project_context_batch(context.state, messages)
+    context.state = folded(context.state, messages)
     scheduled = context.state.schedules.require(
         derive_event_schedule_id(subscription.subscription_id, FireOrdinal(1))
     )

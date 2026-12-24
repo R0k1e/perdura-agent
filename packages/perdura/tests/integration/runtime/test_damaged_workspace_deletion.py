@@ -20,8 +20,8 @@ from helpers.queued_inference import (
     return_expression,
     scripted_inference,
 )
+from helpers.rejected_commits import reject_commits
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
 from perdura.infra.inbox.scheduler import ContextLanes
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
@@ -193,9 +193,7 @@ async def _create(host: LaneHost, title: str) -> ContextId:
 
 async def _fault(host: LaneHost, root: Path, owner: ContextId, title: str) -> None:
     detail = await host.http.get(f"/ui-api/v1/contexts/{owner}")
-    with sqlite_transaction(context_store_path(root, owner)) as connection:
-        connection.execute("""CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON actor_state_root
-            BEGIN SELECT RAISE(ABORT, 'injected owner commit failure'); END""")
+    reject_commits(context_store_path(root, owner))
     failed = await host.http.patch(
         f"/ui-api/v1/contexts/{owner}",
         json={"expected_revision": detail.json()["revision"], "title": "Rejected"},

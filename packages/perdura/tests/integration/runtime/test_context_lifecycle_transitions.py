@@ -11,6 +11,7 @@ from fastapi import APIRouter, FastAPI, Request
 from helpers.config_service import build_test_config_service
 from helpers.context_execution import read_responsible, responsible_descriptor
 from helpers.context_view import view_context
+from helpers.dashboard_queries import dashboard_queries
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.workspace_folders import workspace_folder_policy
 from httpx import ASGITransport, AsyncClient
@@ -39,7 +40,6 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     MutationCallContext,
 )
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
 from perdura.app.context_plugin_use_cases import ContextPluginUseCases
 from perdura.app.context_result_queries import ContextResultQueries
@@ -254,7 +254,7 @@ async def test_sdk_context_capability_traverses_actual_http_actors_and_sqlite(
         services = SdkLifecycleServices(
             ContextLifecycleUseCases(runtime, wait_timeout_seconds=0.1),
             ContextUseCases(
-                ContextDashboardQueries(
+                dashboard_queries(
                     opened.reads,
                     clock=clock,
                     result_queries=ContextResultQueries(opened.reads, clock=clock),
