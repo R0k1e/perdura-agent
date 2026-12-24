@@ -26,6 +26,7 @@ from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from perdura.abi.plugin.catalog import PluginArtifactLocation
 from perdura.abi.plugin.surfaces import PluginSurface
 from perdura.abi.tool.catalog import project_callable_capabilities
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.bootstrap import application_host
@@ -35,7 +36,6 @@ from perdura.contracts.dashboard.plugins import (
     DashboardPluginDetailView,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_plugin_package,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore

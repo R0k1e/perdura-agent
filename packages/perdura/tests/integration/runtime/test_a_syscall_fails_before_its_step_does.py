@@ -37,11 +37,11 @@ from helpers.tool_sandbox_lane_support import (
     observed_once,
 )
 from perdura.abi.json import JsonObject
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import application_host
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.plugin.manager import PluginPackage
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (

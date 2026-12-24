@@ -33,6 +33,7 @@ from perdura.app.context_applications import project_context_applications
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.context_secrets import ConfiguredContextSecretResolvers
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -44,7 +45,6 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_package,
     read_plugin_package_contents,
 )

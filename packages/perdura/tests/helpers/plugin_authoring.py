@@ -13,7 +13,7 @@ from perdura.abi.json import JsonObject
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.plugin.library import install_facts
-from perdura.app.plugin.package import PortablePluginPackage
+from perdura.app.plugin.package import CanonicalPluginPackage, PortablePluginPackage
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_scaffold import (
     PluginScaffoldCapability,
@@ -21,7 +21,6 @@ from perdura.app.plugin_scaffold import (
     render_plugin_scaffold,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_plugin_package,
     read_canonical_plugin_package,
 )

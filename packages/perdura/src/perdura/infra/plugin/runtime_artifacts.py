@@ -17,6 +17,7 @@ from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
     PluginInstanceKey,
 )
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import (
     PluginPackage,
@@ -33,7 +34,6 @@ from perdura.infra.plugin.manager import (
     PluginRequiredConfigMissingError,
     load_package,
 )
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lifecycle import (

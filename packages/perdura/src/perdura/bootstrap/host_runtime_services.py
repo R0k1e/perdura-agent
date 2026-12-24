@@ -17,6 +17,7 @@ from perdura.abi.execution.process_environment import (
 from perdura.abi.observability import RuntimeStartupPhaseName
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.tool_module_availability import (
     absent_tool_modules,
@@ -41,7 +42,6 @@ from perdura.infra.plugin.external_catalog.github_marketplace_source import (
 )
 from perdura.infra.plugin.package_archive import (
     CanonicalPluginArchiveAdapter,
-    CanonicalPluginPackage,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.process.host_cli import HostCliExecutor

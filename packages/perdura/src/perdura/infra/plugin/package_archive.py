@@ -53,7 +53,7 @@ from perdura.app.application_boundary import (
     ValidationBoundaryError,
 )
 from perdura.app.plugin.package import (
-    CapturedPluginPackage,
+    CanonicalPluginPackage,
     CapturedPluginSource,
     PluginArchiveFile,
     PluginArchiveWrite,
@@ -401,17 +401,6 @@ def read_plugin_package_contents(
     return _plugin_package_contents.read(content, expected_digest=expected_digest)
 
 
-class CanonicalPluginPackage(BaseModel):
-    """Validated canonical ZIP bytes and their manifest projection."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    manifest: PluginManifest
-    content: bytes
-    content_digest: PluginContentDigest
-    admission_warnings: tuple[Violation, ...] = ()
-
-
 class PluginDeclarationValidator(Protocol):
     """Produce the package digest's declaration shape independently of its users."""
 
@@ -444,16 +433,10 @@ class CanonicalPluginArchiveAdapter:
 
     def capture_agent_members(
         self, *, root: Path, members: Mapping[str, bytes]
-    ) -> CapturedPluginPackage:
+    ) -> CanonicalPluginPackage:
         """Classify authorized in-memory source bytes without touching a path."""
-        package = _build_canonical_plugin_package_from_entries(
+        return _build_canonical_plugin_package_from_entries(
             _validated_source_members(root, members), location=root
-        )
-        return CapturedPluginPackage(
-            manifest=package.manifest.model_copy(deep=True),
-            content=package.content,
-            content_digest=package.content_digest,
-            admission_warnings=package.admission_warnings,
         )
 
     async def prepare_agent_write(
@@ -626,12 +609,7 @@ class CanonicalPluginArchiveAdapter:
             else canonical_plugin_package_from_content(archive, location=Path(path))
         )
         return CapturedPluginSource(
-            package=CapturedPluginPackage(
-                manifest=package.manifest.model_copy(deep=True),
-                content=package.content,
-                content_digest=package.content_digest,
-                admission_warnings=package.admission_warnings,
-            ),
+            package=package,
             requirements=tuple(dict.fromkeys(requirements)),
             refusal_aliases=tuple(aliases.items()),
         )
@@ -2320,7 +2298,6 @@ __all__ = [
     "MCP_PATH",
     "CanonicalPackageMember",
     "CanonicalPluginArchiveAdapter",
-    "CanonicalPluginPackage",
     "PluginMcpDiscovery",
     "PluginPackageContents",
     "PluginPackageContentsCache",

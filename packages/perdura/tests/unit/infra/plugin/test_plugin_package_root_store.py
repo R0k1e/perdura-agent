@@ -11,13 +11,13 @@ import shutil
 from contextlib import ExitStack
 from pathlib import Path
 
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.plugin.manager import PluginPackage, load_package
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_package,
     read_plugin_package_contents,
 )

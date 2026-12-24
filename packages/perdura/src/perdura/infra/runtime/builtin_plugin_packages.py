@@ -11,10 +11,10 @@ from pathlib import Path
 from threading import Lock
 
 from perdura.abi.plugin.surfaces import RESERVED_SURFACE_BUCKET_NAMES
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.infra.plugin.manager import PluginPackageLoadError
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_members,
     canonical_source_members,
     read_plugin_package_contents,

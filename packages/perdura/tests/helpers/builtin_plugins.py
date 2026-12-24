@@ -10,6 +10,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.implementation import (
     PluginImplementations,
@@ -30,7 +31,6 @@ from perdura.infra.plugin.declaration_store import (
 from perdura.infra.plugin.manager import load_package, load_plugins
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_members,
     read_plugin_package_contents,
 )

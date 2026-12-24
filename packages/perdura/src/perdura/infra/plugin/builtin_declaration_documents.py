@@ -12,6 +12,7 @@ from perdura.abi.plugin.declaration_document import (
     PluginDeclarationDocument,
     decode_plugin_declaration_document,
 )
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.validation.model import (
     RuleSeverity,
 )
@@ -20,7 +21,6 @@ from perdura.infra.plugin.declaration_store import (
     shipped_declaration_documents_root,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     materialize_plugin_package_contents,
     read_plugin_package_contents,
 )

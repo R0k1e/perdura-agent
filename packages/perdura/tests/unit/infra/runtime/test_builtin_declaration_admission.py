@@ -16,6 +16,7 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from loguru import logger
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
 from perdura.abi.plugin.manifest import PluginManifest
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.validation.model import (
     PluginValidationResult,
     Remediation,
@@ -30,7 +31,6 @@ from perdura.infra.plugin.declaration_store import (
     declaration_key,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_package,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore

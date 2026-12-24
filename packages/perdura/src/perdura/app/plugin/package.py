@@ -44,15 +44,15 @@ class ManifestPluginPackage(Protocol):
     def manifest(self) -> PluginManifest: ...
 
 
-class CapturedPluginPackage(BaseModel):
-    """The exact portable artifact admitted after its source was authorized."""
+class CanonicalPluginPackage(BaseModel):
+    """Validated canonical ZIP bytes and their manifest projection."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     manifest: PluginManifest
     content: bytes
     content_digest: PluginContentDigest
-    admission_warnings: tuple[Violation, ...]
+    admission_warnings: tuple[Violation, ...] = ()
 
 
 class PluginArchiveFile(BaseModel):
@@ -80,7 +80,7 @@ class PluginArchiveWrite(BaseModel):
 class CapturedPluginSource:
     """Canonical immutable bytes and the File reads that acquired them."""
 
-    package: CapturedPluginPackage
+    package: CanonicalPluginPackage
     requirements: tuple[PermissionRequirement, ...]
     refusal_aliases: FilesystemRefusalAliases
 
@@ -88,7 +88,7 @@ class CapturedPluginSource:
 class PluginPackageArchive(Protocol):
     def capture_agent_members(
         self, *, root: Path, members: Mapping[str, bytes]
-    ) -> CapturedPluginPackage: ...
+    ) -> CanonicalPluginPackage: ...
 
     async def prepare_agent_write(
         self, *, ctx: StepKernelCtx, intent: PluginArchiveWrite

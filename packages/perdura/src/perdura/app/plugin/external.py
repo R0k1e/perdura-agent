@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Protocol
 from anyio import to_thread
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.permission import (
     FilesystemRefusalAliases,
     PermissionRequirement,
@@ -26,7 +25,7 @@ from perdura.app.plugin.library import (
     _admission_refusal_message,
     _admit_canonical_package,
 )
-from perdura.app.plugin.package import PluginPackageArchive
+from perdura.app.plugin.package import CanonicalPluginPackage, PluginPackageArchive
 from perdura.app.plugin_host.validation.model import RuleId, Violation
 from perdura.contracts.dashboard.plugins import (
     PluginAdmissionReceipt,
@@ -551,14 +550,11 @@ async def _import_external_candidate(
     return admitted.unwrap()
 
 
-@dataclass(frozen=True)
-class CapturedExternalPluginPackage:
+class CapturedExternalPluginPackage(CanonicalPluginPackage):
+    """A package with the external candidate it was read from."""
+
     candidate_id: PluginExternalCandidateId
     source: PluginExternalSource
-    manifest: PluginManifest
-    content: bytes
-    content_digest: PluginContentDigest
-    admission_warnings: tuple[Violation, ...]
 
 
 async def agent_install_remote_prepared(
