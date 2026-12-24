@@ -809,7 +809,7 @@ async def _open_validated_application_services(
         ExitStack() as holds,
     ):
         package_roots = (
-            PluginPackageRootStore.for_user(instance_cache)
+            PluginPackageRootStore(instance_cache)
             if plugin_package_roots is None
             else plugin_package_roots
         )

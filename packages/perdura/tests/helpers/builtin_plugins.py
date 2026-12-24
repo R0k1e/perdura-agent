@@ -113,7 +113,7 @@ def ship_builtins(
     monkeypatch.setattr(
         plugin_package_root_store_for_tests(),
         "declarations",
-        PluginDeclarationStore(instance_cache_for_tests(), shared_root=documents),
+        PluginDeclarationStore(instance_cache_for_tests(), shipped_root=documents),
     )
     monkeypatch.setattr(
         application_host, "shipped_builtin_plugin_packages", lambda: packages

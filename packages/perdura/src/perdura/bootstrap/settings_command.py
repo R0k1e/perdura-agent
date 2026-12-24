@@ -168,7 +168,7 @@ async def open_settings_command(
             ) as instance_cache,
             ExitStack() as holds,
         ):
-            package_roots = PluginPackageRootStore.for_user(instance_cache)
+            package_roots = PluginPackageRootStore(instance_cache)
             await to_thread.run_sync(
                 partial(
                     prepare_builtin_plugin_declarations,

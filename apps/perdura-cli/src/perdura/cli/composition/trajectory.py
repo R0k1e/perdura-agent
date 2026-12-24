@@ -1257,7 +1257,7 @@ def run_trajectory_export(
             files = _export_current_files(
                 message_log_path,
                 scratch=scratch,
-                package_roots=PluginPackageRootStore.for_user(instance_cache),
+                package_roots=PluginPackageRootStore(instance_cache),
                 builtin_sources=builtin_sources,
                 instance_dir=selected_paths.instance_dir,
                 context_id=context_id,

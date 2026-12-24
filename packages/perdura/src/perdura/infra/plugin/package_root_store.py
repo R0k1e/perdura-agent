@@ -56,17 +56,11 @@ class PluginPackageRootStore:
         self._area: CacheArea = cache.area(PLUGIN_PACKAGES_AREA)
         self.declarations = (
             PluginDeclarationStore(
-                cache, shared_root=shipped_declaration_documents_root()
+                cache, shipped_root=shipped_declaration_documents_root()
             )
             if declarations is None
             else declarations
         )
-
-    @classmethod
-    def for_user(cls, cache: InstanceCache) -> PluginPackageRootStore:
-        """The production store: its declarations also come from the user's cache."""
-
-        return cls(cache, declarations=PluginDeclarationStore.for_user(cache))
 
     def declaration_document(
         self,

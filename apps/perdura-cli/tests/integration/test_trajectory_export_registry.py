@@ -564,8 +564,7 @@ def test_exports_without_a_host_keep_the_declaration_documents(
     after_first = _declaration_entries(instance)
     assert _export(instance, tmp_path / "second.zip") == 0
     after_second = _declaration_entries(instance)
-    assert after_first[earlier.name] == earlier.stat().st_ino
-    assert len(after_first) > 1
+    assert after_first == {earlier.name: earlier.stat().st_ino}
     assert after_second == after_first
     assert manifest_body.read_bytes() == b'{"plugins": []}'
     assert manifest_body.stat().st_ino == manifest_inode

@@ -33,22 +33,10 @@ revision, so editing any of them or raising the revision
 regenerates the document. Builtin packages also
 ship that document with the installed code, keyed the same way, as a
 gitignored build output of checkout preparation, source install, and Runtime
-packaging; `PluginDeclarationStore` copies a matching shipped document into the
-Instance cache and does not run the admission child. Between the shipped
-documents and admission sits one more source: the user-level declaration cache
-(`UserDeclarationCache`, under `~/.local/share/perdura/plugin-declarations`,
-outside every Instance and outside the macOS Task cache write roots, because a
-document names the package-local code the Host calls). It is keyed by the same
-declaration key, holds each document as an immutable file published by one
-atomic directory rename (the first publisher wins), and is verified on every
-read like a shipped document: one that does not decode or names another digest
-is never used and is replaced by the next admission. A per-key admission lock
-orders the Hosts of one machine, so the first to miss a key admits it while the
-others wait and then read its document. The cache keeps the newest 400 keys. A
-fresh Instance whose key any earlier Instance of the user admitted takes that
-document and runs no admission child; an unusable directory only disables
-sharing. Concurrent readers join
-one admission attempt, including its result or failure. A rejected or interrupted
+packaging; `PluginDeclarationStore` reads a matching shipped document where it
+is installed and does not run the admission child. Every other document is
+admitted once per Instance. Concurrent readers join
+one admission attempt. A rejected or interrupted
 attempt publishes no document and later demand may retry. A missing, unsupported
 or mismatched cached or shipped document is regenerated through that same admission
 path, subject to the cache's held-corruption rule. Admission does not write the
