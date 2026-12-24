@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, Self
+from typing import Annotated, Self
 
 from perdura.abi.execution.settings_fields import OPERATOR_FIELDS
 from perdura.contracts.config.models import ModelEntryPatch
@@ -20,7 +20,6 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     GetCoreSchemaHandler,
-    create_model,
     model_validator,
 )
 from pydantic_core import CoreSchema
@@ -79,21 +78,23 @@ class _DeclaredSection:
     def __get_pydantic_core_schema__(
         self, source: object, handler: GetCoreSchemaHandler
     ) -> CoreSchema:
-        # Type-boundary rationale: Any -- Pydantic takes field definitions as
-        # arbitrary keyword arguments beside its own.
-        fields: dict[str, Any] = {
-            name: (
-                _SUBMITTED_TYPES.get(
-                    name, InstanceSettingsPatch.model_fields[name].annotation
-                ),
-                None,
+        annotations = {
+            name: _SUBMITTED_TYPES.get(
+                name, InstanceSettingsPatch.model_fields[name].annotation
             )
             for name, owner in _SECTION_OF_FIELD.items()
             if owner == self.section
         }
-        return handler(
-            create_model(self.model_name, __base__=self.base, **fields) | None
+        model = type(
+            self.model_name,
+            (self.base,),
+            {
+                "__module__": __name__,
+                "__annotations__": annotations,
+                **dict.fromkeys(annotations),
+            },
         )
+        return handler(model | None)
 
 
 class ScopedSettingsPatch(_SettingsSection):
