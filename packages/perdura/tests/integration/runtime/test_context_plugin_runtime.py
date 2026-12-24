@@ -576,10 +576,8 @@ def register(ctx):
         await runtime.ensure(denied_configuration)
         denied_docs = runtime.runtime_for(
             denied_configuration
-        ).registry.build_context_tool_docs_snapshot(denied_configuration)
-        assert denied_docs == views[0].registry.build_context_tool_docs_snapshot(
-            configurations[0]
-        )
+        ).registry.context_tool_docs(denied_configuration)
+        assert denied_docs == views[0].registry.context_tool_docs(configurations[0])
         original, replacement = records
         invocation = RunInvocation(
             context_id=original.context_id,

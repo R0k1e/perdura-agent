@@ -51,7 +51,13 @@ def code_run_tool_docs(
 ) -> ToolDocsSnapshot:
     """The documentation of exactly what a CodeRun of this Context can call."""
 
-    full = registry.build_context_tool_docs_snapshot(configuration)
+    return registry.tool_docs(
+        ("code_run", registry.context_tool_selection(configuration)),
+        lambda: _build(registry, registry.context_tool_docs(configuration)),
+    )
+
+
+def _build(registry: PluginRegistry, full: ToolDocsSnapshot) -> ToolDocsSnapshot:
     tools = tuple(tool for tool in full.tool_specs if not _is_absent(tool))
     bindings = {
         binding.contract.handle_type: binding
