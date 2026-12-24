@@ -4,17 +4,16 @@ from __future__ import annotations
 
 from helpers.work_counters import executed_lines
 from perdura.kernel.context.scheduling.models import (
-    DeliveryRetryTarget,
+    EventTimerTarget,
+    FireOrdinal,
     ScheduleId,
     SchedulePhase,
     SchedulePurpose,
     ScheduleRecord,
     ScheduleState,
+    SubscriptionId,
 )
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-)
-from perdura.primitive.identities import DeliveryId, OccurredAt
+from perdura.primitive.identities import OccurredAt
 
 
 def _history(size: int) -> ScheduleState:
@@ -22,11 +21,11 @@ def _history(size: int) -> ScheduleState:
         schedules=tuple(
             ScheduleRecord(
                 schedule_id=ScheduleId(f"schedule-{index:06d}"),
-                purpose=SchedulePurpose.DELIVERY_RETRY,
+                purpose=SchedulePurpose.EVENT_TIMER,
                 due_at=OccurredAt(float(index)),
-                target=DeliveryRetryTarget(
-                    delivery_id=DeliveryId(f"delivery-{index:06d}"),
-                    next_attempt=AttemptOrdinal(2),
+                target=EventTimerTarget(
+                    subscription_id=SubscriptionId(f"subscription-{index:06d}"),
+                    fire_ordinal=FireOrdinal(1),
                 ),
                 phase=SchedulePhase.FIRED,
                 fired_at=OccurredAt(float(index)),

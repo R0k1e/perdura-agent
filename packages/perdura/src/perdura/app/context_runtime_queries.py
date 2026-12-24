@@ -9,12 +9,13 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.sandbox_policy import HostSecurity
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import ContributionOwnerChain, PluginBinding
 from perdura.app.context_actor_access import ContextAccessDenied, ContextLineageNotOpen
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import SendAttempt
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
 from perdura.kernel.context.admission import resolve_run_configuration
 from perdura.kernel.context.code_run_state import InferenceExecution
@@ -36,7 +37,7 @@ from perdura.kernel.context.unread_configuration import (
     UnreadRunConfiguration,
     configuration_digest,
 )
-from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord
+from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.models import RunRecord
@@ -283,8 +284,8 @@ class ContextRuntimeQueries:
 
     @asynccontextmanager
     async def current_delivery(
-        self, reference: NativeDeliveryReference
-    ) -> AsyncIterator[tuple[DeliveryRecord, ContextLineage]]:
+        self, reference: SendAttempt
+    ) -> AsyncIterator[ContextLineage]:
         """Hold the exact queued attempt and current declarations for admission."""
         if self._coordinator.held_by_current_task():
             yield await self._current_delivery_held(reference)
@@ -292,26 +293,24 @@ class ContextRuntimeQueries:
         async with self._coordinator.hold():
             yield await self._current_delivery_held(reference)
 
-    async def _current_delivery_held(
-        self, reference: NativeDeliveryReference
-    ) -> tuple[DeliveryRecord, ContextLineage]:
+    async def _current_delivery_held(self, reference: SendAttempt) -> ContextLineage:
         self._coordinator.require_held()
         state = await self._current(reference.context_id)
-        record = state.delivery.get(reference.delivery_id)
+        send = send_of(state.current_operations.get(reference.operation_id))
         if (
-            record is None
-            or record.phase is not DeliveryPhase.ATTEMPTING
-            or record.active_attempt != reference.attempt
-            or record.message_id != reference.message_id
-            or record.endpoint_id != reference.endpoint_id
-            or record.provider_target != reference.provider_target
+            send is None
+            or send.operation.phase is not OperationPhase.EXECUTING
+            or send.delivery.attempts != reference.attempt
+            or send.message_id != reference.message_id
+            or send.delivery.endpoint_id != reference.endpoint_id
+            or send.delivery.provider_target != reference.provider_target
         ):
             raise ContextAccessDenied(
                 "Native delivery admission requires its exact active attempt"
             )
         lineage = await self._lineage(state)
         require_open_lineage(lineage.nodes)
-        return record, lineage
+        return lineage
 
     @asynccontextmanager
     async def current_lineage(

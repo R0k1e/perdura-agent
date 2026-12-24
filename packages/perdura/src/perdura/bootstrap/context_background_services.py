@@ -19,7 +19,6 @@ from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
 from perdura.app.context_run_closing import ContextRunClosing
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.delivery_executor import DurableDeliveryExecutor
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.im_setup_restart import ConfiguredSetupAccounts
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
@@ -55,6 +54,7 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     ScopedIMRuntimeSupervisor,
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
+from perdura.infra.runtime.outbound_sends import OutboundSends
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.infra.runtime.webhook_delivery_supervisor import (
     DeferredCommittedWebhookIngressPlanner,
@@ -84,7 +84,7 @@ def compose_context_observers(
     context_configurations: ContextRuntimeQueries,
     plugin_library_runtime: ContextHostRuntime,
     schedule: DurableScheduleExecutor,
-    delivery: DurableDeliveryExecutor,
+    outbound: OutboundSends,
     ingress: CommunicationIngressService,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
     shutdown_deadline: float,
@@ -101,7 +101,7 @@ def compose_context_observers(
         conversations=plugin_library_runtime.conversations,
         subscription_factory=context_actors.subscribe,
         schedule_reconciler=schedule,
-        delivery_catch_up=CommunicationCatchUp(inbound=ingress, outbound=delivery),
+        communication=CommunicationCatchUp(inbound=ingress, outbound=outbound),
         schedule_clock=SystemScheduleClock(),
         operation_recovery=RecordedOperationRecovery(
             runtime=plugin_library_runtime,

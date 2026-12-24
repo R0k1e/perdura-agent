@@ -24,14 +24,19 @@ The receive fact has an internal delivery identity; Agent-visible
 A reply routes through the canonical Channel owner. This introduces no
 second communication POST or durable queue.
 
-An outbound send first commits the canonical communication and delivery facts.
-The provider attempt runs as a post-commit effect. Success or failure is then
-committed as a typed terminal delivery Message. Provider retries use the exact
-finite policy declared by that provider and persisted schedule Messages.
+An outbound send is one Operation. The commit that posts the Message requests one
+Operation for each external recipient; a Dashboard recipient has none, because
+storing the Message delivers it. One loop per Host starts each requested send and
+records its end on the same Operation. An attempt that certainly did not arrive
+returns the Operation to requested with the time of its next attempt, within the
+finite policy the provider declares. A send that may have arrived ends as unknown
+and is never made again, also for a provider that promises idempotency; an attempt
+a stop cut off ends the same way. The pause that spares a failing provider is
+kept in memory only.
 
 What a posted Message's provider delivery has reached is read in one place,
-`sent_message_delivery` over the Context's delivery records: not routed, pending,
-delivered, or failed with the abandoned delivery's recorded error. A delivery
+`sent_message_delivery` over the Operations of the Message: not routed, pending,
+delivered, or failed with the recorded error of the send. A delivery
 is delivered only on the provider's acknowledgement, which every adapter states
 by naming the message it sent. The channel send receipt states its delivery
 fields from that reading, and IM activation states its verification greeting
@@ -40,7 +45,7 @@ its way is `attached_verification_pending`, and an abandoned greeting is its
 recorded cause. A Host provider posts and reads an execution-owned Message through
 `RunOwnedOperationPort.post_owned_message` and `owned_message_delivery`: the
 MessageId is derived from the owning execution, the Channel and that identity, so the Message is found without reading Channel history.
-Activation owns its greeting this way, one generation per abandoned delivery.
+Activation owns its greeting this way, one generation per failed send.
 
 Dashboard delivery and an external provider delivery are distinct recipients.
 A dashboard projection does not prove that an IM or email provider accepted the
@@ -317,17 +322,19 @@ delegated result no coroutine awaits.
 
 - [`perdura.kernel.communication`](../../packages/perdura/src/perdura/kernel/communication/)
   owns Channel and communication state.
-- [`perdura.kernel.delivery`](../../packages/perdura/src/perdura/kernel/delivery/) owns
-  delivery state and scheduling decisions.
-- [`perdura.app.delivery_executor`](../../packages/perdura/src/perdura/app/delivery_executor.py)
-  owns application-level delivery execution.
+- [`perdura.kernel.delivery`](../../packages/perdura/src/perdura/kernel/delivery/) reads
+  the sends of a Context from its Operations and states how each one ended.
+- [`perdura.infra.runtime.outbound_sends`](../../packages/perdura/src/perdura/infra/runtime/outbound_sends.py)
+  is the loop that makes the sends.
+- [`perdura.app.provider_request`](../../packages/perdura/src/perdura/app/provider_request.py)
+  resolves what one attempt gives its provider.
 - [`perdura.infra.runtime.provider_delivery`](../../packages/perdura/src/perdura/infra/runtime/provider_delivery.py)
   owns provider adapter execution.
 
 ## Dependencies and downstream consumers
 
 Delivery consumes committed communication facts, Endpoint/Channel membership,
-provider declarations, schedules, immutable Resources, and secret references.
+provider declarations, immutable Resources, and secret references.
 Agent handles, Dashboard projections, external providers, and recovery consume the
 same canonical lifecycle.
 
@@ -347,7 +354,7 @@ persistence. Gateway plans cannot redefine canonical delivery state.
 
 ## Operations
 
-Provider delivery follows persisted finite attempt policy. An absent terminal
-provider result remains explicit durable evidence; Dashboard receipt and
-provider acceptance are never conflated. Operator diagnosis starts from the
-delivery Messages and correlated request identity.
+A send follows the finite attempt policy of its provider. A send without a known
+end is recorded as unknown; Dashboard receipt and provider acceptance are never
+conflated. Operator diagnosis starts from the send's Operation, whose id every
+attempt gives the provider as its idempotency key.

@@ -17,7 +17,6 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.communication_state import complete_communication
 from helpers.config_service import (
     TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS,
     build_test_config_service,
@@ -47,7 +46,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.delivery import DeliveryErrorCategory, DeliveryPolicy
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
     context_endpoint_id,
@@ -97,15 +95,12 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.abi.plugin.resource import MediaType
-from perdura.abi.plugin.security import SecretResolverPort
 from perdura.abi.plugin.surfaces import PluginSurface
 from perdura.abi.plugin.webhook import (
     WEBHOOK_DELIVERY_RECEIVED,
     WebhookDeliveryReceived,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.config.experiment import ExperimentConfig
-from perdura.app.delivery_executor import DurableDeliveryExecutor
 from perdura.app.gateway_ingress_use_cases import normalize_im_event
 from perdura.app.gateway_session_use_cases import (
     GatewaySessionUseCases,
@@ -124,7 +119,6 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.infra.runtime.delivery_observer import DeliveryAdvanceSignal
 from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.setup.gateway_sessions import GatewaySetupSessionRegistry
@@ -136,10 +130,7 @@ from perdura.kernel.communication.messages import (
     ENDPOINT_REGISTERED,
     MEMBER_ADDED,
     ChannelCreated,
-    DeliveryTargetKind,
     EndpointRegistered,
-    HostControlDeliveryBinding,
-    ImDeliveryTarget,
     MemberAdded,
     MessagePosted,
 )
@@ -160,29 +151,7 @@ from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.communication.reducer import (
     CommunicationState,
     CommunicationTransitionError,
-    EndpointProjection,
     reduce_communication,
-)
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.commands import (
-    RECORD_OUTCOME,
-    START_ATTEMPT,
-    AcknowledgedDeliveryOutcome,
-    RecordDeliveryOutcome,
-    StartDeliveryAttempt,
-    decide_record_outcome,
-    decide_start_attempt,
-)
-from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
-)
-from perdura.kernel.delivery.reducer import (
-    reduce_delivery_attempted,
-    reduce_delivery_failed,
-    reduce_delivery_succeeded,
 )
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.webhooks import (
@@ -192,7 +161,6 @@ from perdura.kernel.instance.webhooks import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.plugins.builtin.feishu.adapter import (
     FeiShuAdapter,
@@ -207,7 +175,6 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -689,148 +656,8 @@ def test_ingress_admits_group_traffic_and_marks_who_it_addresses() -> None:
         normalize_im_event(_profile(), self_authored, occurred_at=OccurredAt(1.0))
 
 
-@pytest.mark.anyio
-async def test_egress_uses_bounded_timeout_backoff_retry_and_one_final_outcome() -> (
-    None
-):
-    # product-budget: the delivery policy whose retry schedule is under test
-    policy = DeliveryPolicy(
-        timeout_seconds=0.05, max_attempts=3, backoff_seconds=(2.0, 5.0)
-    )
-    assert policy.bulkhead_max_concurrency >= 1
-    assert policy.breaker_failure_threshold >= 1
-    assert policy.retry_delay_after(1) == 2.0
-    assert policy.retry_delay_after(2) == 5.0
-    assert policy.retry_delay_after(3) is None
-
-    runtime = _InteractionDeliveryRuntime(
-        state=_text_delivery_state(), policy=policy, record_failures=True
-    )
-    await DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda target: _StallingProvider(),
-        resources=_NoResources(),
-        delivery_policies=lambda name, *, state, target: policy,
-        prepare_delivery=_prepare_delivery,
-        secret_resolvers=_unexpected_secret_resolver,
-    ).catch_up(_CONTEXT_ID)
-
-    record = runtime.state.delivery.require(DeliveryId("delivery-interaction-1"))
-    assert record.provider_receipt is None
-    assert record.last_error is not None
-    assert record.last_error.category is DeliveryErrorCategory.TIMEOUT
-    assert record.phase is DeliveryPhase.RETRY_WAIT
-    assert [command.name for command in runtime.commands] == [
-        START_ATTEMPT,
-        RECORD_OUTCOME,
-    ]
-
-
-class _StallingProvider:
-    """Provider whose attempt outlives the delivery policy timeout budget."""
-
-    @property
-    def supports_idempotency(self) -> bool:
-        return True
-
-    async def send(self, request: object, *, idempotency_key: str) -> object:
-        del request, idempotency_key
-        await anyio.sleep(30)
-        raise AssertionError("a bounded delivery attempt must not run to completion")
-
-
 _CONTEXT_ID = ContextId("gateway-context")
 _RUN_ID = RunId("gateway-run")
-
-
-def _agent_endpoint() -> CommunicationEndpoint:
-    return CommunicationEndpoint(
-        endpoint_id=context_endpoint_id(_CONTEXT_ID),
-        descriptor=ContextEndpointDescriptor(
-            kind=EndpointKind.CONTEXT,
-            context_id=_CONTEXT_ID,
-            display_name="Agent",
-            role="assistant",
-            driver=LlmDriverSpec(description="delivery test"),
-        ),
-    )
-
-
-def _context_delivery_state(
-    posted: PostedCommunicationMessage,
-    *,
-    delivery_id: DeliveryId,
-) -> ContextState:
-    return ContextState(
-        record=ContextRecord(
-            context_id=_CONTEXT_ID,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Gateway delivery",
-            instructions="",
-            opened_message_id=MessageId("context-opened"),
-        ),
-        communication=complete_communication(
-            endpoints=(
-                EndpointProjection(
-                    endpoint=_agent_endpoint(), registered_at=OccurredAt(0.0)
-                ),
-                EndpointProjection(
-                    endpoint=CommunicationEndpoint(
-                        endpoint_id=im_session_endpoint_id(
-                            _PLATFORM, _CONNECTION, _CHAT
-                        ),
-                        descriptor=ImEndpointDescriptor(
-                            kind=EndpointKind.IM,
-                            platform=_PLATFORM,
-                            connection=_CONNECTION,
-                            session=_CHAT,
-                            name="Session",
-                            owner_context_id=_CONTEXT_ID,
-                            profile_id=None,
-                            profile_owner=None,
-                        ),
-                    ),
-                    registered_at=OccurredAt(0.0),
-                ),
-            ),
-            messages=(posted,),
-        ),
-        delivery=DeliveryState(
-            deliveries=(
-                DeliveryRecord(
-                    delivery_id=delivery_id,
-                    message_id=posted.message_id,
-                    endpoint_id=im_session_endpoint_id(_PLATFORM, _CONNECTION, _CHAT),
-                    provider_target=ImDeliveryTarget(
-                        binding=HostControlDeliveryBinding(),
-                        kind=DeliveryTargetKind.IM,
-                        provider=_PLATFORM,
-                        chat_id=_CHAT,
-                        profile_id=None,
-                        profile_owner=None,
-                    ),
-                ),
-            )
-        ),
-    )
-
-
-def _text_delivery_state() -> ContextState:
-    posted = PostedCommunicationMessage(
-        message_id=MessageId("request-1"),
-        channel_id=ChannelId("channel-1"),
-        sender_endpoint_id=context_endpoint_id(_CONTEXT_ID),
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="ping"),
-        attachments=(),
-        reply_to=None,
-        occurred_at=OccurredAt(1.0),
-        origin=None,
-    )
-    return _context_delivery_state(
-        posted,
-        delivery_id=DeliveryId("delivery-interaction-1"),
-    )
 
 
 def test_setup_state_refresh_and_cancel_share_one_instance_scoped_session(
@@ -959,12 +786,8 @@ async def test_email_agent_setup_rejects_incomplete_fields_before_secret_write(
     assert harness.actor.read_state().settings.secret_bindings == ()
 
 
-@pytest.mark.anyio
-async def test_pending_interaction_delivers_once_and_rejects_duplicate_postbacks() -> (
-    None
-):
+def test_an_interaction_takes_one_answer() -> None:
     request_message = MessageId("request-1")
-    delivery_id = DeliveryId("delivery-interaction-1")
     posted = PostedCommunicationMessage(
         message_id=request_message,
         channel_id=ChannelId("channel-1"),
@@ -998,24 +821,6 @@ async def test_pending_interaction_delivers_once_and_rejects_duplicate_postbacks
         occurred_at=OccurredAt(1.0),
         origin=None,
     )
-    state = _context_delivery_state(posted, delivery_id=delivery_id)
-    runtime = _InteractionDeliveryRuntime(state=state)
-    provider = _InteractionProvider()
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda target: provider,
-        resources=_NoResources(),
-        delivery_policies=lambda name, *, state, target: runtime.policy,
-        prepare_delivery=_prepare_delivery,
-        secret_resolvers=_unexpected_secret_resolver,
-    )
-
-    await executor.catch_up(_CONTEXT_ID)
-    await executor.catch_up(_CONTEXT_ID)
-
-    assert len(provider.requests) == 1
-    assert runtime.state.delivery.require(delivery_id).phase is DeliveryPhase.SUCCEEDED
-
     responded = reduce_communication(
         _interaction_channel_state(posted),
         _interaction_response_message("response-1", request_message, 2.0),
@@ -1033,97 +838,6 @@ async def test_pending_interaction_delivers_once_and_rejects_duplicate_postbacks
                 "response-3", request_message, 4.0, mismatched=True
             ),
         )
-
-
-@dataclass
-class _InteractionDeliveryRuntime:
-    state: ContextState
-    policy: DeliveryPolicy = field(
-        # product-budget: the delivery policy the stub runtime declares to the product
-        default_factory=lambda: DeliveryPolicy(
-            timeout_seconds=5.0, max_attempts=1, backoff_seconds=()
-        )
-    )
-    record_failures: bool = False
-    commands: list[Command] = field(default_factory=list)
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == _CONTEXT_ID
-        return self.state
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(10.0)
-
-    def new_deadline(self) -> LocalDeadline:
-        return actor_test_deadline()
-
-    async def submit(
-        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
-    ) -> AppendReceipt:
-        assert context_id == _CONTEXT_ID
-        del deadline
-        self.commands.append(command)
-        delivery = self.state.delivery
-        if command.name == START_ATTEMPT:
-            delivery = reduce_delivery_attempted(
-                delivery,
-                decide_start_attempt(
-                    StartDeliveryAttempt.model_validate(command.data),
-                    delivery,
-                    self.policy,
-                ),
-            )
-        elif command.name == RECORD_OUTCOME:
-            decision = decide_record_outcome(
-                RecordDeliveryOutcome.model_validate(command.data),
-                delivery,
-                self.policy,
-            )
-            if decision.succeeded is not None:
-                delivery = reduce_delivery_succeeded(delivery, decision.succeeded)
-            if decision.failed is not None:
-                delivery = reduce_delivery_failed(delivery, decision.failed)
-        else:
-            raise AssertionError(f"unexpected command; name={command.name!r}")
-        self.state = self.state.model_copy(update={"delivery": delivery})
-        return _receipt(f"committed-{len(self.commands)}")
-
-
-class _NoResources:
-    async def read(self, context_id: ContextId, record: object) -> bytes:
-        del context_id, record
-        raise AssertionError("an interaction request carries no attachments")
-
-
-async def _prepare_delivery(state: ContextState, target: object) -> None:
-    del state, target
-
-
-async def _unexpected_secret_resolver(
-    state: ContextState,
-    run_id: RunId | None,
-) -> SecretResolverPort:
-    del state, run_id
-    raise AssertionError("These delivery cases carry no secret references")
-
-
-class _InteractionProvider:
-    def __init__(self) -> None:
-        self.requests: list[object] = []
-
-    @property
-    def supports_idempotency(self) -> bool:
-        return True
-
-    async def send(
-        self, request: object, *, idempotency_key: str
-    ) -> AcknowledgedDeliveryOutcome:
-        del idempotency_key
-        self.requests.append(request)
-        return AcknowledgedDeliveryOutcome(receipt={"receipt_id": "provider-card-1"})
 
 
 def _interaction_channel_state(
@@ -1543,26 +1257,6 @@ async def test_completed_profile_is_discoverable_without_restart_and_receives_in
     assert tuple(item.session_id for item in sessions.sessions(platform=_PLATFORM)) == (
         str(im_session_endpoint_id(_PLATFORM, _CONNECTION, _CHAT)),
     )
-
-
-@pytest.mark.anyio
-async def test_guided_observation_is_event_driven_rather_than_gateway_polling() -> None:
-    signal = DeliveryAdvanceSignal()
-
-    published = signal.publish(LogPosition(7))
-    received = await signal.receive()
-    assert received == LogPosition(7)
-    # Body-free redesign: the signal retains no queryable cursor state; each
-    # notification carries only its own position, so a fresh publish is
-    # received as that position rather than an accumulated cursor.
-    signal.publish(LogPosition(9))
-    assert await signal.receive() == LogPosition(9)
-
-    await signal.aclose()
-    after_close = signal.publish(LogPosition(8))
-
-    assert published.value_or("unset") is None
-    assert after_close.failure() is not None
 
 
 @pytest.mark.anyio

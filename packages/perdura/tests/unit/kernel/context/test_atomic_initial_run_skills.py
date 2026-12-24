@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import read_responsible, responsible_descriptor
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
@@ -125,7 +124,6 @@ async def _actor(root: Path, *, current_only: bool = False):
     for definition in context_command_definitions(
         message_definitions=definitions,
         skill_is_effective=_available,
-        delivery_policies=fixture_delivery_policy,
     ):
         commands.register(definition)
     commands.close()

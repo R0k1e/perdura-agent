@@ -22,7 +22,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.visibility_catalog import (
     install_context_message_visibility,
 )
-from perdura.kernel.delivery.definitions import DeliveryPolicyResolver
 from perdura.kernel.execution.file_shown_messages import (
     FILE_SHOWN_VISIBILITY,
     file_shown_message_definition,
@@ -61,7 +60,6 @@ class NativeContextArtifactsFactory:
     builtin_names: frozenset[PluginName]
     resource_dependencies: ResourceCommandDependencies
     skill_is_effective: SkillAvailability
-    delivery_policies: DeliveryPolicyResolver
     open_request: OpenRequestReader = no_open_request
 
     async def build(self) -> ContextActorArtifacts:
@@ -74,7 +72,6 @@ class NativeContextArtifactsFactory:
             *context_command_definitions(
                 message_definitions=messages,
                 skill_is_effective=self.skill_is_effective,
-                delivery_policies=self.delivery_policies,
                 open_request=self.open_request,
             ),
             *resource_command_definitions(

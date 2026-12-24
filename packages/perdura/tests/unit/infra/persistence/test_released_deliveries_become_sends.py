@@ -390,6 +390,11 @@ def test_sends_stand_in_the_order_their_messages_were_posted(
     names = [str(item["delivery_id"]) for item in _DELIVERIES]
     assert [key for key in after if key in names] == names
     assert [key for key in after if key not in names] == before
+    current = [
+        item.key for item in released_records(released, "context.current_operation")
+    ]
+    assert current == [key for key in after if key in current]
+    assert set(names) <= set(current)
 
 
 def test_the_sender_has_one_unread_notice_for_each_unknown_end(

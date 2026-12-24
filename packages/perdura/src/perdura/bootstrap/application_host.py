@@ -82,13 +82,11 @@ from perdura.app.context_runtime_queries import (
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.dashboard_search import DashboardSearchUseCases
-from perdura.app.delivery_executor import (
-    ContextDeliveryResourceReader,
-    DurableDeliveryExecutor,
+from perdura.app.diagnostics_queries import DiagnosticsQueries
+from perdura.app.email_connection_restore import (
     restore_email_connections,
     retry_email_restores,
 )
-from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.event_use_cases import EventUseCases
 from perdura.app.file_use_cases import FileUseCases
@@ -122,6 +120,7 @@ from perdura.app.plugin_host.setup_config_binding import SetupPluginConfigs
 from perdura.app.plugin_host.status import PluginStatus
 from perdura.app.plugin_port_use_cases import PluginPortRuntime, PluginPortUseCases
 from perdura.app.provider_configuration_service import ProviderConfigurationService
+from perdura.app.provider_request import ContextDeliveryResourceReader
 from perdura.app.runtime_availability import InstanceRootUnavailableError
 from perdura.app.schedule_executor import DurableScheduleExecutor
 from perdura.app.settings_use_cases import SettingsUseCases, remember_always_allow
@@ -298,6 +297,7 @@ from perdura.infra.runtime.instance_lifecycle import (
 from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.message_history import LocalMessageHistoryReads
+from perdura.infra.runtime.outbound_sends import OutboundSends
 from perdura.infra.runtime.permission_rule_migration import (
     migrate_stored_permission_rules,
 )
@@ -1709,12 +1709,11 @@ async def _open_instance_runtime_capabilities(
                     email=email,
                     gateway_specs=registry.list_gateway_specs(),
                 ).build()
-                delivery = DurableDeliveryExecutor(
+                outbound = OutboundSends(
                     runtime=context.runtime,
                     providers=providers,
                     resources=ContextDeliveryResourceReader(context.runtime),
-                    delivery_policies=context.runtime.transports,
-                    prepare_delivery=context.runtime.transports.prepare,
+                    transports=context.runtime.transports,
                     secret_resolvers=delivery_secrets,
                 )
                 (
@@ -1754,7 +1753,6 @@ async def _open_instance_runtime_capabilities(
                 )
                 schedule = DurableScheduleExecutor(
                     runtime=context.runtime,
-                    deliveries=delivery,
                     diagnostic_sink=runtime_diagnostic_sink,
                     clock=SystemScheduleClock().now,
                     idle_maintenance=context.runtime.conversations.reconcile_idle_maintenance,
@@ -1815,7 +1813,7 @@ async def _open_instance_runtime_capabilities(
                     context_configurations=context.configurations,
                     plugin_library_runtime=context.runtime,
                     schedule=schedule,
-                    delivery=delivery,
+                    outbound=outbound,
                     ingress=CommunicationIngressService(
                         context.runtime,
                         workspaces=inbound_workspaces,

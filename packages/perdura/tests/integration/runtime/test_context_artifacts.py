@@ -8,7 +8,6 @@ from pathlib import Path
 from threading import Event
 
 import pytest
-from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
 from helpers.instance_state import build_empty_instance_state
@@ -138,7 +137,6 @@ async def test_real_resource_admission_and_restart_use_native_context_artifacts(
     content = ContentAddressedResourceStore(tmp_path / "content")
     artifacts = NativeContextArtifactsFactory(
         skill_is_effective=lambda run, plugin, name: False,
-        delivery_policies=fixture_delivery_policy,
         execution_config=ExecutionConfig(runtime_operation_timeout_seconds=5),
         instance_state=lambda: instance,
         builtin_names=frozenset(),

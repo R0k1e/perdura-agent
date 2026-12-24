@@ -23,7 +23,6 @@ from perdura.app.context_plugin_use_cases import ContextPluginUseCases
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.file_use_cases import FileUseCases
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
@@ -56,7 +55,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,
 )
 from perdura.infra.runtime.context_artifacts import NativeContextArtifactsFactory
-from perdura.infra.runtime.context_delivery_targets import ContextDeliveryTargets
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
 from perdura.infra.runtime.context_external_creation import LocalExternalContextCreation
 from perdura.infra.runtime.context_files import LocalContextFileRuntime
@@ -95,7 +93,6 @@ from helpers.builtin_plugins import (
     register_builtin_plugin,
 )
 from helpers.config_service import build_test_config_service
-from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import responsible_descriptor
 from helpers.external_context_bootstrap import _refuse_egress, _RejectAgent
 from helpers.historical_step_commands import historical_step_writes
@@ -223,7 +220,6 @@ async def native_external_runs(
     *,
     recover=False,
     interrupt_before_activation=False,
-    delivery_policies=fixture_delivery_policy,
     execution_config: ExecutionConfig | None = None,
     capabilities=(),
     builtin_plugins: tuple[str, ...] = (),
@@ -330,7 +326,6 @@ async def native_external_runs(
                             control, configuration=configuration
                         )
                     ),
-                    delivery_policies=delivery_policies,
                 )
                 async with ContextSupervisor(
                     diagnostics=diagnostics,
@@ -358,21 +353,12 @@ async def native_external_runs(
                         configurations=configurations,
                         bindings=registry,
                     )
-                    transports = ContextTransportPreparation(
-                        instance_state=lambda: actor.state,
-                        instance_policies=registry.resolve_delivery_policy,
-                        targets=ContextDeliveryTargets(contexts),
-                        configurations=configurations,
-                        coordinator=coordinator,
-                    )
                     command_type = (
                         _InterruptBeforeActivation
                         if interrupt_before_activation
                         else ContextCommandAdmission
                     )
-                    commands = command_type(
-                        actors=contexts, coordinator=coordinator, transports=transports
-                    )
+                    commands = command_type(actors=contexts, coordinator=coordinator)
                     if isinstance(commands, _InterruptBeforeActivation):
                         commands.interrupted = False
                     resources = ContextResourceServices(

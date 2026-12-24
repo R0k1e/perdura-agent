@@ -58,7 +58,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.sends import sends
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
@@ -162,8 +162,8 @@ async def _accepted_mail(
     def email_records(state: ContextState):
         return tuple(
             item
-            for item in state.delivery.deliveries
-            if isinstance(item.provider_target, EmailDeliveryTarget)
+            for item in sends(state.operations).values()
+            if isinstance(item.delivery.provider_target, EmailDeliveryTarget)
         )
 
     try:
@@ -172,14 +172,11 @@ async def _accepted_mail(
             context_id=owner,
             what=what,
             predicate=lambda state: any(
-                item.last_error is not None for item in email_records(state)
+                item.error is not None for item in email_records(state)
             )
             or (
                 len(email_records(state)) == count
-                and all(
-                    item.phase is DeliveryPhase.SUCCEEDED
-                    for item in email_records(state)
-                )
+                and all(item.delivered for item in email_records(state))
             ),
         )
     except AssertionError as error:
@@ -187,9 +184,11 @@ async def _accepted_mail(
             f"{what}: {describe_context_progress(host_server_state(host.app).services.runtime.resident_state(ContextId(owner)))}"
         ) from error
     records = email_records(observed)
-    assert len(records) == count and all(
-        item.phase is DeliveryPhase.SUCCEEDED for item in records
-    ), what + ": " + json.dumps([item.model_dump(mode="json") for item in records])
+    assert len(records) == count and all(item.delivered for item in records), (
+        what
+        + ": "
+        + json.dumps([item.operation.model_dump(mode="json") for item in records])
+    )
     await smtp.until(lambda: len(smtp.accepted_messages) == count, what=what)
 
 

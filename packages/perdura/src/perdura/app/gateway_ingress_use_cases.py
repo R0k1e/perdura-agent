@@ -115,7 +115,7 @@ from perdura.kernel.context.permissions import (
     record_answer_grants,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.sends import sends
 from perdura.kernel.instance.im_discovery import RESERVE_IM_DISCOVERY
 from perdura.kernel.instance.im_discovery_models import (
     IMDiscoveryRecord,
@@ -676,8 +676,8 @@ class CommunicationIngressService:
         candidates = []
         for context_id in self._candidate_context_ids():
             state = await self._runtime.snapshot(context_id)
-            for record in state.delivery.deliveries:
-                target = record.provider_target
+            for send in sends(state.current_operations).values():
+                target = send.delivery.provider_target
                 if (
                     not isinstance(target, ImDeliveryTarget)
                     or not isinstance(target.binding, PreparedAccountDeliveryBinding)
@@ -701,7 +701,7 @@ class CommunicationIngressService:
                         if (
                             isinstance(identity, IMActivationIdentity)
                             and identity.delivery is not None
-                            and identity.delivery.message_id == record.message_id
+                            and identity.delivery.message_id == send.message_id
                         ):
                             waiting.append(operation)
                     elif (
@@ -709,7 +709,7 @@ class CommunicationIngressService:
                     ):
                         # The queued send can run before its Handle submission. Its exact
                         # source operation already admitted this person and binding.
-                        message = state.communication.find_message(record.message_id)
+                        message = state.communication.find_message(send.message_id)
                         if message is None:
                             continue
                         if operation.run_id is None:
@@ -1590,12 +1590,11 @@ def _delivered_outbound_message_id(
     if provider_reply is None:
         return None
     matches = tuple(
-        record
-        for record in state.delivery.deliveries
-        if record.endpoint_id == endpoint_id
-        and record.phase is DeliveryPhase.SUCCEEDED
-        and record.provider_receipt is not None
-        and record.provider_receipt.receipt_id == provider_reply
+        send
+        for send in sends(state.current_operations).values()
+        if send.delivery.endpoint_id == endpoint_id
+        and send.receipt is not None
+        and send.receipt.receipt_id == provider_reply
     )
     if len(matches) > 1:
         raise RuntimeError(

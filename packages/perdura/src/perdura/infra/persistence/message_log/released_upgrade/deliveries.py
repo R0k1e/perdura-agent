@@ -23,7 +23,6 @@ import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
 from hashlib import sha256
-from itertools import chain
 from typing import Literal, NamedTuple
 
 from perdura.abi.notice.message_name import parse_message_name
@@ -53,7 +52,7 @@ _INPUTS = "context.inbox_entry"
 _SETTLED_INPUTS = "context.inbox_settled"
 # Every Operation in the order it was asked for, and the ones still open again.
 _OPERATIONS = "context.operation"
-_OPEN_OPERATIONS = "context.current_operation"
+_CURRENT_OPERATIONS = "context.current_operation"
 
 _REQUESTED = "communication.delivery_requested"
 _DELIVERED = "communication.delivery_succeeded"
@@ -456,7 +455,11 @@ def _end_interrupted(
     connection.execute(
         "UPDATE actor_state_root SET position = (SELECT max(seq) FROM message_log)"
     )
-    _add_behind(connection, _INPUTS, notices)
+    held = [
+        (record.key, record.fields) for record in released_records(connection, _INPUTS)
+    ]
+    drop_partition(connection, _INPUTS)
+    add_partition(connection, _INPUTS, [*held, *notices], changed=_position(connection))
 
 
 def _append_end(
@@ -539,44 +542,26 @@ def _add_operations(connection: sqlite3.Connection, sends: Iterable[_Send]) -> N
         (send.asked, record_key(str(send.operation["operation_id"])), send.operation)
         for send in ordered
     ]
-    position = _position(connection)
-    drop_partition(connection, _OPERATIONS)
-    add_partition(
-        connection,
-        _OPERATIONS,
-        [
-            (key, body)
-            for _asked, key, body in heapq.merge(held, added, key=lambda item: item[0])
-        ],
-        changed=position,
-    )
-    _add_behind(
-        connection,
-        _OPEN_OPERATIONS,
-        [(key, body) for _asked, key, body in added if body["phase"] != "settled"],
-    )
-
-
-def _add_behind(
-    connection: sqlite3.Connection,
-    partition: str,
-    records: list[tuple[str, StoredJson]],
-) -> None:
-    """Add records behind the ones a partition holds, if it holds any."""
-
-    if not records:
-        return
-    held = [
-        (record.key, record.fields)
-        for record in released_records(connection, partition)
+    everything = [
+        (key, body)
+        for _asked, key, body in heapq.merge(held, added, key=lambda item: item[0])
     ]
-    drop_partition(connection, partition)
-    add_partition(
-        connection,
-        partition,
-        tuple(chain(held, records)),
-        changed=_position(connection),
-    )
+    # A Message reads its send after the end too, so each send stays current.
+    current = {
+        record.key: record.fields
+        for record in released_records(connection, _CURRENT_OPERATIONS)
+    } | {key: body for _asked, key, body in added}
+    position = _position(connection)
+    for partition, records in (
+        (_OPERATIONS, everything),
+        # Its readers expect these in the same order.
+        (
+            _CURRENT_OPERATIONS,
+            [(key, current[key]) for key, _body in everything if key in current],
+        ),
+    ):
+        drop_partition(connection, partition)
+        add_partition(connection, partition, records, changed=position)
 
 
 def _position(connection: sqlite3.Connection) -> LogPosition:

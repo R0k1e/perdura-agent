@@ -7,13 +7,20 @@ from dataclasses import dataclass, field
 import httpx
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.communication_state import complete_communication
 from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
 from helpers.instance_rows import after_commands, instance_rows, run_command
 from helpers.instance_state import (
     build_empty_instance_settings,
 )
+from helpers.outbound_sends import (
+    SENDING_CONTEXT,
+    SendingContexts,
+    requested_send,
+    sending_context,
+    sending_host,
+)
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import Message
 from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
@@ -38,7 +45,6 @@ from perdura.abi.plugin.email_credentials import (
 )
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
-    context_endpoint_id,
     im_session_endpoint_id,
 )
 from perdura.abi.plugin.gateway import (
@@ -60,18 +66,13 @@ from perdura.abi.plugin.messaging_identity import (
     email_account_from_profile,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.abi.plugin.security import SecretBindingMetadata, SecretResolverPort
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.abi.plugin.webhook import WebhookIMSource
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.app.delivery_executor import (
-    DeliveryProviderRequest,
-    DurableDeliveryExecutor,
-    ProviderDeliveryPort,
-)
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
-from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.app.plugin_host.secret_resolver import SecretResolver
+from perdura.app.provider_request import FailedAttempt, ProviderSendRequest, SendAttempt
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.app.webhook_ingress_saga import (
     CommittedWebhookIngressSaga,
@@ -94,7 +95,6 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
     MessageContentKind,
-    PostedCommunicationMessage,
     TextMessageContent,
 )
 from perdura.kernel.communication.reducer import (
@@ -104,42 +104,7 @@ from perdura.kernel.communication.reducer import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.scheduling.models import (
-    DeliveryRetryTarget,
-    ScheduleFired,
-    SchedulePurpose,
-    ScheduleRegistered,
-)
-from perdura.kernel.context.scheduling.reducer import (
-    reduce_schedule_fired,
-    reduce_schedule_registered,
-)
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.commands import (
-    FIRE_RETRY,
-    RECORD_OUTCOME,
-    START_ATTEMPT,
-    AcknowledgedDeliveryOutcome,
-    FailedDeliveryOutcome,
-    FireDeliveryRetry,
-    RecordDeliveryOutcome,
-    StartDeliveryAttempt,
-    decide_fire_retry,
-    decide_record_outcome,
-    decide_start_attempt,
-)
-from perdura.kernel.delivery.models import (
-    DeliveryAbandonReason,
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
-)
-from perdura.kernel.delivery.reducer import (
-    reduce_delivery_abandoned,
-    reduce_delivery_attempted,
-    reduce_delivery_failed,
-    reduce_delivery_succeeded,
-)
 from perdura.kernel.instance.gateways import InstanceGatewayState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.webhooks import (
@@ -156,8 +121,6 @@ from perdura.plugins.builtin.telegram.provider import build_provider_spec
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
-    EndpointId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -488,199 +451,6 @@ async def test_gateway_ingress_routes_to_a_healthy_context_while_an_unrelated_co
     assert runtime.context_commands[0][0] == ContextId("healthy-context")
 
 
-class _Resources:
-    async def read(self, context_id: ContextId, record: object) -> bytes:
-        del context_id, record
-        raise AssertionError("a delivery without attachments must not read resources")
-
-
-class _SuccessfulProvider(ProviderDeliveryPort):
-    def __init__(self) -> None:
-        self.requests: list[tuple[DeliveryProviderRequest, str]] = []
-
-    @property
-    def supports_idempotency(self) -> bool:
-        return True
-
-    async def send(
-        self,
-        request: DeliveryProviderRequest,
-        *,
-        idempotency_key: str,
-    ) -> AcknowledgedDeliveryOutcome:
-        self.requests.append((request, idempotency_key))
-        return AcknowledgedDeliveryOutcome(receipt={"receipt_id": "provider-1"})
-
-
-class _DeliveryRuntime:
-    def __init__(self) -> None:
-        self.now = OccurredAt(10.0)
-        # product-budget: the delivery policy the stub runtime declares to the product
-        self.policy = DeliveryPolicy(
-            timeout_seconds=1.0,
-            max_attempts=1,
-            backoff_seconds=(),
-        )
-        posted = PostedCommunicationMessage.model_validate(
-            {
-                "message_id": "message-1",
-                "channel_id": "channel-1",
-                "sender_endpoint_id": str(
-                    context_endpoint_id(ContextId("delivery-context"))
-                ),
-                "content": {"kind": "text", "text": "hello"},
-                "attachments": [],
-                "reply_to": None,
-                "occurred_at": 1.0,
-                "origin": None,
-            }
-        )
-        record = DeliveryRecord(
-            delivery_id=DeliveryId("delivery-1"),
-            message_id=posted.message_id,
-            endpoint_id=EndpointId("im:telegram:main:chat-1"),
-            provider_target=ImDeliveryTarget(
-                kind=DeliveryTargetKind.IM,
-                provider="telegram",
-                chat_id="chat-1",
-                profile_id=gateway_profile_id(
-                    IMProfileOwner.instance(), "telegram", "main"
-                ),
-                profile_owner=IMProfileOwner.instance(),
-                binding=prepared_im_delivery_binding(
-                    owner=IMProfileOwner.instance(),
-                    platform="telegram",
-                    name="main",
-                    identity=_DELIVERY_IDENTITY,
-                ),
-            ),
-        )
-        context_id = ContextId("delivery-context")
-        self.state = ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Delivery owner",
-                instructions="",
-                opened_message_id=MessageId("delivery-context-opened"),
-            ),
-            communication=complete_communication(messages=(posted,)),
-            delivery=DeliveryState(deliveries=(record,)),
-        )
-        self.commands: list[Command] = []
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == self.state.record.context_id
-        return self.state
-
-    def command_time(self) -> OccurredAt:
-        return self.now
-
-    def new_deadline(self) -> LocalDeadline:
-        return actor_test_deadline()
-
-    async def submit(
-        self,
-        context_id: ContextId,
-        command: Command,
-        *,
-        deadline: LocalDeadline,
-    ) -> AppendReceipt:
-        assert context_id == self.state.record.context_id
-        self.commands.append(command)
-        delivery = self.state.delivery
-        schedules = self.state.schedules
-        if command.name == START_ATTEMPT:
-            start = StartDeliveryAttempt.model_validate(command.data)
-            delivery = reduce_delivery_attempted(
-                delivery,
-                decide_start_attempt(start, delivery, self.policy),
-            )
-        if command.name == FIRE_RETRY:
-            retry = FireDeliveryRetry.model_validate(command.data)
-            schedules = reduce_schedule_fired(
-                schedules,
-                ScheduleFired(schedule_id=retry.schedule_id, fired_at=retry.fired_at),
-            )
-            delivery = reduce_delivery_attempted(
-                delivery, decide_fire_retry(retry, delivery, self.policy).attempted
-            )
-        if command.name == RECORD_OUTCOME:
-            outcome = RecordDeliveryOutcome.model_validate(command.data)
-            decision = decide_record_outcome(outcome, delivery, self.policy)
-            if decision.succeeded is not None:
-                delivery = reduce_delivery_succeeded(delivery, decision.succeeded)
-            if decision.failed is not None:
-                delivery = reduce_delivery_failed(delivery, decision.failed)
-            if decision.abandoned is not None:
-                delivery = reduce_delivery_abandoned(
-                    delivery, decision.abandoned, at=self.command_time()
-                )
-            if decision.retry_registration is not None:
-                intent = decision.retry_registration
-                assert outcome.retry_schedule_id is not None
-                schedules = reduce_schedule_registered(
-                    schedules,
-                    ScheduleRegistered(
-                        schedule_id=outcome.retry_schedule_id,
-                        purpose=SchedulePurpose.DELIVERY_RETRY,
-                        due_at=OccurredAt(outcome.occurred_at + intent.delay_seconds),
-                        target=DeliveryRetryTarget(
-                            delivery_id=intent.delivery_id,
-                            next_attempt=intent.next_attempt,
-                        ),
-                    ),
-                )
-        self.state = self.state.model_copy(
-            update={"delivery": delivery, "schedules": schedules}
-        )
-        position = LogPosition(len(self.commands))
-        return AppendReceipt(
-            first_position=position,
-            last_position=position,
-            message_ids=(MessageId(f"committed-{position}"),),
-        )
-
-
-async def _no_delivery_preparation(state: ContextState, target: object) -> None:
-    del state, target
-
-
-async def _empty_secret_resolver(
-    state: ContextState, run_id: RunId | None
-) -> SecretResolverPort:
-    del state, run_id
-    return SecretResolver(lambda _name: None)
-
-
-@pytest.mark.anyio
-async def test_durable_executor_calls_provider_once_for_one_attempt() -> None:
-    runtime = _DeliveryRuntime()
-    successful_provider = _SuccessfulProvider()
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda provider: successful_provider,
-        resources=_Resources(),
-        delivery_policies=lambda provider, *, state, target: runtime.policy,
-        prepare_delivery=_no_delivery_preparation,
-        secret_resolvers=_empty_secret_resolver,
-    )
-
-    await executor.catch_up(ContextId("delivery-context"))
-
-    assert len(successful_provider.requests) == 1
-    request, idempotency_key = successful_provider.requests[0]
-    assert request.attempt == 1
-    assert idempotency_key == "delivery-1:1"
-    assert runtime.state.delivery.require(DeliveryId("delivery-1")).phase is (
-        DeliveryPhase.SUCCEEDED
-    )
-
-
 @dataclass
 class _FailingIMRuntime:
     calls: list[IMSendRequest] = field(default_factory=list)
@@ -689,10 +459,6 @@ class _FailingIMRuntime:
     @property
     def permission_identity(self) -> IMAccountPermissionIdentity:
         return _DELIVERY_IDENTITY
-
-    def supports_idempotency(self, provider: str) -> bool:
-        del provider
-        return False
 
     async def send_delivery(
         self,
@@ -705,7 +471,7 @@ class _FailingIMRuntime:
         profile_owner: IMProfileOwner,
         interaction: Interaction | None,
         request_message_id: str,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> IMSendResult:
         require_fixture_im_account(expected_account, self.permission_identity)
         del (
@@ -720,6 +486,34 @@ class _FailingIMRuntime:
         )
         self.calls.append(request)
         raise self.error
+
+
+# product-budget: the delivery policy whose retry schedule is under test
+_THREE_TRIES = DeliveryPolicy(timeout_seconds=1, max_attempts=3, backoff_seconds=(2, 5))
+
+
+def _sending(error: Exception) -> tuple[SendingContexts, _FailingIMRuntime]:
+    owner = IMProfileOwner.instance()
+    target = ImDeliveryTarget(
+        kind=DeliveryTargetKind.IM,
+        provider="telegram",
+        chat_id="chat-1",
+        profile_id=gateway_profile_id(owner, "telegram", "main"),
+        profile_owner=owner,
+        binding=prepared_im_delivery_binding(
+            owner=owner, platform="telegram", name="main", identity=_DELIVERY_IDENTITY
+        ),
+    )
+    contexts = SendingContexts(sending_context(requested_send("1", target=target)))
+    return contexts, _FailingIMRuntime(error=error)
+
+
+def _providers(transport: _FailingIMRuntime) -> ProductionProviderDeliveryPortResolver:
+    return ProductionProviderDeliveryPortResolver(
+        im=transport,
+        email=_UnusedEmailRuntime(),
+        gateway_specs=(build_provider_spec(host_configured_egress),),
+    )
 
 
 _SEND_REQUEST = httpx.Request("POST", "https://provider.example/send")
@@ -772,81 +566,54 @@ _SEND_REQUEST = httpx.Request("POST", "https://provider.example/send")
         ),
     ),
 )
-async def test_durable_provider_failures_follow_finite_schedule(
+async def test_a_send_the_provider_refused_is_tried_on_its_schedule(
     error: Exception, category: DeliveryErrorCategory, delay: float
 ) -> None:
-    runtime = _DeliveryRuntime()
-    # product-budget: the delivery policy whose retry schedule is under test
-    runtime.policy = DeliveryPolicy(
-        timeout_seconds=1, max_attempts=3, backoff_seconds=(2, 5)
-    )
-    transport = _FailingIMRuntime(error=error)
-    providers = ProductionProviderDeliveryPortResolver(
-        im=transport,
-        email=_UnusedEmailRuntime(),
-        gateway_specs=(build_provider_spec(host_configured_egress),),
-    )
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=providers,
-        resources=_Resources(),
-        delivery_policies=lambda provider, *, state, target: runtime.policy,
-        prepare_delivery=_no_delivery_preparation,
-        secret_resolvers=_empty_secret_resolver,
+    contexts, transport = _sending(error)
+    providers = _providers(transport)
+
+    due = await sending_host(contexts, providers, _THREE_TRIES).reconcile(
+        SENDING_CONTEXT
     )
 
-    await executor.catch_up(runtime.state.record.context_id)
+    assert due == contexts.now + delay
+    waiting = contexts.send()
+    assert not waiting.settled
+    assert waiting.error is not None
+    assert waiting.error.category is category
+    assert waiting.error.possibly_delivered is False
 
-    record = runtime.state.delivery.require(DeliveryId("delivery-1"))
-    assert record.phase is DeliveryPhase.RETRY_WAIT
-    assert record.last_error is not None
-    assert record.last_error.category is category
-    assert record.last_error.possibly_delivered is False
-    (first_schedule,) = runtime.state.schedules.pending()
-    assert first_schedule.due_at == runtime.now + delay
-    await executor.catch_up(runtime.state.record.context_id)
+    # A new Host reads the schedule from the stored Operation.
+    host = sending_host(contexts, providers, _THREE_TRIES)
+    assert await host.reconcile(SENDING_CONTEXT) == due
     assert len(transport.calls) == 1
-
-    # Recreate both executor and retained state before firing the persisted retry.
-    runtime.state = ContextState.model_validate_json(runtime.state.model_dump_json())
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=providers,
-        resources=_Resources(),
-        delivery_policies=lambda provider, *, state, target: runtime.policy,
-        prepare_delivery=_no_delivery_preparation,
-        secret_resolvers=_empty_secret_resolver,
-    )
     for attempt in (2, 3):
-        (pending,) = runtime.state.schedules.pending()
-        runtime.now = pending.due_at
-        await executor.catch_up(runtime.state.record.context_id)
+        assert due is not None
+        contexts.now = due
+        due = await host.reconcile(SENDING_CONTEXT)
         assert len(transport.calls) == attempt
-    record = runtime.state.delivery.require(DeliveryId("delivery-1"))
-    assert record.phase is DeliveryPhase.ABANDONED
-    assert record.abandon_reason is DeliveryAbandonReason.EXHAUSTED
-    assert record.completed_attempts == 3
-    assert runtime.state.schedules.pending() == ()
+    assert due is None
+    assert contexts.send().operation.outcome is OperationOutcome.FAILED
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("error", "category", "reason"),
+    ("error", "category", "outcome"),
     (
         (
             httpx.ReadTimeout("response lost"),
             DeliveryErrorCategory.TIMEOUT,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             httpx.WriteError("write interrupted"),
             DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             ProviderDeliveryPartialError(httpx.ConnectError("later chunk refused")),
             DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             ProviderDeliveryPartialError(
@@ -860,7 +627,7 @@ async def test_durable_provider_failures_follow_finite_schedule(
                 )
             ),
             DeliveryErrorCategory.RATE_LIMITED,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             ProviderDeliveryError(
@@ -872,7 +639,7 @@ async def test_durable_provider_failures_follow_finite_schedule(
                 )
             ),
             DeliveryErrorCategory.RATE_LIMITED,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             ProviderDeliveryError(
@@ -883,41 +650,24 @@ async def test_durable_provider_failures_follow_finite_schedule(
                 )
             ),
             DeliveryErrorCategory.AUTHENTICATION,
-            DeliveryAbandonReason.TERMINAL_FAILURE,
+            OperationOutcome.FAILED,
         ),
     ),
 )
-async def test_non_idempotent_delivery_preserves_uncertain_and_terminal_failures(
-    error: Exception, category: DeliveryErrorCategory, reason: DeliveryAbandonReason
+async def test_a_send_that_may_have_arrived_or_never_can_is_made_once(
+    error: Exception, category: DeliveryErrorCategory, outcome: OperationOutcome
 ) -> None:
-    runtime = _DeliveryRuntime()
-    # product-budget: the delivery policy whose retry schedule is under test
-    runtime.policy = DeliveryPolicy(
-        timeout_seconds=1, max_attempts=3, backoff_seconds=(2, 5)
-    )
-    transport = _FailingIMRuntime(error=error)
-    providers = ProductionProviderDeliveryPortResolver(
-        im=transport,
-        email=_UnusedEmailRuntime(),
-        gateway_specs=(build_provider_spec(host_configured_egress),),
-    )
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=providers,
-        resources=_Resources(),
-        delivery_policies=lambda provider, *, state, target: runtime.policy,
-        prepare_delivery=_no_delivery_preparation,
-        secret_resolvers=_empty_secret_resolver,
-    )
-    await executor.catch_up(runtime.state.record.context_id)
-    await executor.catch_up(runtime.state.record.context_id)
-    record = runtime.state.delivery.require(DeliveryId("delivery-1"))
-    assert record.phase is DeliveryPhase.ABANDONED
-    assert record.abandon_reason is reason
-    assert record.last_error is not None
-    assert record.last_error.category is category
+    contexts, transport = _sending(error)
+    host = sending_host(contexts, _providers(transport), _THREE_TRIES)
+
+    assert await host.reconcile(SENDING_CONTEXT) is None
+    assert await host.reconcile(SENDING_CONTEXT) is None
+
+    ended = contexts.send()
+    assert ended.operation.outcome is outcome
+    assert ended.error is not None
+    assert ended.error.category is category
     assert len(transport.calls) == 1
-    assert runtime.state.schedules.pending() == ()
 
 
 class _UnusedEmailRuntime:
@@ -940,9 +690,9 @@ async def test_provider_adapter_reports_failure_without_internal_retry() -> None
         email=_UnusedEmailRuntime(),
         gateway_specs=(build_provider_spec(host_configured_egress),),
     )
-    request = DeliveryProviderRequest(
+    request = ProviderSendRequest(
         context_id=ContextId("delivery-owner"),
-        delivery_id=DeliveryId("delivery-1"),
+        operation_id=OperationId("delivery-1"),
         message_id=MessageId("message-1"),
         attempt=1,
         endpoint_id=im_session_endpoint_id("telegram", "main", "chat-1"),
@@ -971,7 +721,7 @@ async def test_provider_adapter_reports_failure_without_internal_retry() -> None
     )
 
     assert len(runtime.calls) == 1
-    assert isinstance(result, FailedDeliveryOutcome)
+    assert isinstance(result, FailedAttempt)
 
 
 class _EmailConfig:

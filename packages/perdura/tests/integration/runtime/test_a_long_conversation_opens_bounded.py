@@ -28,6 +28,7 @@ from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
 from perdura.kernel.context.history_not_loaded import MessageNotLoaded
 from perdura.kernel.context.state import CurrentContextState
+from perdura.kernel.delivery.sends import open_sends
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -92,7 +93,7 @@ async def test_a_long_conversation_opens_bounded_and_reads_old_messages(
             complete = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: not state.delivery.unsettled(),
+                predicate=lambda state: not open_sends(state.operations),
                 what="every posted Message to be delivered",
             )
             before = await _history(host, personal_id)

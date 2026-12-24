@@ -49,8 +49,8 @@ from perdura.kernel.context.events.source_failure import (
 from perdura.kernel.context.operation_source import calling_code, tells_its_own_end
 from perdura.kernel.context.routing import INPUT_ROUTED, InputRouted
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DELIVERY_SUCCEEDED
-from perdura.kernel.delivery.notice_ownership import native_delivery_notice
+from perdura.kernel.delivery.notices import tells_its_sender
+from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.inputs import inbox_id, read_by_retained_run
 from perdura.kernel.inbox.models import InboxEntry
@@ -471,7 +471,12 @@ def project_conversation_input(
         state = _consume_awaited_input(state, message.data)
     if isinstance(message.data, SyscallSucceeded | SyscallSettledInError):
         operation = state.operations.require(message.data.operation_id)
-        if tells_its_own_end(state, operation):
+        send = send_of(operation)
+        if (
+            tells_its_own_end(state, operation)
+            if send is None
+            else tells_its_sender(state, send)
+        ):
             return _own_input(
                 state, position=position, message=message, schema_version=schema_version
             )
@@ -495,16 +500,10 @@ def project_conversation_input(
         return _own_input(
             state, position=position, message=message, schema_version=schema_version
         )
-    if native_delivery_notice(state, message.data) or message.meta.name in OWN_INPUTS:
+    if message.meta.name in OWN_INPUTS:
         return _own_input(
             state, position=position, message=message, schema_version=schema_version
         )
-    if message.meta.name in {DELIVERY_SUCCEEDED, DELIVERY_ABANDONED}:
-        # Other delivery outcomes are not inputs: an activation greeting
-        # reports through its activation unless it needs a person's action,
-        # and interaction requests and Dashboard deliveries through their own
-        # results.
-        return state
     if message.meta.name == INPUT_ROUTED:
         routed = require_closed_frozen_model_instance(
             message.data, model_type=InputRouted, location="context.input.routed"

@@ -56,12 +56,12 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_status import ReferenceState
 from perdura.app.context_live_permissions import ContextLivePermissions
-from perdura.app.delivery_executor import (
-    DeliveryProviderRequest,
-    ResolvedEmailDeliveryEnvelope,
-)
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import (
+    ProviderSendRequest,
+    ResolvedEmailDeliveryEnvelope,
+    SendAttempt,
+)
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
@@ -74,7 +74,7 @@ from perdura.kernel.communication.messages import (
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.delivery.commands import AcknowledgedDeliveryOutcome
+from perdura.kernel.delivery.models import ProviderReceipt
 from perdura.kernel.instance.gateways import SetEmailBinding
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
@@ -605,7 +605,7 @@ class _PartialDeliveryMailbox:
     """SMTP boundary accepting one recipient and refusing another."""
 
     def __init__(self) -> None:
-        self.native_references: list[NativeDeliveryReference] = []
+        self.native_references: list[SendAttempt] = []
 
     async def send_delivery(
         self,
@@ -615,7 +615,7 @@ class _PartialDeliveryMailbox:
         credential_selection: object,
         message: object,
         attachments: tuple[ResolvedMessageAttachment, ...],
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> EmailSendConfirmation:
         assert native_delivery is not None
         self.native_references.append(native_delivery)
@@ -633,10 +633,10 @@ class _PartialDeliveryMailbox:
         )
 
 
-def _delivery_request() -> DeliveryProviderRequest:
-    return DeliveryProviderRequest(
+def _delivery_request() -> ProviderSendRequest:
+    return ProviderSendRequest(
         context_id=_CONTEXT_ID,
-        delivery_id=DeliveryId("delivery-1"),
+        operation_id=OperationId("delivery-1"),
         message_id=MessageId("message-1"),
         attempt=1,
         endpoint_id=email_endpoint_id(_ADDRESS),
@@ -698,15 +698,11 @@ async def test_partial_delivery_is_reported_to_the_agent() -> None:
     )
 
     assert mailbox.native_references == [request.native_reference]
-    assert isinstance(outcome, AcknowledgedDeliveryOutcome)
+    assert isinstance(outcome, ProviderReceipt)
     assert "refused@example.com" in outcome.model_dump_json()
 
 
 class _UnusedIM:
-    def supports_idempotency(self, provider: str) -> bool:
-        del provider
-        return True
-
     async def send_delivery(
         self,
         request: object,

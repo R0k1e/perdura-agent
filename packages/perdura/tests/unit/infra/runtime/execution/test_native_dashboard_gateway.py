@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 from helpers.context_execution import responsible_descriptor
-from helpers.instance_state import build_empty_instance_state
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from perdura.abi.plugin.email import EmailConnectionId, EmailOutboundMessage
 from perdura.abi.plugin.endpoint import (
@@ -17,9 +16,7 @@ from perdura.abi.plugin.gateway import (
     ResolvedMessageAttachment,
 )
 from perdura.abi.plugin.interaction import Interaction
-from perdura.app.delivery_executor import (
-    DeliveryProviderRequest,
-)
+from perdura.app.provider_request import ProviderSendRequest
 from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
@@ -58,10 +55,7 @@ from perdura.kernel.communication.reducer import (
     CommunicationState,
     reduce_communication,
 )
-from perdura.kernel.delivery.commands import (
-    AcknowledgedDeliveryOutcome,
-    FailedDeliveryOutcome,
-)
+from perdura.kernel.delivery.sends import sends
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
@@ -75,10 +69,10 @@ from perdura.primitive.identities import (
     ChannelId,
     CommandId,
     ContextId,
-    DeliveryId,
     EndpointId,
     MessageId,
     OccurredAt,
+    OperationId,
 )
 
 _CONTEXT = ContextId("long-context")
@@ -122,10 +116,6 @@ class _UnusedIM:
     def __init__(self) -> None:
         self.calls: list[object] = []
 
-    def supports_idempotency(self, provider: str) -> bool:
-        del provider
-        return False
-
     async def send_delivery(
         self,
         request: object,
@@ -161,10 +151,10 @@ class _UnusedEmail:
 
 def _dashboard_request(
     *, message_id: str, endpoint_id: EndpointId
-) -> DeliveryProviderRequest:
-    return DeliveryProviderRequest(
+) -> ProviderSendRequest:
+    return ProviderSendRequest(
         context_id=_CONTEXT,
-        delivery_id=DeliveryId("delivery-dashboard-1"),
+        operation_id=OperationId("delivery-dashboard-1"),
         message_id=MessageId(message_id),
         attempt=AttemptOrdinal(1),
         endpoint_id=endpoint_id,
@@ -226,33 +216,7 @@ def test_dashboard_is_a_builtin_gateway_with_a_stable_provider_identity() -> Non
             binding=HostControlDeliveryBinding(),
         )
     )
-    assert dashboard_port.supports_idempotency is True
-
-
-@pytest.mark.anyio
-async def test_dashboard_shares_canonical_delivery_idempotency_and_receipts() -> None:
-    resolver = ProductionProviderDeliveryPortResolver(
-        im=_UnusedIM(),
-        email=_UnusedEmail(),
-        gateway_specs=(build_dashboard_im_spec(),),
-    )
-    request = _dashboard_request(
-        message_id="message-1", endpoint_id=dashboard_endpoint_id(str(_CONTEXT))
-    )
-    port = resolver(request.provider_target)
-
-    first = await port.send(request, idempotency_key="delivery-dashboard-1:1")
-    replay = await port.send(request, idempotency_key="delivery-dashboard-1:1")
-    rebind = await port.send(
-        request.model_copy(update={"message_id": MessageId("message-2")}),
-        idempotency_key="delivery-dashboard-1:1",
-    )
-
-    assert isinstance(first, AcknowledgedDeliveryOutcome)
-    assert first.receipt.receipt_id == "message-1"
-    assert replay == first
-    assert isinstance(rebind, FailedDeliveryOutcome)
-    assert port.supports_idempotency is True
+    assert dashboard_port is not None
 
 
 @pytest.mark.anyio
@@ -269,20 +233,8 @@ async def test_dashboard_message_is_durable_before_projection_and_stays_queryabl
     assert communication.posted_message(MessageId("message-durable-1")).content == (
         TextMessageContent(kind=MessageContentKind.TEXT, text="first")
     )
-    deliveries = runtime.state.delivery.deliveries
-    assert tuple(str(item.message_id) for item in deliveries) == ("message-durable-1",)
-    resolver = ProductionProviderDeliveryPortResolver(
-        im=_UnusedIM(),
-        email=_UnusedEmail(),
-        gateway_specs=(build_dashboard_im_spec(),),
-    )
-    outcome = await resolver(deliveries[0].provider_target).send(
-        _dashboard_request(
-            message_id="message-durable-1", endpoint_id=deliveries[0].endpoint_id
-        ),
-        idempotency_key="delivery-dashboard-1:1",
-    )
-    assert isinstance(outcome, AcknowledgedDeliveryOutcome)
+    # Storing the Message is what shows it: nothing is left to send.
+    assert sends(runtime.state.operations) == {}
 
     first_page = messages_for_channel(communication, channel_id, limit=10)
     second_page = messages_for_channel(communication, channel_id, limit=10)
@@ -322,32 +274,6 @@ async def test_reconnect_replay_merges_by_message_id_without_duplicate_rows(
     )
     with pytest.raises(ValueError, match="duplicate"):
         await runtime.family.submit(command)
-
-
-def test_dashboard_readiness_requires_no_credentials_profile_or_provider_query() -> (
-    None
-):
-    im = _UnusedIM()
-    email = _UnusedEmail()
-    resolver = ProductionProviderDeliveryPortResolver(
-        im=im, email=email, gateway_specs=(build_dashboard_im_spec(),)
-    )
-    empty_instance = build_empty_instance_state()
-
-    port = resolver(
-        ImDeliveryTarget(
-            kind=DeliveryTargetKind.IM,
-            provider=DASHBOARD_PLATFORM,
-            chat_id=str(_CONTEXT),
-            profile_id=None,
-            profile_owner=None,
-            binding=HostControlDeliveryBinding(),
-        )
-    )
-
-    assert port.supports_idempotency is True
-    assert empty_instance.gateways.profiles == ()
-    assert empty_instance.gateways.sessions == ()
 
 
 def test_every_supported_dashboard_session_handle_behaves_identically() -> None:

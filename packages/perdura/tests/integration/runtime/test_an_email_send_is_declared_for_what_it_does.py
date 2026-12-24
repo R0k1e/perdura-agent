@@ -53,7 +53,7 @@ from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.sends import sends
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     ChannelId,
@@ -220,8 +220,8 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
             assert smtp.accepted_connections == 2
             assert smtp.data_exchanges_begun == 1
             assert smtp.accepted_messages == ()
-            (delivery,) = child_snapshot.delivery.deliveries
-            assert delivery.phase is not DeliveryPhase.SUCCEEDED
+            (delivery,) = sends(child_snapshot.operations).values()
+            assert not delivery.delivered
 
             before_results = child_snapshot.results
             (completed_version,) = before_results.versions
@@ -263,12 +263,11 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: all(
-                    record.phase is DeliveryPhase.SUCCEEDED
-                    for record in snapshot.delivery.deliveries
+                    record.delivered for record in sends(snapshot.operations).values()
                 ),
                 what="every durable delivery succeeded",
             )
-            delivered = settled.delivery.deliveries
+            delivered = tuple(sends(settled.operations).values())
             assert settled.results == before_results
             assert settled.resources == child_snapshot.resources
             assert resource_store.read(frozen_resource) == bytes(range(256)) * 4096
@@ -291,7 +290,7 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
         observed.unwrap().error
     )
     assert receipt["status"] == "queued"
-    assert receipt["delivery_id"] == str(delivery.delivery_id)
+    assert receipt["delivery_id"] == str(delivery.operation.operation_id)
     assert receipt["message_id"] == str(delivery.message_id)
 
     (operation,) = _send_operations(child_snapshot)
@@ -306,10 +305,12 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
     assert [part.get_filename() for part in parsed.walk() if part.get_filename()] == [
         _ATTACHMENT_NAME
     ]
-    assert [record.delivery_id for record in delivered] == [delivery.delivery_id]
-    assert all(record.phase is DeliveryPhase.SUCCEEDED for record in delivered)
+    assert [record.operation.operation_id for record in delivered] == [
+        delivery.operation.operation_id
+    ]
+    assert all(record.delivered for record in delivered)
     assert smtp.data_exchanges_begun == (2 if reject_first_data else 1)
-    assert delivered[0].completed_attempts == (2 if reject_first_data else 1)
+    assert delivered[0].delivery.attempts == (2 if reject_first_data else 1)
     (sent_attachment,) = [part for part in parsed.walk() if part.get_filename()]
     assert sent_attachment.get_payload(decode=True) == changed_content
     (notification_body,) = [

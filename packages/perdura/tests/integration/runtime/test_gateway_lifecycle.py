@@ -26,6 +26,7 @@ from helpers.instance_rows import (
 )
 from helpers.instance_state import build_empty_instance_settings
 from helpers.network_egress import configured_transport_egress
+from helpers.outbound_sends import outbound_send, outbound_sends
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.run_phase import RunPhase
@@ -104,12 +105,10 @@ from perdura.kernel.communication.message_commands import (
 )
 from perdura.kernel.communication.messages import (
     CHANNEL_CREATED,
-    DELIVERY_REQUESTED,
     ENDPOINT_REGISTERED,
     MEMBER_ADDED,
     MEMBER_REMOVED,
     ChannelCreated,
-    DeliveryRequested,
     DeliveryTargetKind,
     EndpointRegistered,
     HostControlDeliveryBinding,
@@ -131,7 +130,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.policy import plan_provider_deliveries
+from perdura.kernel.communication.policy import requested_sends
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import (
     CommunicationState,
@@ -143,13 +142,7 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
-    ProviderReceipt,
-)
-from perdura.kernel.delivery.reducer import reduce_delivery_requested
+from perdura.kernel.delivery.models import ProviderReceipt
 from perdura.kernel.instance.gateways import (
     InstanceGatewayState,
     RegisterGatewaySession,
@@ -169,6 +162,7 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.syscall.messages import reduce_syscall_message
 from perdura.plugins.builtin.telegram.adapter import (
     enrich_telegram_webhook_event,
     parse_telegram_update,
@@ -182,7 +176,6 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
     EndpointId,
     LogPosition,
     MessageId,
@@ -520,23 +513,23 @@ class _GatewayRuntime:
             self.context_commands.append((context_id, command))
             self.effects.append(f"message-replayed:{posted.message_id}")
             return _receipt(str(posted.message_id))
-        produced = decide_post_message(
+        message = decide_post_message(
             posted,
             current.communication,
             resources=current.resources,
             resource_validator=lambda endpoint_id, resource_ids, resources: None,
-            delivery_planner=plan_provider_deliveries,
+        )
+        produced = (
+            message,
+            *requested_sends(posted, current.communication, context_id),
         )
         communication = current.communication
-        delivery = current.delivery
+        operations = current.operations
         for message in produced:
             communication = reduce_communication(communication, message)
-            if message.meta.name == DELIVERY_REQUESTED:
-                delivery = reduce_delivery_requested(
-                    delivery, DeliveryRequested.model_validate(message.data)
-                )
+            operations = reduce_syscall_message(operations, message)
         self.contexts[context_id] = current.model_copy(
-            update={"communication": communication, "delivery": delivery}
+            update={"communication": communication, "operations": operations}
         )
         self.context_commands.append((context_id, command))
         self.effects.append(f"message-posted:{posted.message_id}")
@@ -551,8 +544,6 @@ class _GatewayRuntime:
 def _context_state(
     context_id: ContextId,
     communication: CommunicationState,
-    *,
-    delivery: DeliveryState | None = None,
 ) -> ContextState:
     state = ContextState(
         record=ContextRecord(
@@ -565,7 +556,6 @@ def _context_state(
             opened_message_id=MessageId(f"{context_id}-opened"),
         ),
         communication=communication,
-        delivery=delivery or DeliveryState(),
     )
     lineage = ContextLineage(nodes=(state.record,))
     admitted = admit_run(
@@ -664,26 +654,22 @@ async def test_provider_identity_is_preserved_without_becoming_the_message_id() 
     current = current.model_copy(update={"communication": with_parent})
     runtime.contexts[_CONTEXT] = current.model_copy(
         update={
-            "delivery": DeliveryState(
-                deliveries=(
-                    DeliveryRecord(
-                        delivery_id=DeliveryId("delivery-1"),
-                        message_id=parent,
-                        endpoint_id=endpoint_id,
-                        provider_target=ImDeliveryTarget(
-                            binding=HostControlDeliveryBinding(),
-                            kind=DeliveryTargetKind.IM,
-                            provider=_PLATFORM,
-                            chat_id=_CHAT,
-                            profile_id=gateway_profile_id(
-                                IMProfileOwner.instance(), _PLATFORM, _CONNECTION
-                            ),
-                            profile_owner=IMProfileOwner.instance(),
+            "operations": outbound_sends(
+                outbound_send(
+                    context_id=_CONTEXT,
+                    message_id=parent,
+                    endpoint_id=endpoint_id,
+                    target=ImDeliveryTarget(
+                        binding=HostControlDeliveryBinding(),
+                        kind=DeliveryTargetKind.IM,
+                        provider=_PLATFORM,
+                        chat_id=_CHAT,
+                        profile_id=gateway_profile_id(
+                            IMProfileOwner.instance(), _PLATFORM, _CONNECTION
                         ),
-                        phase=DeliveryPhase.SUCCEEDED,
-                        completed_attempts=1,
-                        provider_receipt=ProviderReceipt(receipt_id="provider-99"),
+                        profile_owner=IMProfileOwner.instance(),
                     ),
+                    receipt=ProviderReceipt(receipt_id="provider-99"),
                 )
             )
         }

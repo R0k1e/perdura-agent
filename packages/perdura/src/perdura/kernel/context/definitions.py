@@ -41,7 +41,7 @@ from perdura.kernel.communication.models import (
     MessageAddressing,
 )
 from perdura.kernel.communication.policy import (
-    plan_provider_deliveries,
+    requested_sends,
     validate_registered_context_resources,
 )
 from perdura.kernel.communication.reducer import CommunicationState
@@ -75,8 +75,6 @@ from perdura.kernel.context.commands import (
 )
 from perdura.kernel.context.communication import (
     reduce_context_communication,
-    reduce_context_delivery,
-    select_context_delivery,
 )
 from perdura.kernel.context.context_editing import (
     context_editing_command_definitions,
@@ -201,12 +199,6 @@ from perdura.kernel.context.work.publication_commands import (
 from perdura.kernel.context.workspace_grants import (
     workspace_grant_command_definitions,
     workspace_grant_message_definitions,
-)
-from perdura.kernel.delivery.definitions import (
-    DeliveryCommandDependencies,
-    DeliveryPolicyResolver,
-    delivery_command_definitions,
-    delivery_message_definitions,
 )
 from perdura.kernel.execution.file_shown_messages import file_shown_command_definitions
 from perdura.kernel.execution.observation_shown_messages import (
@@ -794,7 +786,6 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *lifecycle_message_definitions(),
         *workspace_grant_message_definitions(),
         *interaction_message_definitions(),
-        *delivery_message_definitions(reduce_context_delivery),
         observation_shown_message_definition(reduce_context_observation),
         *context_budget_unrelievable_message_definitions(),
         run_opening_brief_message_definition(reduce_context_observation),
@@ -841,17 +832,25 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
     )
 
 
+def _request_sends(
+    command: PostCommunicationMessage, state: BaseModel
+) -> tuple[Message, ...]:
+    context = require_closed_frozen_model_instance(
+        state, model_type=ContextState, location="context.definitions.request_sends"
+    )
+    return requested_sends(command, context.communication, context.record.context_id)
+
+
 def context_command_definitions(
     *,
     message_definitions: EffectiveMessageDefinitionRegistry,
     skill_is_effective: SkillAvailability,
-    delivery_policies: DeliveryPolicyResolver,
     open_request: OpenRequestReader = no_open_request,
 ) -> tuple[CommandDefinition, ...]:
     communication_commands = communication_command_definitions(
         CommunicationDecisionDependencies(
             resource_validator=validate_registered_context_resources,
-            delivery_planner=plan_provider_deliveries,
+            request_sends=_request_sends,
             state_selector=select_context_communication,
             resource_state_selector=select_context_resources,
             post_source_validator=validate_context_post_source,
@@ -875,12 +874,6 @@ def context_command_definitions(
         *lifecycle_command_definitions(),
         *workspace_grant_command_definitions(),
         *interaction_command_definitions(validate_context_post_source),
-        *delivery_command_definitions(
-            DeliveryCommandDependencies(
-                state_selector=select_context_delivery,
-                policy_resolver=delivery_policies,
-            )
-        ),
         *communication_commands,
         *file_shown_command_definitions(),
         *observation_shown_command_definitions(),

@@ -48,8 +48,7 @@ from perdura.kernel.context.received_message import ContextMessageReceived
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_CANCELLED, WORK_UPDATED
 from perdura.kernel.context.work.runtime_message import WORK_COMPLETED
-from perdura.kernel.delivery.messages import DeliveryAbandoned, DeliverySucceeded
-from perdura.kernel.delivery.transform import native_delivery_projection
+from perdura.kernel.delivery.notices import ended_send, send_notice
 from perdura.kernel.legacy import runs as legacy_runs
 from perdura.kernel.legacy import steps as legacy_steps
 from perdura.kernel.legacy.runs import run_position
@@ -352,19 +351,18 @@ def record_context_section_facts(state: ContextState, message: Message) -> Conte
         )
         if posted is not None:
             sections = sections.appended(message_entry(state, posted))
-    elif isinstance(data, DeliverySucceeded | DeliveryAbandoned) and (
+    elif (
         # Just received, an input is unclaimed and so live.
-        state.inbox.live(message.meta.id) is not None
+        (received := state.inbox.live(message.meta.id)) is not None
+        and (send := ended_send(state, received)) is not None
     ):
+        kind, body = send_notice(state, send)
         sections = sections.appended(
             ContextEntry(
                 id=fact_entry_id("delivery", str(message.meta.id)),
                 kind="delivery",
-                text=f"{name}: "
-                + json.dumps(
-                    native_delivery_projection(message, state).data, ensure_ascii=False
-                ),
-                sources=(str(data.message_id),),
+                text=f"{kind}: " + json.dumps(body, ensure_ascii=False),
+                sources=(str(send.message_id),),
             )
         )
     elif name == _INFERENCE_ENDED:

@@ -3,7 +3,6 @@
 import pytest
 from helpers.context_definitions import (
     context_message_registry,
-    fixture_delivery_policy,
 )
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.declared_waker_fixtures import project_context_batch
@@ -121,7 +120,6 @@ def test_a_continued_skill_is_rebound_only_when_current_package_declares_it(
             item.name == plugin and item.binding == new_binding
             for item in resolved.plugins
         ),
-        delivery_policies=fixture_delivery_policy,
     )
     request = AdmitRun(
         invocation=RunInvocation(

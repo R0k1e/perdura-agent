@@ -17,11 +17,6 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticSeverity,
 )
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
-from perdura.infra.runtime.delivery_observer import (
-    DeliveryAdvanceSignal,
-    DeliveryCatchUp,
-    DeliveryObserverRuntime,
-)
 from perdura.infra.runtime.schedule_service import (
     ScheduleAdvanceSignal,
     ScheduleClock,
@@ -144,13 +139,13 @@ class _ObserverLifetime:
         context_id: ContextId,
         subscription: ContextLogAdvanceSubscription,
         schedule_reconciler: ScheduleReconciler,
-        delivery_catch_up: DeliveryCatchUp,
+        communication: ScheduleReconciler,
         schedule_clock: ScheduleClock,
     ) -> None:
         self.context_id = context_id
         self.subscription = subscription
         self.schedule_signal = ScheduleAdvanceSignal()
-        self.delivery_signal = DeliveryAdvanceSignal()
+        self.communication_signal = ScheduleAdvanceSignal()
         self.primed_reconciler = _PrimedScheduleReconciler(schedule_reconciler)
         self.schedule_service = ScheduleService(
             context_id=context_id,
@@ -158,10 +153,12 @@ class _ObserverLifetime:
             reconciler=self.primed_reconciler,
             clock=schedule_clock,
         )
-        self.delivery_observer = DeliveryObserverRuntime(
+        self.primed_communication = _PrimedScheduleReconciler(communication)
+        self.communication_service = ScheduleService(
             context_id=context_id,
-            signal=self.delivery_signal,
-            executor=delivery_catch_up,
+            signal=self.communication_signal,
+            reconciler=self.primed_communication,
+            clock=schedule_clock,
         )
 
 
@@ -190,7 +187,7 @@ class ContextObserverSupervisor:
         *,
         subscription_factory: ContextLogAdvanceSubscriptionFactory,
         schedule_reconciler: ScheduleReconciler,
-        delivery_catch_up: DeliveryCatchUp,
+        communication: ScheduleReconciler,
         schedule_clock: ScheduleClock,
         operation_recovery: OperationRecoveryCatchUp,
         source_bindings: EventSourceBindingRuntimePort,
@@ -210,7 +207,7 @@ class ContextObserverSupervisor:
         self._quarantine = quarantine
         self._subscription_factory = subscription_factory
         self._schedule_reconciler = schedule_reconciler
-        self._delivery_catch_up = delivery_catch_up
+        self._communication = communication
         self._schedule_clock = schedule_clock
         self._operation_recovery = operation_recovery
         self._source_bindings = source_bindings
@@ -371,7 +368,7 @@ class ContextObserverSupervisor:
                 context_id=context_id,
                 subscription=self._subscription_factory(context_id),
                 schedule_reconciler=self._schedule_reconciler,
-                delivery_catch_up=self._delivery_catch_up,
+                communication=self._communication,
                 schedule_clock=self._schedule_clock,
             )
             entry.lifetime = lifetime
@@ -387,14 +384,16 @@ class ContextObserverSupervisor:
                     if not entry.started:
                         await self._operation_recovery.catch_up(context_id)
                     await self._source_bindings.start(context_id, children)
-                    await lifetime.delivery_observer.startup()
+                    lifetime.primed_communication.prime(
+                        await self._communication.reconcile(context_id)
+                    )
                     await self._conversations.dispatch_pending_context_conversation(
                         context_id
                     )
                     initial_due = await self._schedule_reconciler.reconcile(context_id)
                     lifetime.primed_reconciler.prime(initial_due)
-                    await children.start(self._run_schedule, lifetime)
-                    await children.start(self._run_delivery, lifetime)
+                    children.start_soon(lifetime.schedule_service.run)
+                    children.start_soon(lifetime.communication_service.run)
                     # Started last and not awaited: its first reconcile
                     # submits and reads the filesystem, and the residency
                     # coordinator awaits this start for one Context at a
@@ -465,18 +464,6 @@ class ContextObserverSupervisor:
         await self._source_bindings.reconcile(entry.context_id)
         await self._fanout(entry)
 
-    async def _run_schedule(
-        self, entry: _ObserverLifetime, *, task_status: TaskStatus[None]
-    ) -> None:
-        task_status.started()
-        await entry.schedule_service.run()
-
-    async def _run_delivery(
-        self, entry: _ObserverLifetime, *, task_status: TaskStatus[None]
-    ) -> None:
-        task_status.started()
-        await self._consume_delivery(entry)
-
     async def _fanout(self, entry: _ObserverLifetime) -> None:
         while True:
             try:
@@ -487,20 +474,12 @@ class ContextObserverSupervisor:
                 entry.schedule_signal.publish(through_position)
             )
             self._require_publish_success(
-                entry.delivery_signal.publish(through_position)
+                entry.communication_signal.publish(through_position)
             )
             await self._source_bindings.reconcile(entry.context_id)
             await self._conversations.dispatch_pending_context_conversation(
                 entry.context_id
             )
-
-    @staticmethod
-    async def _consume_delivery(entry: _ObserverLifetime) -> None:
-        while True:
-            try:
-                await entry.delivery_observer.process_next()
-            except (ClosedResourceError, EndOfStream):
-                return
 
     @staticmethod
     def _require_publish_success(
@@ -518,7 +497,7 @@ class ContextObserverSupervisor:
     async def _close_lifetime(entry: _ObserverLifetime) -> None:
         await entry.subscription.aclose()
         await entry.schedule_signal.aclose()
-        await entry.delivery_signal.aclose()
+        await entry.communication_signal.aclose()
 
     async def _settle_step(
         self, operation: Awaitable[None], mark: Callable[[], None]

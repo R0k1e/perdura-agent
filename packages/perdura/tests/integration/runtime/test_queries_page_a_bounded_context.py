@@ -72,6 +72,7 @@ from perdura.kernel.communication.reply_queries import (
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.delivery.sends import open_sends
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -136,7 +137,7 @@ def _idle(state: ContextState) -> bool:
         )
         and not state.code_runs.pending
         and not state.code_runs.running
-        and not state.delivery.unsettled()
+        and not open_sends(state.operations)
     )
 
 

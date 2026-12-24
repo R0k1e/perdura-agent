@@ -1,4 +1,4 @@
-"""A committed attachment and its pending delivery survive the loss of a Host."""
+"""A committed Message and its attachment survive the loss of a Host."""
 
 import asyncio
 from multiprocessing.connection import Connection
@@ -14,7 +14,7 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.sends import sends
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId
@@ -63,7 +63,7 @@ def _host_at_committed_send(root: Path, connection: Connection, cut: str) -> Non
 
 
 @pytest.mark.anyio
-async def test_committed_attachment_is_delivered_once_after_restart(
+async def test_a_committed_attachment_is_shown_once_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
@@ -84,10 +84,9 @@ async def test_committed_attachment_is_delivered_once_after_restart(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: any(
-                    delivery.phase is DeliveryPhase.SUCCEEDED
-                    for delivery in state.delivery.deliveries
+                    posted.attachments for posted in state.communication.all_messages()
                 ),
-                what="the pending message to be delivered after restart",
+                what="the restarted Host to read the committed Message",
             )
             channel = operator_channel_id(context_id)
             messages = await host.http.get(
@@ -103,12 +102,8 @@ async def test_committed_attachment_is_delivered_once_after_restart(
             )
             resource.raise_for_status()
             assert resource.text == "# Inspection notes"
-            (delivery,) = [
-                delivery
-                for delivery in state.delivery.deliveries
-                if delivery.message_id == sent["message_id"]
-            ]
-            assert delivery.completed_attempts == 1
+            # Storing the Message is what shows it on the Dashboard.
+            assert not sends(state.operations)
             assert [
                 path.read_text()
                 for path in root.glob("contexts/*/shared/send-code-count")

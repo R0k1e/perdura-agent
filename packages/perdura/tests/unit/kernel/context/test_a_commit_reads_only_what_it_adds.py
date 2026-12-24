@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import fixture_delivery_policy
 from helpers.context_execution import responsible_descriptor
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -144,7 +143,6 @@ async def _reads_of_one_post(
     for definition in context_command_definitions(
         message_definitions=definitions,
         skill_is_effective=lambda *_: False,
-        delivery_policies=fixture_delivery_policy,
     ):
         commands.register(definition)
     commands.close()

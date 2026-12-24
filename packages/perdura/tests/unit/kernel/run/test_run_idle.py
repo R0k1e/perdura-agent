@@ -2,7 +2,7 @@
 
 import pytest
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_definitions import no_effective_skills
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.historical_step_commands import (
     RunOpeningFacts,
@@ -124,7 +124,6 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
             ExecutionConfig(runtime_operation_timeout_seconds=5),
             message_definitions=definitions,
             skill_is_effective=no_effective_skills,
-            delivery_policies=fixture_delivery_policy,
         )
     }
     state = bind_responsible(
