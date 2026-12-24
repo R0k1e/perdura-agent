@@ -615,6 +615,9 @@ def _describe_last_message(payload: object) -> str:
     needed one more than the script allows. That last message is the error it
     raised, and it is the one place the reason survives -- the runtime's own log
     renders the conversation as `<N messages>`.
+
+    The message of a new inference opens with its history and ends with the
+    `[Input]` that woke it, so both ends are kept.
     """
     if not isinstance(payload, dict):
         return "<a request body that is not an object>"
@@ -626,9 +629,22 @@ def _describe_last_message(payload: object) -> str:
         return "<a final message that is not an object>"
     content = last.get("content")
     text = content if isinstance(content, str) else json.dumps(content)
-    head = text[:_LAST_OBSERVATION_CHARACTERS]
-    elision = "..." if len(text) > _LAST_OBSERVATION_CHARACTERS else ""
-    return f"[{last.get('role')}] {head}{elision}"
+    if len(text) <= _LAST_OBSERVATION_CHARACTERS:
+        return f"[{last.get('role')}] {text}"
+    _, marker, woken_by = text.rpartition("[Input]")
+    reason = f" {marker}{woken_by[:_LAST_OBSERVATION_CHARACTERS]}" if marker else ""
+    return f"[{last.get('role')}] {text[:_LAST_OBSERVATION_CHARACTERS]}...{reason}"
+
+
+def _input_text(payload: object) -> str:
+    """The `[Input]` a new inference's request works on, as JSON text."""
+
+    messages = payload.get("messages") if isinstance(payload, dict) else None
+    last = messages[-1] if isinstance(messages, list) and messages else None
+    if not isinstance(last, dict) or last.get("role") != "user":
+        return ""
+    text = json.dumps(last.get("content"), ensure_ascii=False)
+    return text.rpartition("[Input]")[2]
 
 
 def is_setup_provider_test_request(payload: object) -> bool:
@@ -796,7 +812,7 @@ class QueuedInferenceServer:
         # of `received_payloads`; None when a request named none.
         self.received_session_ids: list[str | None] = []
         self._responses: deque[ScriptedTurn] = deque(responses)
-        self._marked_answers: list[tuple[str, ScriptedTurn]] = []
+        self._marked_answers: list[tuple[str, ScriptedTurn, bool]] = []
         self._marked_answers_lock = threading.Lock()
         outer = self
 
@@ -1298,24 +1314,31 @@ class QueuedInferenceServer:
             return None
         # A marker in any language matches the text the request carries.
         text = json.dumps(payload, ensure_ascii=False)
+        woken_by = _input_text(payload)
         with self._marked_answers_lock:
-            for index, (marker, turn) in enumerate(self._marked_answers):
-                if marker in text:
+            for index, (marker, turn, by_input) in enumerate(self._marked_answers):
+                if marker in (woken_by if by_input else text):
                     del self._marked_answers[index]
                     return turn
         return None
 
-    def answer_when(self, marker: str, turn: ScriptedTurn) -> QueuedInferenceServer:
+    def answer_when(
+        self, marker: str, turn: ScriptedTurn, *, by_input: bool = False
+    ) -> QueuedInferenceServer:
         """Answer the first request whose payload contains `marker` with `turn`.
 
         Two Contexts ask concurrently once a CodeRun hands work to another, so
         their turns have no order a script can name; the marker names whose
         request a turn answers. A marked answer is spent once and outside the
         script. `load` drops any not yet spent.
+
+        A prompt also shows what arrived since its inference was admitted, so
+        another inference's request can carry the marker first. With
+        `by_input` only the `[Input]` a new inference works on is searched.
         """
 
         with self._marked_answers_lock:
-            self._marked_answers.append((marker, turn))
+            self._marked_answers.append((marker, turn, by_input))
         return self
 
     def input_tokens(self, request_payload: object) -> int:
