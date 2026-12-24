@@ -112,6 +112,7 @@ from perdura.kernel.messaging.rows import (
 )
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.operation.send_lookups import SEND_LOOKUPS
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
 from perdura.kernel.run.configuration_parts import (
     RunConfigurationPart,
@@ -412,6 +413,7 @@ OPERATION = RowKind(
         "value": _handle_value,
         # The Message a call posted, which another Agent's store may keep alone.
         "sent": _sent_message,
+        **SEND_LOOKUPS,
     },
 )
 

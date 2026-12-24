@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "released-deliveries-become-sends"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member converts the delivery records of released stores, for REQ-002 and REQ-003 of the change a-call-is-one-operation and REQ-001 of the change a-released-context-becomes-rows."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the authorizations recorded in the changes a-call-is-one-operation and a-released-context-becomes-rows; this record narrows their scope and adds none. Drafts of the code were written in a clone before this record was committed."
+
+[change.contract]
+version = 1
+approved_base = "f1b5c4a4bd831ba0dda853734d6281433c5464a3" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "After the upgrade no Message of a released store is sent a second time, and one that was certainly never sent is still to be sent once."
+acceptance = ["A delivery that never started, or waits after a certain failure, is an open Operation that was not started.", "A delivery cut off in an attempt, or due again although it may have arrived, has an unknown outcome and one unread notice."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every ended delivery keeps its end, and replies and first messages still find it."
+acceptance = ["Receipt, failure and times of an ended delivery are those the release stored.", "The send of a greeting names the newest activation it belongs to."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The conversion reads the stored JSON of a release and no model of the running product."
+acceptance = ["Copies of all released Context stores convert, and none keeps a delivery record."]
+
+[change.contract.autonomy]
+allowed = ["Add the conversion and its proof", "Drop the circuit breakers and retry schedules of released stores"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Convert the two delivery partitions of a released Context and prove it on copies of the released stores. The switch to Context rows runs it."
