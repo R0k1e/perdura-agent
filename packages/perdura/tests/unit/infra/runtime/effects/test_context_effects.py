@@ -15,6 +15,7 @@ from helpers.lived_context import (
     open_lived_context,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.handle_work import (
     EffectEntry,
     HandleWork,
@@ -24,11 +25,15 @@ from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
+    RecordedSyscallCancelled,
     RecordedSyscallOutcome,
     RecordedSyscallOutcomeUnknown,
     RecordedSyscallSuccess,
     SandboxSyscallReply,
     SandboxSyscallRequest,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -289,6 +294,63 @@ async def _end_the_code(contexts: _Contexts) -> None:
 
 
 _LOSSES = [_pause, _close, _give_a_new_goal, _end_the_code]
+
+
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [
+        ("session_closed", OperationOutcome.CANCELLED),
+        ("authorization_cancelled", OperationOutcome.OUTCOME_UNKNOWN),
+    ],
+)
+async def test_only_a_cancelled_card_makes_started_work_unknown(
+    contexts: _Contexts, code: str, outcome: OperationOutcome
+) -> None:
+    """A driver that closed its own session knows the work was cancelled."""
+
+    async def cancelled(
+        _request: SyscallRequest, *, entry: EffectEntry, **_call: object
+    ) -> RecordedSyscallOutcome:
+        await entry.start(None)
+        return RecordedSyscallCancelled(
+            error=SyscallError(
+                category=SyscallErrorCategory.EXTERNAL,
+                code=SyscallErrorCode(code),
+                developer=DeveloperDiagnostic(summary="closed"),
+                agent_sentence="The session was closed.",
+                details={},
+            )
+        )
+
+    await _effects(contexts, cancelled)(_request(contexts))
+
+    row = await contexts.row()
+    assert row is not None
+    assert row.outcome is outcome
+
+
+async def test_a_limit_the_work_keeps_itself_is_recorded(contexts: _Contexts) -> None:
+    async def limited(
+        _request: SyscallRequest, *, entry: EffectEntry, **_call: object
+    ) -> RecordedSyscallOutcome:
+        async def begin(_ctx: object) -> HandleWork:
+            raise AssertionError("The runner does not begin the work itself")
+
+        await entry.start(
+            PreparedHandleWork(
+                provider_input=_Input(),
+                begin=begin,
+                requirements=(),
+                kept_timeout_seconds=9.0,
+            )
+        )
+        return RecordedSyscallSuccess(result=SyscallResult(value=None))
+
+    await _effects(contexts, limited)(_request(contexts))
+
+    row = await contexts.row()
+    assert row is not None
+    assert row.deadline_at == OccurredAt(10.0)
 
 
 @pytest.mark.parametrize("lose", _LOSSES)

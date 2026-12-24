@@ -37,6 +37,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.context_sections import BUDGET_REASON_PREFIX
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.context_state_elements import WorkspaceReading
 from perdura.kernel.execution.handle_state_refresh import handles_as_now
@@ -53,6 +54,10 @@ from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from returns.result import Failure
+
+
+class InferenceReader(CodeSubmissionReader, ContextReads, Protocol):
+    """What an Inference reads of its Context: its Messages and its rows."""
 
 
 class GatherInferenceFacts(Protocol):
@@ -103,7 +108,7 @@ class ContextCodeInferenceExecutor:
     diagnostics: RuntimeDiagnosticSink
     capture: CompletionCaptureConfig
     writer: CodeSubmissionWriter
-    reader: CodeSubmissionReader
+    reader: InferenceReader
     clock: Callable[[], OccurredAt]
     admission_deadline: Callable[[], LocalDeadline]
     execution: ExecutionConfig

@@ -286,7 +286,7 @@ class ContextEffects:
 
         if (
             not isinstance(outcome, RecordedSyscallCancelled)
-            or outcome.error.code == SYSCALL_WAIT_ABANDONED
+            or outcome.error.code != _AUTHORIZATION_CANCELLED
             or not row.started
         ):
             return outcome
@@ -729,9 +729,10 @@ class ContextEffects:
             yield
 
 
+_AUTHORIZATION_CANCELLED = "authorization_cancelled"
 _REFUSALS = {
     AuthorizationVerdict.CANCELLED: (
-        "authorization_cancelled",
+        _AUTHORIZATION_CANCELLED,
         OperationOutcome.CANCELLED,
         CallOutcome.CANCELLED,
         "cancelled",

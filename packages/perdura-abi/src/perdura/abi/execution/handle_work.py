@@ -72,6 +72,9 @@ class PreparedHandleWork:
     )
     # The time the work may take once the call has its Handle; None is no limit.
     timeout_seconds: float | None = None
+    # A limit the work keeps itself, counted its own way. It is recorded for
+    # people to read, and the runtime does not stop the work at it.
+    kept_timeout_seconds: float | None = None
     target_evidence: tuple[PermissionTargetEvidence, ...] = ()
     ownership: tuple[PermissionRequirement, ...] = ()
     disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE
@@ -82,6 +85,16 @@ class PreparedHandleWork:
     def __post_init__(self) -> None:
         if (self.begin is None) is (self.queue is None):
             raise ValueError("Handle work either begins or is queued")
+        if self.timeout_seconds is not None and self.kept_timeout_seconds is not None:
+            raise ValueError("One side keeps the limit of Handle work")
+
+    @property
+    def stated_seconds(self) -> float | None:
+        """The limit its record shows, whoever keeps it."""
+
+        if self.timeout_seconds is not None:
+            return self.timeout_seconds
+        return self.kept_timeout_seconds
 
     async def invoke(self, ctx: StepKernelCtx) -> JsonValue:
         raise RuntimeError("Handle work begins only where the runtime owns it")
