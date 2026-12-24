@@ -87,10 +87,6 @@ from perdura.app.stored_message_views import (
     stored_delivered,
     stored_messages_source,
 )
-from perdura.app.work_item_accounting import (
-    WorkItemAccounting,
-    project_work_item_accounting,
-)
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityItem,
     validate_activity_time_bounds,
@@ -1727,22 +1723,6 @@ class ContextDashboardQueries:
             )
             for record in state.events.subscriptions
             if record.status is EventSubscriptionStatus.ACTIVE
-        )
-
-    async def work_item_accounting(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> WorkItemAccounting:
-        state = await self._snapshot(call, context_id)
-        end = _work_ended_at(state, self._clock())
-        created_at = await self._created_at(call, state)
-        start = min(end, end if created_at is None else created_at)
-        prices = await to_thread.run_sync(self._read_model_prices)
-        return project_work_item_accounting(
-            state,
-            start=start,
-            end=end,
-            resolve_price=prices.by_id.get,
-            subscriptions=prices.subscriptions,
         )
 
     async def summary(
