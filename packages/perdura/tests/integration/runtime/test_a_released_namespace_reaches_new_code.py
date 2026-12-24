@@ -3,7 +3,7 @@
 Each store was written by the released v0.1.4 Host. Its Agents kept names in
 their namespace: values, helpers, modules and Handles, written by a Run that
 succeeded, failed, was paused or cancelled, was stopped by the Host, or by a
-delegated workspace, sometimes several Steps before the Run ended. After the
+delegated workspace, sometimes several Runs before the last. After the
 upgrade, the first code each Agent runs finds every name the released
 namespace held. A closed or archived workspace runs no code; its namespace is
 still readable by the CodeRun its last Step became.
@@ -101,8 +101,8 @@ def _released_names(scenario: str, context_id: ContextId) -> frozenset[str] | No
     ]
     return frozenset(
         {
-            *(item["name"] for item in observation["variables"]),
-            *(item["name"] for item in observation["functions"]),
+            *(item["public_path"] for item in observation["variables"]),
+            *(item["public_path"] for item in observation["functions"]),
             *(
                 item["public_path"]
                 for item in observation["handles"]
