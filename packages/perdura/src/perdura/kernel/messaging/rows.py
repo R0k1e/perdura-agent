@@ -181,8 +181,8 @@ class RowReader:
         page = RowPage(lookup=(lookup, value))
         return tuple(row for _number, row in self.page(kind, page))
 
-    def figures[FiguresT: BaseModel](
-        self, kind: RowKind[Any], model: type[FiguresT]
+    def figures[RowT: BaseModel, FiguresT: BaseModel](
+        self, kind: RowKind[RowT], model: type[FiguresT]
     ) -> tuple[FiguresT, ...]:
         """What a sum needs of every row of a kind, in no order, without a body."""
 
