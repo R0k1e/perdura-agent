@@ -51,17 +51,19 @@ export const chat = {
     approvalRequestBadge: "Approval request",
     pluginRequest: { installTitle: "Perdura wants to install the plugin {name}", enableTitle: "Perdura wants to turn on the plugin {name}", genericTitle: "Perdura wants to install or turn on a plugin", version: "Version {version}", sourceLine: "{version} · from {source}", sources: { workspace: "a folder in this workspace", library: "your plugin library", claude_code: "Claude Code", codex: "Codex" }, details: "Technical details", package: "Package", digest: "Content digest", duration: "Allow once is for this request only. Always allow is remembered until you change it." },
     approvalTitle: { object: "Allow {level} for {name}?", many: "Allow {count} permissions?" },
-    escalationKind: { "write-outside": "Writing outside the writable roots", "read-protected": "Reading a protected path", "shell-external": "Running a command outside the sandbox", "plugin-change": "Installing or enabling a plugin", network: "Using the network while it is turned off" },
+    escalationKind: { "write-outside": "Writing outside the writable roots", "read-protected": "Reading a protected path", "shell-external": "Running a command {place}", "plugin-change": "Installing or enabling a plugin", network: "Using the network while it is turned off" },
+    // Where an approved command runs, by the operation that asked.
+    commandPlace: { external: "outside the sandbox", sudo: "under the current sandbox setting" },
     sandbox: {
       title: {
         "write-outside": "Write a file outside the writable folders",
         "read-protected": "Read a protected file",
-        "shell-external": "Run a command outside the sandbox",
+        "shell-external": "Run a command {place}",
         "plugin-change": "Install or turn on a plugin",
         network: "Visit a website",
-        root: "Run a command as root",
-        script: { one: "Run a {program} script outside the sandbox ({count} line)", other: "Run a {program} script outside the sandbox ({count} lines)" },
-        rootScript: { one: "Run a {program} script as root ({count} line)", other: "Run a {program} script as root ({count} lines)" },
+        root: "Run a command as root {place}",
+        script: { one: "Run a {program} script {place} ({count} line)", other: "Run a {program} script {place} ({count} lines)" },
+        rootScript: { one: "Run a {program} script as root {place} ({count} line)", other: "Run a {program} script as root {place} ({count} lines)" },
         watchProtected: "Watch a protected folder",
         scheduledCommand: "Scheduled command: {action}",
         "workspace-folder": "Open a workspace in this folder",
@@ -69,7 +71,7 @@ export const chat = {
       titleMany: {
         "write-outside": "Write {count} files outside the writable folders",
         "read-protected": "Read {count} protected files",
-        "shell-external": "Run {count} commands outside the sandbox",
+        "shell-external": "Run {count} commands {place}",
         "plugin-change": "Install or turn on {count} plugins",
         network: "Visit {count} websites",
         mixed: "Approve {count} requests",

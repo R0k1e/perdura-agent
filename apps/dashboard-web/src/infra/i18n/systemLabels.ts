@@ -119,10 +119,17 @@ export function diagnosticText(text: string): string {
   return text;
 }
 
+type ApprovalAction = ApprovalRequestOutput["permissions"][number]["action"];
+
+/** Where an approved command runs: `shell.sudo` starts under the sandbox setting in force then, any other command outside the sandbox. */
+function commandPlace(action: ApprovalAction | undefined): string {
+  return t(`chat.interactionCards.commandPlace.${action?.kind === "command" ? action.operation : "external"}`);
+}
+
 /** The sandbox boundaries a request leaves, in each kind's own label; null when it leaves none. */
 function boundaryHeading(permissions: ApprovalRequestOutput["permissions"]): string | null {
-  const kinds = [...new Set(permissions.flatMap(permission => permission.boundaries))];
-  return kinds.length === 0 ? null : kinds.map(kind => t(`chat.interactionCards.escalationKind.${kind}`)).join(" · ");
+  const labels = new Set(permissions.flatMap(permission => permission.boundaries.map(kind => kind === "shell-external" ? t("chat.interactionCards.escalationKind.shell-external", { place: commandPlace(permission.action) }) : t(`chat.interactionCards.escalationKind.${kind}`))));
+  return labels.size === 0 ? null : [...labels].join(" · ");
 }
 
 /** Why one permission is asked: its typed boundary labels when it leaves the sandbox, else the reason its author wrote. */
@@ -133,19 +140,22 @@ export function approvalReason(permission: ApprovalRequestOutput["permissions"][
 /** The one action a sandbox card asks for: its leaving kind and how many items it holds. */
 export function sandboxApprovalTitle(
   items: readonly AlwaysAllowEntryOutput[],
-  actions: readonly (ApprovalRequestOutput["permissions"][number]["action"])[],
+  actions: readonly ApprovalAction[],
 ): string {
   const script = items.length === 1 ? actions.find(action => action?.kind === "command" && action.runs_any_code && action.script != null) : undefined;
   if (script?.kind === "command" && script.script != null) {
     const program = script.argv[0]?.split("/").at(-1) ?? "";
-    return t(script.runs_as === "root" ? "chat.interactionCards.sandbox.title.rootScript" : "chat.interactionCards.sandbox.title.script", { program, count: script.script.line_count });
+    return t(script.runs_as === "root" ? "chat.interactionCards.sandbox.title.rootScript" : "chat.interactionCards.sandbox.title.script", { program, place: commandPlace(script), count: script.script.line_count });
   }
-  if (actions.some(action => action?.kind === "command" && action.runs_as === "root")) return t("chat.interactionCards.sandbox.title.root");
+  const places = new Set(actions.map(commandPlace));
+  const place = commandPlace(actions[0]);
+  if (items.length === 1 && actions.some(action => action?.kind === "command" && action.runs_as === "root")) return t("chat.interactionCards.sandbox.title.root", { place });
   if (items.length === 1 && items[0]?.kind === "read-protected" && actions.some(action => action?.kind === "subscription")) return t("chat.interactionCards.sandbox.title.watchProtected");
   const kinds = [...new Set(items.map(item => item.kind))];
   const [only] = kinds;
-  const title = kinds.length !== 1 || only === undefined
+  const title = kinds.length !== 1 || only === undefined || (items.length > 1 && places.size > 1)
     ? t("chat.interactionCards.sandbox.titleMany.mixed", { count: items.length })
+    : only === "shell-external" ? items.length === 1 ? t("chat.interactionCards.sandbox.title.shell-external", { place }) : t("chat.interactionCards.sandbox.titleMany.shell-external", { count: items.length, place })
     : items.length === 1 ? t(`chat.interactionCards.sandbox.title.${only}`) : t(`chat.interactionCards.sandbox.titleMany.${only}`, { count: items.length });
   // A scheduled command's refused firing asks for what it lacked.
   return actions.some(action => action?.kind === "subscription" && action.source === "scheduled_command")

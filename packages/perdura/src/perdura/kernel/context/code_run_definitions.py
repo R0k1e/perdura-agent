@@ -10,6 +10,7 @@ from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     OperationRecord,
+    SyscallErrorCategory,
     operation_outcome_certainty,
 )
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
@@ -1472,6 +1473,34 @@ def _settled_progress(
     )
 
 
+# The refusals the end of cancelled code tells, the latest ones.
+_REFUSALS_TOLD = 3
+
+
+def _with_refusals(
+    fact: CodeRunSettlement, operations: tuple[OperationRecord, ...]
+) -> CodeRunSettlement:
+    """Cancelled code with why its last calls were refused.
+
+    It may have ended before it read a refusal, and it leaves no traceback.
+    """
+
+    if fact.outcome is not CodeRunOutcome.CANCELLED or fact.traceback:
+        return fact
+    refused = dict.fromkeys(
+        operation.error.agent_sentence
+        for operation in operations
+        if operation.error is not None
+        and operation.error.category is SyscallErrorCategory.POLICY
+    )
+    if not refused:
+        return fact
+    reasons = " ".join(list(refused)[-_REFUSALS_TOLD:])
+    return fact.model_copy(
+        update={"detail": f"{fact.detail}. {reasons}" if fact.detail else reasons}
+    )
+
+
 def _settlement_fact(
     state: ContextState, data: SettleCodeRun
 ) -> tuple[CodeRunSettlement, CodeRunSubmission | None]:
@@ -1562,6 +1591,7 @@ def _settlement_fact(
                 "detail": CODE_RUN_GOAL_CHANGED,
             }
         )
+    fact = _with_refusals(fact, operations)
     chain, progress = _settled_progress(state, submission, fact, operations)
     limited = progress is not None and progress.streak >= data.progress_limit
     # A window that closed, or an inference that ended (a Host stop, a

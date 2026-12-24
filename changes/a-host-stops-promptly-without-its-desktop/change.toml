@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-host-stops-promptly-without-its-desktop"
+
+[change.source]
+kind = "human_direction"
+summary = "Found while shortening the local gate within the architecture consolidation plan approved 2026-12-23/24: after its desktop app was gone, a Runtime kept running for over a minute."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized, as part of the approved architecture consolidation work, treating the slow stop after a lost desktop app as a product defect and fixing it in its own member."
+
+[change.contract]
+version = 1
+approved_base = "92b968af1555cb02a5d54cdd636d1078bbd89cc8" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Runtime started with a lifeline stops after that lifeline ends without starting another Host."
+acceptance = ["Killing or ending the desktop parent stops the Runtime after one Host, with no restart recorded."]
+
+[change.contract.autonomy]
+allowed = ["Change the CLI Host supervisor, its tests and its architecture page"]
+requires_confirmation = ["A change of the restart policy for a Host that keeps failing"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Have the supervisor treat the end of a handed-on lifeline as a stop."

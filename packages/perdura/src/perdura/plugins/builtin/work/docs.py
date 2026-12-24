@@ -15,7 +15,9 @@ def get_module_docs() -> ModuleDocs:
         "A WorkItem records work that spans waits, delegation or several CodeRuns, "
         "or that someone follows: `item = await work.create(goal)` starts it and "
         "`await item.complete(...)` or `await item.cancel(...)` settles it. "
-        "Deleting the last name of an open WorkItem cancels it."
+        "Deleting the last name of an open WorkItem cancels it. "
+        "When a person writes while items are open, update or cancel the items the "
+        "message changes, and tell that person which work you dropped."
     )
     info_doc = (
         "A WorkItem is active from creation and settles with complete(...) or "

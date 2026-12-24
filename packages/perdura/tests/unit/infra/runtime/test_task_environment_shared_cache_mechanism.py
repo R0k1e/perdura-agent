@@ -1193,10 +1193,15 @@ def test_a_python_download_that_stops_is_cancelled_and_says_so(
     )
 
     async def prepare() -> None:
-        with pytest.raises(TaskEnvironmentUnavailable, match="made no progress"):
+        with pytest.raises(
+            TaskEnvironmentUnavailable, match="made no progress"
+        ) as stopped:
             await manager.ensure(
                 context_id=ContextId("task"), shared_dir=tmp_path / "task" / "shared"
             )
+        # A person reads what happens next and what to check.
+        assert "was stopped. The next attempt builds it again." in str(stopped.value)
+        assert "check the Host's free disk space" in str(stopped.value)
 
     anyio.run(prepare)
     assert not cache.entry(_SEED_IDENTITY).exists()

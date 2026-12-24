@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "channel-stream-outlives-a-quiet-channel"
+
+[change.source]
+kind = "human_direction"
+summary = "A rehearsal of the consolidated runtime found that an SDK Channel stream ends with a validation error at the first keepalive after any event."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized repairing the defects that the long-run rehearsal found, each in its own member with a test that fails without the repair."
+
+[change.contract]
+version = 1
+approved_base = "92b968af1555cb02a5d54cdd636d1078bbd89cc8" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An SDK Channel stream stays open through the keepalive comments the Host writes and delivers every later message."
+acceptance = ["A message, a keepalive written by the Host's own serializer and a second message reach an SDK caller as two events.", "The test fails without the change."]
+
+[change.contract.autonomy]
+allowed = ["Choose the layer of the generated transport that separates events from comments", "Replace the test of a keepalive form that the Host never writes"]
+requires_confirmation = ["A change of the Public API schema"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Skip frames without data in the transport template, regenerate the SDK, and test the stream against the Host's serializer."

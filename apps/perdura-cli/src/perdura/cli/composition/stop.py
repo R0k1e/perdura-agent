@@ -40,6 +40,8 @@ def supervisor_lock(instance_root: Path) -> InstanceLock:
     path.parent.mkdir(parents=True, exist_ok=True)
     return InstanceLock(
         path=path,
+        # A supervisor whose Host is stopping is about to end with it.
+        stop_record=instance_lock_path(instance_root),
         holder=InstanceLockHolder(
             pid=identity.pid,
             started_at=identity.create_time,
@@ -73,7 +75,8 @@ async def stop_supervisor(path: Path, holder: InstanceLockHolder) -> None:
         await wait_for_process_identity_exit(identity)
 
 
-def stop_selected_host() -> int:
+def stop_command() -> int:
+    """Stop the Host supervisor for this Instance and wait for shutdown."""
     selection = current_instance_selection()
     if selection is None:
         raise RuntimeError("CLI Instance selection is unavailable")
