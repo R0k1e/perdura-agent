@@ -40,7 +40,6 @@ from perdura.abi.execution.run_owned_operations import (
     SkillOperation,
     WorkOperation,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.search_admission import (
@@ -54,7 +53,6 @@ from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationAuthorizationState,
-    OperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -96,6 +94,7 @@ from perdura.abi.plugin.channel import (
 )
 from perdura.abi.plugin.configuration import PluginConfigInheritanceUnit
 from perdura.abi.plugin.email import EmailOutboundIntent, EmailOutboundQueuedReceipt
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.file_shown import FileShowDetection, FileShownFact
 from perdura.abi.plugin.gateway import IMDiscoveredSession
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
@@ -177,6 +176,7 @@ from perdura.abi.plugin.web_search_configuration import PreparedWebSearchService
 from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
 from perdura.abi.tool.handle_ready import (
     HandleCompletion,
+    HandleCompletionWithError,
     HandleOperationSubmission,
     HandlePublicIdentity,
     IMActivationDelivery,
@@ -194,12 +194,14 @@ from perdura.app.context_actor_access import (
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_messages import ContextChannelSender
 from perdura.app.context_execution_port import ContextExecutionReceipts
-from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.context_runtime_queries import (
+    ContextQuestions,
+    ContextRuntimeQueries,
+)
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.prepared_communication_targets import (
     RequesterApprovalTargets,
     StepChannelTargetAuthority,
-    channel_owner_context,
     channel_target_requirements,
     context_secret_revisions,
 )
@@ -217,7 +219,10 @@ from perdura.app.secret_operations import SecretOperationPort
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.work_result_files import SubmissionFile
 from perdura.infra.persistence.context.layout import context_store_root
-from perdura.infra.runtime.context_execution_access import require_recorded_call
+from perdura.infra.runtime.context_execution_access import (
+    only_notes,
+    require_recorded_call,
+)
 from perdura.infra.runtime.egress_grant import grant_egress
 from perdura.infra.runtime.execution.long_text_spill import resolve_json_value
 from perdura.infra.runtime.execution.pre_effect_authorization import (
@@ -256,10 +261,7 @@ from perdura.infra.runtime.object_grant import (
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.communication.held_reply import (
-    answers_a_person,
-    require_held_user_reply,
-)
+from perdura.kernel.communication.channel_rows import channel_owner, is_member
 from perdura.kernel.communication.interaction_commands import (
     ADMIT_PERMISSION_APPROVAL,
     AdmitPermissionApproval,
@@ -269,67 +271,54 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.stored_messages import StoredMessageReads
+from perdura.kernel.context.call_source import require_live_call
 from perdura.kernel.context.code_run_definitions import CodeRunSubmitted
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunRecord
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.history_not_loaded import messages_not_loaded
-from perdura.kernel.context.operation_source import (
-    caller_endpoint,
-    calling_code,
-    operation_source,
-    validate_live_operation_permission_origin,
-)
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.operation_source import CodeRunOperationSource
 from perdura.kernel.context.permissions import (
     resolve_context_permissions,
 )
-from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
-from perdura.kernel.context.state import ContextState, held_operations
-from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
+from perdura.kernel.context.rows import (
+    CODE_RUN_ARCHIVE,
+    CODE_RUN_RECORD,
+    MESSAGE,
+    OPERATION,
+    context_of,
+    context_record,
+)
 from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.execution.file_shown_messages import (
     SHOW_FILE_SHOWN,
     PublishFileShown,
 )
-from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.kernel.execution.observation_shown_messages import (
     SHOW_OBSERVATION,
     PublishObservationShown,
 )
+from perdura.kernel.inbox.claims import calling_code
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
-from perdura.kernel.legacy import runs as legacy_runs
-from perdura.kernel.legacy import steps as legacy_steps
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.handle_state import operation_handle_state
-from perdura.kernel.operation.handle_terminal_command import (
-    handle_completion_command,
-    handle_public_identity,
-)
+from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
     project_operation_result,
 )
 from perdura.kernel.operation.result_read import operation_result_was_read
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_AUTHORIZATION,
-    RECORD_SYSCALL_CANCELLED,
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_FAILURE,
-    RECORD_SYSCALL_OUTCOME_UNKNOWN,
-    RECORD_SYSCALL_REQUEST,
-    RECORD_SYSCALL_TIMED_OUT,
-    RecordSyscallCancelled,
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
     RecordSyscallExecutionStarted,
-    RecordSyscallFailure,
-    RecordSyscallOutcomeUnknown,
     RecordSyscallRequest,
-    RecordSyscallTimedOut,
     handle_command_id,
-    handle_started_command,
     record_handle_request,
 )
 from perdura.primitive.idempotency import IdempotencyKey
@@ -342,7 +331,6 @@ from perdura.primitive.identities import (
     ResourceId,
     RunId,
     SecretRevision,
-    StepId,
 )
 from perdura.primitive.text_redaction import secret_argument_replacements
 from pydantic import BaseModel, ConfigDict, TypeAdapter
@@ -374,28 +362,19 @@ class WebSearchNotConfigured(Exception):
         )
 
 
-@runtime_checkable
-class StoredMessageStore(Protocol):
-    """Paged reads of one Context's stored Messages below one order."""
-
-    async def stored_messages(
-        self, context_id: ContextId, *, through: int
-    ) -> StoredMessageReads: ...
-
-
-class RunOperationContexts(ContextExecutionReceipts, ContextReads, Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
-    async def current(self, context_id: ContextId) -> ContextState:
-        """Current state, without loading history the owner has not loaded."""
+class RunOperationContexts(ContextExecutionReceipts, ContextQuestions, Protocol):
+    def read_at_once[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        """The same as `read`, for a caller that cannot wait."""
         ...
 
-    def resident_state(self, context_id: ContextId) -> ContextState: ...
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
 
 
 class RunOperationAdmission(Protocol):
-    async def snapshot(self, caller: ContextCaller) -> ContextState: ...
-    async def preparation_state(self, caller: ContextCaller) -> ContextState: ...
+    async def snapshot(self, caller: ContextCaller) -> ContextNow: ...
+    async def preparation_state(self, caller: ContextCaller) -> ContextNow: ...
     async def submit(
         self, caller: ContextCaller, command: Command
     ) -> AppendReceipt: ...
@@ -470,21 +449,8 @@ class _PreparedCanonicalCode(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     call_operation_id: OperationId
-    owner_context_id: ContextId
-    owner_run_id: RunId
-    step_id: StepId
-    created_step_id: StepId | None = None
-
-
-class _PreparedNativeCanonicalCode(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    call_operation_id: OperationId
-    owner_context_id: ContextId
     code_run_id: CodeRunId
-    claim_id: MessageId
-    submitted_message_id: MessageId
-    created_step_id: StepId | None = None
+    defined_at: MessageId | None = None
 
 
 class _PreparedOperationResult(BaseModel):
@@ -494,7 +460,6 @@ class _PreparedOperationResult(BaseModel):
     operation: OperationOperation
     operation_id: OperationId
     owner_context_id: ContextId
-    owner_run_id: RunId | None
     settle_seconds: float | None
 
 
@@ -532,39 +497,24 @@ class _PreparedProviderSearch:
 
 @dataclass(frozen=True)
 class RunOwnedOperationExecutor(PreparedEffectAdmission):
-    """The Host operations of one recorded call, bound to its origin.
-
-    A call of a Step names its Run and Step. A call of a CodeRun names
-    neither, so a method that reads ``run_id``, ``step_id`` or ``caller``
-    refuses it until that method states what proves a CodeRun's call there.
-    """
+    """The Host operations of one recorded call of code."""
 
     contexts: RunOperationContexts
     access: RunOperationAdmission
     commands: RunOperationCommands
     coordinator: ContextAdmissionCoordinator
     context_id: ContextId
-    origin_run_id: RunId | None
-    origin_step_id: StepId | None
     operation_id: OperationId
-    operation_origin: OperationOrigin
+    operation_origin: CodeRunOperationOrigin
     instance_root: Path
     clock: Callable[[], OccurredAt]
     deadline_factory: Callable[[], LocalDeadline]
     user_timezone: str | None
     secret_backend: SecretOperationPort
     services: RunOperationServices
-    mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = ()
     sources: CallSources | None = None
     _posted_message_ids: list[MessageId] = field(default_factory=list, init=False)
     _committed: list[CommandId] = field(default_factory=list, init=False)
-
-    def __post_init__(self) -> None:
-        from_code = isinstance(self.operation_origin, CodeRunOperationOrigin)
-        if from_code is not (self.origin_run_id is None) or from_code is not (
-            self.origin_step_id is None
-        ):
-            raise ValueError("An operation origin names its Run and Step, or neither")
 
     def for_operation(self, operation_id: str) -> "RunOwnedOperationExecutor":
         """These operations, acting for the ongoing Operation this call started."""
@@ -572,88 +522,33 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return replace(self, operation_id=OperationId(operation_id))
 
     @property
-    def run_id(self) -> RunId:
-        if self.origin_run_id is None:
-            raise ContextAccessDenied("This operation requires an originating Run")
-        return self.origin_run_id
-
-    @property
-    def step_id(self) -> StepId:
-        if self.origin_step_id is None:
-            raise ContextAccessDenied("This operation requires an originating Step")
-        return self.origin_step_id
-
-    @property
-    def code_claim_id(self) -> MessageId | None:
-        origin = self.operation_origin
-        return (
-            origin.claim_message_id
-            if isinstance(origin, CodeRunOperationOrigin)
-            else None
-        )
+    def code_claim_id(self) -> MessageId:
+        return self.operation_origin.claim_message_id
 
     @property
     def source_versions(self) -> tuple[SourceRead, ...]:
         return () if self.sources is None else self.sources.versions
 
-    def _goal_epoch(self, state: ContextState) -> int:
-        """The goal this call was admitted under."""
-
-        if self.origin_run_id is not None:
-            return run_by_id(state, self.origin_run_id).permission_goal_epoch
-        authorization = self._source(state).authorization
-        return (
-            state.record.permission_goal_epoch
-            if authorization is None
-            else authorization.goal_epoch
-        )
-
-    async def _configuration_held(self, state: ContextState) -> ResolvedContext:
-        """A Run keeps the configuration it was admitted with; code reads the current one."""
+    async def _configuration_held(self, state: ContextNow) -> ResolvedContext:
+        """The configuration code reads now."""
 
         self.coordinator.require_held()
-        if self.origin_run_id is not None:
-            return await self._run_configuration(state, self.origin_run_id)
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError("A CodeRun's call requires current configuration")
         return await queries.configuration_for_held(state)
 
-    async def _run_configuration(
-        self, state: ContextState, run_id: RunId
-    ) -> ResolvedContext:
-        """The configuration a retired Run was admitted with."""
-
-        run = run_by_id(state, run_id)
-        queries = self.services.configurations
-        if queries is None:
-            return run.configuration
-        return (await queries.run_with_configuration(run)).configuration
-
-    def _resident_configuration(
-        self, configurations: ContextRuntimeQueries
-    ) -> ResolvedContext:
-        if self.origin_run_id is not None:
-            return run_by_id(self.snapshot(), self.origin_run_id).configuration
-        return configurations.resident_configuration(self.context_id)
-
     @property
     def caller(self) -> ContextCaller:
         return ContextCaller(
             context_id=self.context_id,
-            run_id=self.origin_run_id,
+            run_id=None,
             operation_id=self.operation_id,
         )
 
     @property
     def committed_message_ids(self) -> tuple[MessageId, ...]:
         return tuple(dict.fromkeys(self._posted_message_ids))
-
-    def snapshot(self) -> ContextState:
-        state = self.contexts.resident_state(self.context_id)
-        if state.record.context_id != self.context_id:
-            raise ContextAccessDenied("Operation read returned another Context")
-        return state
 
     async def read[AnswerT](
         self, question: Callable[[ContextRows], AnswerT]
@@ -662,27 +557,21 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
         return await self.contexts.read(self.context_id, question)
 
-    async def stored_messages(self, state: ContextState) -> StoredMessageReads:
-        """Paged reads of the Messages `state` knows, below its count."""
-
-        if not isinstance(self.contexts, StoredMessageStore):
-            raise messages_not_loaded()
-        return await self.contexts.stored_messages(
-            self.context_id, through=state.communication.message_count
-        )
+    def read_at_once[AnswerT](
+        self, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return self.contexts.read_at_once(self.context_id, question)
 
     def tool_call_operations(self, invocation_key: str) -> tuple[OperationRecord, ...]:
-        state = self.snapshot()
-        self._source(state)
-        if isinstance(self.operation_origin, CodeRunOperationOrigin):
+        def made(rows: ContextRows) -> tuple[OperationRecord, ...]:
+            self._source(rows)
             return tuple(
                 item
-                for item in state.operations.of_code_run(
-                    self.operation_origin.claim_message_id
-                )
+                for item in rows.where(OPERATION, "claim", str(self.code_claim_id))
                 if item.request.invocation_key == invocation_key
             )
-        return state.operations.invoked_by(self.run_id, invocation_key)
+
+        return self.read_at_once(made)
 
     async def require_callable_availability(
         self, name: str, *, provider_owner: str
@@ -702,7 +591,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> None:
         self.coordinator.require_held()
         state = await self._validate_source()
-        source = self._source(state)
+        source = await self.read(self._source)
         if str(source.request.name) != name:
             raise ContextAccessDenied(
                 "Structural admission requires the exact native operation"
@@ -733,7 +622,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 "Registered operation is not available to this caller and target"
             )
 
-    async def _admitted_preparation(self) -> ContextState:
+    async def _admitted_preparation(self) -> ContextNow:
         """Read this operation before or after the effect barrier.
 
         Matching the recorded request is preparation, not a provider command.
@@ -743,10 +632,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
         return await self.access.preparation_state(self.caller)
 
-    async def validate(self, name: str, arguments: JsonObject) -> ContextState:
+    async def validate(self, name: str, arguments: JsonObject) -> ContextNow:
         self.coordinator.require_held()
         state = await self._admitted_preparation()
-        operation = self._source(state)
+        operation = await self.read(self._source)
         require_recorded_call(
             operation.request,
             SyscallName(name),
@@ -758,24 +647,30 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
         return state
 
-    def _source(self, state: ContextState) -> OperationRecord:
-        operations = held_operations(state)
-        operation = operations.require(self.operation_id)
+    def _source(self, rows: RowReader) -> NativeOperationRecord:
+        operation = rows.get(OPERATION, str(self.operation_id))
         if (
-            operation.context_id != self.context_id
-            or operation.run_id != self.origin_run_id
+            operation is None
+            or operation.context_id != self.context_id
+            or operation.run_id is not None
             or operation.origin != self.operation_origin
-            or operations.origin_step_id(operation) != self.origin_step_id
         ):
             raise ContextAccessDenied("Operation does not match its admitted origin")
         return operation
 
+    def _goal_epoch(self, rows: RowReader) -> int:
+        """The goal this call was admitted under."""
+
+        authorization = self._source(rows).authorization
+        return (
+            context_of(rows).permission_goal_epoch
+            if authorization is None
+            else authorization.goal_epoch
+        )
+
     async def submit(self, command: Command) -> AppendReceipt:
         self.coordinator.require_held()
-        if command.name not in {
-            ADMIT_PERMISSION_APPROVAL,
-            RECORD_SYSCALL_AUTHORIZATION,
-        }:
+        if command.name != ADMIT_PERMISSION_APPROVAL and not only_notes(command):
             # Later commits belong to an effect that already began.
             if self.sources is not None and not self._committed:
                 await self.sources.confirm_held()
@@ -805,7 +700,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         configurations = self.services.configurations
         if configurations is None:
             return ()
-        configuration = self._resident_configuration(configurations)
+        configuration = configurations.resident_configuration(self.context_id)
         return configurations.runtime_for(
             configuration
         ).registry.resolve_syscall_secret_parameters(name)
@@ -814,7 +709,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         self,
         arguments: JsonObject,
     ) -> tuple[tuple[str, str], ...]:
-        source = self._source(self.snapshot())
+        source = self.read_at_once(self._source)
         return secret_argument_replacements(
             arguments,
             self._secret_parameters(str(source.request.name)),
@@ -822,8 +717,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     async def run(self, operation: RunOperation, arguments: JsonObject) -> JsonValue:
         async with self.coordinator.hold():
-            state = await self.validate(operation.value, arguments)
-            prepared = await self._prepare_canonical_code_held(state, arguments)
+            await self.validate(operation.value, arguments)
+            prepared = await self._prepare_canonical_code_held(arguments)
         return await self._read_canonical_code(prepared)
 
     def _context_read_requirement(self) -> PermissionRequirement:
@@ -835,11 +730,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
 
     async def _prepare_canonical_code_held(
-        self, state: ContextState, arguments: JsonObject
-    ) -> _PreparedCanonicalCode | _PreparedNativeCanonicalCode:
+        self, arguments: JsonObject
+    ) -> _PreparedCanonicalCode:
         self.coordinator.require_held()
-        # Namespace observation retains this field for historical Step IDs
-        # and the claim identity of a native CodeRun alike.
+        # The field names the claim of the code that is asked for.
         identity = arguments.get("step_id")
         if not isinstance(identity, str) or not identity.strip():
             raise ValueError("run.canonical_code requires a Step identity")
@@ -848,127 +742,77 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             not isinstance(created, str) or not created.strip()
         ):
             raise ValueError("run.canonical_code requires a valid defining identity")
-        created_step_id = None if created is None else StepId(created.strip())
         read = self._context_read_requirement()
         await self._require_permissions_held(
             (read,), ownership=(read,), reason="Read the actual Context code metadata"
         )
-        claim_id = MessageId(identity.strip())
-        record = state.code_runs.record_for_claim(claim_id)
-        if record is not None:
-            if state.record.context_id != self.context_id:
-                raise ContextAccessDenied("Canonical source belongs to another Context")
-            return _PreparedNativeCanonicalCode(
-                call_operation_id=self.operation_id,
-                owner_context_id=self.context_id,
-                code_run_id=record.code_run_id,
-                claim_id=claim_id,
-                submitted_message_id=record.submitted_message_id,
-                created_step_id=created_step_id,
-            )
-        step_id = StepId(identity.strip())
-        # A carried function may name an earlier Run in this Context's lineage.
-        step = legacy_steps.find_step(state, step_id)
-        if step is None or step.context_id != self.context_id:
-            raise ValueError("run.canonical_code: Step belongs to a different Context")
-        if step.execution is None:
-            raise ValueError("run.canonical_code: Step has no recorded execution")
+        record = await self.read(partial(_code_run_named, identity=identity.strip()))
+        if record is None:
+            raise ValueError("run.canonical_code: this Context ran no such code")
         return _PreparedCanonicalCode(
             call_operation_id=self.operation_id,
-            owner_context_id=step.context_id,
-            owner_run_id=step.run_id,
-            step_id=step.step_id,
-            created_step_id=created_step_id,
+            code_run_id=record.code_run_id,
+            defined_at=None if created is None else MessageId(created.strip()),
         )
 
-    def _canonical_source_reference(
-        self, state: ContextState, identity: StepId
-    ) -> JsonObject:
-        """The defining execution's retained identity without reading its source."""
-        record = state.code_runs.record_for_claim(MessageId(str(identity)))
-        if record is not None:
-            return {"code_run_id": str(record.code_run_id), "title": record.title}
-        step = legacy_steps.find_step(state, identity)
-        if step is None or step.context_id != self.context_id or step.execution is None:
-            raise ContextAccessDenied("Defining source belongs to a different Context")
-        return {"step_id": str(identity)}
-
-    async def _read_canonical_code(
-        self, prepared: _PreparedCanonicalCode | _PreparedNativeCanonicalCode
-    ) -> JsonValue:
+    async def _read_canonical_code(self, prepared: _PreparedCanonicalCode) -> JsonValue:
         async with self.coordinator.hold():
-            state = await self._validate_prepared_read_source(
+            await self._validate_prepared_read_source(
                 prepared.call_operation_id, RunOperation.CANONICAL_CODE.value
             )
             read = self._context_read_requirement()
             await self._require_permissions_held(
                 (read,), ownership=(read,), reason="Read the prepared Context code"
             )
-            if state.record.context_id != self.context_id:
-                raise ContextAccessDenied("Canonical source belongs to another Context")
-            defined_at: JsonObject = (
-                {}
-                if prepared.created_step_id is None
-                else {
-                    "defined_at": self._canonical_source_reference(
-                        state, prepared.created_step_id
-                    )
-                }
+            record, archived, defining = await self.read(
+                lambda rows: (
+                    rows.get(CODE_RUN_RECORD, str(prepared.code_run_id)),
+                    rows.get(CODE_RUN_ARCHIVE, str(prepared.code_run_id)),
+                    None
+                    if prepared.defined_at is None
+                    else _code_run_named(rows, identity=str(prepared.defined_at)),
+                )
             )
-            if isinstance(prepared, _PreparedNativeCanonicalCode):
-                record = state.code_runs.record(prepared.code_run_id)
-                if (
-                    state.record.context_id != prepared.owner_context_id
-                    or prepared.owner_context_id != self.context_id
-                    or record is None
-                    or record.claim_id != prepared.claim_id
-                    or record.submitted_message_id != prepared.submitted_message_id
-                ):
-                    raise ContextAccessDenied(
-                        "Prepared canonical source ownership changed"
-                    )
+            if record is None:
+                raise ContextAccessDenied("The prepared source is absent")
+            if prepared.defined_at is not None and defining is None:
+                raise ContextAccessDenied("The defining source is absent")
+            if archived is None:
                 submitted = await self.contexts.get_message(
-                    prepared.owner_context_id, prepared.submitted_message_id
+                    self.context_id, record.submitted_message_id
                 )
                 payload = None if submitted is None else submitted[2].data
                 if (
                     not isinstance(payload, CodeRunSubmitted)
-                    or payload.context_id != prepared.owner_context_id
-                    or payload.code_run_id != prepared.code_run_id
+                    or payload.code_run_id != record.code_run_id
                 ):
-                    raise ContextAccessDenied(
-                        "Canonical source submission ownership changed"
-                    )
-                return {
-                    "code_run_id": str(prepared.code_run_id),
-                    "title": record.title,
-                    "canonical_code": payload.canonical_code,
-                    **defined_at,
-                }
-            step = legacy_steps.find_step(state, prepared.step_id)
-            if (
-                step is None
-                or step.context_id != prepared.owner_context_id
-                or step.context_id != self.context_id
-                or step.run_id != prepared.owner_run_id
-                or step.execution is None
-            ):
-                raise ContextAccessDenied("Prepared canonical source ownership changed")
+                    raise ContextAccessDenied("The submission of this code is absent")
+                code = payload.canonical_code
+            else:
+                code = archived.code
             return {
-                "step_id": str(prepared.step_id),
-                "canonical_code": step.execution.canonical_code,
-                **defined_at,
+                "code_run_id": str(record.code_run_id),
+                "title": record.title,
+                "canonical_code": code,
+                **(
+                    {}
+                    if defining is None
+                    else {
+                        "defined_at": {
+                            "code_run_id": str(defining.code_run_id),
+                            "title": defining.title,
+                        }
+                    }
+                ),
             }
 
     async def _validate_prepared_read_source(
         self, operation_id: OperationId, name: str
-    ) -> ContextState:
+    ) -> ContextNow:
         self.coordinator.require_held()
         state = await self._validate_source()
-        if (
-            operation_id != self.operation_id
-            or str(self._source(state).request.name) != name
-        ):
+        source = await self.read(self._source)
+        if operation_id != self.operation_id or str(source.request.name) != name:
             raise ContextAccessDenied(
                 "Prepared read belongs to another source operation"
             )
@@ -982,21 +826,20 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> PreparedEffectPort:
         if (
             ctx.context_id != self.context_id
-            or ctx.run_id != self.origin_run_id
+            or ctx.run_id is not None
             or ctx.operation_id != self.operation_id
-            or ctx.step_id != self.origin_step_id
+            or ctx.step_id is not None
             or ctx.instance_id != LOCAL_INSTANCE_ID
         ):
             raise ContextAccessDenied("Operation preparation has another caller")
         async with self.coordinator.hold():
             state = await self.validate(operation.value, arguments)
             if operation is RunOperation.CANONICAL_CODE:
-                code = await self._prepare_canonical_code_held(state, arguments)
+                code = await self._prepare_canonical_code_held(arguments)
                 read = self._context_read_requirement()
 
                 async def read_code(
-                    prepared: _PreparedCanonicalCode | _PreparedNativeCanonicalCode,
-                    _execution: StepKernelCtx,
+                    prepared: _PreparedCanonicalCode, _execution: StepKernelCtx
                 ) -> JsonValue:
                     return await self._read_canonical_code(prepared)
 
@@ -1024,11 +867,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             ownership=(context_read, read),
         )
 
-    async def _validate_source(self) -> ContextState:
+    async def _validate_source(self) -> ContextNow:
         # Preparation and the permission check run before the effect barrier,
         # while the operation is still REQUEST_COMMITTED.
         state = await self._admitted_preparation()
-        source = self._source(state)
+        source = await self.read(self._source)
         arguments = resolve_json_value(
             source.request.arguments,
             repository=FilesystemPythonValueRepository(
@@ -1041,34 +884,29 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return state
 
     def _communication(
-        self, files: tuple[ResourceId, ...] = ()
+        self, files: tuple[ResourceId, ...] = (), *, goal_epoch: int | None = None
     ) -> RunCommunicationOperations:
-        state = self.snapshot()
-        operation = held_operations(state).require(self.operation_id)
         return RunCommunicationOperations(
             self,
             self.services.filesystem_projection,
             files,
             self.services.im_admission,
-            # A Step's call states its operation once it asked; a CodeRun has
-            # no other identity, so its calls always do.
-            operation_origin=(
-                None
-                if operation.authorization is None and self.origin_run_id is not None
-                else operation_source(
-                    state,
-                    operation,
-                    goal_epoch=self._goal_epoch(state)
-                    if operation.authorization is None
-                    else operation.authorization.goal_epoch,
-                )
+            operation_origin=CodeRunOperationSource(
+                context_id=self.context_id,
+                claim_message_id=self.code_claim_id,
+                operation_id=self.operation_id,
+                goal_epoch=self.read_at_once(self._goal_epoch)
+                if goal_epoch is None
+                else goal_epoch,
             ),
         )
 
-    def _interactions(self) -> RunInteractionOperations:
+    def _interactions(
+        self, *, goal_epoch: int | None = None
+    ) -> RunInteractionOperations:
         return RunInteractionOperations(
             self,
-            self._communication(),
+            self._communication(goal_epoch=goal_epoch),
             self.services.interaction_support,
             self.services.live_permissions,
             self.services.requester_targets,
@@ -1108,24 +946,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
         return await to_thread.run_sync(repository.fingerprint, reference)
 
-    def _require_recorded_user_reply(
-        self, state: ContextState, arguments: JsonObject
-    ) -> None:
-        if (
-            self.origin_run_id is not None
-            and self._source(state).request.tool_name == "channel.reply"
-            and answers_a_person(arguments, state.communication)
-        ):
-            require_held_user_reply(
-                owner=self.context_id,
-                sender_endpoint_id=run_by_id(
-                    state, self.run_id
-                ).responsible_endpoint_id,
-                arguments=arguments,
-                bindings=self.mailbox_handle_bindings,
-                communication=state.communication,
-            )
-
     async def prepare_channel(
         self,
         operation: ChannelOperation,
@@ -1133,25 +953,29 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
         async def admit() -> tuple[ContextId | None, ContextId | None]:
-            state = await self.validate(operation.value, arguments)
+            await self.validate(operation.value, arguments)
             if operation is not ChannelOperation.SEND:
                 return None, None
-            self._require_recorded_user_reply(state, arguments)
             intent = ChannelSendIntent.model_validate(arguments)
-            if not state.communication.is_member(
-                intent.channel_id, caller_endpoint(state, self.caller)
-            ):
+            member, owner = await self.read(
+                lambda rows: (
+                    is_member(
+                        rows, intent.channel_id, context_endpoint_id(self.context_id)
+                    ),
+                    channel_owner(rows, intent.channel_id),
+                )
+            )
+            if not member:
                 raise ContextAccessDenied(
                     "Context sender is not a member of its Channel"
                 )
             # A reply on a Channel another Context owns is a message to it.
-            owner = channel_owner_context(state, intent.channel_id)
             if owner == self.context_id:
                 return None, None
             return owner, owner
 
         async def prepare_held(
-            owner: ContextId | None, _restored: ContextState | None
+            owner: ContextId | None, _restored: ContextNow | None
         ) -> tuple[PreparedEffectPort, bool]:
             """The prepared effect, and whether it posts into another Context."""
 
@@ -1238,7 +1062,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             return None, prepared.target_context_id
 
         async def send_held(
-            _admitted: None, _restored: ContextState | None
+            _admitted: None, _restored: ContextNow | None
         ) -> JsonObject | None:
             await self._validate_source()
             await self._require_permissions_held(
@@ -1247,8 +1071,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 ownership=prepared.ownership,
             )
             await self._communication().require_delivery_accounts(ctx, prepared.targets)
-            from_code = self.origin_run_id is None
-            if from_code and self.sources is not None:
+            if self.sources is not None:
                 await self.sources.confirm_held()
             return await self.services.context_messages.send_channel(
                 self.caller,
@@ -1256,7 +1079,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 expected_owner=prepared.target_context_id,
                 delivery_targets=prepared.targets,
                 expected_members=prepared.members,
-                publications=self.services.submission_files if from_code else None,
+                publications=self.services.submission_files,
             )
 
         result = await deliver_to_workspace(
@@ -1352,13 +1175,12 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return self._communication().setup_person_for_conversation(account, chat_id)
 
     def context_secret_revisions(self) -> Mapping[str, SecretRevision]:
-        return context_secret_revisions(self.snapshot())
+        return context_secret_revisions(self.contexts.now_at_once(self.context_id))
 
     async def accepted_channel_send_result(
         self, arguments: JsonObject
     ) -> JsonObject | None:
-        state = self.snapshot()
-        source = self._source(state)
+        source = await self.read(self._source)
         require_recorded_call(
             source.request,
             SyscallName(ChannelOperation.SEND.value),
@@ -1373,19 +1195,19 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def im_session_binding(
         self, *, platform: str, name: str, chat_id: str
     ) -> IMSessionBinding:
-        self._source(self.snapshot())
+        self.read_at_once(self._source)
         return self._communication().im_session_binding(
             platform=platform, name=name, chat_id=chat_id
         )
 
     def im_session_of_channel(self, channel_id: str) -> str | None:
-        self._source(self.snapshot())
+        self.read_at_once(self._source)
         return self._communication().im_session_of_channel(channel_id)
 
     def owned_message_delivery(
         self, *, channel_id: str, identity: str
     ) -> SentMessageDelivery | None:
-        self._source(self.snapshot())
+        self.read_at_once(self._source)
         return self._communication().owned_message_delivery(
             channel_id=channel_id, identity=identity
         )
@@ -1691,17 +1513,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
         return await prepared.invoke(execution)
 
-    def _approval_source_validator(self) -> Callable[[ContextState], None]:
-        def validate_approval_source(state: ContextState) -> None:
-            validate_live_operation_permission_origin(
-                operation_source(
-                    state, self._source(state), goal_epoch=self._goal_epoch(state)
-                ),
-                state,
-                require_interactive=False,
-            )
-
-        return validate_approval_source
+    def _require_live_source(self, rows: RowReader) -> None:
+        require_live_call(
+            rows,
+            self._source(rows),
+            goal_epoch=self._goal_epoch(rows),
+            require_interactive=False,
+        )
 
     async def _grant_waiting(
         self, attempt: Callable[[], Awaitable[_Granted]]
@@ -1714,8 +1532,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             coordinator=self.coordinator,
             contexts=self.contexts,
             context_id=self.context_id,
-            snapshot=lambda: self.contexts.snapshot(self.context_id),
-            validate_source=self._approval_source_validator(),
+            validate_source=self._require_live_source,
             remember_always=self.services.remember_always_allow,
             note=self._note_pre_effect_authorization,
             attempt=attempt_or_wait,
@@ -1734,27 +1551,31 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
         if bound_code_end() is None:
             return
-        state = await self.contexts.snapshot(self.context_id)
-        operation = self._source(state)
-        authorization = operation.authorization
-        if (
-            authorization is None
-            or approval_verdict(state, operation) is not AuthorizationVerdict.PENDING
-        ):
+        asked = await self.read(self._open_card)
+        if not asked:
             return
-        asked = tuple(
-            (requirement, message_id)
-            for message_id in authorization.request_message_ids
-            if isinstance(
-                content := state.communication.posted_message(message_id).content,
-                InteractionRequestContent,
-            )
-            and isinstance(content.request, ApprovalRequest)
-            for requirement in requested_requirements(content.request.permissions)
-        )
         raise PermissionRequiredError(
             requirements=tuple(requirement for requirement, _ in asked),
             request_message_ids=tuple(message_id for _, message_id in asked),
+        )
+
+    def _open_card(
+        self, rows: RowReader
+    ) -> tuple[tuple[PermissionRequirement, MessageId], ...]:
+        operation = self._source(rows)
+        authorization = operation.authorization
+        if (
+            authorization is None
+            or approval_verdict(rows, operation) is not AuthorizationVerdict.PENDING
+        ):
+            return ()
+        return tuple(
+            (requirement, message_id)
+            for message_id in authorization.request_message_ids
+            if (card := rows.get(MESSAGE, str(message_id))) is not None
+            and isinstance(card.content, InteractionRequestContent)
+            and isinstance(card.content.request, ApprovalRequest)
+            for requirement in requested_requirements(card.content.request.permissions)
         )
 
     async def require_permissions(
@@ -1832,12 +1653,12 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> GrantedObject:
         self.coordinator.require_held()
         state = await self._validate_source()
-        operation = state.operations.get(self.operation_id)
-        if operation is not None and operation.authorization is not None:
+        if (await self.read(self._source)).authorization is not None:
             await complete_recorded_ancestor_reviews(
-                state=state,
+                contexts=self.contexts,
+                context_id=self.context_id,
                 operation_id=self.operation_id,
-                snapshot=self.contexts.snapshot,
+                snapshot=self.contexts.now,
                 read_receipt=self.contexts.read_command_receipt,
                 get_message=self.contexts.get_message,
                 submit=lambda writer_id, command: self.commands.submit_held(
@@ -1845,18 +1666,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 ),
                 occurred_at=self.clock(),
             )
-        interactions = self._interactions()
-        interactions = replace(
-            interactions,
-            communication=replace(
-                interactions.communication,
-                operation_origin=operation_source(
-                    state,
-                    self._source(state),
-                    goal_epoch=state.record.permission_goal_epoch,
-                ),
-            ),
-        )
+        interactions = self._interactions(goal_epoch=state.record.permission_goal_epoch)
         return unwrap_grant(
             await interactions.grant_permissions(
                 requirements,
@@ -1882,15 +1692,19 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
         if not message_ids:
             return
-        snapshot = self.snapshot()
-        operation = snapshot.operations.get(self.operation_id)
+        operation, current_epoch = await self.read(
+            lambda rows: (
+                rows.get(OPERATION, str(self.operation_id)),
+                context_of(rows).permission_goal_epoch,
+            )
+        )
         if operation is None:
             return
         target = authorization_note_target(
             operation,
             state=state,
             request_message_ids=message_ids,
-            goal_epoch=snapshot.record.permission_goal_epoch,
+            goal_epoch=current_epoch,
         )
         if target is None:
             return
@@ -1911,13 +1725,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError("Provider search requires current configuration")
-        if self.origin_run_id is None:
-            model_id = configuration.settings.default_model_id
-        else:
-            run = run_by_id(self.snapshot(), self.origin_run_id)
-            model_id = (
-                run.driver.model_id or run.configuration.settings.default_model_id
-            )
+        model_id = configuration.settings.default_model_id
         model = (
             None
             if model_id is None
@@ -2142,7 +1950,12 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             state = await self._validate_source()
             if submission.operation != "web.search":
                 raise ContextAccessDenied("Search admission requires a search Handle")
-            source = self._source(state)
+            source, held = await self.read(
+                lambda rows: (
+                    self._source(rows),
+                    rows.get(OPERATION, str(submission.operation_id)),
+                )
+            )
             if source.request.name != SyscallName(WEB_SEARCH_START):
                 raise ContextAccessDenied(
                     "Search admission requires an actual search source"
@@ -2158,7 +1971,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise ContextAccessDenied(
                     "Search source changed before native submission"
                 )
-            if state.operations.get(submission.operation_id) is not None:
+            if held is not None:
                 raise ContextAccessDenied("Search Handle identity is already recorded")
             await self._require_permissions_held(
                 self._search_requirements(actual),
@@ -2213,19 +2026,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         self, operation_id: OperationId
     ) -> NativeOperationRecord:
         self.coordinator.require_held()
-        state = await self.contexts.snapshot(self.context_id)
-        record = state.operations.get(operation_id)
+        state, record = await self.read(
+            lambda rows: (context_now(rows), rows.get(OPERATION, str(operation_id)))
+        )
         if (
             record is None
-            or not isinstance(record, NativeOperationRecord)
             or not isinstance(
                 record.host_admission, (ConfiguredSearchAdmission, ModelSearchAdmission)
             )
             or record.host_source_operation_id != self.operation_id
-            or record.context_id != self.context_id
-            or record.run_id != self.origin_run_id
-            or record.origin != self.operation_origin
-            or state.operations.origin_step_id(record) != self.origin_step_id
+            or not self._made(record)
             or record.request.name != SyscallName("web.search")
         ):
             raise ContextAccessDenied(
@@ -2391,8 +2201,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     raise ContextAccessDenied(
                         "Provider query differs from its native Handle"
                     )
-                current_state = await self.contexts.snapshot(self.context_id)
-                current_lineage = await queries.lineage_for_held(current_state)
+                current_lineage = await queries.lineage_for_held(
+                    await self.contexts.now(self.context_id)
+                )
                 current = queries.resolve_lineage(current_lineage)
                 if (
                     self._provider_search_selection_held(current, current_lineage)
@@ -2600,7 +2411,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         configurations = self.services.configurations
         if configurations is None:
             return None
-        configuration = self._resident_configuration(configurations)
+        configuration = configurations.resident_configuration(self.context_id)
         inputs = configurations.runtime_for(
             configuration
         ).registry.resolve_tool_secret_inputs(tool_name)
@@ -2667,7 +2478,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         state = (
             await self._validate_source()
             if admitted is None
-            else await self.contexts.snapshot(self.context_id)
+            else await self.contexts.now(self.context_id)
         )
         queries = self.services.configurations
         if queries is None:
@@ -2814,13 +2625,12 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
         async with self.coordinator.hold():
             await self.validate(operation.value, arguments)
-            if (
-                self.origin_run_id is None
-                and operation is WorkOperation.CANCEL
-                and request.context_id not in {None, self.context_id}
-            ):
+            if operation is WorkOperation.CANCEL and request.context_id not in {
+                None,
+                self.context_id,
+            }:
                 return self._prepare_delegated_cancel(request)
-            if self.origin_run_id is None and isinstance(request, WorkCreateRequest):
+            if isinstance(request, WorkCreateRequest):
                 for ref in request.initial_refs:
                     if await self.contexts.get_message(self.context_id, ref) is None:
                         raise PermissionError(
@@ -2861,22 +2671,19 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return await self._read_operation_result(prepared)
 
     async def _prepare_operation_result_held(
-        self, state: ContextState, arguments: JsonObject, operation: OperationOperation
+        self, state: ContextNow, arguments: JsonObject, operation: OperationOperation
     ) -> _PreparedOperationResult:
         self.coordinator.require_held()
         identity = arguments.get("operation_id")
         if not isinstance(identity, str) or not identity.strip():
             raise ValueError("Operation result read requires an operation identity")
-        owner_context_id = _optional_context_id(
-            arguments.get("result_owner_context_id")
-        )
-        owner_run_id = _optional_run_id(arguments.get("result_owner_run_id"))
-        source_operation_id = _optional_operation_id(
-            arguments.get("result_source_operation_id")
-        )
         if any(
-            value is not None
-            for value in (owner_context_id, owner_run_id, source_operation_id)
+            arguments.get(field) is not None
+            for field in (
+                "result_owner_context_id",
+                "result_owner_run_id",
+                "result_source_operation_id",
+            )
         ):
             raise ContextAccessDenied(
                 "A Handle another Context returned has no readable result"
@@ -2890,15 +2697,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             operation=operation,
             operation_id=OperationId(identity.strip()),
             owner_context_id=self.context_id,
-            owner_run_id=None,
             settle_seconds=(
                 0.0
                 if operation is OperationOperation.STATE_READ
                 else _settle_seconds(arguments)
             ),
         )
-        record = await self._operation_result_target_held(state, prepared)
-        return prepared.model_copy(update={"owner_run_id": record.run_id})
+        await self._operation_result_target_held(state, prepared)
+        return prepared
 
     @staticmethod
     def _operation_result_requirement(
@@ -2915,87 +2721,69 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         )
 
     async def _operation_result_target_held(
-        self, state: ContextState, prepared: _PreparedOperationResult
-    ) -> OperationRecord:
+        self, state: ContextNow, prepared: _PreparedOperationResult
+    ) -> NativeOperationRecord:
         self.coordinator.require_held()
-        target_state = state
         if prepared.owner_context_id != self.context_id:
             raise ContextAccessDenied(
                 "Foreign Handle has no recorded returned provenance"
             )
-        record = target_state.operations.get(prepared.operation_id)
-        if (
-            record is None
-            or record.context_id != prepared.owner_context_id
-            or record.context_id != target_state.record.context_id
-            or (
-                prepared.owner_run_id is not None
-                and record.run_id != prepared.owner_run_id
-            )
-        ):
+        record, source = await self.read(
+            partial(_handle_and_source, operation_id=prepared.operation_id)
+        )
+        if record is None or record.context_id != self.context_id:
             raise ContextAccessDenied(
                 "Operation result is outside the exact returned Handle owner"
             )
-        await self._require_result_handle_availability_held(state, target_state, record)
+        await self._require_result_handle_availability_held(state, record, source)
         return record
 
     async def _require_result_handle_availability_held(
         self,
-        caller_state: ContextState,
-        owner_state: ContextState,
-        record: OperationRecord,
+        state: ContextNow,
+        record: NativeOperationRecord,
+        source: NativeOperationRecord | None,
     ) -> HandleSpec:
+        """Refuse a result whose producer or reader is not this Agent's.
+
+        `source` is the call that returned the Handle, None when it is none.
+        """
+
         self.coordinator.require_held()
         queries = self.services.configurations
-        if queries is None or (
-            record.run_id is None
-            and not isinstance(record.origin, CodeRunOperationOrigin)
-        ):
+        if queries is None or not isinstance(record.origin, CodeRunOperationOrigin):
             raise ContextAccessDenied("Handle result has no admitted owner runtime")
-        configuration = await queries.configuration_for_held(owner_state, record.run_id)
+        configuration = await queries.configuration_for_held(state)
         registry = queries.runtime_for(configuration).registry
-        if not isinstance(record, NativeOperationRecord):
-            raise ContextAccessDenied("Handle result has no native producer facts")
-        source_id = record.host_handle_source_operation_id
-        if record.returned_handle or source_id is not None:
-            source = (
-                record if source_id is None else owner_state.operations.get(source_id)
-            )
-            if (
-                source is None
-                or (
-                    source_id is not None and source.operation_id == record.operation_id
-                )
-                or (source.context_id, source.run_id, source.origin)
-                != (record.context_id, record.run_id, record.origin)
-            ):
-                raise ContextAccessDenied("Host Handle source differs from its owner")
-            try:
-                spec = registry.resolve_produced_handle_spec(str(source.request.name))
-                arguments = record.request.arguments
-                if (
-                    source_id is not None
-                    and isinstance(arguments, dict)
-                    and "identity" in arguments
-                ):
-                    identity = _HANDLE_PUBLIC_IDENTITY.validate_python(
-                        arguments["identity"]
-                    )
-                    if registry.resolve_native_handle_spec(identity.kind) != spec:
-                        raise ContextAccessDenied(
-                            "Host Handle identity differs from its declared producer"
-                        )
-            except (LookupError, ValueError) as error:
-                raise ContextAccessDenied(
-                    "Host Handle has no exact registered producer contract"
-                ) from error
-        else:
+        if source is None or (source.context_id, source.origin) != (
+            record.context_id,
+            record.origin,
+        ):
             raise ContextAccessDenied("Operation is not a Host-produced result Handle")
+        try:
+            spec = registry.resolve_produced_handle_spec(str(source.request.name))
+            arguments = record.request.arguments
+            if (
+                source is not record
+                and isinstance(arguments, dict)
+                and "identity" in arguments
+            ):
+                identity = _HANDLE_PUBLIC_IDENTITY.validate_python(
+                    arguments["identity"]
+                )
+                if registry.resolve_native_handle_spec(identity.kind) != spec:
+                    raise ContextAccessDenied(
+                        "Host Handle identity differs from its declared producer"
+                    )
+        except (LookupError, ValueError) as error:
+            raise ContextAccessDenied(
+                "Host Handle has no exact registered producer contract"
+            ) from error
         reader = spec.result_reader()
-        caller_configuration = await self._configuration_held(caller_state)
-        role = caller_configuration.layer
         if reader is None or not all(
-            condition.allows(role, caller=self.context_id, target=record.context_id)
+            condition.allows(
+                configuration.layer, caller=self.context_id, target=record.context_id
+            )
             for condition in (spec.availability, reader.availability)
         ):
             raise ContextAccessDenied(
@@ -3005,7 +2793,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     async def _authorized_operation_result_held(
         self, prepared: _PreparedOperationResult
-    ) -> tuple[ContextState, OperationRecord]:
+    ) -> NativeOperationRecord:
         state = await self._validate_prepared_read_source(
             prepared.call_operation_id, prepared.operation.value
         )
@@ -3022,13 +2810,13 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             ownership=(read,),
             reason="Read the exact owned or returned Handle operation result",
         )
-        return state, record
+        return record
 
     async def _read_operation_result(
         self, prepared: _PreparedOperationResult
     ) -> JsonValue:
         async with self.coordinator.hold():
-            _, record = await self._authorized_operation_result_held(prepared)
+            record = await self._authorized_operation_result_held(prepared)
             if prepared.operation is OperationOperation.STATE_READ:
                 read = await self.read(
                     lambda rows: operation_result_was_read(
@@ -3039,7 +2827,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     record, read=read, observed_at=self.clock()
                 ).model_dump(mode="json")
             if record.outcome is not None or prepared.settle_seconds == 0:
-                return await self._project_settled_operation_result(prepared, record)
+                return project_operation_result(record)
             # The settle window runs from the operation's dispatch, so Handles
             # read in one block share it instead of each waiting a full window.
             settle_seconds = prepared.settle_seconds
@@ -3049,8 +2837,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
         if settle_seconds == 0:
             async with self.coordinator.hold():
-                _, record = await self._authorized_operation_result_held(prepared)
-                return await self._project_settled_operation_result(prepared, record)
+                record = await self._authorized_operation_result_held(prepared)
+                return project_operation_result(record)
         subscription = self.contexts.subscribe(prepared.owner_context_id)
         try:
             if prepared.settle_seconds is None:
@@ -3064,14 +2852,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         async with self.coordinator.hold():
             # Waiting freezes no grant: recheck provenance and current NONE
             # before projecting or copying the actual returned value bytes.
-            _, record = await self._authorized_operation_result_held(prepared)
-            return await self._project_settled_operation_result(prepared, record)
-
-    async def _project_settled_operation_result(
-        self, prepared: _PreparedOperationResult, record: OperationRecord
-    ) -> JsonValue:
-        del prepared
-        return project_operation_result(record)
+            record = await self._authorized_operation_result_held(prepared)
+            return project_operation_result(record)
 
     async def _wait_for_operation(
         self,
@@ -3080,13 +2862,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> None:
         while True:
             async with self.coordinator.hold():
-                _, record = await self._authorized_operation_result_held(prepared)
+                record = await self._authorized_operation_result_held(prepared)
             if record.outcome is not None:
                 return
             await subscription.receive()
 
-    def _web_transfer_source_arguments(self, state: ContextState) -> JsonObject:
-        source = self._source(state)
+    def _web_transfer_source_arguments(
+        self, source: NativeOperationRecord
+    ) -> JsonObject:
         arguments = resolve_json_value(
             source.request.arguments,
             repository=FilesystemPythonValueRepository(
@@ -3100,9 +2883,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         return arguments
 
     def _web_transfer_ownership(
-        self, admission: WebTransferAdmission, state: ContextState
+        self, admission: WebTransferAdmission, source: NativeOperationRecord
     ) -> tuple[PermissionRequirement, ...]:
-        arguments = self._web_transfer_source_arguments(state)
+        arguments = self._web_transfer_source_arguments(source)
         url = arguments.get("url")
         if not isinstance(url, str):
             raise ContextAccessDenied("Web transfer ownership requires its actual URL")
@@ -3136,7 +2919,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> WebTransferGrant:
         async with self.coordinator.hold():
             state = await self._validate_source()
-            source = self._source(state)
+            source, goal_epoch = await self.read(
+                lambda rows: (self._source(rows), self._goal_epoch(rows))
+            )
             if source.request.name not in {
                 SyscallName("web.download"),
                 SyscallName("web.request"),
@@ -3152,7 +2937,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     (directory, endpoint),
                     reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
                 )
-            arguments = self._web_transfer_source_arguments(state)
+            arguments = self._web_transfer_source_arguments(source)
             if {str(binding.name) for binding in bindings} != set(
                 referenced_secret_names(arguments)
             ):
@@ -3186,10 +2971,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 else WebTransferKind.REQUEST,
                 source_operation_id=self.operation_id,
                 context_id=self.context_id,
-                run_id=self.origin_run_id,
-                step_id=self.origin_step_id,
+                run_id=None,
+                step_id=None,
                 code_run_claim_id=self.code_claim_id,
-                goal_epoch=self._goal_epoch(state),
+                goal_epoch=goal_epoch,
                 directory=directory,
                 endpoint=endpoint,
                 bindings=bindings,
@@ -3197,7 +2982,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             )
             await self._require_permissions_held(
                 web_transfer_requirements(admission),
-                ownership=self._web_transfer_ownership(admission, state),
+                ownership=self._web_transfer_ownership(admission, source),
                 reason="Admit this exact native Web transfer effect",
                 refusal_aliases=admission.refusal_aliases,
             )
@@ -3230,28 +3015,30 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         if queries is None:
             return object()
         try:
-            state = self.contexts.resident_state(self.context_id)
-            record = state.operations.get(operation_id)
             return (
                 queries.permission_revision(self.context_id),
-                self._goal_epoch(state),
-                state.record.lifecycle,
-                None if record is None else record.phase,
+                *self.read_at_once(
+                    lambda rows: (
+                        self._goal_epoch(rows),
+                        context_of(rows).lifecycle,
+                        None
+                        if (record := rows.get(OPERATION, str(operation_id))) is None
+                        else record.phase,
+                    )
+                ),
             )
         except (ContextRuntimeUnavailableError, ValueError):
             return object()
 
     def _require_web_transfer_source(
-        self, state: ContextState, admission: WebTransferAdmission
-    ) -> None:
-        source = self._source(state)
+        self, rows: RowReader, admission: WebTransferAdmission
+    ) -> NativeOperationRecord:
+        source = self._source(rows)
         if (
             admission.context_id != self.context_id
-            or admission.run_id != self.origin_run_id
-            or admission.step_id != self.origin_step_id
             or admission.code_run_claim_id != self.code_claim_id
             or admission.source_operation_id != self.operation_id
-            or admission.goal_epoch != self._goal_epoch(state)
+            or admission.goal_epoch != self._goal_epoch(rows)
             or source.request.name
             != SyscallName(
                 "web.download"
@@ -3262,16 +3049,21 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             raise ContextAccessDenied(
                 "Web transfer admission differs from its actual source"
             )
+        return source
 
     async def _web_transfer_handle_held(
         self, operation_id: OperationId, admission: WebTransferAdmission
     ) -> tuple[ContextLineage, tuple[PermissionRequirement, ...]]:
         self.coordinator.require_held()
-        state = await self.contexts.snapshot(self.context_id)
-        self._require_web_transfer_source(state, admission)
-        record = state.operations.get(operation_id)
+        state, source, record = await self.read(
+            lambda rows: (
+                context_now(rows),
+                self._require_web_transfer_source(rows, admission),
+                rows.get(OPERATION, str(operation_id)),
+            )
+        )
         if (
-            not isinstance(record, NativeOperationRecord)
+            record is None
             or (
                 record.operation_id != self.operation_id
                 and (
@@ -3279,10 +3071,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     or record.host_source_operation_id != self.operation_id
                 )
             )
-            or record.context_id != self.context_id
-            or record.run_id != self.origin_run_id
-            or record.origin != self.operation_origin
-            or state.operations.origin_step_id(record) != self.origin_step_id
+            or not self._made(record)
             or record.request.name
             != SyscallName(
                 "web.download"
@@ -3318,15 +3107,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 web_transfer_requirements(admission),
                 reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
             ) from None
-        return lineage, self._web_transfer_ownership(admission, state)
+        return lineage, self._web_transfer_ownership(admission, source)
 
     def code_author(self) -> str:
-        state = self.snapshot()
-        claim = calling_code(state, self._source(state))
+        claim, record = self.read_at_once(
+            lambda rows: (calling_code(rows, self._source(rows)), context_record(rows))
+        )
         if claim is None:
             raise ContextAccessDenied("This operation was not made by code")
-        name = (state.record.title or "").strip() or "Agent"
-        return f"{name} ({state.record.context_id}), code {claim.code_run_id}"
+        name = (record.title or "").strip() or "Agent"
+        return f"{name} ({record.context_id}), code {claim.code_run_id}"
 
     def permission_revision(self) -> object:
         queries = self.services.configurations
@@ -3352,22 +3142,23 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         self.coordinator.require_held()
         admission = submission.host_admission
         if admission is not None:
-            state = await self._validate_source()
-            self._require_web_transfer_source(state, admission)
+            await self._validate_source()
+            source = await self.read(
+                partial(self._require_web_transfer_source, admission=admission)
+            )
             if submission.operation != "web.download" or not isinstance(
                 submission.identity, WebDownloadIdentity
             ):
                 raise ContextAccessDenied(
                     "Web transfer admission requires its actual Handle identity"
                 )
-            source = self._source(state)
             if source.phase is not OperationPhase.EXECUTING:
                 raise PermissionUnavailableError(
                     web_transfer_requirements(admission),
                     reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
                 )
             if (
-                self._web_transfer_source_arguments(state).get("url")
+                self._web_transfer_source_arguments(source).get("url")
                 != submission.identity.url
             ):
                 raise ContextAccessDenied(
@@ -3375,7 +3166,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
             await self._require_permissions_held(
                 web_transfer_requirements(admission),
-                ownership=self._web_transfer_ownership(admission, state),
+                ownership=self._web_transfer_ownership(admission, source),
                 reason="Submit this exact native Web transfer effect",
                 refusal_aliases=admission.refusal_aliases,
             )
@@ -3387,18 +3178,20 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         admission: NativeOperationAdmission | None = None,
     ) -> None:
         self.coordinator.require_held()
-        state = await self.access.snapshot(self.caller)
-        invoking = self._source(state)
-        existing = state.operations.get(submission.operation_id)
+        await self.access.snapshot(self.caller)
+        invoking, existing = await self.read(
+            lambda rows: (
+                self._source(rows),
+                rows.get(OPERATION, str(submission.operation_id)),
+            )
+        )
         requested_at = self.clock() if existing is None else existing.requested_at
         request = record_handle_request(
             invoking, submission, admission=admission, requested_at=requested_at
         )
         if existing is not None:
             if (
-                not isinstance(existing, NativeOperationRecord)
-                or existing.context_id != request.context_id
-                or existing.run_id != request.run_id
+                existing.context_id != request.context_id
                 or existing.origin != request.origin
                 or existing.request != request.request
                 or existing.deadline_at != request.deadline_at
@@ -3412,29 +3205,65 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
             if existing.phase is not OperationPhase.REQUEST_COMMITTED:
                 return
+        await self._begin_held(request, starts=not submission.defer_start)
+
+    async def _begin_held(self, request: RecordSyscallRequest, *, starts: bool) -> None:
+        """Commit an Operation this call opened, and its start when it began."""
+
+        command_id = handle_command_id(request.operation_id, "request")
+        now = self.clock()
         await self.submit(
             Command(
-                command_id=handle_command_id(submission.operation_id, "request"),
-                name=RECORD_SYSCALL_REQUEST,
-                data=request,
+                command_id=command_id,
+                name=RECORD_OPERATION,
+                data=RecordOperation(
+                    operation_id=request.operation_id,
+                    occurred_at=now,
+                    request=request,
+                    started=RecordSyscallExecutionStarted(
+                        operation_id=request.operation_id,
+                        message_id=derive_message_id(command_id, 1),
+                        occurred_at=now,
+                    )
+                    if starts
+                    else None,
+                ),
             )
         )
-        if not submission.defer_start:
-            await self._record_handle_started_held(submission.operation_id)
 
-    async def _record_handle_started_held(self, operation_id: OperationId) -> None:
-        await self.submit(handle_started_command(operation_id, self.clock()))
+    def _made(self, record: NativeOperationRecord) -> bool:
+        """Whether the code of this call opened that Operation."""
+
+        return (
+            record.context_id == self.context_id
+            and record.run_id is None
+            and record.origin == self.operation_origin
+        )
+
+    async def _end(self, operation_id: OperationId, end: OperationEnd) -> None:
+        command_id = handle_command_id(operation_id, end.outcome.value)
+        await self.commands.submit_held(
+            self.context_id,
+            Command(
+                command_id=command_id,
+                name=RECORD_OPERATION,
+                data=RecordOperation(
+                    operation_id=operation_id,
+                    occurred_at=self.clock(),
+                    end=end,
+                    end_message_id=derive_message_id(command_id, 0),
+                ),
+            ),
+            deadline=self.deadline_factory(),
+        )
 
     async def record_handle_operation_started(self, operation_id: OperationId) -> None:
         """Commit EXECUTING for a deferred Handle operation as its worker sends."""
         async with self.coordinator.hold():
-            record = self.snapshot().operations.get(operation_id)
-            if (
-                record is None
-                or record.context_id != self.context_id
-                or record.run_id != self.origin_run_id
-                or record.origin != self.operation_origin
-            ):
+            record = await self.read(
+                lambda rows: rows.get(OPERATION, str(operation_id))
+            )
+            if record is None or not self._made(record):
                 raise ContextAccessDenied(
                     "Handle start does not match its recorded owner"
                 )
@@ -3445,9 +3274,23 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             # The producing call has settled by the time its worker sends, so the
             # source-liveness check of `submit` cannot hold; the recorded owner
             # above is what authorizes the start, as for a Handle completion.
+            command_id = handle_command_id(operation_id, "execution-started")
+            now = self.clock()
             await self.commands.submit_held(
                 self.context_id,
-                handle_started_command(operation_id, self.clock()),
+                Command(
+                    command_id=command_id,
+                    name=RECORD_OPERATION,
+                    data=RecordOperation(
+                        operation_id=operation_id,
+                        occurred_at=now,
+                        started=RecordSyscallExecutionStarted(
+                            operation_id=operation_id,
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=now,
+                        ),
+                    ),
+                ),
                 deadline=self.deadline_factory(),
             )
 
@@ -3457,7 +3300,12 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         """Admit a host-owned IM setup lifetime before any provider work starts."""
         async with self.coordinator.hold():
             state = await self.access.snapshot(self.caller)
-            source = self._source(state)
+            source, existing = await self.read(
+                lambda rows: (
+                    self._source(rows),
+                    rows.get(OPERATION, str(submission.operation_id)),
+                )
+            )
             source_arguments = source.request.arguments
             if not isinstance(source_arguments, dict):
                 raise ContextAccessDenied("IM setup source arguments are not an object")
@@ -3507,19 +3355,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             configuration = await self.services.configurations.configuration_for_held(
                 state
             )
-            # A Step's setup keeps the configuration its Run started with; code
-            # reads the Context's current one, which it was just checked under.
-            source_configuration = (
-                None
-                if self.origin_run_id is None
-                else await self._run_configuration(state, self.origin_run_id)
-            )
-            if source_configuration is not None and _permission_basis(
-                configuration
-            ) != _permission_basis(source_configuration):
-                raise ContextAccessDenied(
-                    "IM setup admission permissions changed during its source Run"
-                )
             registry = self.services.configurations.runtime_for(configuration).registry
             tool_specs = tuple(
                 spec
@@ -3546,19 +3381,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             if len(provider_bindings) != 1:
                 raise ContextAccessDenied(
                     "IM setup source Plugin is not bound at its exact Context scope"
-                )
-            run_bindings = (
-                provider_bindings
-                if source_configuration is None
-                else tuple(
-                    item.binding
-                    for item in source_configuration.plugins
-                    if item.name == provider_bindings[0].name
-                )
-            )
-            if len(run_bindings) != 1 or run_bindings[0] != provider_bindings[0]:
-                raise ContextAccessDenied(
-                    "IM setup provider binding differs from the source Run snapshot"
                 )
             permission_basis: list[JsonValue] = [
                 {
@@ -3612,16 +3434,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 invocation_key=source.request.invocation_key,
                 arguments=arguments,
             )
-            existing = state.operations.get(submission.operation_id)
-            requested_at = self.clock() if existing is None else existing.requested_at
             if existing is not None:
                 if (
-                    (existing.context_id, existing.run_id)
-                    != (self.context_id, self.origin_run_id)
-                    or existing.origin != self.operation_origin
+                    not self._made(existing)
                     or existing.request != request
                     or existing.deadline_at is not None
-                    or not isinstance(existing, NativeOperationRecord)
                     or existing.host_handle_source_operation_id != self.operation_id
                 ):
                     raise ContextAccessDenied(
@@ -3629,50 +3446,26 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     )
                 if existing.phase is OperationPhase.EXECUTING:
                     return
-                if existing.phase is OperationPhase.SETTLED:
-                    raise ContextAccessDenied("IM setup lifecycle was already terminal")
-
-            request_command_id = _im_setup_lifecycle_command_id(
-                submission.operation_id, "request"
-            )
-            await self.submit(
-                Command(
-                    command_id=request_command_id,
-                    name=RECORD_SYSCALL_REQUEST,
-                    data=RecordSyscallRequest(
-                        context_id=self.context_id,
-                        run_id=self.origin_run_id,
-                        operation_id=submission.operation_id,
-                        origin=self.operation_origin,
-                        request=request,
-                        message_id=derive_message_id(request_command_id, 0),
-                        occurred_at=requested_at,
-                        deadline_at=None,
-                        host_handle_source_operation_id=self.operation_id,
-                    ),
-                )
-            )
-            started_command_id = _im_setup_lifecycle_command_id(
-                submission.operation_id, "execution-started"
-            )
-            await self.submit(
-                Command(
-                    command_id=started_command_id,
-                    name=RECORD_SYSCALL_EXECUTION_STARTED,
-                    data=RecordSyscallExecutionStarted(
-                        operation_id=submission.operation_id,
-                        message_id=derive_message_id(started_command_id, 0),
-                        occurred_at=self.clock(),
-                    ),
-                )
+                raise ContextAccessDenied("IM setup lifecycle was already terminal")
+            command_id = handle_command_id(submission.operation_id, "request")
+            await self._begin_held(
+                RecordSyscallRequest(
+                    context_id=self.context_id,
+                    run_id=None,
+                    operation_id=submission.operation_id,
+                    origin=self.operation_origin,
+                    request=request,
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=self.clock(),
+                    deadline_at=None,
+                    host_handle_source_operation_id=self.operation_id,
+                ),
+                starts=True,
             )
 
     async def im_setup_outlives_release(self) -> bool:
-        state = await self.contexts.snapshot(self.context_id)
-        return (
-            self.origin_run_id is None
-            and state.record.lifecycle is ContextLifecycle.OPEN
-        )
+        state = await self.contexts.now(self.context_id)
+        return state.record.lifecycle is ContextLifecycle.OPEN
 
     async def settle_im_setup_lifecycle(
         self,
@@ -3686,8 +3479,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             raise ValueError("IM setup success must commit with its profile command")
 
         async with self.coordinator.hold():
-            state = await self.contexts.snapshot(self.context_id)
-            record = state.operations.get(operation_id)
+            state, record = await self.read(
+                lambda rows: (context_now(rows), rows.get(OPERATION, str(operation_id)))
+            )
             if record is None:
                 raise ContextAccessDenied(
                     "IM setup lifecycle settlement does not match its exact operation"
@@ -3698,9 +3492,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     "IM setup lifecycle settlement arguments are not an object"
                 )
             if (
-                (record.context_id, record.run_id)
-                != (self.context_id, self.origin_run_id)
-                or record.origin != self.operation_origin
+                not self._made(record)
                 or record.request.name != SyscallName("im.setup.lifecycle")
                 or record_arguments.get("kind") != "im_setup_lifecycle"
                 or record_arguments.get("source_operation_id") != str(self.operation_id)
@@ -3710,47 +3502,28 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
 
             # A setup code started outlives that code; only its Context ends it.
-            owner_stopped = state.record.lifecycle is not ContextLifecycle.OPEN or (
-                self.origin_run_id is not None
-                and run_by_id(state, self.origin_run_id).phase
-                not in {RunPhase.RUNNING, RunPhase.WAITING}
-            )
-            if outcome is OperationOutcome.CANCELLED or owner_stopped:
+            if (
+                outcome is OperationOutcome.CANCELLED
+                or state.record.lifecycle is not ContextLifecycle.OPEN
+            ):
                 outcome = OperationOutcome.CANCELLED
                 error = SyscallError(
                     category=SyscallErrorCategory.EXTERNAL,
                     code=SyscallErrorCode("im_setup_lifecycle_cancelled"),
                     developer=DeveloperDiagnostic(
                         summary=(
-                            "IM setup was cancelled because its owning Context or Run "
-                            "stopped."
+                            "IM setup was cancelled because its owning Context stopped."
                         )
                     ),
                     agent_sentence=stated_text_sentence(
                         None,
-                        "IM setup was cancelled because its owning Context or Run "
-                        "stopped.",
+                        "IM setup was cancelled because its owning Context stopped.",
                         FailureClause.DID_NOT_COMPLETE,
                         subject="This call",
                     ),
                     details={},
                 )
 
-            command_name, command_data_type = {
-                OperationOutcome.FAILED: (RECORD_SYSCALL_FAILURE, RecordSyscallFailure),
-                OperationOutcome.TIMED_OUT: (
-                    RECORD_SYSCALL_TIMED_OUT,
-                    RecordSyscallTimedOut,
-                ),
-                OperationOutcome.CANCELLED: (
-                    RECORD_SYSCALL_CANCELLED,
-                    RecordSyscallCancelled,
-                ),
-                OperationOutcome.OUTCOME_UNKNOWN: (
-                    RECORD_SYSCALL_OUTCOME_UNKNOWN,
-                    RecordSyscallOutcomeUnknown,
-                ),
-            }[outcome]
             if record.phase is OperationPhase.SETTLED:
                 if record.outcome is OperationOutcome.SUCCEEDED:
                     return False
@@ -3759,86 +3532,44 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise ContextAccessDenied(
                     "IM setup lifecycle already has a different terminal outcome"
                 )
-            command_id = _im_setup_lifecycle_command_id(operation_id, outcome.value)
-            await self.commands.submit_held(
-                self.context_id,
-                Command(
-                    command_id=command_id,
-                    name=command_name,
-                    data=command_data_type(
-                        operation_id=operation_id,
-                        error=error,
-                        message_id=derive_message_id(command_id, 0),
-                        occurred_at=self.clock(),
-                    ),
-                ),
-                deadline=self.deadline_factory(),
-            )
+            await self._end(operation_id, OperationEnd(outcome=outcome, error=error))
             return True
 
     async def complete_handle_operation(self, completion: HandleCompletion) -> None:
         async with self.coordinator.hold():
-            record = self.snapshot().operations.get(completion.operation_id)
-            if (
-                record is None
-                or record.context_id != self.context_id
-                or record.run_id != self.origin_run_id
-                or record.origin != self.operation_origin
-                or record.request.name != completion.operation
-                or handle_public_identity(record) != completion.identity
-            ):
+            record = await self._completed_by(completion)
+            if not self._made(record):
                 raise ContextAccessDenied(
-                    "Handle completion does not match its recorded owner and request"
+                    "Handle completion does not match its recorded owner"
                 )
-            await self.commands.submit_held(
-                self.context_id,
-                handle_completion_command(
-                    completion,
-                    context_id=self.context_id,
-                    owner_run_id=self.origin_run_id,
-                    command_id=handle_command_id(
-                        completion.operation_id, completion.status.value
-                    ),
-                    occurred_at=record.terminal_at
-                    if record.terminal_at is not None
-                    else self.clock(),
-                ),
-                deadline=self.deadline_factory(),
-            )
+            if record.outcome is None:
+                await self._end(record.operation_id, _end_of(completion))
 
     async def complete_context_handle_operation(
         self, completion: HandleCompletion
     ) -> None:
         async with self.coordinator.hold():
             await self._validate_source()
-            record = self.snapshot().operations.get(completion.operation_id)
-            if (
-                record is None
-                or record.context_id != self.context_id
-                or record.request.name != completion.operation
-                or handle_public_identity(record) != completion.identity
-            ):
-                raise ContextAccessDenied(
-                    "Handle completion does not match its recorded Context and request"
-                )
-            # A CodeRun's operation records no Run; its terminal wakes the
-            # Agent through the call end, so it needs no readiness message.
-            owner_run_id = record.run_id
-            if record.outcome is not None:
-                return
-            await self.commands.submit_held(
-                self.context_id,
-                handle_completion_command(
-                    completion,
-                    context_id=self.context_id,
-                    owner_run_id=owner_run_id,
-                    command_id=handle_command_id(
-                        completion.operation_id, completion.status.value
-                    ),
-                    occurred_at=self.clock(),
-                ),
-                deadline=self.deadline_factory(),
+            record = await self._completed_by(completion)
+            if record.outcome is None:
+                await self._end(record.operation_id, _end_of(completion))
+
+    async def _completed_by(
+        self, completion: HandleCompletion
+    ) -> NativeOperationRecord:
+        record = await self.read(
+            lambda rows: rows.get(OPERATION, str(completion.operation_id))
+        )
+        if (
+            record is None
+            or record.context_id != self.context_id
+            or record.request.name != completion.operation
+            or handle_public_identity(record) != completion.identity
+        ):
+            raise ContextAccessDenied(
+                "Handle completion does not match its recorded Context and request"
             )
+        return record
 
     async def cancel_handle_work(self, operation_id: OperationId) -> bool:
         """End running Handle work of this Context; its driver checked the call."""
@@ -3849,59 +3580,27 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def handle_operation_record(
         self, operation_id: OperationId
     ) -> OperationRecord | None:
-        state = self.contexts.resident_state(self.context_id)
-        record = state.operations.get(operation_id)
+        record = self.read_at_once(lambda rows: rows.get(OPERATION, str(operation_id)))
         return (
             record.public_record()
-            if isinstance(record, NativeOperationRecord)
-            and record.context_id == self.context_id
+            if record is not None and record.context_id == self.context_id
             else None
         )
 
     def handle_operation_records(self) -> tuple[OperationRecord, ...]:
-        state = self.contexts.resident_state(self.context_id)
+        """The Operations of this Context a Handle may still name."""
+
         return tuple(
             record.public_record()
-            for record in state.operations.operations
-            if isinstance(record, NativeOperationRecord)
-            and record.context_id == self.context_id
+            for record in self.read_at_once(lambda rows: rows.all(OPERATION))
         )
 
     def resolve_frozen_execution_registrar(
         self, source_run_id: RunId, operation_name: str
     ) -> PluginKernelOpRegistrar | None:
-        """The registrar the source Run's frozen chain already acquired.
+        """None: every Run a released build started has ended."""
 
-        A missing Run, view, or acquired registrar is unidentified. This read
-        does not construct a provider.
-        """
-
-        configurations = self.services.configurations
-        if configurations is None:
-            return None
-        source = next(
-            (
-                run
-                for run in legacy_runs.retained_runs(self.snapshot())
-                if run.invocation.run_id == source_run_id
-            ),
-            None,
-        )
-        # A configuration nobody has read has no view either.
-        if source is None or isinstance(source.configuration, UnreadRunConfiguration):
-            return None
-        view = configurations.materialized_runtime(source.configuration)
-        if view is None:
-            return None
-        return _acquired_execution_registrar(
-            view.driver_registry,
-            operation_name,
-            contribution_owner_chain(
-                context_lineage=tuple(
-                    revision.context_id for revision in source.configuration.lineage
-                )
-            ),
-        )
+        return None
 
     def acquired_execution_registrars(
         self, operation_name: str
@@ -3957,44 +3656,34 @@ def _acquired_execution_registrar(
     return registrar
 
 
-def _im_setup_lifecycle_command_id(
-    operation_id: OperationId, transition: str
-) -> CommandId:
-    return CommandId(f"im-setup-lifecycle:{operation_id}:{transition}")
+def _code_run_named(rows: RowReader, *, identity: str) -> CodeRunRecord | None:
+    """The code a namespace names by its claim, or by its Step of a released build."""
+
+    claimed = rows.where(CODE_RUN_RECORD, "claim", identity)
+    return claimed[-1] if claimed else rows.get(CODE_RUN_RECORD, identity)
 
 
-def _permission_basis(configuration: ResolvedContext) -> list[dict[str, object]]:
-    return [
-        {
-            "origin": item.origin.model_dump(mode="json", include={"context_id"}),
-            "permissions": item.permissions.model_dump(mode="json"),
-        }
-        for item in configuration.permission_scopes
-    ]
+def _handle_and_source(
+    rows: RowReader, *, operation_id: OperationId
+) -> tuple[NativeOperationRecord | None, NativeOperationRecord | None]:
+    """The Operation of a Handle and the call that returned the Handle."""
+
+    record = rows.get(OPERATION, str(operation_id))
+    if record is None:
+        return None, None
+    source_id = record.host_handle_source_operation_id
+    if source_id is not None:
+        source = rows.get(OPERATION, str(source_id))
+        return record, None if source_id == record.operation_id else source
+    return record, record if record.returned_handle else None
 
 
-def _optional_context_id(value: JsonValue) -> ContextId | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        raise ContextAccessDenied("Returned Handle Context identity is invalid")
-    return ContextId(value.strip())
-
-
-def _optional_run_id(value: JsonValue) -> RunId | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        raise ContextAccessDenied("Returned Handle Run identity is invalid")
-    return RunId(value.strip())
-
-
-def _optional_operation_id(value: JsonValue) -> OperationId | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        raise ContextAccessDenied("Returned Handle source operation is invalid")
-    return OperationId(value.strip())
+def _end_of(completion: HandleCompletion) -> OperationEnd:
+    if isinstance(completion, HandleCompletionWithError):
+        return OperationEnd(outcome=completion.status, error=completion.error)
+    return OperationEnd(
+        outcome=completion.status, result=completion.result, sources=completion.sources
+    )
 
 
 def _settle_seconds(arguments: JsonObject) -> float | None:

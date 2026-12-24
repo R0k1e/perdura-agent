@@ -24,7 +24,6 @@ from perdura.abi.plugin.permission import (
 from perdura.kernel.context.observation_rows import active_agent_subscriptions
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import WORK_ITEM
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
     COMPLETE_WORK,
@@ -55,8 +54,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
-    StepId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict
@@ -78,17 +75,18 @@ class RunMessageContext(Protocol):
     @property
     def context_id(self) -> ContextId: ...
     @property
-    def run_id(self) -> RunId: ...
-    @property
-    def step_id(self) -> StepId: ...
-    @property
     def user_timezone(self) -> str | None: ...
 
-    def snapshot(self) -> ContextState: ...
     async def read[AnswerT](
         self, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
         """Ask the rows of the Context this call belongs to."""
+        ...
+
+    def read_at_once[AnswerT](
+        self, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        """The same as `read`, for a caller that cannot wait."""
         ...
 
     def clock(self) -> OccurredAt: ...
@@ -101,16 +99,8 @@ class RunWorkOperationContext(RunMessageContext, Protocol):
     def operation_id(self) -> OperationId: ...
 
     @property
-    def origin_run_id(self) -> RunId | None:
-        """The Run of a Step's call; None for a call of code."""
-        ...
-
-    @property
-    def origin_step_id(self) -> StepId | None: ...
-
-    @property
-    def code_claim_id(self) -> MessageId | None:
-        """The claim of the code that calls; None for a Step's call."""
+    def code_claim_id(self) -> MessageId:
+        """The claim of the code that calls."""
         ...
 
     @property

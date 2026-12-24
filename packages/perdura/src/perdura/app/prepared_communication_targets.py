@@ -96,7 +96,7 @@ class StepChannelTargetAuthority:
         return await owns_setup_counterpart(self.ctx, account, counterpart_id)
 
 
-def context_secret_revisions(state: ContextState) -> dict[str, SecretRevision]:
+def context_secret_revisions(state: ContextNow) -> dict[str, SecretRevision]:
     """The Context's current secret bindings by name."""
 
     return {

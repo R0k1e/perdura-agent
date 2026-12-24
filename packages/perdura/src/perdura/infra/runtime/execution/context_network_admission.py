@@ -29,18 +29,17 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableReason,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_runtime_queries import ContextQuestions
 from perdura.infra.runtime.context_live_permissions import ContextOwnedPermissions
 from perdura.infra.runtime.object_grant import grant_objects, unwrap_grant
-from perdura.kernel.communication.interaction_commands import (
-    allowed_once_for_code_call,
-)
+from perdura.kernel.communication.card_queries import allowed_once_for_call
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     bind_approval_grants,
     note_allow_once,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
 from perdura.primitive.identities import ContextId, OperationId
 
 type HeldEndpoints = Callable[[], frozenset[tuple[str, int]]]
@@ -67,15 +66,19 @@ def _held_entries(
     )
 
 
-class ResidentContextStates(Protocol):
-    def resident_state(self, context_id: ContextId) -> ContextState: ...
+class NetworkContexts(ContextQuestions, Protocol):
+    def read_at_once[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        """The same as `read`, for a caller that cannot wait."""
+        ...
 
 
 @dataclass(frozen=True)
 class ContextNetworkAdmission:
     context_id: ContextId
     approval_grants: HostApprovalGrants
-    contexts: ResidentContextStates
+    contexts: NetworkContexts
     live_permissions: ContextOwnedPermissions
     resource_is_open: Callable[[], bool]
     # The endpoints the resource holds from an Allow once its opening took.
@@ -102,7 +105,7 @@ class ContextNetworkAdmission:
                 raise PermissionUnavailableError(
                     requirements, reason=PermissionUnavailableReason.SOURCE_NOT_LIVE
                 )
-            state = self.contexts.resident_state(self.context_id)
+            state = await self.contexts.now(self.context_id)
             try:
                 with bind_approval_grants(
                     self.approval_grants,
@@ -130,8 +133,8 @@ class ContextNetworkAdmission:
             await grant_objects(
                 resolve,
                 requirements,
-                revision=self.contexts.resident_state(
-                    self.context_id
+                revision=(
+                    await self.contexts.now(self.context_id)
                 ).record.permission_goal_epoch,
             )
         )
@@ -176,14 +179,16 @@ class CallNetworkAdmission:
 
     def allowed_once(self) -> frozenset[tuple[str, int]]:
         endpoints: set[tuple[str, int]] = set()
-        for entry in allowed_once_for_code_call(
-            self.context.contexts.resident_state(self.context.context_id),
-            self.operation_id,
+        for entry in self.context.contexts.read_at_once(
+            self.context.context_id, self._allowed_once
         ):
             host, _, port = entry.target.rpartition(":")
             if entry.kind is EscalationKind.NETWORK and host and port.isdigit():
                 endpoints.add((host, int(port)))
         return frozenset(endpoints)
+
+    def _allowed_once(self, rows: ContextRows) -> tuple[AlwaysAllowEntry, ...]:
+        return allowed_once_for_call(rows, self.operation_id)
 
     def resource_background(
         self, resource_is_open: Callable[[], bool]
@@ -208,9 +213,8 @@ class CallNetworkAdmission:
         # the Allow once its call took is not bound: read it from the card.
         note_allow_once(
             (
-                *allowed_once_for_code_call(
-                    self.context.contexts.resident_state(self.context.context_id),
-                    self.operation_id,
+                *await self.context.contexts.read(
+                    self.context.context_id, self._allowed_once
                 ),
                 *_held_entries(requirements, self.context.held),
             )

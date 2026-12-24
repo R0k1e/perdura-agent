@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 
 from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
@@ -41,7 +42,7 @@ from perdura.app.code_tool_contract import (
     code_tools,
 )
 from perdura.app.code_tool_loop import (
-    CodeRunStateAccess,
+    CodeRunReads,
     answer_messages,
     await_code_result,
     code_run_name_collisions,
@@ -63,8 +64,14 @@ from perdura.infra.runtime.execution.output_limit_code import (
     salvage_output_limit_code,
 )
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin, InferencePhase
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    InferenceAdmission,
+    InferencePhase,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     AgentProviderMessage,
@@ -146,7 +153,7 @@ class RegistryCodeInference:
     retry: RetryConfig = field(default_factory=RetryConfig)
     # Reads the CodeRun queue for the tool window; absent, a code call ends
     # the inference.
-    state_access: CodeRunStateAccess | None = None
+    state_access: CodeRunReads | None = None
     # Shared with the code lane that settles this Context's code, which
     # asks whether the inference still waits for it.
     code_windows: CodeWindows = field(default_factory=CodeWindows)
@@ -204,9 +211,9 @@ class RegistryCodeInference:
             )
             if recorded is None:
                 if turn and inference_origin is not None and self.state_access:
-                    current = await self.state_access.current(self.context_id)
-                    admission = current.code_runs.inference_admission(
-                        inference_origin.operation_id
+                    admission = await self.state_access.read(
+                        self.context_id,
+                        partial(_admission, operation_id=inference_origin.operation_id),
                     )
                     if (
                         admission is None
@@ -638,3 +645,9 @@ __all__ = [
     "InferenceRunEnded",
     "RegistryCodeInference",
 ]
+
+
+def _admission(
+    rows: ContextRows, *, operation_id: OperationId
+) -> InferenceAdmission | None:
+    return rows.get(INFERENCE, str(operation_id))

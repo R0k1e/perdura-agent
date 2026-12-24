@@ -497,7 +497,7 @@ class LocalContextExecutionAccess:
         )
 
     async def submit(self, caller: ContextCaller, command: Command) -> AppendReceipt:
-        if command.name == ADMIT_PERMISSION_APPROVAL or _only_notes(command):
+        if command.name == ADMIT_PERMISSION_APPROVAL or only_notes(command):
             # The card and its pre-effect note are not provider work. Effect
             # commands still require the operation to be EXECUTING.
             await self._require_authorization_source(
@@ -543,7 +543,7 @@ class LocalContextExecutionAccess:
         )
 
 
-def _only_notes(command: Command) -> bool:
+def only_notes(command: Command) -> bool:
     """Whether this writes a call's wait or grant, and no other stage of it."""
 
     data = command.data
