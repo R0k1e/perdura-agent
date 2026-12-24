@@ -23,6 +23,7 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_delegation import delegation_result, operator_delegation
+from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.reclaimed_workspace_reopening import (
     OperatorWorkspaceSenders,
     deliver_to_workspace,
@@ -33,22 +34,21 @@ from perdura.contracts.public.work_items import (
     WorkItemResultView,
 )
 from perdura.kernel.context.delegation import ReceiveDelegation
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.rows import WORK_ITEM
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, OccurredAt, WorkItemId
 from returns.result import Failure, Result
 
 
-class WorkItemRuntime(Protocol):
+class WorkItemRuntime(OperatorRowReads, Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     def new_deadline(self) -> LocalDeadline: ...
     def command_time(self) -> OccurredAt: ...
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
-    async def snapshot(
-        self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
     async def submit(
         self,
         call_context: MutationCallContext,
@@ -75,7 +75,10 @@ class WorkItemApplicationService(Protocol):
     ) -> Result[WorkItemResultView, BoundaryError]: ...
 
 
-def _view(item: WorkItemRecord) -> WorkItemResultView:
+def _reading(rows: RowReader, work_item_id: WorkItemId) -> WorkItemResultView:
+    item = rows.get(WORK_ITEM, str(work_item_id))
+    if item is None:
+        raise LookupError("No such WorkItem in this Context")
     ended = delegation_result(item)
     returned = ended["returned"]
     return WorkItemResultView(
@@ -121,16 +124,19 @@ class WorkItemUseCases:
                 raise TypeError("Operator delegation builds a receive command")
             work_item_id = command.data.work_item_id
 
-            async def admit() -> tuple[ContextState, ContextId | None]:
-                state = await self._runtime.snapshot(call.call, context_id)
+            async def admit() -> tuple[bool, ContextId | None]:
+                held = await self._runtime.read(
+                    call.call,
+                    context_id,
+                    lambda rows: rows.get(WORK_ITEM, str(work_item_id)) is not None,
+                )
                 # A repeated request reopens nothing.
-                held = state.work.get(work_item_id) is not None
-                return state, None if held else context_id
+                return held, None if held else context_id
 
             async def deliver(
-                state: ContextState, _restored: ContextState | None
+                held: bool, _restored: ContextNow | None
             ) -> WorkItemDelegated:
-                if state.work.get(work_item_id) is None:
+                if not held:
                     await self._runtime.submit(call, context_id, command)
                 return WorkItemDelegated(
                     context_id=context_id, work_item_id=work_item_id
@@ -155,19 +161,14 @@ class WorkItemUseCases:
         *,
         wait: bool = False,
     ) -> Result[WorkItemResultView, BoundaryError]:
-        async def read() -> WorkItemRecord:
+        async def read() -> WorkItemResultView:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
-            item = state.work.get(work_item_id)
-            if item is None:
-                raise LookupError("No such WorkItem in this Context")
-            return item
-
-        async def current() -> WorkItemResultView:
-            return _view(await read())
+                return await self._runtime.read(
+                    call, context_id, lambda rows: _reading(rows, work_item_id)
+                )
 
         if not wait:
-            return await boundary_result(current)
+            return await boundary_result(read)
 
         async def observe() -> WorkItemResultView:
             # Authenticate before subscribing; subscribe before reading so an
@@ -177,8 +178,8 @@ class WorkItemUseCases:
             try:
                 while True:
                     item = await read()
-                    if item.phase.is_terminal:
-                        return _view(item)
+                    if WorkPhase(item.phase).is_terminal:
+                        return item
                     await subscription.receive()
             finally:
                 with anyio.CancelScope(shield=True):

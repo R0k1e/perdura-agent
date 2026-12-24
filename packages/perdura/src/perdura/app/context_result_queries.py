@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
-from anyio import to_thread
-from anyio.lowlevel import checkpoint
 from perdura.abi.notice.message import Message
 from perdura.app.application_boundary import BoundaryCallContext
+from perdura.app.context_row_reads import OperatorRowReads
 from perdura.contracts.dashboard.contexts import (
     DashboardContextResourceRefView,
     DashboardContextResultDetailView,
@@ -18,16 +17,25 @@ from perdura.contracts.dashboard.contexts import (
 from perdura.contracts.dashboard.filesystem import DashboardRecordedFileLocation
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.contracts.public.filesystem.root import FilesystemRoot
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import WORK_ITEM
 from perdura.kernel.context.work.models import WorkCompleted
-from perdura.kernel.context.work.publications import PublishedResult
+from perdura.kernel.context.work.publications import (
+    PublishedResult,
+    StoredResultVersion,
+)
 from perdura.kernel.context.work.records import WorkResultHead
-from perdura.kernel.context.work.result_reads import work_results
+from perdura.kernel.context.work.result_rows import (
+    current_results,
+    result_series,
+    result_version,
+)
 from perdura.kernel.context.work.results import result_from_completion
-from perdura.kernel.resource.models import ResourceRecord
+from perdura.kernel.resource.context_rows import registered_resource
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
+    LogPosition,
     MessageId,
     OccurredAt,
     ResourceId,
@@ -148,12 +156,79 @@ def primary_resource_id(
     return None
 
 
-class ContextResultReadPort(Protocol):
-    """Every read checks the principal at the existing owner/resource boundary."""
+class DeliveredFile(NamedTuple):
+    """One delivered version, under the title it was last delivered by."""
 
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
+    row: StoredResultVersion
+    media_type: str | None
+
+    @property
+    def view(self) -> DashboardContextResultView:
+        return published_result_view(
+            self.row.version,
+            self.media_type,
+            title=self.row.title,
+            work_item_id=self.row.version.work_item_id,
+        )
+
+
+class DeliveredResults(NamedTuple):
+    """What a Context's work delivered, at one position."""
+
+    position: LogPosition
+    files: tuple[DeliveredFile, ...]
+    # Results recorded before files had versions, the last of each WorkItem.
+    recorded: tuple[tuple[WorkItemId, WorkResultHead], ...]
+
+
+def delivered_results(rows: ContextRows) -> DeliveredResults:
+    """The current version of each delivered file, and each recorded result."""
+
+    return DeliveredResults(
+        rows.position,
+        _files(rows, current_results(rows)),
+        tuple(
+            (item.work_item_id, item.results[-1])
+            for item in rows.where(WORK_ITEM, "result", "1")
+        ),
+    )
+
+
+def _result_versions(rows: ContextRows, result_id: MessageId) -> DeliveredResults:
+    """Every version of the result that this id names one of."""
+
+    named = result_version(rows, result_id)
+    if named is not None:
+        series = result_series(rows, named.version.ref.result_id)
+        return DeliveredResults(rows.position, _files(rows, series), ())
+    return DeliveredResults(
+        rows.position,
+        (),
+        next(
+            (
+                tuple((item.work_item_id, head) for head in item.results)
+                for item in rows.where(WORK_ITEM, "result", "1")
+                if any(head.message_id == result_id for head in item.results)
+            ),
+            (),
+        ),
+    )
+
+
+def _files(
+    rows: ContextRows, versions: tuple[StoredResultVersion, ...]
+) -> tuple[DeliveredFile, ...]:
+    return tuple(
+        DeliveredFile(
+            row,
+            registered_resource(rows, row.version.file.resource.resource_id).media_type,
+        )
+        for row in versions
+    )
+
+
+class ContextResultReadPort(OperatorRowReads, Protocol):
+    """Every read checks the principal at the existing owner/resource boundary."""
 
     async def message(
         self,
@@ -161,13 +236,6 @@ class ContextResultReadPort(Protocol):
         context_id: ContextId,
         message_id: MessageId,
     ) -> Message: ...
-
-    async def resource(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        resource_id: ResourceId,
-    ) -> ResourceRecord: ...
 
 
 class ContextResultQueries:
@@ -183,26 +251,24 @@ class ContextResultQueries:
     async def list(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextResultListView:
-        state = await self._snapshot(call, context_id)
-        return await self.list_snapshot(call, state)
+        delivered = await self._port.read(call, context_id, delivered_results)
+        return await self.listing(call, context_id, delivered)
 
-    async def list_snapshot(
-        self, call: BoundaryCallContext, state: ContextState
+    async def listing(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        delivered: DeliveredResults,
     ) -> DashboardContextResultListView:
-        """Read heads at an already authorized snapshot's exact cursor."""
-        context_id = state.record.context_id
-        items: list[DashboardContextResultView] = []
-        heads = await to_thread.run_sync(latest_result_heads, state)
-        for item_id, head in reversed(heads):
-            await checkpoint()
-            message, payload = await self._read(call, context_id, item_id, head)
-            items.append(await self._project(context_id, message, payload, call))
-        for version in await to_thread.run_sync(work_results(state).current):
-            items.append(await self._published(call, state, version))
+        """The list of what an authorized question found delivered."""
+
+        items = [file.view for file in delivered.files]
+        for work_item_id, head in delivered.recorded:
+            items.append(await self._recorded(call, context_id, work_item_id, head))
         items.sort(key=lambda item: item.committed_at, reverse=True)
         return DashboardContextResultListView(
             context_id=context_id,
-            cursor=encode_message_log_cursor(state.log_position),
+            cursor=encode_message_log_cursor(delivered.position),
             observed_at=self._clock(),
             items=tuple(items),
         )
@@ -213,94 +279,36 @@ class ContextResultQueries:
         context_id: ContextId,
         result_id: MessageId,
     ) -> DashboardContextResultDetailView:
-        state = await self._snapshot(call, context_id)
-        published = work_results(state).versions()
-        selected = next(
-            (item for item in published if item.ref.version_id == result_id), None
+        found = await self._port.read(
+            call, context_id, lambda rows: _result_versions(rows, result_id)
         )
-        if selected is not None:
-            history = tuple(
-                item
-                for item in published
-                if item.ref.result_id == selected.ref.result_id
+        versions = [file.view for file in found.files]
+        for work_item_id, head in found.recorded:
+            versions.append(await self._recorded(call, context_id, work_item_id, head))
+        submission = next(
+            (version for version in versions if version.result_id == result_id), None
+        )
+        if submission is None:
+            raise LookupError(
+                f"Submission is absent from Context {context_id}: {result_id}"
             )
-            versions = tuple(
-                [
-                    await self._published(
-                        call, state, item, current=item == history[-1]
-                    )
-                    for item in history
-                ]
-            )
-            return DashboardContextResultDetailView(
-                context_id=context_id,
-                cursor=encode_message_log_cursor(state.log_position),
-                observed_at=self._clock(),
-                submission=next(
-                    item for item in versions if item.result_id == result_id
-                ),
-                versions=versions,
-            )
-        for item in state.work.items:
-            if not any(head.message_id == result_id for head in item.results):
-                continue
-            versions = tuple(
-                [
-                    await self._project(
-                        context_id,
-                        *(await self._read(call, context_id, item.work_item_id, head)),
-                        call,
-                    )
-                    for head in item.results
-                ]
-            )
-            selected = next(
-                version for version in versions if version.result_id == result_id
-            )
-            return DashboardContextResultDetailView(
-                context_id=context_id,
-                cursor=encode_message_log_cursor(state.log_position),
-                observed_at=self._clock(),
-                submission=selected,
-                versions=versions,
-            )
-        raise LookupError(
-            f"Submission is absent from Context {context_id}: {result_id}"
+        return DashboardContextResultDetailView(
+            context_id=context_id,
+            cursor=encode_message_log_cursor(found.position),
+            observed_at=self._clock(),
+            submission=submission,
+            versions=tuple(versions),
         )
 
-    async def _published(
+    async def _recorded(
         self,
         call: BoundaryCallContext,
-        state: ContextState,
-        version: PublishedResult,
-        *,
-        current: bool = True,
+        context_id: ContextId,
+        work_item_id: WorkItemId,
+        head: WorkResultHead,
     ) -> DashboardContextResultView:
-        await checkpoint()
-        ref = version.ref
-        attachment = version.file.resource
-        resource = await self._port.resource(
-            call, ref.context_id, attachment.resource_id
-        )
-        completion = work_results(state).latest_publication(
-            ref.result_id, version_id=None if current else ref.version_id
-        )
-        return published_result_view(
-            version,
-            resource.media_type,
-            title=completion.title if completion else version.title,
-            work_item_id=completion.work_item_id
-            if completion
-            else version.work_item_id,
-        )
-
-    async def _snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        state = await self._port.snapshot(call, context_id)
-        if state.record.context_id != context_id:
-            raise ValueError("Result read returned another Context's state")
-        return state
+        message, payload = await self._read(call, context_id, work_item_id, head)
+        return await self._project(context_id, message, payload, call)
 
     async def _read(
         self,
@@ -326,14 +334,15 @@ class ContextResultQueries:
     ) -> DashboardContextResultView:
         if payload.result is None:
             raise ValueError("Completion has no result")
-        media_types: dict[ResourceId, str | None] = {}
-        for attachment in payload.result.resources:
-            resource = await self._port.resource(
-                call, context_id, attachment.resource_id
-            )
-            if resource.resource_id != attachment.resource_id:
-                raise ValueError("Resource read returned another immutable identity")
-            media_types[resource.resource_id] = resource.media_type
+        resources = payload.result.resources
+        media_types = await self._port.read(
+            call,
+            context_id,
+            lambda rows: {
+                item.resource_id: registered_resource(rows, item.resource_id).media_type
+                for item in resources
+            },
+        )
         return recorded_result_view(
             context_id=context_id,
             message_id=message.meta.id,
@@ -341,18 +350,3 @@ class ContextResultQueries:
             payload=payload,
             media_types=media_types,
         )
-
-
-def latest_result_heads(
-    state: ContextState,
-) -> tuple[tuple[WorkItemId, WorkResultHead], ...]:
-    return tuple(
-        sorted(
-            (
-                (item.work_item_id, item.results[-1])
-                for item in state.work.items
-                if item.results
-            ),
-            key=lambda entry: entry[1].completed_at,
-        )
-    )

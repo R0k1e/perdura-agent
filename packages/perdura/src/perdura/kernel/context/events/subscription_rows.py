@@ -91,6 +91,7 @@ from perdura.kernel.context.scheduling.models import (
 )
 from perdura.kernel.inbox.claims import receive_own_fact
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     CommandName,
     MessageId,
@@ -337,7 +338,7 @@ def resume_subscription(tx: ContextTransaction, data: ResumeEventSubscription) -
         )
     if pending_timers(tx, data.subscription_id):
         raise ValueError("a paused subscription holds no pending timer schedule")
-    due = _resumed_timer_due(tx, record, data.occurred_at)
+    due = resumed_timer_due(tx, record, data.occurred_at)
     if (due is None) != (data.schedule_message_id is None):
         raise ValueError("resume schedule reservation must match its next time")
     tx.put(record.model_copy(update={"hold": None}))
@@ -363,8 +364,8 @@ def resume_subscription(tx: ContextTransaction, data: ResumeEventSubscription) -
         )
 
 
-def _resumed_timer_due(
-    tx: ContextTransaction, record: EventSubscriptionRecord, at: OccurredAt
+def resumed_timer_due(
+    rows: RowReader, record: EventSubscriptionRecord, at: OccurredAt
 ) -> OccurredAt | None:
     """The next regular time of a resumed timer, None if it has none left.
 
@@ -379,7 +380,7 @@ def _resumed_timer_due(
         return None
     if isinstance(source, TimerCronSource):
         return next_recurring_due(source, at)
-    scheduled = tx.where(
+    scheduled = rows.where(
         SCHEDULE, "subscription", str(record.subscription.subscription_id)
     )
     due = max((float(item.due_at) for item in scheduled), default=float(at))

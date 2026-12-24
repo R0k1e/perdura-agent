@@ -401,14 +401,20 @@ def _publish(
     for index, file in enumerate(files.values()):
         digest = registered_resource(tx, file.resource.resource_id).digest
         page = RowPage(lookup=("path", file.path), limit=1, newest_first=True)
-        head = next((row.version for _, row in tx.page(RESULT_VERSION, page)), None)
+        stored = next((row for _, row in tx.page(RESULT_VERSION, page)), None)
+        head = None if stored is None else stored.version
         if (
-            head is not None
+            stored is not None
+            and head is not None
             and head.work_item_id == data.work_item_id
             and registered_resource(tx, head.file.resource.resource_id).digest == digest
         ):
             refs.append(head.ref)
+            if title != stored.title:
+                tx.put(stored.model_copy(update={"retitled": title}))
             continue
+        if stored is not None:
+            tx.put(stored.model_copy(update={"superseded": True}))
         version_id = derive_message_id(CommandId(f"result:{data.message_id}"), index)
         version = PublishedResult(
             ref=ResultVersionRef(

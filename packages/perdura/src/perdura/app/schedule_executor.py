@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from time import time as wall_clock_time
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from opentelemetry import trace
 from opentelemetry.trace import Span, Tracer
@@ -28,6 +28,9 @@ from perdura.kernel.context.events.commands import (
     missed_timer_resumes,
     within_max_fires,
 )
+from perdura.kernel.context.events.firing_rows import subscription_row
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.context.rows import SCHEDULE
 from perdura.kernel.context.scheduling.models import (
     DeliveryRetryTarget,
     EventTimerTarget,
@@ -35,10 +38,10 @@ from perdura.kernel.context.scheduling.models import (
     SchedulePurpose,
     ScheduleRecord,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 # Same instrumentation scope name `perdura.infra.telemetry.otel.get_tracer()` uses:
@@ -60,11 +63,7 @@ def get_tracer() -> Tracer:
     return trace.get_tracer(_TRACER_NAME)
 
 
-class ScheduleRuntime(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
-
-    async def current(self, context_id: ContextId) -> ContextState: ...
-
+class ScheduleRuntime(ContextReads, Protocol):
     def new_deadline(self) -> LocalDeadline: ...
 
     async def submit(
@@ -132,11 +131,8 @@ class DurableScheduleExecutor:
         # correlated to the exact attempt that produced it.
         reconcile_span: Span | None = None
         while True:
-            # Schedules are current state; firing one reads the whole state.
-            state = await self._runtime.current(context_id)
-            pending = _pending_schedules(state)
+            nearest = await self._runtime.read(context_id, _nearest_schedule)
             now = self._runtime.command_time()
-            nearest = pending[0] if pending else None
             if nearest is None or nearest.due_at > now:
                 idle_due = (
                     None
@@ -160,12 +156,12 @@ class DurableScheduleExecutor:
                         attributes={"schedule.context_id": str(context_id)},
                     )
                 )
-            await self._fire(
-                context_id, await self._runtime.snapshot(context_id), nearest, now
+            await self._fire(context_id, nearest, now)
+            advanced = await self._runtime.read(
+                context_id,
+                lambda rows, fired=nearest: rows.get(SCHEDULE, str(fired.schedule_id)),
             )
-            advanced_state = await self._runtime.current(context_id)
-            advanced = advanced_state.schedules.require(nearest.schedule_id)
-            if advanced.phase is SchedulePhase.PENDING:
+            if advanced is not None and advanced.phase is SchedulePhase.PENDING:
                 summary = (
                     "schedule executor owner did not terminalize due schedule; "
                     f"schedule_id={nearest.schedule_id!r} "
@@ -190,7 +186,6 @@ class DurableScheduleExecutor:
     async def _fire(
         self,
         context_id: ContextId,
-        state: ContextState,
         schedule: ScheduleRecord,
         fired_at: OccurredAt,
     ) -> None:
@@ -200,14 +195,24 @@ class DurableScheduleExecutor:
         ):
             await self._runtime.submit(
                 context_id,
-                _missed_event_timer_command(state, schedule, command_id, fired_at),
+                _missed_event_timer_command(
+                    await self._timer(context_id, schedule),
+                    schedule,
+                    command_id,
+                    fired_at,
+                ),
                 deadline=self._runtime.new_deadline(),
             )
             return
         if schedule.purpose is SchedulePurpose.EVENT_TIMER:
             await self._runtime.submit(
                 context_id,
-                _event_timer_command(state, schedule, command_id, fired_at),
+                _event_timer_command(
+                    await self._timer(context_id, schedule),
+                    schedule,
+                    command_id,
+                    fired_at,
+                ),
                 deadline=self._runtime.new_deadline(),
             )
             return
@@ -224,6 +229,28 @@ class DurableScheduleExecutor:
             f"schedule_id={schedule.schedule_id!r} purpose={schedule.purpose!r}"
         )
 
+    async def _timer(
+        self, context_id: ContextId, schedule: ScheduleRecord
+    ) -> EventTimer:
+        """The rule a schedule fires, with the ordinal it fires as."""
+
+        target = schedule.target
+        if not isinstance(target, EventTimerTarget):
+            raise ValueError(
+                "event timer schedule requires EventTimerTarget; "
+                f"schedule_id={schedule.schedule_id!r}"
+            )
+        event = await self._runtime.read(
+            context_id, lambda rows: subscription_row(rows, target.subscription_id)
+        )
+        source = event.subscription.source
+        if not isinstance(source, TimerEventSource):
+            raise ValueError(
+                "event timer schedule references a non-timer subscription; "
+                f"schedule_id={schedule.schedule_id!r}"
+            )
+        return EventTimer(source, target.fire_ordinal)
+
     def _missed(self, schedule: ScheduleRecord, now: OccurredAt) -> bool:
         return (
             schedule.due_at < self._started_at
@@ -236,44 +263,32 @@ def _span_trace_id(span: Span) -> str | None:
     return format(trace_id, "032x") if trace_id else None
 
 
-def _pending_schedules(state: ContextState) -> tuple[ScheduleRecord, ...]:
-    return tuple(
-        sorted(
-            (
-                schedule
-                for schedule in state.schedules.schedules
-                if schedule.phase is SchedulePhase.PENDING
-            ),
-            key=lambda schedule: (float(schedule.due_at), str(schedule.schedule_id)),
-        )
-    )
+class EventTimer(NamedTuple):
+    source: TimerEventSource
+    fire_ordinal: FireOrdinal
+
+
+def _nearest_schedule(rows: RowReader) -> ScheduleRecord | None:
+    live = sorted(rows.where(SCHEDULE, "live", "1"), key=_due_order)
+    return live[0] if live else None
+
+
+def _due_order(schedule: ScheduleRecord) -> tuple[float, str]:
+    return float(schedule.due_at), str(schedule.schedule_id)
 
 
 def _event_timer_command(
-    state: ContextState,
+    timer: EventTimer,
     schedule: ScheduleRecord,
     command_id: CommandId,
     fired_at: OccurredAt,
 ) -> Command:
-    target = schedule.target
-    if not isinstance(target, EventTimerTarget):
-        raise ValueError(
-            "event timer schedule requires EventTimerTarget; "
-            f"schedule_id={schedule.schedule_id!r}"
-        )
-    event = state.events.require(target.subscription_id)
-    source = event.subscription.source
-    if not isinstance(source, TimerEventSource):
-        raise ValueError(
-            "event timer schedule references a non-timer subscription; "
-            f"schedule_id={schedule.schedule_id!r}"
-        )
-    next_ordinal = FireOrdinal(int(target.fire_ordinal) + 1)
+    next_ordinal = FireOrdinal(int(timer.fire_ordinal) + 1)
     # The kernel decision refuses a next schedule id this predicate would have
     # allocated, so both sides must ask the same question of the same source.
-    should_rearm = isinstance(source, RecurringTimerEventSource) and within_max_fires(
-        source, next_ordinal
-    )
+    should_rearm = isinstance(
+        timer.source, RecurringTimerEventSource
+    ) and within_max_fires(timer.source, next_ordinal)
     return Command(
         command_id=command_id,
         name=FIRE_EVENT_TIMER,
@@ -290,23 +305,11 @@ def _event_timer_command(
 
 
 def _missed_event_timer_command(
-    state: ContextState,
+    timer: EventTimer,
     schedule: ScheduleRecord,
     command_id: CommandId,
     observed_at: OccurredAt,
 ) -> Command:
-    target = schedule.target
-    if not isinstance(target, EventTimerTarget):
-        raise ValueError(
-            "event timer schedule requires EventTimerTarget; "
-            f"schedule_id={schedule.schedule_id!r}"
-        )
-    source = state.events.require(target.subscription_id).subscription.source
-    if not isinstance(source, TimerEventSource):
-        raise ValueError(
-            "event timer schedule references a non-timer subscription; "
-            f"schedule_id={schedule.schedule_id!r}"
-        )
     return Command(
         command_id=command_id,
         name=RECORD_MISSED_EVENT_TIMER,
@@ -317,7 +320,7 @@ def _missed_event_timer_command(
             schedule_message_id=derive_message_id(command_id, 1),
             next_schedule_message_id=(
                 derive_message_id(command_id, 2)
-                if missed_timer_resumes(source)
+                if missed_timer_resumes(timer.source)
                 else None
             ),
         ),

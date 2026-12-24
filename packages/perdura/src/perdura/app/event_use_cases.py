@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
@@ -13,9 +14,6 @@ from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
     ResumeEventSubscription,
     RuntimeEventSourceSpec,
-    TimerAtSource,
-    TimerCronSource,
-    TimerEverySource,
     WebhookEventSource,
 )
 from perdura.abi.plugin.webhook import WebhookEndpointId, build_webhook_ingress_url
@@ -29,6 +27,7 @@ from perdura.app.application_boundary import (
     boundary_result,
     boundary_result_passthrough,
 )
+from perdura.app.context_row_reads import OperatorRowReads
 from perdura.contracts.public.events.commands import (
     EventCancellation,
     EventResumption,
@@ -45,8 +44,10 @@ from perdura.contracts.public.events.views import (
     EventWakeExecutionView,
     WebhookEventSourceView,
 )
-from perdura.kernel.context.events.commands import resumed_timer_due
-from perdura.kernel.context.events.models import EventSubscriptionResumed
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    EventSubscriptionResumed,
+)
 from perdura.kernel.context.events.projections import (
     AgentEventRecord,
     EventActivityRecord,
@@ -59,8 +60,10 @@ from perdura.kernel.context.events.schedule_projections import (
     EventScheduleOccurrenceRecord,
     build_context_event_schedule,
 )
+from perdura.kernel.context.events.subscription_rows import resumed_timer_due
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import SUBSCRIPTION
 from perdura.kernel.context.scheduling.models import SubscriptionId
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -84,14 +87,10 @@ from pydantic import TypeAdapter
 from returns.result import Failure, Result, Success
 
 
-class ContextEventRuntime(Protocol):
+class ContextEventRuntime(OperatorRowReads, Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
 
     def command_time(self) -> OccurredAt: ...
-
-    async def snapshot(
-        self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
 
     async def read_by_name(
         self,
@@ -127,8 +126,10 @@ class _AuthorizedEventRead:
         self._runtime = runtime
         self._call = call
 
-    async def context_snapshot(self, context_id: ContextId) -> ContextState:
-        return await self._runtime.snapshot(self._call, context_id)
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self._runtime.read(self._call, context_id, question)
 
     async def context_read_by_name(
         self,
@@ -316,6 +317,21 @@ class EventUseCases:
 
         return await boundary_result(read)
 
+    async def _owned(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        event_id: SubscriptionId,
+    ) -> EventSubscriptionRecord:
+        record = await self._runtime.read(
+            call, context_id, lambda rows: rows.get(SUBSCRIPTION, str(event_id))
+        )
+        if record is None:
+            raise KeyError(f"Event {event_id!r} is not in Context {context_id!r}")
+        if record.subscription.owner_context_id != context_id:
+            raise ValueError("Event subscription belongs to another Context")
+        return record
+
     async def cancel_event(
         self,
         call: MutationCallContext,
@@ -324,14 +340,7 @@ class EventUseCases:
     ) -> Result[EventCancellation, BoundaryError]:
         async def commit() -> EventCancellation:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call.call, context_id)
-                record = state.events.get(event_id)
-                if record is None:
-                    raise KeyError(
-                        f"Event {event_id!r} is not in Context {context_id!r}"
-                    )
-                if record.subscription.owner_context_id != context_id:
-                    raise ValueError("Event subscription belongs to another Context")
+                record = await self._owned(call.call, context_id, event_id)
                 if not record.cancelled:
                     command_id = derive_ingress_command_id(
                         call.idempotency_key, CANCEL_EVENT_SUBSCRIPTION
@@ -373,14 +382,7 @@ class EventUseCases:
 
         async def commit() -> Result[EventResumption, BoundaryError]:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call.call, context_id)
-                record = state.events.get(event_id)
-                if record is None:
-                    raise KeyError(
-                        f"Event {event_id!r} is not in Context {context_id!r}"
-                    )
-                if record.subscription.owner_context_id != context_id:
-                    raise ValueError("Event subscription belongs to another Context")
+                record = await self._owned(call.call, context_id, event_id)
                 command_id = derive_ingress_command_id(
                     call.idempotency_key, RESUME_EVENT_SUBSCRIPTION
                 )
@@ -408,18 +410,12 @@ class EventUseCases:
                         )
                     )
                 occurred_at = self._runtime.command_time()
-                source = record.subscription.source
-                has_next = isinstance(
-                    source, (TimerAtSource, TimerEverySource, TimerCronSource)
-                ) and (
-                    resumed_timer_due(
-                        source,
-                        record.fire_count,
-                        state.schedules,
-                        event_id,
-                        occurred_at,
-                    )
-                    is not None
+                has_next = await self._runtime.read(
+                    call.call,
+                    context_id,
+                    lambda rows: (
+                        resumed_timer_due(rows, record, occurred_at) is not None
+                    ),
                 )
                 await self._runtime.submit(
                     call,
@@ -437,10 +433,10 @@ class EventUseCases:
                         ),
                     ),
                 )
-                resumed = await self._runtime.snapshot(call.call, context_id)
+                resumed = await self._owned(call.call, context_id, event_id)
                 return Success(
                     EventResumption(
-                        status=resumed.events.require(event_id).status,
+                        status=resumed.status,
                         context_id=context_id,
                         event_id=event_id,
                     )

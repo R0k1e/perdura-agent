@@ -9,6 +9,7 @@ from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation, ChannelSendIntent
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import (
@@ -37,7 +38,12 @@ class ContextExecutionCommands(Protocol):
     ) -> AppendReceipt: ...
 
 
-class ContextExecutionAccess(Protocol):
+class ContextExecutionAccess(ContextReads, Protocol):
+    """Admits a call to its Context or to a target, under one hold.
+
+    `read` asks the rows of a Context the same hold admitted the caller to.
+    """
+
     async def validate_preparation(
         self,
         caller: ContextCaller,

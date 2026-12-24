@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.execution.context_operations import (
@@ -19,9 +18,11 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import (
     ContextExecutionAccess,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.publications import delivery_id
-from perdura.kernel.context.work.result_reads import work_results
+from perdura.kernel.context.rows import RESOURCE
+from perdura.kernel.context.work.publications import PublishedResult, delivery_id
+from perdura.kernel.context.work.result_rows import current_results, result_version
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import ContextId, MessageId, ResourceId
 from pydantic import TypeAdapter
 
@@ -36,16 +37,31 @@ class DeliveryResourceReader(Protocol):
     def read(self, resource_id: ResourceId) -> bytes: ...
 
 
-@dataclass(frozen=True)
-class _Delivery:
-    version_id: MessageId
-    resource_id: ResourceId
-    name: str
-    delivered_at: float
+def _current_deliveries(
+    rows: RowReader,
+) -> tuple[tuple[PublishedResult, ResourceRecord], ...]:
+    return tuple(
+        (row.version, record)
+        for row in current_results(rows, limit=RESULT_HEAD_BOUND)
+        if (record := _delivered(rows, row.version)) is not None
+    )
 
-    @property
-    def id(self) -> str:
-        return delivery_id(self.version_id)
+
+def _delivery(
+    rows: RowReader, delivery: str
+) -> tuple[PublishedResult, ResourceRecord] | None:
+    """One delivery by the id its opener was given, current or superseded."""
+
+    version_id = MessageId(delivery.removeprefix("result:"))
+    if delivery != delivery_id(version_id):
+        return None
+    found = result_version(rows, version_id)
+    record = None if found is None else _delivered(rows, found.version)
+    return None if found is None or record is None else (found.version, record)
+
+
+def _delivered(rows: RowReader, version: PublishedResult) -> ResourceRecord | None:
+    return rows.get(RESOURCE, str(version.file.resource.resource_id))
 
 
 class ContextAgentDeliveries:
@@ -67,22 +83,19 @@ class ContextAgentDeliveries:
             await self._access.validate_call(
                 caller, ContextHostOperation.DELIVERIES, arguments
             )
-            state = await self._child(caller, context_id, preparation=False)
-            items: list[JsonObject] = []
-            for delivery in self._deliveries(state):
-                record = state.resources.get(delivery.resource_id)
-                if record is None:
-                    continue
-                items.append(
-                    {
-                        "id": delivery.id,
-                        "kind": RESULT,
-                        "name": delivery.name,
-                        "media_type": str(record.media_type),
-                        "size": int(record.size),
-                        "delivered_at": delivery.delivered_at,
-                    }
-                )
+            await self._require_child(caller, context_id, preparation=False)
+            delivered = await self._access.read(context_id, _current_deliveries)
+            items: list[JsonObject] = [
+                {
+                    "id": delivery_id(version.ref.version_id),
+                    "kind": RESULT,
+                    "name": version.ref.name,
+                    "media_type": str(record.media_type),
+                    "size": int(record.size),
+                    "delivered_at": float(version.occurred_at),
+                }
+                for version, record in delivered
+            ]
             return _JSON.validate_python({"items": items})
 
     async def file(
@@ -104,55 +117,32 @@ class ContextAgentDeliveries:
                 await self._access.validate_call(
                     caller, ContextHostOperation.FETCH, arguments
                 )
-            state = await self._child(
+            await self._require_child(
                 caller, request.context_id, preparation=preparation
             )
-            chosen = next(
-                (
-                    item
-                    for item in self._deliveries(state, history=True)
-                    if item.id == request.delivery
-                ),
-                None,
+            chosen = await self._access.read(
+                request.context_id, lambda rows: _delivery(rows, request.delivery)
             )
-            record = None if chosen is None else state.resources.get(chosen.resource_id)
-            if chosen is None or record is None:
+            if chosen is None:
                 raise LookupError(
                     "This Agent has no such delivery; list them with deliveries()"
                 )
+            version, record = chosen
             return DeliveredFile(
-                name=chosen.name,
+                name=version.ref.name,
                 media_type=str(record.media_type),
                 size=int(record.size),
                 content=None
                 if preparation
-                else self._resources(request.context_id).read(chosen.resource_id),
+                else self._resources(request.context_id).read(record.resource_id),
             )
 
-    async def _child(
+    async def _require_child(
         self, caller: ContextCaller, context_id: ContextId, *, preparation: bool
-    ) -> ContextState:
+    ) -> None:
         read = self._access.preparation_target if preparation else self._access.target
-        state = await read(caller, context_id, FileAccess.READ_ONLY)
-        if state.record.parent_context_id != caller.context_id:
+        child = await read(caller, context_id, FileAccess.READ_ONLY)
+        if child.record.parent_context_id != caller.context_id:
             raise ContextAccessDenied(
                 "Only the Agent that opened a workspace reads what it delivered"
             )
-        return state
-
-    def _deliveries(
-        self, state: ContextState, *, history: bool = False
-    ) -> list[_Delivery]:
-        results = work_results(state)
-        versions = (
-            results.versions() if history else results.current()[:RESULT_HEAD_BOUND]
-        )
-        return [
-            _Delivery(
-                item.ref.version_id,
-                item.file.resource.resource_id,
-                item.ref.name,
-                float(item.occurred_at),
-            )
-            for item in versions
-        ]

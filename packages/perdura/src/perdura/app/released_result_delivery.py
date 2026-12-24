@@ -18,15 +18,15 @@ from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.result_delivered import (
     RECORD_CONTEXT_RESULT_DELIVERED,
     ContextResultDelivered,
     DeliveredResultFile,
     RecordContextResultDelivered,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublishedResult, delivery_id
-from perdura.kernel.context.work.result_reads import work_results
+from perdura.kernel.context.work.result_rows import released_results_owed
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -37,34 +37,17 @@ from perdura.kernel.messaging.message_log import AppendReceipt, CommandIdReuseDe
 from perdura.primitive.identities import CommandId, ContextId, OperationId, RunId
 
 
-class DeliveredResultSnapshots(Protocol):
-    async def current(self, context_id: ContextId) -> ContextState: ...
-
-
 class DeliveredResultCommands(Protocol):
     async def submit_held(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt: ...
 
 
-def _delegated_by(
-    target: ContextState, version: PublishedResult, opener_id: ContextId
-) -> bool:
-    item = (
-        None if version.work_item_id is None else target.work.get(version.work_item_id)
-    )
-    return (
-        item is not None
-        and item.delegation is not None
-        and item.delegation.delegator_context_id == opener_id
-    )
-
-
 class ReleasedResultDelivery:
     def __init__(
         self,
         *,
-        contexts: DeliveredResultSnapshots,
+        contexts: ContextReads,
         commands: DeliveredResultCommands,
         coordinator: ContextAdmissionCoordinator,
         directory: Callable[[], ContextDirectory],
@@ -79,17 +62,9 @@ class ReleasedResultDelivery:
         # a retold one idempotent after a restart.
         self._told: set[CommandId] = set()
 
-    async def __call__(self, child: ContextState) -> None:
-        owed = tuple(
-            admission.origin.run_id
-            for admission in child.code_runs.admissions
-            if admission.owes_results and admission.origin.run_id is not None
-        )
-        if not owed:
-            return
+    async def __call__(self, child_id: ContextId) -> None:
         async with self._coordinator.hold():
-            target = await self._contexts.current(child.record.context_id)
-            entry = self._directory().entry(target.record.context_id)
+            entry = self._directory().entry(child_id)
             if entry is None:
                 return
             opener_id, opener_run_id, operation_id = (
@@ -98,13 +73,18 @@ class ReleasedResultDelivery:
             # A Context the person or the Public API created has no opener Run.
             if opener_id is None or opener_run_id is None:
                 return
-            for run_id in owed:
-                await self._tell(target, run_id, opener_id, opener_run_id, operation_id)
+            owed = await self._contexts.read(
+                child_id, lambda rows: released_results_owed(rows, opener_id)
+            )
+            for versions in owed:
+                await self._tell(
+                    child_id, versions, opener_id, opener_run_id, operation_id
+                )
 
     async def _tell(
         self,
-        target: ContextState,
-        run_id: RunId,
+        child_id: ContextId,
+        delivered: tuple[PublishedResult, ...],
         opener_id: ContextId,
         opener_run_id: RunId,
         operation_id: OperationId,
@@ -112,12 +92,9 @@ class ReleasedResultDelivery:
         """One WorkItem completion publishes its file versions together."""
 
         completions: dict[tuple[object, ...], list[PublishedResult]] = {}
-        for version in work_results(target).versions():
-            if version.run_id == run_id and not _delegated_by(
-                target, version, opener_id
-            ):
-                key = (version.work_item_id, version.occurred_at, version.title)
-                completions.setdefault(key, []).append(version)
+        for version in delivered:
+            key = (version.work_item_id, version.occurred_at, version.title)
+            completions.setdefault(key, []).append(version)
         for versions in completions.values():
             command_id = CommandId(
                 derive_intent_digest(
@@ -134,7 +111,7 @@ class ReleasedResultDelivery:
                 data=RecordContextResultDelivered(
                     context_id=opener_id,
                     delivered=ContextResultDelivered(
-                        context_id=target.record.context_id,
+                        context_id=child_id,
                         operation_id=operation_id,
                         owner_run_id=opener_run_id,
                         title=versions[0].title,

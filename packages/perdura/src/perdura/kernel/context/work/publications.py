@@ -11,7 +11,7 @@ from perdura.primitive.identities import (
     RunId,
     WorkItemId,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 RESULT_VERSION_PUBLISHED = parse_message_name("result.version_published")
 
@@ -111,6 +111,14 @@ class StoredResultVersion(BaseModel):
 
     seq: int
     version: PublishedResult
+    # The title its WorkItem last delivered it under, once that has changed.
+    retitled: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Whether a later version of the same path was delivered.
+    superseded: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    @property
+    def title(self) -> str | None:
+        return self.version.title if self.retitled is None else self.retitled
 
 
 class StoredResultPublication(BaseModel):

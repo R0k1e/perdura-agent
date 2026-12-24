@@ -306,6 +306,9 @@ INFERENCE = RowKind(
         ),
         "continues": lambda row: _text(row.continued_from),
         "legacy_run": lambda row: _text(row.origin.run_id),
+        "owes_results": lambda row: _when(
+            row.owes_results and row.origin.run_id is not None
+        ),
         "ended_by": lambda row: (
             None if row.lifecycle is None else _text(row.lifecycle.terminal_message_id)
         ),
@@ -394,6 +397,8 @@ WORK_ITEM = RowKind(
     lambda row: (str(row.work_item_id),),
     lookups={
         "live": lambda row: _when(not row.phase.is_terminal),
+        # Results recorded before files had versions of their own.
+        "result": lambda row: _when(bool(row.results)),
         # A delegated item that was taken up again and ended once more: created,
         # ended, started, ended. Its delegator may know only the first end.
         "ended_again": lambda row: _when(
@@ -424,6 +429,10 @@ RESULT_VERSION = RowKind(
     lookups={
         "work_item": lambda row: _text(row.version.work_item_id),
         "path": lambda row: row.version.file.path,
+        "version": lambda row: str(row.version.ref.version_id),
+        "series": lambda row: str(row.version.ref.result_id),
+        "current": lambda row: _when(not row.superseded),
+        "legacy_run": lambda row: _text(row.version.run_id),
     },
 )
 RESULT_PUBLICATION = RowKind(

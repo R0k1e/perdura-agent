@@ -1,8 +1,9 @@
-"""Public Events views projected from ContextState and canonical Context Messages."""
+"""Public Events views of a Context: its subscriptions, and what its facts say fired."""
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Protocol
+from collections.abc import Callable
+from typing import Annotated, Literal, NamedTuple, Protocol
 
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
@@ -20,13 +21,11 @@ from perdura.abi.plugin.events import (
     SubscriptionHoldReason,
 )
 from perdura.kernel.context.code_run_state import (
-    CodeRunId,
     CodeRunOutcome,
-    CodeRunSettlement,
-    CodeRunState,
     code_run_id_forms,
     event_code_command_id,
 )
+from perdura.kernel.context.events.firing_rows import pending_timers
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
@@ -45,14 +44,16 @@ from perdura.kernel.context.events.source_failure import (
     SourceRestored,
     SourceUnavailable,
 )
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    ScheduleState,
-    SubscriptionId,
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    CODE_RUN_SETTLEMENT,
+    SUBSCRIPTION,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.message_log import MessageLogPage, PositionedMessage
-from perdura.primitive.derived_index import DerivedIndex
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, LogPosition, MessageId
 from pydantic import BaseModel, Field
 
@@ -111,7 +112,9 @@ class EventActivityRecord(BaseModel, frozen=True):
 
 
 class EventQueryAccess(Protocol):
-    async def context_snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT: ...
 
     async def context_read_by_name(
         self,
@@ -124,57 +127,35 @@ class EventQueryAccess(Protocol):
 
 
 def next_fire_at_for_subscription(
-    subscription_id: SubscriptionId, schedules: ScheduleState
+    rows: RowReader, subscription_id: SubscriptionId
 ) -> float | None:
-    """This subscription's next pending Timer instant, or absent.
+    """The time this subscription's timer waits for, or None.
 
-    The sole authority for "does this subscription have a next instant":
-    `build_context_events` (the Job-scope Events read) and the instance-scope
-    Dashboard traversal (`dashboard_job_use_cases._firings_for_job`)
-    both call this rather than each walking `schedules` on its own, so the two
-    surfaces cannot come to disagree about which subscriptions have one. A cancelled or exhausted subscription's schedule, if one is still
-    `PENDING`, is not filtered out here -- callers gate on
-    `EventSubscriptionRecord.status` themselves, the same way
-    `build_context_events` already does below.
+    Every view that shows a next time asks this. It does not look at the
+    status: an ended subscription can still have a time, so callers show it
+    only for an active one.
     """
 
-    return _NEXT_FIRE_TIMES.of(schedules, lambda: _next_fire_times(schedules)).get(
-        subscription_id
-    )
+    pending = pending_timers(rows, subscription_id)
+    return float(pending[0].due_at) if pending else None
 
 
-def _next_fire_times(schedules: ScheduleState) -> dict[SubscriptionId, float]:
-    by_subscription: dict[SubscriptionId, float] = {}
-    for schedule in schedules.pending():
-        if isinstance(schedule.target, EventTimerTarget):
-            by_subscription.setdefault(
-                schedule.target.subscription_id, float(schedule.due_at)
-            )
-    return by_subscription
+def next_agent_timer_fire_at(rows: RowReader) -> float | None:
+    """The earliest next time of the Context's active Agent timers.
 
-
-_NEXT_FIRE_TIMES: DerivedIndex[ScheduleState, dict[SubscriptionId, float]] = (
-    DerivedIndex()
-)
-
-
-def next_agent_timer_fire_at(state: ContextState) -> float | None:
-    """The earliest next instant of the Context's active Agent timer subscriptions.
-
-    Absent when it has none: file and webhook sources, cancelled or exhausted
+    None when it has none: file and webhook sources, cancelled or exhausted
     timers and runtime instruction watches do not count.
     """
 
     return min(
         (
             instant
-            for record in state.events.subscriptions
-            if record.status is EventSubscriptionStatus.ACTIVE
-            and record.subscription.origin is EventSubscriptionOrigin.AGENT
+            for record in rows.where(SUBSCRIPTION, "live", "1")
+            if record.subscription.origin is EventSubscriptionOrigin.AGENT
             and record.subscription.source.kind is EventSourceKind.TIMER
             and (
                 instant := next_fire_at_for_subscription(
-                    record.subscription.subscription_id, state.schedules
+                    rows, record.subscription.subscription_id
                 )
             )
             is not None
@@ -183,20 +164,47 @@ def next_agent_timer_fire_at(state: ContextState) -> float | None:
     )
 
 
+class _Subscriptions(NamedTuple):
+    """The subscriptions at one position; their facts are read up to it."""
+
+    position: LogPosition
+    records: tuple[EventSubscriptionRecord, ...]
+    next_fire_at: dict[SubscriptionId, float]
+
+
+def _subscriptions(rows: ContextRows) -> _Subscriptions:
+    records = rows.all(SUBSCRIPTION)
+    return _Subscriptions(
+        rows.position,
+        records,
+        {
+            subscription_id: instant
+            for record in records
+            if (
+                instant := next_fire_at_for_subscription(
+                    rows, subscription_id := record.subscription.subscription_id
+                )
+            )
+            is not None
+        },
+    )
+
+
 async def build_context_events(
     access: EventQueryAccess,
     context_id: ContextId,
 ) -> list[AgentEventRecord]:
-    """Project retained Event subscriptions. A task_id of None spans the whole Job.
+    """Every subscription of the Context with its times, last fired first."""
 
-    The snapshot and the fire history are Job-wide either way; the Task is only a
-    filter over the Job's subscriptions.
-    """
-    state = await access.context_snapshot(context_id)
-    registrations, fires, _rejections = await _event_history(access, context_id, state)
-    file_events_unavailable = await _file_events_unavailable(access, context_id, state)
+    held = await access.read(context_id, _subscriptions)
+    registrations, fires, _rejections = await _event_history(
+        access, context_id, held.position
+    )
+    file_events_unavailable = await _file_events_unavailable(
+        access, context_id, held.position
+    )
     records: list[AgentEventRecord] = []
-    for record in state.events.subscriptions:
+    for record in held.records:
         subscription = record.subscription
         source = subscription.source
         registered_at = registrations.get(subscription.subscription_id)
@@ -207,9 +215,7 @@ async def build_context_events(
             )
         last_fire = fires.get(subscription.subscription_id, ())[-1:]
         last_fired_at = float(last_fire[0].fired_at) if last_fire else None
-        next_fire_at = next_fire_at_for_subscription(
-            subscription.subscription_id, state.schedules
-        )
+        next_fire_at = held.next_fire_at.get(subscription.subscription_id)
         records.append(
             AgentEventRecord(
                 event_id=str(subscription.subscription_id),
@@ -258,24 +264,56 @@ async def build_context_event_activity(
     One walk of the Job's event history answers every scope: the filters select
     from what that walk produced rather than each running a walk of its own.
     """
-    state = await access.context_snapshot(context_id)
-    # An absent subscription is a caller error, not an empty result; require it
-    # before the walk so the failure names the id rather than returning nothing.
-    subscriptions = (
-        state.events.subscriptions
-        if event_id is None
-        else (state.events.require(SubscriptionId(event_id)),)
-    )
-    selected = subscriptions
+    held = await access.read(context_id, _subscriptions)
+    selected = held.records
+    if event_id is not None:
+        # An absent subscription is the caller's error, not an empty result.
+        selected = tuple(
+            record
+            for record in held.records
+            if record.subscription.subscription_id == event_id
+        )
+        if not selected:
+            raise KeyError(
+                f"Event subscription does not exist; subscription_id={event_id!r}"
+            )
     if not selected:
         return []
-    _registrations, fires, rejections = await _event_history(access, context_id, state)
+    _registrations, fires, rejections = await _event_history(
+        access, context_id, held.position
+    )
+    # A CodeRun can have moved on since; the facts say only that it was asked.
+    ran = await access.read(
+        context_id,
+        lambda rows: {
+            fire.message_id: _code_execution(rows, fire)
+            for record in selected
+            for fire in fires.get(record.subscription.subscription_id, ())
+            if fire.payload.action is not None
+        },
+    )
     activities: list[EventActivityRecord] = []
     for record in selected:
         subscription_id = record.subscription.subscription_id
         current_event_id = str(subscription_id)
         for fire in fires.get(subscription_id, ()):
-            activities.append(_activity_for_fire(state, current_event_id, record, fire))
+            execution, outcome = ran.get(fire.message_id) or (
+                EventWakeExecutionRecord(
+                    owner_context_id=str(record.subscription.owner_context_id)
+                ),
+                None,
+            )
+            activities.append(
+                EventActivityRecord(
+                    activity_id=fire.message_id,
+                    event_id=current_event_id,
+                    occurred_at=fire.fired_at,
+                    occurrence=fire.payload.source,
+                    action=fire.payload.action,
+                    execution=execution,
+                    outcome=outcome,
+                )
+            )
         activities.extend(
             EventActivityRecord(
                 activity_id=str(rejection.message_id),
@@ -323,7 +361,7 @@ class _RecordedRejection:
 async def _event_history(
     access: EventQueryAccess,
     context_id: ContextId,
-    state: ContextState,
+    until: LogPosition,
 ) -> tuple[
     dict[str, float],
     dict[str, tuple[_RecordedFire, ...]],
@@ -334,7 +372,7 @@ async def _event_history(
     rejections: dict[str, list[_RecordedRejection]] = {}
 
     for _position, _schema_version, message in await _read_named(
-        access, context_id, EVENT_SUBSCRIPTION_REGISTERED, state
+        access, context_id, EVENT_SUBSCRIPTION_REGISTERED, until
     ):
         payload = revalidate_closed_frozen_model(
             message.data,
@@ -346,7 +384,7 @@ async def _event_history(
         )
 
     for _position, _schema_version, message in await _read_named(
-        access, context_id, EVENT_FIRED, state
+        access, context_id, EVENT_FIRED, until
     ):
         fired = revalidate_closed_frozen_model(
             message.data,
@@ -362,7 +400,7 @@ async def _event_history(
         )
 
     for _position, _schema_version, message in await _read_named(
-        access, context_id, EVENT_SOURCE_CONDITION_FAILED, state
+        access, context_id, EVENT_SOURCE_CONDITION_FAILED, until
     ):
         rejected = revalidate_closed_frozen_model(
             message.data,
@@ -384,13 +422,10 @@ async def _event_history(
     )
 
 
-# One message name, in log order, bounded by the snapshot the projection was
-# taken against. A message committed after that snapshot is not part of the
-# state being projected, so it is excluded rather than mixed in.
 async def _file_events_unavailable(
     access: EventQueryAccess,
     context_id: ContextId,
-    state: ContextState,
+    until: LogPosition,
 ) -> bool:
     """Whether the latest file-events source fact says they are unavailable.
 
@@ -404,7 +439,7 @@ async def _file_events_unavailable(
         (EVENT_SOURCE_RESTORED, SourceRestored, False),
     ):
         for position, _schema_version, message in await _read_named(
-            access, context_id, name, state
+            access, context_id, name, until
         ):
             payload = revalidate_closed_frozen_model(
                 message.data,
@@ -423,11 +458,13 @@ async def _read_named(
     access: EventQueryAccess,
     context_id: ContextId,
     name: MessageName,
-    state: ContextState,
+    until: LogPosition,
 ) -> MessageLogPage:
+    """The facts of one name up to the position the rows were read at."""
+
     collected: list[PositionedMessage] = []
     cursor = LogPosition(0)
-    while cursor < state.log_position:
+    while cursor < until:
         page = await access.context_read_by_name(
             context_id, name, after=cursor, limit=256
         )
@@ -435,46 +472,12 @@ async def _read_named(
             break
         for entry in page:
             position = entry[0]
-            if position > state.log_position:
+            if position > until:
                 return tuple(collected)
             collected.append(entry)
             cursor = position
     return tuple(collected)
 
-
-def _activity_for_fire(
-    state: ContextState,
-    event_id: str,
-    record: EventSubscriptionRecord,
-    fire: _RecordedFire,
-) -> EventActivityRecord:
-    execution, outcome = _execution_for_fire(state, record, fire)
-    return EventActivityRecord(
-        activity_id=str(fire.message_id),
-        event_id=event_id,
-        occurred_at=float(fire.fired_at),
-        occurrence=fire.payload.source,
-        action=fire.payload.action,
-        execution=execution,
-        outcome=outcome,
-    )
-
-
-def _execution_for_fire(
-    state: ContextState,
-    record: EventSubscriptionRecord,
-    fire: _RecordedFire,
-) -> tuple[EventExecutionRecord, OperationOutcome | None]:
-    if fire.payload.action is None:
-        return EventWakeExecutionRecord(
-            owner_context_id=str(record.subscription.owner_context_id)
-        ), None
-    return _code_execution(state, record, fire)
-
-
-_SETTLED_CODE_RUNS: DerivedIndex[CodeRunState, dict[CodeRunId, CodeRunSettlement]] = (
-    DerivedIndex()
-)
 
 _CODE_RUN_OUTCOMES = {
     CodeRunOutcome.SUCCEEDED: OperationOutcome.SUCCEEDED,
@@ -487,38 +490,27 @@ _CODE_RUN_OUTCOMES = {
 
 
 def _code_execution(
-    state: ContextState,
-    record: EventSubscriptionRecord,
-    fire: _RecordedFire,
+    rows: RowReader, fire: _RecordedFire
 ) -> tuple[EventCodeExecutionRecord, OperationOutcome | None]:
-    runs = state.code_runs
-    settled_runs = _SETTLED_CODE_RUNS.of(
-        runs, lambda: {item.claim.code_run_id: item for item in runs.settled}
-    )
-    short_code_run_id, legacy_code_run_id = code_run_id_forms(
+    # A CodeRun of an older build keeps the longer id it was submitted under.
+    for code_run_id in code_run_id_forms(
         event_code_command_id(MessageId(fire.message_id))
-    )
-    code_run_id = (
-        legacy_code_run_id
-        if legacy_code_run_id in settled_runs
-        or any(claim.code_run_id == legacy_code_run_id for claim in runs.running)
-        or any(item.code_run_id == legacy_code_run_id for item in runs.pending)
-        else short_code_run_id
-    )
-    settled = settled_runs.get(code_run_id)
-    if settled is not None:
-        outcome = _CODE_RUN_OUTCOMES[settled.outcome]
-        return EventCodeExecutionRecord(
-            phase=OperationPhase.SETTLED,
-            error=None
-            if outcome is OperationOutcome.SUCCEEDED
-            else settled.detail or None,
-        ), outcome
-    if any(claim.code_run_id == code_run_id for claim in runs.running):
-        return EventCodeExecutionRecord(phase=OperationPhase.EXECUTING), None
-    if any(item.code_run_id == code_run_id for item in runs.pending):
-        return EventCodeExecutionRecord(phase=OperationPhase.REQUEST_COMMITTED), None
-
+    ):
+        settled = rows.get(CODE_RUN_SETTLEMENT, str(code_run_id))
+        if settled is not None:
+            outcome = _CODE_RUN_OUTCOMES[settled.outcome]
+            return EventCodeExecutionRecord(
+                phase=OperationPhase.SETTLED,
+                error=None
+                if outcome is OperationOutcome.SUCCEEDED
+                else settled.detail or None,
+            ), outcome
+        if rows.where(CODE_RUN_CLAIM, "code_run", str(code_run_id)):
+            return EventCodeExecutionRecord(phase=OperationPhase.EXECUTING), None
+        if rows.get(CODE_RUN, str(code_run_id)) is not None:
+            return EventCodeExecutionRecord(
+                phase=OperationPhase.REQUEST_COMMITTED
+            ), None
     return EventCodeExecutionRecord(), None
 
 
@@ -531,5 +523,6 @@ __all__ = [
     "EventWakeExecutionRecord",
     "build_context_event_activity",
     "build_context_events",
+    "next_agent_timer_fire_at",
     "next_fire_at_for_subscription",
 ]

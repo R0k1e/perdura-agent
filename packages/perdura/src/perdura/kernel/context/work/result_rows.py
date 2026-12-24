@@ -1,0 +1,84 @@
+"""The files a Context's work delivered, asked of its rows.
+
+A path is one series of versions. The newest version of a path is current; a
+later one supersedes it in the transaction that delivers it.
+"""
+
+from __future__ import annotations
+
+from perdura.kernel.context.rows import (
+    INFERENCE,
+    RESULT_VERSION,
+    WORK_ITEM,
+)
+from perdura.kernel.context.work.publications import (
+    PublishedResult,
+    StoredResultVersion,
+)
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.primitive.identities import ContextId, MessageId, WorkItemId
+
+
+def result_version(
+    rows: RowReader, version_id: MessageId
+) -> StoredResultVersion | None:
+    found = rows.where(RESULT_VERSION, "version", str(version_id))
+    return found[0] if found else None
+
+
+def current_results(
+    rows: RowReader, *, limit: int | None = None
+) -> tuple[StoredResultVersion, ...]:
+    """The current version of each delivered path, newest first."""
+
+    page = RowPage(lookup=("current", "1"), limit=limit, newest_first=True)
+    return tuple(row for _number, row in rows.page(RESULT_VERSION, page))
+
+
+def result_series(
+    rows: RowReader, result_id: MessageId
+) -> tuple[StoredResultVersion, ...]:
+    """Every version of one path, oldest first."""
+
+    return rows.where(RESULT_VERSION, "series", str(result_id))
+
+
+def released_results_owed(
+    rows: RowReader, opener_id: ContextId
+) -> tuple[tuple[PublishedResult, ...], ...]:
+    """What Runs of a released build delivered and could no longer tell, by Run.
+
+    Work the opener delegated is left out: the end of its delegation tells it.
+    """
+
+    owed: list[tuple[PublishedResult, ...]] = []
+    for inference in rows.where(INFERENCE, "owes_results", "1"):
+        versions = tuple(
+            row.version
+            for row in rows.where(
+                RESULT_VERSION, "legacy_run", str(inference.origin.run_id)
+            )
+            if not _delegated_by(rows, row.version.work_item_id, opener_id)
+        )
+        if versions:
+            owed.append(versions)
+    return tuple(owed)
+
+
+def _delegated_by(
+    rows: RowReader, work_item_id: WorkItemId | None, opener_id: ContextId
+) -> bool:
+    item = None if work_item_id is None else rows.get(WORK_ITEM, str(work_item_id))
+    return (
+        item is not None
+        and item.delegation is not None
+        and item.delegation.delegator_context_id == opener_id
+    )
+
+
+__all__ = [
+    "current_results",
+    "released_results_owed",
+    "result_series",
+    "result_version",
+]
