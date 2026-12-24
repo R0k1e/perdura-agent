@@ -10,11 +10,11 @@ import pytest
 from helpers.directory_storage_owner import directory_storage_guard
 from perdura.abi.execution.workdir import PLUGINS_ROOT_RELATIVE
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.infra.plugin.artifact_materializer import (
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_plugin_package,
 )
 

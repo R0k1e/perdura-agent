@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
@@ -36,7 +37,6 @@ from perdura.abi.plugin.secret_boundary import (
     filled_arguments,
 )
 from perdura.abi.plugin.security import SecretInjectionError, secret_placeholder
-from perdura.app.plugin_host.secret_resolver import secret_resolver_from_mapping
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.browser.locator_handle import member_contract
 from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS

@@ -15,12 +15,13 @@ import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from loguru import logger
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
+from perdura.abi.plugin.manifest import PluginManifest
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.app.plugin_host.validation.model import (
     PluginValidationResult,
     Remediation,
     RuleId,
     RuleSeverity,
-    ValidationTarget,
     Violation,
 )
 from perdura.bootstrap.host_runtime_services import admit_builtin_plugin_declarations
@@ -30,7 +31,6 @@ from perdura.infra.plugin.declaration_store import (
     declaration_key,
 )
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_package,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
@@ -104,10 +104,13 @@ def test_misses_are_admitted_concurrently_and_never_beyond_the_bound(
     admitted: list[PluginContentDigest] = []
 
     def validate(
-        target: ValidationTarget, *, content_digest: PluginContentDigest
+        plugin_dir: Path,
+        manifest: PluginManifest,
+        *,
+        content_digest: PluginContentDigest,
     ) -> PluginValidationResult:
         nonlocal active, peak
-        del target
+        del plugin_dir, manifest
         with lock:
             active += 1
             peak = max(peak, active)
@@ -136,16 +139,19 @@ def test_one_rejected_plugin_refuses_the_start_and_publishes_nothing_for_it(
     rejected = packages[4]
 
     def validate(
-        target: ValidationTarget, *, content_digest: PluginContentDigest
+        plugin_dir: Path,
+        manifest: PluginManifest,
+        *,
+        content_digest: PluginContentDigest,
     ) -> PluginValidationResult:
-        del target
+        del plugin_dir, manifest
         if content_digest != rejected.content_digest:
             return _document(content_digest)
         return PluginValidationResult(
             violations=(
                 Violation(
                     severity=RuleSeverity.ERROR,
-                    rule_id=RuleId.LAYOUT_ENTRYPOINT_MODULE_MISSING,
+                    rule_id=RuleId.SURFACE_ENTRYPOINT_NOT_CALLABLE,
                     remediation=Remediation(
                         problem="the entrypoint module is missing",
                         fix="restore it",
@@ -263,9 +269,12 @@ def test_a_core_plugin_takes_only_its_shipped_document_and_is_never_admitted(
     admitted: list[PluginContentDigest] = []
 
     def validate(
-        target: ValidationTarget, *, content_digest: PluginContentDigest
+        plugin_dir: Path,
+        manifest: PluginManifest,
+        *,
+        content_digest: PluginContentDigest,
     ) -> PluginValidationResult:
-        del target
+        del plugin_dir, manifest
         admitted.append(content_digest)
         return _document(content_digest)
 

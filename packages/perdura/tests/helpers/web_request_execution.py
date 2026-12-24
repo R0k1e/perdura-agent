@@ -60,6 +60,7 @@ from perdura.infra.runtime.execution.live_step_context import LiveStepKernelCont
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.context.admission import admit_run
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.resolution import (
     ContextLineage,
@@ -532,7 +533,7 @@ async def web_request_execution(
     private.mkdir(exist_ok=True)
     boundary = NativeRunOperationBoundary(root)
     recorded_arguments = TypeAdapter(JsonObject).validate_json(json.dumps(arguments))
-    operation = "web.download" if download else "web.request_start"
+    operation = "web.download" if download else "web.request"
     executor = boundary.executor(
         operation, recorded_arguments, operation_id=OperationId("web-request-source")
     )
@@ -612,7 +613,11 @@ async def web_request_execution(
         instance_id=LOCAL_INSTANCE_ID,
         context_id=executor.context_id,
         run_id=executor.run_id,
+        code_runs=True,
     ) as view:
+        sources = view.code_run_sources
+        if sources is None:
+            raise ValueError("Web fixture requires the source its CodeRun holds")
         ctx = LiveStepKernelContext(
             context_id=executor.context_id,
             workspace_context_id=None,
@@ -665,20 +670,22 @@ async def web_request_execution(
             registration = next(item for item in driver.ops() if item.name == operation)
             if registration.prepare is None:
                 raise ValueError("Registered Web request has no preparation")
-            prepared = await registration.prepare(arguments, ctx)
-            peer = WebRequestExecution(
-                boundary,
-                ctx,
-                driver,
-                prepared,
-                tool_name=operation,
-                arguments=arguments,
-            )
-            if grant_prepared:
-                peer.grant(*prepared.requirements)
-            if requirements:
-                peer.grant(*requirements)
-            yield peer
+            # A download retains its directory while the calling CodeRun lives.
+            with sources.held_for(CodeRunId("web-fixture-code-run")):
+                prepared = await registration.prepare(arguments, ctx)
+                peer = WebRequestExecution(
+                    boundary,
+                    ctx,
+                    driver,
+                    prepared,
+                    tool_name=operation,
+                    arguments=arguments,
+                )
+                if grant_prepared:
+                    peer.grant(*prepared.requirements)
+                if requirements:
+                    peer.grant(*requirements)
+                yield peer
         finally:
             try:
                 if prepared is not None:

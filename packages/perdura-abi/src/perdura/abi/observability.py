@@ -394,8 +394,6 @@ class ContextOwnerFailure(StrEnum):
 
     # Its stored records failed validation while the owner opened them.
     RECORDS_INVALID = "records_invalid"
-    # A Plugin bound to it failed to load while the owner opened.
-    PLUGIN_FAILED = "plugin_failed"
     # Its store could not be opened, read or written.
     STORE_FAILED = "store_failed"
     OTHER = "other"

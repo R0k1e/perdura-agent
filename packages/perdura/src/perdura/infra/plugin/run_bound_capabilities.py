@@ -150,7 +150,7 @@ class RunBoundCapabilities:
             )
         }
         registry = self.configurations.runtime_for(configuration).registry
-        snapshot = tool_docs or registry.build_context_tool_docs_snapshot(configuration)
+        snapshot = tool_docs or registry.context_tool_docs(configuration)
         skills: list[AgentDataPlaneSkill] = []
         for pin in pins:
             selected = effective.get(pin.name)

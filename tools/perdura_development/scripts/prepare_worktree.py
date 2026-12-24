@@ -336,35 +336,6 @@ def _uv_sync(worktree: Path) -> str:
     return "present" if existing else "created"
 
 
-def _lock_versions(path: Path) -> dict[str, str | None]:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    packages = payload.get("packages") if isinstance(payload, dict) else None
-    if not isinstance(packages, dict):
-        return {}
-    versions: dict[str, str | None] = {}
-    for name, package in packages.items():
-        if not isinstance(name, str) or not isinstance(package, dict):
-            continue
-        version = package.get("version")
-        if (version is None or isinstance(version, str)) and package.get(
-            "optional"
-        ) is not True:
-            versions[name] = version
-    return versions
-
-
-def _lock_compatible_for_copy(source: Path, target: Path) -> bool:
-    target_versions = _lock_versions(target / "package-lock.json")
-    installed_versions = _lock_versions(source / "node_modules" / ".package-lock.json")
-    return bool(target_versions) and all(
-        installed_versions.get(name) == version
-        for name, version in target_versions.items()
-    )
-
-
 def _prepare_node_dependencies(worktree: Path) -> dict[str, str]:
     if not (worktree / "package-lock.json").is_file():
         return {"copy_on_write": "not-applicable", "npm_install": "not-applicable"}
@@ -383,7 +354,9 @@ def _prepare_node_dependencies(worktree: Path) -> dict[str, str]:
         source != worktree
         and worktrunk is not None
         and (worktree / ".config/wt.toml").is_file()
-        and _lock_compatible_for_copy(source, worktree)
+        and not NpmInstall(checkout_root=source).shortfall(
+            worktree / "package-lock.json"
+        )
     ):
         try:
             _wt_json(

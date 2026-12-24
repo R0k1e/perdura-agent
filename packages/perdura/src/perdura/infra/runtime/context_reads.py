@@ -243,9 +243,6 @@ class LocalOperatorContextReads:
         owned_only: bool = False,
     ) -> tuple[DashboardContextApplicationView, ...]:
         self.authorize_operator_call(call)
-        configuration = await self._configurations.configuration_for(
-            state, inference_id
-        )
         try:
             # A port call of a closed Context, or of one under a closed
             # ancestor, is refused; its apps say so with the same refusal.
@@ -253,6 +250,11 @@ class LocalOperatorContextReads:
             unavailable_reason = None
         except ContextLineageNotOpen as refusal:
             unavailable_reason = str(refusal)
+        # Closure can release materialized views while a read awaits, so the
+        # view is built immediately before the synchronous projection.
+        configuration = await self._configurations.configuration_for(
+            state, inference_id
+        )
         return project_context_applications(
             self._configurations.runtime_for(configuration).registry,
             bindings=self._bindings,

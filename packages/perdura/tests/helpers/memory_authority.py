@@ -46,7 +46,7 @@ from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
 )
-from perdura.infra.plugin.manager import PluginManager
+from perdura.infra.plugin.manager import load_plugins
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
 from perdura.infra.runtime.execution.memory_runtimes import (
     MemoryRuntimes,
@@ -272,14 +272,18 @@ class MemorySnapshots:
 
 def memory_registry() -> PluginRegistry:
     registry = PluginRegistry()
-    statuses = PluginManager(
+    statuses = load_plugins(
         PluginContext(
             plugin_name="builtin",
             registry=registry,
             driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
         ),
-        package_loader=builtin_plugin_package_snapshot,
-    ).load_plugins(target_names=frozenset({"llm-wiki"}))
+        tuple(
+            package
+            for package in builtin_plugin_package_snapshot()
+            if str(package.manifest.name) == "llm-wiki"
+        ),
+    )
     assert statuses and all(
         status.status is PluginLoadStatus.LOADED for status in statuses
     )
@@ -302,7 +306,7 @@ def memory_runtimes(
 ) -> tuple[MemoryRuntimes, ContextRuntimeQueries]:
     host_security = security if security is not None else MemoryHostSecurity()
     # Package installation is outside this component. The exact admitted package
-    # pins still resolve to the real PluginManager registry and real provider.
+    # pins still resolve to the real loaded registry and real provider.
     materializer = MagicMock(spec=ContextRuntimeMaterializer)
     view = MagicMock(spec=ContextRuntimeView)
     view.registry = registry

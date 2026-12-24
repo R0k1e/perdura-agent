@@ -22,7 +22,6 @@ dependencies = [
     "loguru>=0.7.3",
     "pydantic>=2.12.4",
     "returns>=0.26.0",
-    "transitions>=0.9.3",
     "typer>=0.26.0",
 ]
 

@@ -14,7 +14,7 @@ from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.infra.plugin.manager import PluginManager
+from perdura.infra.plugin.manager import load_plugins
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
@@ -36,10 +36,7 @@ def _builtin_registry() -> PluginRegistry:
         driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
         shell_runtime=default_shell_runtime_services(),
     )
-    PluginManager(
-        context,
-        package_loader=builtin_plugin_package_snapshot,
-    ).load_plugins()
+    load_plugins(context, builtin_plugin_package_snapshot())
     return registry
 
 

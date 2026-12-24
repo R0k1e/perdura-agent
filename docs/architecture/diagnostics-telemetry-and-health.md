@@ -152,7 +152,7 @@ recovery unchanged.
 - [`perdura.infra.runtime.sandbox.process_logging`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process_logging.py)
   applies that vocabulary inside the Sandbox child.
 - Host and Dashboard health routes live under `perdura.api.http`.
-- [`perdura.cli.commands.diagnostic`](../../apps/perdura-cli/src/perdura/cli/commands/diagnostic.py)
+- [`perdura.cli.composition.diagnostic`](../../apps/perdura-cli/src/perdura/cli/composition/diagnostic.py)
   is the operator CLI entrypoint.
 
 ### Span storage and export

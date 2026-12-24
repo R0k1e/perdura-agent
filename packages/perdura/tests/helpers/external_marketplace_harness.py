@@ -41,7 +41,7 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
 )
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.process_scratch import PROCESS_SCRATCH_AREA
 from perdura.kernel.messaging.command import Command
@@ -128,7 +128,7 @@ def manifest_cache() -> MarketplaceManifestCache:
 def use_cases_for(transport: httpx.AsyncBaseTransport) -> PluginUseCases:
     package_archive = CanonicalPluginArchiveAdapter(
         process_scratch_for_tests(),
-        validate_declarations=validate_plugin_declaration_shape,
+        validate_declarations=run_sandbox_checks,
     )
     external_catalog = SignedExternalPluginCatalog(
         CompositeExternalPluginCatalog(

@@ -23,6 +23,7 @@ from helpers.plugin_acquisition_context import (
     CurrentLineage,
     CurrentPermissionOperations,
 )
+from helpers.plugin_authoring import write_plugin_source
 from helpers.process_scratch import process_scratch_for_tests
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
@@ -45,7 +46,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_live_permissions import ContextLivePermissions
-from perdura.app.plugin_scaffold import PluginScaffoldRequest, render_plugin_scaffold
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.process.managed_process import (
     ManagedProcess,
@@ -329,15 +329,8 @@ async def test_a_directory_retains_the_overlay_namespace_after_its_code_run(
     archive = CanonicalPluginArchiveAdapter(process_scratch_for_tests())
     packages = []
     for name in ("private-home", "host-decoy"):
-        initialized = archive.initialize(
-            private_root=root / name,
-            scaffold=render_plugin_scaffold(
-                PluginScaffoldRequest(name=name, version="1.0.0")
-            ),
-        )
-        package_path = initialized["path"]
-        assert isinstance(package_path, str)
-        packages.append(archive.build(Path(package_path)))
+        package_path = write_plugin_source(root / name, name=name)
+        packages.append(archive.build(package_path))
     private_package, host_package = packages
     (host_private / "package.zip").write_bytes(host_package.content)
     profile_home = SandboxProcessHome(

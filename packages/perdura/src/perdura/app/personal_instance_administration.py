@@ -31,7 +31,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.config.scoped_settings import (
-    INSTANCE_SETTINGS_PLANE_FIELDS,
     instance_settings_scoped_patch_from_fields,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
@@ -49,7 +48,7 @@ PERSONAL_INSTANCE_SETTINGS: tuple[str, ...] = tuple(
     field.name
     for field in SETTINGS_FIELDS
     if OwnerScopeKind.INSTANCE in field.settings_plane_scopes
-    and field.name in INSTANCE_SETTINGS_PLANE_FIELDS
+    and field.group is not None
     and not field.person_only
 )
 """The Instance settings Personal may write; the person writes every other one."""

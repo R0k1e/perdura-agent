@@ -390,7 +390,6 @@ class PluginContext:
         self,
         plugin_name: str,
         *,
-        allowed_surfaces: PluginSurfaceSet | None = None,
         default_driver_registry: PluginDriverRegistry | None = None,
         default_shell_runtime: PluginShellRuntime | None = None,
         default_egress: HostConfiguredEgressFactory | None = None,
@@ -399,9 +398,6 @@ class PluginContext:
 
         Defaults never replace capabilities the Host already supplied.
         """
-        child_allowed_surfaces = (
-            self._allowed_surfaces if allowed_surfaces is None else allowed_surfaces
-        )
         context = PluginContext(
             plugin_name=plugin_name,
             instance_key=self.instance_key,
@@ -420,7 +416,7 @@ class PluginContext:
                 else self._shell_runtime
             ),
             context_secret_resolver_factory=self._context_secret_resolver_factory,
-            allowed_surfaces=child_allowed_surfaces,
+            allowed_surfaces=self._allowed_surfaces,
         )
         if context.instance_key is not None:
             context._registry.register_tool_result_source_name(

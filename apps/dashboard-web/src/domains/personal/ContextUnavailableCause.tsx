@@ -8,7 +8,7 @@ import { useContextTitle } from "./contextQueries";
 
 const cause = z.enum(["definition_pin_unavailable", "parent_unavailable", "owner_failed"]);
 export type ContextUnavailableCauseKind = z.infer<typeof cause>;
-const ownerFailure = z.enum(["records_invalid", "plugin_failed", "store_failed", "other"]);
+const ownerFailure = z.enum(["records_invalid", "store_failed", "other"]);
 export type ContextOwnerFailureKind = z.infer<typeof ownerFailure>;
 
 /** Which owner cannot open, why, what failed for an owner failure, and the Plugin packages a missing-package cause names. */

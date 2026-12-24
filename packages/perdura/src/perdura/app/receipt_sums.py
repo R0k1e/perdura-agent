@@ -1,0 +1,365 @@
+"""What the work of one Context took and spent, summed from its rows.
+
+One question reads the figures of every model answer and every CodeRun of the
+Context, one query for each kind and no row body. Nothing is kept between two questions, and no Command writes a figure for a receipt.
+
+A CodeRun that served several items counts in full toward each of them; the
+Context counts it once. Time side by side counts once in active time. Elapsed
+time follows the order in which work ended: an interval belongs to the items its
+CodeRun served, and the gap before it to the items it shares with the CodeRun
+that ended before it.
+"""
+
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from math import inf
+
+from perdura.kernel.context.code_run_state import (
+    CodeRunFigures,
+    TurnFigures,
+    code_run_public_execution_id,
+    inference_turn_public_id,
+)
+from perdura.kernel.context.rows import CODE_RUN_RECORD, TURN
+from perdura.kernel.execution.usage import (
+    JobSpend,
+    ModelCall,
+    ModelPrices,
+    UsageTally,
+    turn_calls,
+    turn_duration_ms,
+)
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import InferenceAddress, WorkItemId
+
+type Span = tuple[float, float]
+type Scope = tuple[WorkItemId, ...]
+type CodeRunRef = tuple[int, str]
+# None is the whole Context, () the work that served no item, and one item its own.
+type Group = Scope | None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkFact:
+    """One CodeRun with the model answer that wrote it, or an answer without code."""
+
+    code_run_id: str | None
+    number: int
+    inference_id: InferenceAddress | None
+    scope: Scope
+    started_at: float
+    # None while the code runs.
+    ended_at: float | None
+    measured_seconds: float
+    answered_at: float | None
+    calls: tuple[ModelCall, ...]
+
+
+def _of_code_run(record: CodeRunFigures, turn: TurnFigures | None) -> WorkFact:
+    began = None if turn is None else turn.requested_at
+    ran = (
+        0
+        if record.started_at is None or record.settled_at is None
+        else round((record.settled_at - record.started_at) * 1000)
+    )
+    return WorkFact(
+        code_run_id=str(record.code_run_id),
+        number=record.seq,
+        inference_id=code_run_public_execution_id(record),
+        scope=record.work_item_ids,
+        started_at=float(record.submitted_at if began is None else began),
+        ended_at=None if record.settled_at is None else float(record.settled_at),
+        measured_seconds=(ran + (_answer_ms(turn) if turn else 0)) / 1000,
+        answered_at=None if turn is None else float(turn.completed_at),
+        calls=() if turn is None else turn_calls(turn),
+    )
+
+
+def _of_answer(turn: TurnFigures) -> WorkFact:
+    ended = float(turn.completed_at)
+    return WorkFact(
+        code_run_id=None,
+        number=turn.seq,
+        inference_id=inference_turn_public_id(turn),
+        scope=turn.work_item_ids,
+        started_at=ended if turn.requested_at is None else float(turn.requested_at),
+        ended_at=ended,
+        measured_seconds=_answer_ms(turn) / 1000,
+        answered_at=ended,
+        calls=turn_calls(turn),
+    )
+
+
+def _answer_ms(turn: TurnFigures) -> int:
+    return turn_duration_ms(turn) or 0
+
+
+def work_facts(rows: RowReader) -> tuple[WorkFact, ...]:
+    """All work of the Context in the order it ended, the running code last."""
+
+    turns = {turn.message_id: turn for turn in rows.figures(TURN, TurnFigures)}
+    facts = [
+        _of_code_run(
+            record,
+            None
+            if record.turn_message_id is None
+            else turns.pop(record.turn_message_id, None),
+        )
+        for record in rows.figures(CODE_RUN_RECORD, CodeRunFigures)
+    ]
+    facts.extend(_of_answer(turn) for turn in turns.values())
+    return tuple(
+        sorted(
+            facts,
+            key=lambda fact: (
+                inf if fact.ended_at is None else fact.ended_at,
+                fact.number,
+            ),
+        )
+    )
+
+
+def merged(spans: Iterable[Span]) -> tuple[Span, ...]:
+    joined: list[Span] = []
+    for start, end in sorted(spans):
+        if joined and joined[-1][1] >= start:
+            joined[-1] = (joined[-1][0], max(end, joined[-1][1]))
+        elif start < end:
+            joined.append((start, end))
+    return tuple(joined)
+
+
+def _overlap(spans: tuple[Span, ...], since: float, until: float) -> float:
+    if since >= until:
+        return 0.0
+    first = bisect_right(spans, since, key=lambda span: span[1])
+    last = bisect_left(spans, until, key=lambda span: span[0])
+    return sum(min(end, until) - max(start, since) for start, end in spans[first:last])
+
+
+def _within(times: tuple[float, ...], since: float, until: float) -> int:
+    return max(0, bisect_left(times, until) - bisect_left(times, since))
+
+
+@dataclass(frozen=True)
+class _GroupSums:
+    started: tuple[float, ...] = ()
+    settled: tuple[float, ...] = ()
+    active: tuple[Span, ...] = ()
+    elapsed: tuple[Span, ...] = ()
+    charges: tuple[tuple[float, tuple[ModelCall, ...]], ...] = ()
+
+    def charged(self, since: float, until: float) -> Iterable[tuple[ModelCall, ...]]:
+        first, last = (
+            bisect_left(self.charges, at, key=lambda charge: charge[0])
+            for at in (since, until)
+        )
+        return (calls for _, calls in self.charges[first:last])
+
+
+@dataclass
+class _GroupParts:
+    started: list[float] = field(default_factory=list)
+    settled: list[float] = field(default_factory=list)
+    active: list[Span] = field(default_factory=list)
+    elapsed: list[Span] = field(default_factory=list)
+    charges: list[tuple[float, tuple[ModelCall, ...]]] = field(default_factory=list)
+
+    def sums(self) -> _GroupSums:
+        return _GroupSums(
+            started=tuple(sorted(self.started)),
+            settled=tuple(sorted(self.settled)),
+            active=merged(self.active),
+            elapsed=merged(self.elapsed),
+            charges=tuple(sorted(self.charges, key=lambda charge: charge[0])),
+        )
+
+
+_NOTHING = _GroupSums()
+
+
+@dataclass(frozen=True)
+class ReceiptSums:
+    """The settled work of one Context by group, with the code that still runs."""
+
+    groups: Mapping[Group, _GroupSums]
+    live: tuple[WorkFact, ...]
+    # First and last CodeRun of each item, the running ones included.
+    bounds: Mapping[WorkItemId, tuple[CodeRunRef, CodeRunRef]]
+    # The items every CodeRun of an Inference served.
+    inference_scopes: Mapping[InferenceAddress, Scope]
+    latest_at: float
+    latest_settled_at: float | None
+    # The items of the CodeRun that settled last.
+    last_scope: Scope
+
+    @classmethod
+    def of(cls, facts: tuple[WorkFact, ...]) -> ReceiptSums:
+        """Sum facts given in the order their work ended."""
+
+        parts: defaultdict[Group, _GroupParts] = defaultdict(_GroupParts)
+        bounds: dict[WorkItemId, tuple[CodeRunRef, CodeRunRef]] = {}
+        scopes: dict[InferenceAddress, Scope] = {}
+        live: list[WorkFact] = []
+        through, last_scope, latest_settled = 0.0, (), None
+        for fact in facts:
+            if fact.code_run_id is not None:
+                ref = (fact.number, fact.code_run_id)
+                for owner in fact.scope:
+                    first, last = bounds.get(owner, (ref, ref))
+                    bounds[owner] = min(first, ref), max(last, ref)
+            if fact.inference_id is not None:
+                prior = scopes.get(fact.inference_id, fact.scope)
+                scopes[fact.inference_id] = tuple(
+                    owner for owner in prior if owner in fact.scope
+                )
+            if fact.ended_at is None:
+                live.append(fact)
+                continue
+            own = tuple((owner,) for owner in fact.scope) or ((),)
+            for group in (None, *own):
+                part = parts[group]
+                part.started.append(fact.started_at)
+                if fact.code_run_id is not None:
+                    part.settled.append(fact.ended_at)
+                if fact.answered_at is not None:
+                    part.charges.append((fact.answered_at, fact.calls))
+                if group != ():
+                    part.active.append(
+                        (
+                            fact.started_at,
+                            min(fact.ended_at, fact.started_at + fact.measured_seconds),
+                        )
+                    )
+            start = max(fact.started_at, through)
+            end = max(start, fact.ended_at)
+            if fact.scope:
+                carried = tuple(owner for owner in fact.scope if owner in last_scope)
+                if carried:
+                    for group in (None, *((owner,) for owner in carried)):
+                        parts[group].elapsed.append((through, start))
+                for group in (None, *own):
+                    parts[group].elapsed.append((start, end))
+            else:
+                # Work of no item takes only time no other work already took.
+                parts[()].active.append(
+                    (start, min(end, start + fact.measured_seconds))
+                )
+            through = end
+            if fact.code_run_id is not None:
+                last_scope, latest_settled = fact.scope, fact.ended_at
+        return cls(
+            groups={group: part.sums() for group, part in parts.items()},
+            live=tuple(live),
+            bounds=bounds,
+            inference_scopes=scopes,
+            latest_at=through,
+            latest_settled_at=latest_settled,
+            last_scope=last_scope,
+        )
+
+    def group(self, group: Group) -> _GroupSums:
+        return self.groups.get(group, _NOTHING)
+
+
+@dataclass(frozen=True)
+class ReceiptMeasures:
+    """The figures of one group over a range of time."""
+
+    sums: ReceiptSums
+    group: Group
+    # When an Inference of the group was named, and the call that named it.
+    naming: tuple[tuple[float, ModelCall], ...] = ()
+    # Scheduled shell commands, which count as the Context's time alone.
+    shells: tuple[Span, ...] = ()
+
+    @property
+    def live(self) -> tuple[WorkFact, ...]:
+        if self.group is None:
+            return self.sums.live
+        return tuple(
+            fact
+            for fact in self.sums.live
+            if (self.group[0] in fact.scope if self.group else not fact.scope)
+        )
+
+    def code_run_count(self, since: float, until: float) -> int:
+        return _within(self.sums.group(self.group).settled, since, until)
+
+    def seconds(self, since: float, until: float) -> float:
+        """Time the group was at work; what runs side by side counts once."""
+
+        spans = self.sums.group(self.group).active
+        if self.shells:
+            spans = merged((*spans, *self.shells))
+        if not self.live:
+            return _overlap(spans, since, until)
+        start = max(since, min(fact.started_at for fact in self.live))
+        if self.group == ():
+            start = max(start, self.sums.latest_at)
+        if start >= until:
+            return _overlap(spans, since, until)
+        # Code that runs covers every instant from its start on.
+        return _overlap(spans, since, start) + (until - start)
+
+    def elapsed(self, since: float, until: float) -> float:
+        """Time the group's items were held; for the Context, any item."""
+
+        total = _overlap(self.sums.group(self.group).elapsed, since, until)
+        held = tuple(fact for fact in self.live if self.group or fact.scope)
+        if not held:
+            return total
+        through = self.sums.latest_at
+        owners = self.group or tuple(owner for fact in held for owner in fact.scope)
+        carried = any(owner in self.sums.last_scope for owner in owners)
+        start = (
+            through if carried else max(through, min(fact.started_at for fact in held))
+        )
+        return total + max(0.0, until - max(start, since))
+
+    def usage(self, since: float, until: float) -> UsageTally:
+        tally = UsageTally()
+        for calls in self.sums.group(self.group).charged(since, until):
+            tally.add_calls(calls)
+        for fact in self.live:
+            if fact.answered_at is not None and since <= fact.answered_at < until:
+                tally.add_calls(fact.calls)
+        tally.add_calls(call for at, call in self.naming if since <= at < until)
+        return tally
+
+    def spend(self, prices: ModelPrices, since: float, until: float) -> JobSpend:
+        return self.usage(since, until).spend(prices)
+
+    def was_at_work(self, since: float, until: float, now: float) -> bool:
+        """Whether anything of the group started, ended, answered or ran then."""
+
+        sums = self.sums.group(self.group)
+        return (
+            _within(sums.started, since, until) > 0
+            or _within(sums.settled, since, until) > 0
+            or any(True for _ in sums.charged(since, until))
+            or _overlap(sums.active, since, until) > 0
+            or any(since <= at < until for at, _ in self.naming)
+            or any(
+                since <= fact.started_at < until
+                or max(since, fact.started_at) < min(now, until)
+                or (fact.answered_at is not None and since <= fact.answered_at < until)
+                for fact in self.live
+            )
+        )
+
+
+__all__ = [
+    "Group",
+    "ReceiptMeasures",
+    "ReceiptSums",
+    "Scope",
+    "Span",
+    "WorkFact",
+    "merged",
+    "work_facts",
+]
