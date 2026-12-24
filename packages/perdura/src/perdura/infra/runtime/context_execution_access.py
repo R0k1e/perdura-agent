@@ -239,21 +239,20 @@ class LocalContextExecutionAccess:
         lifecycle_operation_id: OperationId,
         session_id: str,
         deadline_at: float,
-    ) -> ContextNow:
+    ) -> tuple[ContextNow, NativeOperationRecord, NativeOperationRecord]:
         """Prove one pending native IM setup may still finish its own effect."""
 
         self._coordinator.require_held()
         if time() > deadline_at:
             raise ContextAccessDenied("IM setup continuation phase deadline expired")
         await self._configurations.require_context_access_held(context_id)
-        state, _lifecycle = await self._contexts.read(
+        return await self._contexts.read(
             context_id,
             lambda rows: (
                 context_now(rows),
-                live_im_setup(rows, context_id, lifecycle_operation_id, session_id),
+                *live_im_setup(rows, context_id, lifecycle_operation_id, session_id),
             ),
         )
-        return state
 
     async def read_im_setup_continuation_receipt(
         self,

@@ -102,7 +102,7 @@ from perdura.contracts.dashboard.context_plugins import (
 from perdura.contracts.dashboard.plugins import DashboardRefusedPluginConfigView
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextPluginConfiguration
-from perdura.kernel.context.operation_source import caller_endpoint
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.plugin_commands import (
     BindContextPlugin,
@@ -110,11 +110,10 @@ from perdura.kernel.context.plugin_commands import (
     ContextPluginConfigured,
     DisableContextPlugin,
     ReleaseContextPlugin,
-    apply_context_plugin_edit,
 )
+from perdura.kernel.context.plugin_rows import record_after
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.security_commands import ContextSecretChanged
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import Command
@@ -125,6 +124,7 @@ from perdura.kernel.messaging.idempotency import (
     stored_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -164,10 +164,10 @@ def _permission_basis(configuration: ResolvedContext) -> list[dict[str, object]]
 class ContextPluginAgentAccess(Protocol):
     """The actual executor validates the live Run, Step and Operation here."""
 
-    async def snapshot(self, caller: ContextCaller) -> ContextState: ...
+    async def snapshot(self, caller: ContextCaller) -> ContextNow: ...
     async def target(
         self, caller: ContextCaller, target_context_id: ContextId, access: FileAccess
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def submit_target(
         self, caller: ContextCaller, target_context_id: ContextId, command: Command
     ) -> AppendReceipt: ...
@@ -180,7 +180,10 @@ class ContextPluginAgentAccess(Protocol):
         lifecycle_operation_id: OperationId,
         session_id: str,
         deadline_at: float,
-    ) -> ContextState: ...
+    ) -> tuple[ContextNow, NativeOperationRecord, NativeOperationRecord]:
+        """The Context, its executing setup and the call that began it."""
+        ...
+
     async def read_im_setup_continuation_receipt(
         self,
         context_id: ContextId,
@@ -213,7 +216,9 @@ class ContextPluginAgentAccess(Protocol):
 
 
 class ContextPluginRuntime(ContextSettingsRuntime, PluginCatalogRuntime, Protocol):
-    pass
+    async def require_owner(self, context_id: ContextId) -> None:
+        """Open the Context's owner, or raise that it cannot serve."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -317,7 +322,7 @@ class ContextPluginUseCases:
 
     async def _list(
         self,
-        state: ContextState,
+        state: ContextNow,
         configuration: ResolvedContext,
         inference_id: InferenceAddress | None,
     ) -> DashboardContextPluginListView:
@@ -418,7 +423,7 @@ class ContextPluginUseCases:
 
     async def _read(
         self,
-        state: ContextState,
+        state: ContextNow,
         configuration: ResolvedContext,
         name: PluginName,
         inference_id: InferenceAddress | None,
@@ -570,7 +575,7 @@ class ContextPluginUseCases:
         secret_inputs: Mapping[str, SecretArg] | None = None,
     ) -> DashboardContextPluginConfigView:
         async with self._runtime.hold():
-            source = await self._agent.snapshot(caller)
+            await self._agent.snapshot(caller)
             state = await self._agent.target(
                 caller, target_context_id, FileAccess.READ_WRITE
             )
@@ -589,7 +594,7 @@ class ContextPluginUseCases:
                 idempotency_key,
                 EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=caller_endpoint(source, caller),
+                    endpoint_id=context_endpoint_id(caller.context_id),
                 ),
                 submit,
                 agent=True,
@@ -632,7 +637,7 @@ class ContextPluginUseCases:
         plugin = PluginName(MCP_PLUGIN_NAME)
         registration = McpServerRegistration(connect_id=server.name, url=server.url)
         async with self._runtime.hold():
-            source = await self._agent.snapshot(caller)
+            await self._agent.snapshot(caller)
             state = await self._agent.target(
                 caller, caller.context_id, FileAccess.READ_WRITE
             )
@@ -701,7 +706,7 @@ class ContextPluginUseCases:
                 idempotency_key,
                 EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=caller_endpoint(source, caller),
+                    endpoint_id=context_endpoint_id(caller.context_id),
                 ),
                 submit,
                 agent=False,
@@ -725,6 +730,8 @@ class ContextPluginUseCases:
         async with self._runtime.hold():
             state = await self._runtime.snapshot(call.call, context_id)
             await self._runtime.require_context_access_held(context_id)
+            # Nobody signs in for a Context that cannot store the account.
+            await self._runtime.require_owner(context_id)
             configuration = await self._queries.configuration_for_held(state)
             selected, _registry, _owner, _package = self._selection(
                 configuration, PluginName(request.platform)
@@ -802,7 +809,7 @@ class ContextPluginUseCases:
     def _require_operator_setup_current(
         self,
         admission: OperatorIMSetupAdmission,
-        state: ContextState,
+        state: ContextNow,
         configuration: ResolvedContext,
         values: Mapping[str, JsonValue],
     ) -> None:
@@ -881,13 +888,16 @@ class ContextPluginUseCases:
                         authenticated_profile=authenticated_profile,
                     )
                     return
-                state = await self._agent.im_setup_continuation_state(
+                (
+                    state,
+                    lifecycle,
+                    source,
+                ) = await self._agent.im_setup_continuation_state(
                     context_id,
                     lifecycle_operation_id,
                     session_id,
                     continuation_deadline_at,
                 )
-                lifecycle = state.operations.require(lifecycle_operation_id)
                 configuration = await self._queries.configuration_for_held(state)
                 arguments = lifecycle.request.arguments
                 if not isinstance(arguments, dict):
@@ -897,13 +907,11 @@ class ContextPluginUseCases:
                 raw_binding = arguments.get("provider_binding")
                 raw_basis = arguments.get("permission_basis")
                 raw_requirement = arguments.get("permission_requirement")
-                source_identity = arguments.get("source_operation_id")
                 profile_name = arguments.get("name")
                 if (
                     not isinstance(raw_binding, dict)
                     or not isinstance(raw_basis, list)
                     or not isinstance(raw_requirement, dict)
-                    or not isinstance(source_identity, str)
                     or not isinstance(profile_name, str)
                     or not profile_name.strip()
                 ):
@@ -946,8 +954,7 @@ class ContextPluginUseCases:
                     raise ContextAccessDenied(
                         "IM setup provider binding changed after admission"
                     )
-                source = state.operations.get(OperationId(source_identity))
-                tool_name = None if source is None else source.request.tool_name
+                tool_name = source.request.tool_name
                 matching_tools = tuple(
                     spec
                     for spec in registry.iter_tool_specs()
@@ -957,8 +964,6 @@ class ContextPluginUseCases:
                     raise ContextAccessDenied(
                         "IM setup provider is no longer registered at its admitted owner"
                     )
-                if source is None:
-                    raise ContextAccessDenied("IM setup source operation is missing")
                 expected_requirement = im_setup_permission(
                     LOCAL_INSTANCE_ID,
                     context_id,
@@ -1248,7 +1253,7 @@ class ContextPluginUseCases:
 
     async def _write_held(
         self,
-        state: ContextState,
+        state: ContextNow,
         configuration: ResolvedContext,
         name: PluginName,
         request: ContextPluginConfigPatchRequest,
@@ -1368,6 +1373,9 @@ class ContextPluginUseCases:
         )
         if len({field[0] for field in fields}) != len(fields):
             raise ValueError("Plugin normalization repeated an inline credential")
+        if fields:
+            # No secret is written for a Context that cannot commit its binding.
+            await self._runtime.require_owner(state.record.context_id)
         prepared = (
             await self._settings.prepare_context_secret_batch(
                 context_id=state.record.context_id,
@@ -1570,7 +1578,7 @@ class ContextPluginUseCases:
         idempotency_key: IdempotencyKey,
     ) -> DashboardContextPluginListView:
         async with self._runtime.hold():
-            source = await self._agent.snapshot(caller)
+            await self._agent.snapshot(caller)
             state = await self._agent.target(
                 caller, target_context_id, FileAccess.READ_WRITE
             )
@@ -1583,7 +1591,7 @@ class ContextPluginUseCases:
                 idempotency_key,
                 EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=caller_endpoint(source, caller),
+                    endpoint_id=context_endpoint_id(caller.context_id),
                 ),
                 lambda command: self._agent.submit_target(
                     caller, target_context_id, command
@@ -1606,7 +1614,7 @@ class ContextPluginUseCases:
 
     async def _binding_held(
         self,
-        state: ContextState,
+        state: ContextNow,
         configuration: ResolvedContext,
         name: PluginName,
         request: ContextPluginBindingRequest,
@@ -1691,17 +1699,15 @@ class ContextPluginUseCases:
 
     async def _prepare_candidate(
         self,
-        state: ContextState,
+        state: ContextNow,
         edit: BindContextPlugin
         | ConfigureContextPlugin
         | ReleaseContextPlugin
         | DisableContextPlugin,
     ) -> None:
-        candidate = apply_context_plugin_edit(state, edit, edit.message_id)
+        candidate = record_after(state.record, edit)
         lineage = await self._queries.lineage_for_held(state)
         candidate_configuration = self._queries.resolve_lineage(
-            lineage.model_copy(
-                update={"nodes": (*lineage.nodes[:-1], candidate.record)}
-            )
+            lineage.model_copy(update={"nodes": (*lineage.nodes[:-1], candidate)})
         )
         await self._queries.prepare_configuration(candidate_configuration)

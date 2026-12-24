@@ -8,6 +8,7 @@ from perdura.app.application_boundary import BoundaryCallContext, MutationCallCo
 from perdura.app.context_actor_access import (
     ContextChangeSubscription,
     ContextLogAdvanceSubscription,
+    ready_context_entry,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
@@ -105,6 +106,11 @@ class LocalContextFileRuntime:
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
         await self._configurations.require_context_access_held(context_id)
+
+    async def require_owner(self, context_id: ContextId) -> None:
+        await self._contexts.ensure_context(
+            ready_context_entry(self.state.contexts, context_id)
+        )
 
     async def submit(
         self,

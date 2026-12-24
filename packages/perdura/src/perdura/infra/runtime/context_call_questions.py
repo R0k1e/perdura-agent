@@ -70,8 +70,8 @@ def live_im_setup(
     context_id: ContextId,
     lifecycle_operation_id: OperationId,
     session_id: str,
-) -> NativeOperationRecord:
-    """The pending native IM setup that may still finish its own effect."""
+) -> tuple[NativeOperationRecord, NativeOperationRecord]:
+    """The pending IM setup that may still finish, and the call that began it."""
 
     if context_of(rows).context_id != context_id:
         raise ContextAccessDenied("IM setup continuation crossed Context scope")
@@ -92,7 +92,7 @@ def live_im_setup(
         )
     source_id = arguments.get("source_operation_id")
     source = rows.get(OPERATION, source_id) if isinstance(source_id, str) else None
-    _require_setup_source(lifecycle, source, context_id, session_id)
+    source = _setup_source(lifecycle, source, context_id, session_id)
     if lifecycle.run_id is not None:
         # Only a Run a released build recorded names one, and it has ended.
         raise ContextAccessDenied(
@@ -101,7 +101,7 @@ def live_im_setup(
     # Code started it: it goes on while its Context is open and goes on with
     # the same goal, after the code ended.
     _require_live_source(rows, lifecycle, require_interactive=False)
-    return lifecycle
+    return lifecycle, source
 
 
 def finished_im_setup(
@@ -159,12 +159,12 @@ def _is_lifecycle(
     )
 
 
-def _require_setup_source(
+def _setup_source(
     lifecycle: NativeOperationRecord,
     source: NativeOperationRecord | None,
     context_id: ContextId,
     session_id: str,
-) -> None:
+) -> NativeOperationRecord:
     """The setup goes on only for the call that began or refreshed it."""
 
     arguments = (
@@ -200,6 +200,7 @@ def _require_setup_source(
         )
     if not begins and arguments.get("session_id") != session_id:
         raise ContextAccessDenied("IM setup refresh does not match its exact session")
+    return source
 
 
 def _require_live_source(

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Protocol
 
 from helpers.config_service import build_test_config_service
-from helpers.context_plugin_services import _harness
+from helpers.context_plugin_services import _harness, _Now
 from helpers.setup_service import FakeInstanceActorRef
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.plugin.delivery import DeliveryPolicy
@@ -43,9 +43,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey
@@ -66,11 +66,11 @@ _SUBMITTED_PASSWORD = "typed-in-by-the-agent"  # pragma: allowlist secret
 
 
 class _ContextRuntime(Protocol):
-    states: dict[ContextId, ContextState]
+    states: _Now
     commands: list[Command]
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: RunId | None = None
     ) -> ResolvedContext: ...
 
 
@@ -196,7 +196,7 @@ async def _write_context_scope_configuration(tmp_path: Path) -> _ContextWrite:
     service, runtime, backend, _materializer = _harness(tmp_path, agent=True)
     caller = ContextCaller(
         context_id=ContextId("leaf"),
-        run_id=RunId("agent"),
+        run_id=None,
         operation_id=OperationId("configure"),
     )
     await service.configure_agent(

@@ -9,6 +9,8 @@ configuration of the unfinished Inference, because the old content is gone.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.syscall import OperationOutcome, SyscallResult
 from perdura.abi.plugin.ownership import PluginBinding
@@ -25,9 +27,14 @@ from perdura.kernel.context.current_state_records import (
     ContextPluginDisabled as DisabledPlugin,
 )
 from perdura.kernel.context.declaration_commands import write_secret_decision
+from perdura.kernel.context.first_rows import write_first_rows
 from perdura.kernel.context.im_setup_rows import require_admitted_setup
 from perdura.kernel.context.inference_commands import active_inference
-from perdura.kernel.context.models import ContextPluginConfiguration
+from perdura.kernel.context.models import (
+    ContextMetadata,
+    ContextPluginConfiguration,
+    ContextRecord,
+)
 from perdura.kernel.context.plugin_commands import (
     CONTEXT_BUILTIN_PLUGINS_UPGRADED,
     CONTEXT_PLUGIN_CONFIGURATION_RELEASED,
@@ -56,6 +63,7 @@ from perdura.kernel.context.rows import (
     PLUGIN_CONFIGURATION,
     PLUGIN_DISABLED,
     ContextTransaction,
+    context_record,
 )
 from perdura.kernel.messaging.definition_publication_names import CONTEXT_PLUGIN_BOUND
 from perdura.kernel.messaging.idempotency import (
@@ -63,9 +71,10 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
+from perdura.kernel.messaging.rows import RowPage, StoredRow
 from perdura.kernel.syscall.commands import OperationEnd, RecordOperation
 from perdura.kernel.syscall.operation_rows import record_operation
-from perdura.primitive.identities import CommandName, MessageId, PluginName
+from perdura.primitive.identities import CommandName, LogPosition, MessageId, PluginName
 from perdura.primitive.json import canonical_json
 from pydantic import BaseModel
 
@@ -414,6 +423,72 @@ def configure(tx: ContextTransaction, data: ConfigureContextPlugin) -> None:
     )
 
 
+type DeclaredPluginEdit = (
+    BindContextPlugin
+    | ConfigureContextPlugin
+    | ReleaseContextPlugin
+    | DisableContextPlugin
+)
+
+
+def record_after(record: ContextRecord, data: DeclaredPluginEdit) -> ContextRecord:
+    """What the Context would declare after this Command, which stores nothing.
+
+    The Command itself runs, on rows that hold only what the record says.
+    """
+
+    tx = ContextTransaction(_DraftRows(), LogPosition(0))
+    write_first_rows(
+        tx,
+        ContextMetadata.model_validate(
+            record.model_dump(mode="python", exclude={"declarations"})
+        ),
+        record.declarations,
+    )
+    if isinstance(data, BindContextPlugin):
+        bind_plugin(tx, data)
+    elif isinstance(data, ConfigureContextPlugin):
+        configure_plugin(tx, data)
+    elif isinstance(data, ReleaseContextPlugin):
+        release_plugin(tx, data)
+    else:
+        disable_plugin(tx, data)
+    return context_record(tx)
+
+
+class _DraftRows:
+    """The few rows of one Context's declarations, in memory."""
+
+    def __init__(self) -> None:
+        self._rows: dict[tuple[str, str], StoredRow] = {}
+        self._put = 0
+
+    def get(self, kind: str, key: str) -> StoredRow | None:
+        return self._rows.get((kind, key))
+
+    def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]:
+        if page != RowPage():
+            raise ValueError("Declarations are read whole")
+        return tuple(row for row in self._rows.values() if row.kind == kind)
+
+    def kinds(self) -> Iterable[str]:
+        return {row.kind for row in self._rows.values()}
+
+    def values(self, kind: str, lookup: str) -> Iterable[str]:
+        raise ValueError("Declarations are read whole")
+
+    def put(
+        self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
+    ) -> None:
+        held = self._rows.get((kind, key))
+        self._put += 1
+        number = self._put if held is None else held.number
+        self._rows[kind, key] = StoredRow(number, kind, key, body)
+
+    def delete(self, kind: str, key: str) -> None:
+        self._rows.pop((kind, key), None)
+
+
 PLUGIN_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
     UPGRADE_BUILTIN_PLUGINS: row_command(
         UpgradeContextBuiltinPlugins, upgrade_builtins
@@ -436,4 +511,5 @@ __all__ = [
     "RELEASE_PLUGIN",
     "RELEASE_PLUGIN_CONFIGURATION",
     "UPGRADE_BUILTIN_PLUGINS",
+    "record_after",
 ]

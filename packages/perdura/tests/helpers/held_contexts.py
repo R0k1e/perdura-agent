@@ -25,6 +25,7 @@ class HeldContext:
         connection = sqlite3.connect(":memory:", check_same_thread=False)
         for statement in OBJECT_SCHEMA_SQL.values():
             connection.execute(statement)
+        self._connection = connection
         self._store = SQLiteRows(connection, LogPosition(1))
         self.write(
             lambda tx: write_first_rows(
@@ -37,7 +38,10 @@ class HeldContext:
         )
 
     def write(self, change: Callable[[ContextTransaction], object]) -> None:
-        change(ContextTransaction(self._store, _START))
+        """All of the change, or nothing when it is refused."""
+
+        with self._connection:
+            change(ContextTransaction(self._store, _START))
 
     def ask[AnswerT](self, question: Callable[[ContextRows], AnswerT]) -> AnswerT:
         return question(ContextRows(self._store, _START))

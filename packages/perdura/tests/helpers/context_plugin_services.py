@@ -7,6 +7,7 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
+from perdura.abi.notice.message import Message
 from perdura.abi.plugin.config_provider import PluginConfigProvider
 from perdura.abi.plugin.configuration import (
     PluginConfigCredential,
@@ -27,7 +28,10 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     MutationCallContext,
 )
-from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextRuntimeUnavailableError,
+)
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_plugin_use_cases import ContextPluginUseCases
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
@@ -48,45 +52,46 @@ from perdura.infra.plugin.context_package_materialization import (
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.definitions import context_message_definitions
+from perdura.kernel.context.command_table import context_commands
+from perdura.kernel.context.configuration_rows import keep_configuration
 from perdura.kernel.context.models import (
     ContextDeclarations,
-    ContextDefinitionPin,
     ContextPluginConfiguration,
     ContextRecord,
 )
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.command_registry import CommandDefinitionRegistry
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
     PrincipalId,
     RequestId,
-    RunId,
 )
 
 from helpers.config_service import build_test_config_service
-from helpers.context_definitions import context_commands
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.held_contexts import HeldContext, HeldContexts
 from helpers.instance_state import build_empty_instance_state
 from helpers.process_scratch import process_scratch_for_tests
+from helpers.work_rows import queued_inference
+
+_COMMANDS = context_commands(
+    skill_is_effective=lambda *_: False, bytes_match=lambda *_: False
+)
 
 
 class _Provider(PluginConfigProvider):
@@ -109,6 +114,16 @@ class _Provider(PluginConfigProvider):
         if token is not None and not isinstance(token, str):
             payload["token"] = token
         return PluginConfigNormalization(payload=payload, credentials=credentials)
+
+
+class _Now:
+    """What each Context declares when a test asks."""
+
+    def __init__(self, contexts: HeldContexts) -> None:
+        self._contexts = contexts
+
+    def __getitem__(self, context_id: ContextId) -> ContextNow:
+        return self._contexts.now_at_once(context_id)
 
 
 class _Runtime:
@@ -161,30 +176,42 @@ class _Runtime:
             instructions="",
             opened_message_id=MessageId("leaf-opened"),
         )
-        self.states = {
-            record.context_id: bind_responsible(
-                ContextState(
-                    record=record,
-                    definition_pins=tuple(
-                        ContextDefinitionPin.from_binding(binding)
-                        for binding in parent.declarations.plugin_bindings
-                    ),
-                )
-            )
-            for record in (parent, leaf)
-        }
+        self.contexts = HeldContexts(HeldContext(record) for record in (parent, leaf))
+        self.states = _Now(self.contexts)
         self.coordinator = ContextAdmissionCoordinator()
         self.commands: list[Command] = []
+        # Contexts whose rows read and whose owner cannot serve.
+        self.failed: set[ContextId] = set()
         self.receipts: dict[CommandId, CommandCommitReceipt] = {}
         self.committed_messages = {}
         self.message_owners = {}
-        self.definitions = {str(item.name): item for item in context_commands()}
-        self.command_registry = CommandDefinitionRegistry()
-        for definition in self.definitions.values():
-            self.command_registry.register(definition)
-        self.command_registry.close()
-        self.messages = {item.name: item for item in context_message_definitions()}
         self.queries: ContextRuntimeQueries | None = None
+
+    def rewrite(self, context_id: ContextId, **fields: object) -> None:
+        """Another state of the Context itself, written by nobody."""
+
+        self.contexts.at(context_id).write(
+            lambda tx: tx.put(tx.context.model_copy(update=fields))
+        )
+
+    def admit(self, context_id: ContextId, name: str) -> InferenceAddress:
+        """An Inference that runs under what is declared now."""
+
+        lineage = ContextLineage(
+            nodes=(
+                self.states[ContextId("parent")].record,
+                self.states[ContextId("leaf")].record,
+            )
+        )
+        self.contexts.at(context_id).write(
+            lambda tx: tx.put(
+                queued_inference(
+                    name,
+                    configuration_ref=keep_configuration(tx, resolve_context(lineage)),
+                )
+            )
+        )
+        return InferenceAddress(name)
 
     def hold(self):
         return self.coordinator.hold()
@@ -204,6 +231,14 @@ class _Runtime:
         await self.snapshot(call, context_id)
         return self.receipts.get(command_id)
 
+    async def read(self, call, context_id, question):
+        await self.snapshot(call, context_id)
+        return await self.contexts.read(context_id, question)
+
+    async def require_owner(self, context_id):
+        if context_id in self.failed:
+            raise ContextRuntimeUnavailableError(context_id)
+
     async def require_context_access_held(self, context_id):
         self.coordinator.require_held()
         if self.queries is None:
@@ -217,29 +252,27 @@ class _Runtime:
 
     async def commit(self, context_id, command):
         self.coordinator.require_held()
-        definition = self.definitions[str(command.name)]
-        fingerprint = self.command_registry.fingerprint(command)
+        definition = _COMMANDS[command.name]
+        fingerprint = definition.fingerprint(command)
         prior = self.receipts.get(command.command_id)
         if prior is not None:
             if prior.command_fingerprint != fingerprint:
                 raise ValueError("Command identity was reused for a different input")
             return prior.receipt
-        state = self.states[context_id]
-        if not definition.authorizer(command.data, state):
-            raise PermissionError("Command source refused")
-        facts = definition.decision(command.data, state)
-        updated = state
+        facts: list[Message] = []
+
+        def write(tx: ContextTransaction) -> None:
+            definition.write(tx, command.data)
+            facts.extend(tx.facts)
+
+        self.contexts.at(context_id).write(write)
         for fact in facts:
-            updated = self.messages[fact.meta.name].reducer(updated, fact)
             self.message_owners[fact.meta.id] = context_id
             self.committed_messages[fact.meta.id] = (
                 LogPosition(len(self.committed_messages) + 1),
                 1,
                 fact,
             )
-        if not isinstance(updated, ContextState):
-            raise TypeError("Context reducer returned another state")
-        self.states[context_id] = updated
         self.commands.append(command)
         receipt = AppendReceipt(
             first_position=LogPosition(len(self.committed_messages) - len(facts) + 1),
@@ -287,20 +320,6 @@ class _Runtime:
         if self.queries is None:
             raise AssertionError("Queries were not composed")
         return await self.queries.lineage_for_held(state)
-
-
-class _Snapshots:
-    def __init__(self, runtime: _Runtime):
-        self.runtime = runtime
-
-    async def current(self, context_id):
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id):
-        return self.runtime.states[context_id]
-
-    def resident_state(self, context_id):
-        return self.runtime.states[context_id]
 
 
 class _Materializer:
@@ -363,13 +382,11 @@ class _Agent:
         self.runtime.coordinator.require_held()
         if caller != ContextCaller(
             context_id=ContextId("leaf"),
-            run_id=RunId("agent"),
+            run_id=None,
             operation_id=OperationId("configure"),
         ):
             raise PermissionError("The admitted fixture caller is required")
-        state = self.runtime.states[caller.context_id]
-        run_by_id(state, caller.run_id)
-        return state
+        return self.runtime.states[caller.context_id]
 
     async def target(self, caller, context_id, access):
         source = await self.snapshot(caller)
@@ -438,31 +455,13 @@ def _harness(tmp_path, *, agent: bool = False):
     )
     materializer = _Materializer(registry)
     queries = ContextRuntimeQueries(
-        _Snapshots(runtime),
+        runtime.contexts,
         coordinator=runtime.coordinator,
         defaults=ExecutionSettings(),
         materializer=materializer,
     )
     runtime.queries = queries
-    agent_access = MagicMock()
-    if agent:
-        source = runtime.states[ContextId("leaf")]
-        lineage = ContextLineage(
-            nodes=(runtime.states[ContextId("parent")].record, source.record)
-        )
-        runtime.states[source.record.context_id] = admit_run(
-            source,
-            RunInvocation(
-                context_id=source.record.context_id,
-                run_id=RunId("agent"),
-                operation_id=OperationId("agent-admission"),
-            ),
-            lineage,
-            configuration=resolve_context(lineage),
-            responsible=read_responsible(source),
-            system_recovery_ceiling=3,
-        )
-        agent_access = _Agent(runtime)
+    agent_access = _Agent(runtime) if agent else MagicMock()
     service = ContextPluginUseCases(
         runtime,
         configurations=queries,

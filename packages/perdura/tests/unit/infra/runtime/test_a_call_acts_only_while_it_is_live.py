@@ -174,7 +174,8 @@ async def test_only_its_own_setup_goes_on(tmp_path: Path) -> None:
     def finished(rows):
         return finished_im_setup(rows, CONTEXT, identity, "session")
 
-    assert (await store.read(setup())).operation_id == identity
+    executing, began = await store.read(setup())
+    assert (executing.operation_id, began.operation_id) == (identity, "begin")
     assert await store.read(finished) is None
     await _denied(store, setup("another"), "exact executing lifecycle")
     outside = begin.model_copy(
