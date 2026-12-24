@@ -9,17 +9,12 @@ from datetime import datetime
 from functools import partial
 from time import time
 from typing import TYPE_CHECKING, Annotated, Protocol
-from uuid import uuid4
 
 import anyio
 import typer
 from perdura.abi.json import JsonObject
 from perdura.app.application_boundary import (
-    BoundaryCallContext,
     BoundaryError,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    InternalBoundaryError,
 )
 from perdura.cli.composition.observe import (
     open_recorded_diagnostics,
@@ -28,12 +23,14 @@ from perdura.cli.composition.observe import (
 )
 from perdura.cli.composition.observe_runtime import read_runtime_report
 from perdura.cli.context import CliDependencies, cli_dependencies
+from perdura.cli.local_call import (
+    boundary_error_message,
+    local_call_context,
+)
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
-    PrincipalId,
-    RequestId,
 )
 from pydantic import RootModel
 from returns.result import Failure, Result
@@ -81,28 +78,13 @@ def _since(value: str | None) -> float | None:
         ) from None
 
 
-def _query_call_context() -> BoundaryCallContext:
-    return BoundaryCallContext(
-        request_id=RequestId(uuid4().hex),
-        principal_id=PrincipalId("local-cli"),
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.LOCAL_CLI,
-        trace_context=BoundaryTraceContext(),
-    )
-
-
 def _print_error(error_code: str, message: str) -> int:
     typer.echo(json.dumps({"error": error_code, "message": message}), err=True)
     return 2
 
 
 def _print_boundary_error(error: BoundaryError) -> int:
-    message = (
-        error.message
-        if isinstance(error, InternalBoundaryError)
-        else error.problem.message
-    )
-    return _print_error(error.kind.value, message)
+    return _print_error(error.kind.value, boundary_error_message(error))
 
 
 async def _dispatch_observability_query(
@@ -110,7 +92,7 @@ async def _dispatch_observability_query(
     request_payload: JsonObject,
     context_id: ContextId,
 ) -> tuple[JsonObject | None, int]:
-    call = _query_call_context()
+    call = local_call_context()
     kind = request_payload.get("kind")
     if kind == "context":
         result = await services.diagnostics.context(call, context_id)
@@ -298,7 +280,7 @@ def usage_command(
         offline=lambda: _run_recorded_report(
             dependencies,
             lambda diagnostics: diagnostics.instance_usage(
-                _query_call_context(), selected, started
+                local_call_context(), selected, started
             ),
         ),
     )
@@ -318,7 +300,7 @@ def resources_command(
         {} if started is None else {"since": started},
         offline=lambda: _run_recorded_report(
             dependencies,
-            lambda diagnostics: diagnostics.resources(_query_call_context(), started),
+            lambda diagnostics: diagnostics.resources(local_call_context(), started),
         ),
     )
 
