@@ -41,6 +41,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import PageAction
 from perdura.infra.config.paths import instance_config_path
+from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
@@ -277,7 +278,6 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
                 "from pathlib import Path\n"
                 "async def hold():\n"
                 "    session = await shell.new_session()\n"
-                "    Path(me.agentdir, 'holding').touch()\n"
                 "    while not Path(me.agentdir, 'release').exists():\n"
                 "        await asyncio.sleep(0.1)\n"
                 "    return str(await session.spawn(['echo', 'alive']))\n"
@@ -305,8 +305,8 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
             assert len(sessions) == 1
             assert all(process.is_running() for process in sessions)
             # The sibling has settled; only now may the holder use its session.
-            (holding,) = tmp_path.glob("contexts/*/shared/holding")
-            holding.with_name("release").touch()
+            shared = context_shared_root(tmp_path, ContextId(conversation.context_id))
+            (shared / "release").touch()
             finished = await conversation.wait(
                 lambda current: len(current.code_runs.settled) >= 2,
                 "the code holding the session to finish",
