@@ -8,7 +8,7 @@ imports litellm -- is resolved only when a completion first needs it.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from typing import NamedTuple
 
 from perdura.abi.plugin.media import MediaPresentationKind, ProviderMediaCapability
 from perdura.abi.plugin.provider import ProviderModelMetadata, WireProtocol
@@ -74,8 +74,7 @@ LITELLM_WIRE_PROTOCOL_BY_PROVIDER: dict[str, WireProtocol] = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class _OwnEndpoint:
+class _OwnEndpoint(NamedTuple):
     """A provider's own API, and the variables that state its base and its key.
 
     The variables stand in the order in which litellm reads them.

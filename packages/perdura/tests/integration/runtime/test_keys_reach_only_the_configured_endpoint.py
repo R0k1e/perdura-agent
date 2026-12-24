@@ -51,6 +51,7 @@ from perdura.abi.plugin.provider_search import (
 )
 from perdura.app.config.derive import project_instance_model
 from perdura.app.config.experiment import ExperimentConfig
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.bootstrap.settings_command import open_settings_command
 from perdura.contracts.config.models import ModelEntryPatch
 from perdura.contracts.dashboard.setup import ProviderTestRequest
@@ -635,7 +636,9 @@ async def test_a_proxy_from_the_environment_carries_the_request(
 
 def _tester() -> ProviderSmokeTester:
     return ProviderSmokeTester(
-        plugin_registry=build_test_provider_registry(),
+        plugin_registry=PluginRegistry(
+            provider_registry=build_test_provider_registry()
+        ),
         inference_config_reader=lambda: ExperimentConfig(
             observation_window_ceiling=40,
             runtime=build_test_runtime_config(),
