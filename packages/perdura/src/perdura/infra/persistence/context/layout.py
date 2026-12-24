@@ -205,29 +205,16 @@ class ContextDirectories:
         )
 
 
-def step_output_root(runtime_artifacts_root: Path) -> Path:
-    """Private transport spool under the Context's runtime artifacts root."""
-    return runtime_artifacts_root / "step-output"
-
-
-def writable_artifact_roots(
-    runtime_artifacts_root: Path,
-    media_inputs_root: Path,
-    *,
-    is_symlink: Callable[[Path], bool],
-) -> tuple[Path, ...]:
-    """Runtime output staging and media inputs that the sandbox itself produces."""
-    roots = (
-        step_output_root(runtime_artifacts_root),
-        media_inputs_root,
-    )
-    for root in roots:
-        if is_symlink(root):
-            raise ValueError(
-                "Sandbox writable artifact root cannot be a symbolic link; "
-                f"path={str(root)!r}"
-            )
-    return roots
+def writable_media_inputs_root(
+    media_inputs_root: Path, *, is_symlink: Callable[[Path], bool]
+) -> Path:
+    """The media inputs directory, which the sandbox itself writes."""
+    if is_symlink(media_inputs_root):
+        raise ValueError(
+            "Sandbox writable artifact root cannot be a symbolic link; "
+            f"path={str(media_inputs_root)!r}"
+        )
+    return media_inputs_root
 
 
 def core_dump_root(runtime_artifacts_root: Path, runtime_identity: str) -> Path:

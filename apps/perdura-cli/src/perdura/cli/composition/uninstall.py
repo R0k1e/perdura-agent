@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import typer
+from perdura.cli.context import cli_dependencies
 from perdura.infra.config.paths import instance_secrets_dir
 from perdura.infra.persistence.security.secrets.factory import KEYRING_INDEX_FILENAME
 from perdura.infra.persistence.security.secrets.keyring_backend import (
@@ -74,6 +75,18 @@ class UninstallPlan:
     removals: tuple[Footprint, ...]
     kept: tuple[tuple[str, Path, str], ...]
     manual: tuple[tuple[str, str], ...]
+
+
+KEEP_DATA_OPTION = typer.Option(
+    False,
+    "--keep-data",
+    help="Keep the Instance directory, its lock and its keyring secrets.",
+)
+YES_OPTION = typer.Option(
+    False,
+    "--yes",
+    help="Remove the listed footprints without an interactive confirmation.",
+)
 
 
 def _remove_path(path: Path) -> None:
@@ -526,7 +539,13 @@ def _confirmed() -> bool:
         return False
 
 
-def uninstall_selected(*, instance_root: Path, keep_data: bool, yes: bool) -> int:
+def uninstall_command(
+    context: typer.Context,
+    keep_data: bool = KEEP_DATA_OPTION,
+    yes: bool = YES_OPTION,
+) -> int:
+    """List Perdura's footprints, confirm, then remove them."""
+    instance_root = cli_dependencies(context).store_root
     holder = InstanceLock.read_live_holder(instance_lock_path(instance_root))
     if holder is not None:
         print(
@@ -560,4 +579,4 @@ def uninstall_selected(*, instance_root: Path, keep_data: bool, yes: bool) -> in
     return 0
 
 
-__all__ = ["plan_uninstall", "uninstall_selected"]
+__all__ = ["plan_uninstall", "uninstall_command"]

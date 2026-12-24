@@ -50,16 +50,18 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.messages import EmailDeliveryTarget
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferenceExecution
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
@@ -509,8 +511,47 @@ async def _continue(host: LaneHost, owner: str, key: str) -> None:
     assert isinstance(sent, Success), sent
 
 
+def _prepare_after_the_kickoff(
+    host: LaneHost, owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prepare the owner's next inference only once its kickoff was posted.
+
+    That inference works on the revised instructions, and its prompt then
+    already shows the kickoff, which the inference after it answers.
+    """
+
+    runtime = host_server_state(host.app).services.runtime
+    read = ContextRuntimeQueries.inference_execution
+
+    async def read_after_the_kickoff(
+        self: ContextRuntimeQueries, state: ContextState, inference_id: OperationId
+    ) -> InferenceExecution:
+        if str(state.record.context_id) == owner:
+            subscription = runtime.subscribe(state.record.context_id)
+            try:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not any(
+                        isinstance(message.content, TextMessageContent)
+                        and message.content.text == "vendor-kickoff"
+                        for message in runtime.resident_state(
+                            state.record.context_id
+                        ).communication.messages
+                    ):
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+        return await read(self, state, inference_id)
+
+    monkeypatch.setattr(
+        ContextRuntimeQueries, "inference_execution", read_after_the_kickoff
+    )
+
+
+@pytest.mark.parametrize(
+    "kickoff_shows_early", (False, True), ids=("as-it-comes", "kickoff-shows-early")
+)
 async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kickoff_shows_early: bool
 ) -> None:
     folder = tmp_path / "supplier-materials"
     folder.mkdir()
@@ -536,6 +577,8 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 owner = created.json()["context_id"]
                 await _select_model(host, owner)
                 await _configure_mail(host, owner, imap, smtp)
+                if kickoff_shows_early:
+                    _prepare_after_the_kickoff(host, owner, monkeypatch)
                 await _instruct(
                     host,
                     owner,

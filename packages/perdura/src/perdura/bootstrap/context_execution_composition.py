@@ -2,52 +2,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from functools import partial
 from hashlib import sha256
-from time import time
 
-from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.network import TaskEgressUpstreamProxy
-from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
-from perdura.abi.execution.process_environment import HostExecutionSnapshot
 from perdura.app.code_windows import CodeWindows
 from perdura.app.config.derive import project_inference_config
 from perdura.app.config.experiment import ExperimentConfig
-from perdura.app.config.final_bootstrap import FinalBootstrapConfig
-from perdura.app.config.service import ConfigService
-from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
-from perdura.app.open_model_requests import OpenModelRequests
-from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.released_result_delivery import ReleasedResultDelivery
-from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.bootstrap.code_page_versions import page_reader
+from perdura.bootstrap.code_run_downloads import CodeRunDownloads
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
 from perdura.bootstrap.context_inference_facts import ContextInferenceFacts
+from perdura.bootstrap.context_services import ContextServices
+from perdura.bootstrap.host_services import HostServices
+from perdura.bootstrap.instance_plugin_services import InstancePluginServices
 from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
-from perdura.infra.coderun.execution_authorities import ContextExecutionAuthorities
 from perdura.infra.coderun.host_services import CodeHostServices
-from perdura.infra.inbox.scheduler import AdmissionHold, ContextScheduler
+from perdura.infra.inbox.scheduler import ContextScheduler
 from perdura.infra.persistence.context.layout import context_plugin_data_root
-from perdura.infra.persistence.security.secrets.operation_backend import (
-    SecretOperationBackend,
-)
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
-from perdura.infra.process.managed_process import ProcessRegistry
-from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
-from perdura.infra.runtime.execution.network_routes import (
-    SessionNetworkRouteResolver,
-)
-from perdura.infra.runtime.execution.run_sandbox_profile import (
-    ContextRunSandboxProfileResolver,
-)
-from perdura.infra.runtime.execution.task_environment_registry import (
-    TaskEnvironmentRegistry,
-)
 from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailOperationPort,
 )
@@ -56,180 +32,131 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 )
 from perdura.infra.runtime.gateway.im_operation_port import CoordinatedIMOperationPort
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
-from perdura.infra.runtime.instance_cache import CacheArea
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
-from perdura.infra.runtime.sandbox.process_home import ProcessHomeRegistry
-from perdura.infra.runtime.sandbox.spare_sandbox import SpareSandboxProcesses
-from perdura.infra.telemetry.otel import BindableLocalTraceCapture
-from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
-from perdura.kernel.config import SecurityConfig
-from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.instance.context_provisioning import ContextDirectory
-from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.primitive.identities import OccurredAt
 
 
 def compose_context_python_runtime(
-    *,
-    approval_grants: HostApprovalGrants,
-    bootstrap: FinalBootstrapConfig,
+    host: HostServices,
     runtime: InstanceLifecycle,
-    plugins: PluginUseCases,
-    context_configurations: ContextRuntimeQueries,
-    secret_backend: SecretOperationBackend,
-    config: ConfigService,
-    context_actors: ContextSupervisor,
-    memory_runtimes: MemoryRuntimes,
-    context_admission: ContextAdmissionCoordinator,
-    execution_authorities: ContextExecutionAuthorities,
-    security: SecurityConfig,
-    settings: SettingsUseCases,
+    instance: InstancePluginServices,
+    context: ContextServices,
+    *,
     plugin_agent: PluginAgentUseCasesPort,
     scoped_im_runtime: ScopedIMRuntimeSupervisor,
     coordinated_im_operations: CoordinatedIMOperationPort,
     email: StandardEmailOperationPort,
-    sandbox_profile: ContextRunSandboxProfileResolver,
-    task_environment_registry: TaskEnvironmentRegistry,
-    context_runtime_cache: CacheArea,
-    host_environment: HostExecutionSnapshot,
-    process_boundary: ResolvedProcessBoundary,
-    process_registry: ProcessRegistry,
-    process_home_registry: ProcessHomeRegistry,
-    spare_processes: SpareSandboxProcesses,
-    upstream_proxy: TaskEgressUpstreamProxy | None,
-    task_session_network_route_resolver: SessionNetworkRouteResolver,
-    runtime_diagnostic_sink: RuntimeDiagnosticSink,
-    completion_capture: BindableLocalTraceCapture,
-) -> tuple[
-    CodeHostServices,
-    Callable[[], OccurredAt],
-    Callable[[], LocalDeadline],
-]:
-    def execution_clock() -> OccurredAt:
-        return OccurredAt(time())
-
-    execution_deadline = partial(
-        create_local_deadline,
-        bootstrap.runtime.execution.runtime_operation_timeout_seconds,
-    )
-    inference = partial(project_inference_config, bootstrap=bootstrap)
+) -> CodeHostServices:
+    inference = partial(project_inference_config, bootstrap=host.bootstrap)
 
     def inference_config() -> ExperimentConfig:
         return inference(settings=runtime.state.settings)
 
     capabilities = RunBoundCapabilities(
-        use_cases=plugins,
+        use_cases=instance.plugins,
         runtime=runtime,
-        configurations=context_configurations,
-        secret_backend=secret_backend,
+        configurations=context.configurations,
+        secret_backend=host.secret_backend,
         plugin_data_root=lambda context_id, name: context_plugin_data_root(
-            config.instance_dir, context_id
+            host.instance_root, context_id
         )
         / sha256(str(name).encode()).hexdigest(),
     )
-    python_runtime = CodeHostServices(
-        approval_grants=approval_grants,
+    return CodeHostServices(
+        approval_grants=host.approval_grants,
         storage_available=runtime.root_lease.available,
-        instance_root=config.instance_dir,
-        contexts=context_actors,
-        configurations=context_configurations,
-        coordinator=context_admission,
-        authorities=execution_authorities,
-        bootstrap=bootstrap,
-        security=security,
+        instance_root=host.instance_root,
+        contexts=context.actors,
+        configurations=context.configurations,
+        coordinator=context.admission,
+        authorities=context.execution_authorities,
+        bootstrap=host.bootstrap,
+        security=host.security,
         inference=inference_config,
-        secret_values=partial(settings.read_instance_secret_values, runtime),
+        secret_values=partial(instance.settings.read_instance_secret_values, runtime),
         active_model_metadata=lambda model_id: selected_provider_model_metadata(
             runtime.state.settings, model_id
         ),
-        secret_backend=secret_backend,
-        settings=settings,
-        plugins=plugins,
+        secret_backend=host.secret_backend,
+        settings=instance.settings,
+        plugins=instance.plugins,
         catalog=runtime,
         plugin_agent=plugin_agent,
         capabilities=capabilities,
-        memory=memory_runtimes,
+        memory=context.memory_runtimes,
         scoped_im=scoped_im_runtime,
         setup_im=coordinated_im_operations,
         email=email,
         email_connections=EmailConnectionUseCases(runtime),
-        profile=sandbox_profile,
-        environment=task_environment_registry,
-        context_runtime_cache=context_runtime_cache,
-        host_environment=host_environment,
-        process_boundary=process_boundary,
-        process_registry=process_registry,
-        process_home_registry=process_home_registry,
-        spare_processes=spare_processes,
-        upstream_proxy=upstream_proxy,
-        session_network_route_resolver=task_session_network_route_resolver,
-        diagnostics=runtime_diagnostic_sink,
-        capture=completion_capture,
-        clock=execution_clock,
-        deadline=execution_deadline,
+        profile=instance.sandbox_profile,
+        environment=host.task_environments,
+        context_runtime_cache=host.context_runtime_cache,
+        host_environment=host.environment,
+        process_boundary=host.process_boundary,
+        process_registry=host.process_registry,
+        process_home_registry=host.process_homes,
+        spare_processes=host.spare_processes,
+        upstream_proxy=host.upstream_proxy,
+        session_network_route_resolver=host.network_routes,
+        diagnostics=host.diagnostics,
+        capture=host.capture,
+        clock=runtime.command_time,
+        deadline=runtime.new_deadline,
         page_reader=page_reader,
-    )
-    return (
-        python_runtime,
-        execution_clock,
-        execution_deadline,
     )
 
 
 def compose_context_scheduler(
-    *,
-    context_actors: ContextSupervisor,
-    context_configurations: ContextRuntimeQueries,
+    host: HostServices,
+    runtime: InstanceLifecycle,
+    context: ContextServices,
     python_runtime: CodeHostServices,
-    execution_authorities: ContextExecutionAuthorities,
-    context_admission: ContextAdmissionCoordinator,
-    execution_deadline: Callable[[], LocalDeadline],
-    config: ConfigService,
-    execution_clock: Callable[[], OccurredAt],
-    bootstrap: FinalBootstrapConfig,
-    runtime_diagnostic_sink: RuntimeDiagnosticSink,
-    directory: Callable[[], ContextDirectory],
-    code_runtime_factory: ContextCodeRuntimeFactory,
-    open_requests: OpenModelRequests,
-    admission: AdmissionHold | None = None,
 ) -> ContextScheduler:
+    code_runtime_factory = ContextCodeRuntimeFactory(
+        python_runtime,
+        context.runtime.conversations,
+        ContextCapabilitiesQuery(
+            python_runtime.configurations, dashboard_url=host.dashboard_url
+        ),
+        context.execution_authorities.creation,
+        CodeRunDownloads(host.bootstrap),
+    )
     code_windows = CodeWindows()
     return ContextScheduler(
-        contexts=context_actors,
+        contexts=context.actors,
         code_windows=code_windows,
-        admission=admission,
-        configurations=context_configurations,
+        admission=context.runtime.conversations,
+        configurations=context.configurations,
         code_runtime_factory=code_runtime_factory,
         code_work=code_runtime_factory.downloads,
         continue_code_calls=code_runtime_factory.continue_calls,
         execute_inference=ContextCodeInferenceExecutor(
-            configurations=context_configurations,
+            configurations=context.configurations,
             inference=python_runtime.inference,
             secret_values=python_runtime.secret_values,
-            diagnostics=runtime_diagnostic_sink,
+            diagnostics=host.diagnostics,
             capture=python_runtime.capture,
-            writer=execution_authorities.commands,
-            reader=context_actors,
-            clock=execution_clock,
-            admission_deadline=execution_deadline,
-            execution=bootstrap.runtime.execution,
+            writer=context.execution_authorities.commands,
+            reader=context.actors,
+            clock=runtime.command_time,
+            admission_deadline=runtime.new_deadline,
+            execution=host.bootstrap.runtime.execution,
             workspace_routes=code_runtime_factory.workspace_routes,
             changed_sources=code_runtime_factory.changed_sources,
             facts=ContextInferenceFacts(python_runtime),
-            state_access=context_actors,
+            state_access=context.actors,
             code_windows=code_windows,
-            open_requests=open_requests,
+            open_requests=context.open_requests,
         ),
         released_results=ReleasedResultDelivery(
-            contexts=context_actors,
-            commands=execution_authorities.commands,
-            coordinator=context_admission,
-            directory=directory,
-            deadline=execution_deadline,
+            contexts=context.actors,
+            commands=context.execution_authorities.commands,
+            coordinator=context.admission,
+            directory=lambda: runtime.state.contexts,
+            deadline=runtime.new_deadline,
         ),
-        instance_root=config.instance_dir,
-        clock=execution_clock,
-        execution_config=bootstrap.runtime.execution,
-        residency_config=bootstrap.runtime.residency,
-        diagnostics=runtime_diagnostic_sink,
+        instance_root=host.instance_root,
+        clock=runtime.command_time,
+        execution_config=host.bootstrap.runtime.execution,
+        residency_config=host.bootstrap.runtime.residency,
+        diagnostics=host.diagnostics,
     )

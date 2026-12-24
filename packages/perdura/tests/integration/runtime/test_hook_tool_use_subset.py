@@ -211,6 +211,9 @@ class _MessageLogAccess:
     state: ContextState = field(default_factory=_initial_state)
     commit_lock: anyio.Lock = field(default_factory=anyio.Lock)
 
+    async def load_history(self, context_id: ContextId) -> None:
+        """This Context always holds its history."""
+
     def resident_state(self, context_id: ContextId) -> ContextState:
         if context_id != _CONTEXT_ID:
             raise ValueError(f"Unexpected Context: {context_id!r}")

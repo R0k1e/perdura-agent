@@ -15,9 +15,3 @@ class SecretLocatorView(BaseModel):
     source: ConfigValueSource
     local_decision: SecretLocalDecision = SecretLocalDecision.INHERIT
     effective_source: ConfigValueSource | None = None
-
-
-class SecretsSettingsView(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    locators: tuple[SecretLocatorView, ...] = ()

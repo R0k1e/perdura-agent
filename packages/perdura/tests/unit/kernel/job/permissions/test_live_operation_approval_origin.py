@@ -454,6 +454,9 @@ class _FamilyAccess:
     def __init__(self, context) -> None:
         self._context = context
 
+    async def load_history(self, context_id: ContextId) -> None:
+        """This Context always holds its history."""
+
     def resident_state(self, context_id):
         assert context_id == self._context.context_id
         return self._context.state

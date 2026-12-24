@@ -175,6 +175,9 @@ class _Access:
     commands: list[Command] = field(default_factory=list)
     emitted_messages: list[object] = field(default_factory=list)
 
+    async def load_history(self, context_id: ContextId) -> None:
+        """This Context always holds its history."""
+
     def resident_state(self, context_id: ContextId) -> ContextState:
         del context_id
         return self.state

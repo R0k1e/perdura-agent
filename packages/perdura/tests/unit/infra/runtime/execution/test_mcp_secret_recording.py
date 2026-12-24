@@ -74,6 +74,9 @@ class _MessageLogAccess:
     log: MessageLog
     state: ContextState = field(default_factory=lambda: _initial_state())
 
+    async def load_history(self, context_id: ContextId) -> None:
+        """This Context always holds its history."""
+
     def resident_state(self, context_id: ContextId) -> ContextState:
         assert context_id == _CONTEXT_ID
         return self.state

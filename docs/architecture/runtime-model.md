@@ -532,6 +532,7 @@ Paths are relative to `packages/perdura/src/perdura/`:
 - `infra/runtime/context_execution_access.py`: recorded caller validation and
   coordinated Context writes.
 - `bootstrap/application_host.py`: final composition and lifetime order.
+- `bootstrap/host_services.py`: what every composition of one Host shares.
 - `bootstrap/context_services.py`: Context package, owner and read composition.
 - `bootstrap/context_execution_composition.py`: Python execution, continuation,
   supervisor and observer composition.

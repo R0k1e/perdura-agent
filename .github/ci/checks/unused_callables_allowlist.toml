@@ -45,24 +45,13 @@ names = [
 ]
 
 [[group]]
-reason = "CLI commands and compositions named by string in command_declarations.py and compositions.py"
+reason = "CLI commands named by string in command_declarations.py"
 names = [
-  "apps/perdura-cli/src/perdura/cli/commands/dashboard.py:dashboard_command",
-  "apps/perdura-cli/src/perdura/cli/composition/api_token.py:ensure_api_token_path",
-  "apps/perdura-cli/src/perdura/cli/composition/local_run.py:open_local_cli_application",
-  "apps/perdura-cli/src/perdura/cli/composition/observe.py:open_recorded_diagnostics",
-  "apps/perdura-cli/src/perdura/cli/composition/observe.py:read_from_running_host",
-  "apps/perdura-cli/src/perdura/cli/composition/observe.py:read_recorded_diagnostic_records",
-  "apps/perdura-cli/src/perdura/cli/composition/observe_runtime.py:read_runtime_report",
-  "apps/perdura-cli/src/perdura/cli/composition/plugin_dependencies.py:install_plugin_dependencies",
-  "apps/perdura-cli/src/perdura/cli/composition/plugin_dependencies.py:plugin_dependencies_status",
-  "apps/perdura-cli/src/perdura/cli/composition/remote_client.py:connect_remote_client",
-  "apps/perdura-cli/src/perdura/cli/composition/serve_host.py:run_application_host",
-  "apps/perdura-cli/src/perdura/cli/composition/settings.py:read_instance_settings",
-  "apps/perdura-cli/src/perdura/cli/composition/startup.py:attach_to_running_host",
-  "apps/perdura-cli/src/perdura/cli/composition/startup.py:open_running_dashboard",
-  "apps/perdura-cli/src/perdura/cli/composition/startup.py:start_cli_application_host",
-  "apps/perdura-cli/src/perdura/cli/composition/stop.py:stop_selected_host",
+  "apps/perdura-cli/src/perdura/cli/composition/startup.py:dashboard_command",
+  "apps/perdura-cli/src/perdura/cli/composition/startup.py:start_command",
+  "apps/perdura-cli/src/perdura/cli/composition/status.py:status_command",
+  "apps/perdura-cli/src/perdura/cli/composition/stop.py:stop_command",
+  "apps/perdura-cli/src/perdura/cli/composition/update.py:update_command",
 ]
 
 [[group]]
