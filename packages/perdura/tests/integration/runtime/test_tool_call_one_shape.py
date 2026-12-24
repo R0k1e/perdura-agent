@@ -165,12 +165,11 @@ class _RecordingInvocationContext:
     """The runtime seam the invocation boundary publishes both planes through.
 
     Everything above it is production: the invoker, the outcome split, the
-    projection and the redaction. What lands here is exactly what the Step's
-    audit and the Host each receive for one call.
+    projection and the redaction. What lands here is exactly what the Host
+    receives for one call.
     """
 
     def __init__(self) -> None:
-        self.tool_calls: list[dict[str, object]] = []
         self.tool_outcome_reports: list[ToolOutcomeReport] = []
 
     @contextmanager
@@ -178,18 +177,6 @@ class _RecordingInvocationContext:
         del effect
         del tool_name
         yield None
-
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: JsonValue,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, args, duration_ms
-        self.tool_calls.append({"result": result, "error": error})
 
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         self.tool_outcome_reports.append(report)
@@ -237,7 +224,7 @@ _PROBE_HANDLE = IMConfiguredProfileHandle(
 
 @pytest.mark.asyncio
 async def test_a_tool_call_outcome_gives_each_plane_what_the_tool_authored() -> None:
-    """GIST-PLANE-001: the code, the row and the audit each take their own plane."""
+    """GIST-PLANE-001: the code and the row each take their own plane."""
 
     context = _RecordingInvocationContext()
     returned = {"alpha": "the value"}
@@ -253,11 +240,6 @@ async def test_a_tool_call_outcome_gives_each_plane_what_the_tool_authored() -> 
     assert namespace is returned, "the namespace receives return_value"
     assert _reported_value(context) == gist, (
         f"the tool_result carries the gist; reported={_reported_value(context)!r}"
-    )
-    audit = context.tool_calls[0]["result"]
-    assert isinstance(audit, Mapping)
-    assert audit["handle_type"] == "IMConfiguredProfileHandle", (
-        f"the audit receives receipt_payload; audit={audit!r}"
     )
 
 

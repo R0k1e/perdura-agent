@@ -109,7 +109,6 @@ from perdura.infra.runtime.sandbox.agent_step_refusal import (
     refusing_getattr,
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
-    AssertionMarker,
     BoundSyncToolMethod,
     BoundToolMethod,
     invoke_visible_tool_async,
@@ -1419,8 +1418,6 @@ class TaskExecutionNamespace(dict):
         self._register_name(key, value, from_kernel=False)
         self._memory_dirty.add(key)
         self._stamp_variable_changed(key)
-        self._ctx._step_variable_set_count += 1
-        self._ctx._step_variable_touched_names.add(key)
 
     def _stamp_variable_changed(self, key: str) -> None:
         """Record the current Step as this name's last-changed Step.
@@ -1449,8 +1446,6 @@ class TaskExecutionNamespace(dict):
                 0,
             )
         self._memory_dirty.discard(key)
-        self._ctx._step_variable_delete_count += 1
-        self._ctx._step_variable_touched_names.add(key)
 
     def drain_module_changes(self) -> list[dict[str, Any]]:
         """Return and clear the accumulated module/function change list."""
@@ -1852,7 +1847,7 @@ def build_system_namespace(
     Built-in modules are injected from module_groups (pkgutil-discovered).
     Top-level tools such as `man` are pre-injected standalone.
     """
-    system_ns: dict[str, Any] = {"__perdura_assert__": AssertionMarker(ctx)}
+    system_ns: dict[str, Any] = {}
     builtins_copy, set_namespace_binding = _build_runtime_bridge_builtins(
         ctx, system_ns
     )

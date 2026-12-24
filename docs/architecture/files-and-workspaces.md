@@ -162,8 +162,7 @@ that already existed in `me.workspace` when the Agent started -- names and
 kinds, never bodies -- so the Agent can `show(path=...)` a path before
 depending on its wording, structure, or pixels. Later Inferences observe the
 Agent's own writes through the write receipt of each CodeRun settlement, not a
-repeated inventory. The first CodeRun of a residency still reports
-`WorkdirSnapshotDelta.available=False` so the whole tree is not a write.
+repeated inventory.
 
 The Python environment is the Context's `.venv` directory under
 `context_environment_root`, shared by every execution of the Context. The

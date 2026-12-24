@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import contextlib
 import inspect
-import time
 import types as _types
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
@@ -104,16 +103,6 @@ class ToolInvocationContext(Protocol):
         effect: ToolEffect | None,
     ) -> AbstractContextManager[_ToolInvocation]: ...
 
-    def append_tool_call(
-        self,
-        *,
-        invocation: _ToolInvocation,
-        args: object,
-        result: JsonValue,
-        duration_ms: float,
-        error: str | None,
-    ) -> None: ...
-
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None: ...
 
 
@@ -184,7 +173,7 @@ def _raised_outcome(error: BaseException) -> _RaisedOutcome:
 
 @dataclass(frozen=True)
 class _PublishedOutcome:
-    """One call's outcome, projected and redacted once for every plane."""
+    """One call's outcome, projected and redacted once."""
 
     gist: JsonValue
     raised: _RaisedOutcome | None
@@ -232,48 +221,23 @@ def _masked_call_label(
     return call_label(tool_name, masked) or tool_name
 
 
-def _record_visible_tool_call(
-    ctx: ToolInvocationContext,
+def _published_outcome(
     *,
-    invocation: _ToolInvocation,
     fn: Callable[..., object],
     call_args: tuple[object, ...],
     call_kwargs: dict[str, object],
-    contract_payload: dict[str, str],
     gist: object,
-    receipt: object,
-    duration_ms: float,
     raised: _RaisedOutcome | None,
 ) -> _PublishedOutcome:
-    """Record one visible Tool call in the Step's audit, and return its planes.
+    """Project and redact one visible Tool call's outcome for the Host."""
 
-    Every plane is projected and redacted exactly once here, by one function, so
-    a call that returns a plain value reaches the audit and the Host with the
-    identical projection rather than two derivations of one object.
-    """
-
-    raw_args = {
-        "args": list(call_args),
-        "kwargs": call_kwargs,
-        "contract": contract_payload,
-    }
     projected_gist = project_agent_json(gist)
-    projected_receipt = project_agent_json(receipt)
-    named_arguments = _named_arguments(fn, call_args, call_kwargs)
     replacements = secret_argument_replacements(
-        named_arguments, secret_parameter_names(fn)
-    )
-    redacted_raise = None if raised is None else raised.redacted(replacements)
-    ctx.append_tool_call(
-        invocation=invocation,
-        args=redact_exact_object(raw_args, replacements),
-        result=redact_exact_json(projected_receipt, replacements),
-        duration_ms=duration_ms,
-        error=(None if redacted_raise is None else redacted_raise.message),
+        _named_arguments(fn, call_args, call_kwargs), secret_parameter_names(fn)
     )
     return _PublishedOutcome(
         gist=redact_exact_json(projected_gist, replacements),
-        raised=redacted_raise,
+        raised=None if raised is None else raised.redacted(replacements),
     )
 
 
@@ -281,11 +245,7 @@ async def _report_visible_tool_call(
     ctx: ToolInvocationContext,
     published: _PublishedOutcome,
 ) -> None:
-    """Carry one call's outcome across to the Host as its own single fact.
-
-    This runs after the local record because it is the only step that can fail,
-    and losing the crossing must not also lose the Step's own audit.
-    """
+    """Carry one call's outcome across to the Host as its own single fact."""
 
     raised = published.raised
     if raised is None:
@@ -559,10 +519,8 @@ async def invoke_visible_tool_async(
     doc_name: str | None = None,
 ) -> object:
     invocation_ctx = _require_tool_invocation_context(ctx)
-    started_at = time.monotonic()
     raised: _RaisedOutcome | None = None
     gist: object = None
-    receipt_payload: object = None
     signal_exit = False
     with (
         invocation_ctx.tool_scope(
@@ -594,7 +552,6 @@ async def invoke_visible_tool_async(
                 result=outcome.return_value,
             )
             gist = outcome.gist
-            receipt_payload = outcome.receipt_payload
             return outcome.return_value
         except Exception as exc:
             stated = _agent_facing_exception(
@@ -621,16 +578,11 @@ async def invoke_visible_tool_async(
             if not signal_exit:
                 await _report_visible_tool_call(
                     invocation_ctx,
-                    _record_visible_tool_call(
-                        invocation_ctx,
-                        invocation=invocation,
+                    _published_outcome(
                         fn=fn,
                         call_args=call_args,
                         call_kwargs=call_kwargs,
-                        contract_payload=contract_payload,
                         gist=gist,
-                        receipt=receipt_payload,
-                        duration_ms=(time.monotonic() - started_at) * 1000,
                         raised=raised,
                     ),
                 )
@@ -652,18 +604,11 @@ def invoke_visible_tool_sync(
 
     A pure constructor hands the Agent's namespace a value without touching
     host state, so there is no outcome for the Host to learn and no crossing to
-    await. It is still a visible call, so the Step's audit still records it.
+    await.
     """
 
     invocation_ctx = _require_tool_invocation_context(ctx)
-    started_at = time.monotonic()
-    raised: _RaisedOutcome | None = None
-    gist: object = None
-    receipt_payload: object = None
-    signal_exit = False
-    with invocation_ctx.tool_scope(
-        tool_name, _declared_effect(contract_payload)
-    ) as invocation:
+    with invocation_ctx.tool_scope(tool_name, _declared_effect(contract_payload)):
         try:
             outcome = _split_tool_outcome(
                 fn(*call_args, **call_kwargs),
@@ -675,8 +620,6 @@ def invoke_visible_tool_sync(
                 contract_payload=contract_payload,
                 result=outcome.return_value,
             )
-            gist = outcome.gist
-            receipt_payload = outcome.receipt_payload
             return outcome.return_value
         except Exception as exc:
             stated = _agent_facing_exception(
@@ -688,29 +631,11 @@ def invoke_visible_tool_sync(
                 call_args=call_args,
                 call_kwargs=call_kwargs,
             )
-            raised = _raised_outcome(stated)
             public = _public_exception(stated)
             if public is not exc:
                 raise public from stated
             strip_implementation_traceback(exc)
             raise
-        except BaseException:
-            signal_exit = True
-            raise
-        finally:
-            if not signal_exit:
-                _record_visible_tool_call(
-                    invocation_ctx,
-                    invocation=invocation,
-                    fn=fn,
-                    call_args=call_args,
-                    call_kwargs=call_kwargs,
-                    contract_payload=contract_payload,
-                    gist=gist,
-                    receipt=receipt_payload,
-                    duration_ms=(time.monotonic() - started_at) * 1000,
-                    raised=raised,
-                )
 
 
 def _declared_effect(contract_payload: dict[str, str]) -> ToolEffect | None:
@@ -736,18 +661,6 @@ class _ToolInvoker:
 
     def __call__(self, *args: object, **kwargs: object) -> object:
         return self._fn(*args, **kwargs)
-
-
-class AssertionMarker(KernelBoundIdentity):
-    """Persist the marker as a kernel symbol, never as live process resources."""
-
-    kernel_binding_path: KernelBindingPath = ("__perdura_assert__",)
-
-    def __init__(self, ctx: SandboxProcessContext) -> None:
-        self._ctx = ctx
-
-    def __call__(self) -> None:
-        self._ctx.step_assert_executed = True
 
 
 class BoundToolMethod(KernelBoundIdentity):

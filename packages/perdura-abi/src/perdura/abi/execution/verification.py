@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 ITEM_EXCERPT_CHARACTERS = 160
 
-# What a passing check may cost the Step audit and, through it, the next
+# What a passing check's receipt may cost and, through it, the next
 # Step's mailbox line. Declared here, beside the receipt it bounds, because
 # the sandbox applies it when it builds the receipt and the Host reads the
 # already-bounded value back.
@@ -120,7 +120,7 @@ class VerifyPassReceipt(BaseModel):
 
 
 def verify_pass_receipt(report: VerifyCaseReport) -> VerifyPassReceipt:
-    """The receipt one passing :func:`run_verify` hands the Step audit."""
+    """The receipt payload one passing :func:`run_verify` states."""
 
     return VerifyPassReceipt(label=report.label)
 

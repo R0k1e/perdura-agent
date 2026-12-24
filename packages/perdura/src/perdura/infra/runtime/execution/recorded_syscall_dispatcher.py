@@ -2708,7 +2708,7 @@ def _redaction_replacements(
     The tool-outcome boundary is the one syscall whose arguments are not a
     call's arguments but the value a call produced. The sandbox has already
     redacted that report against the real call's arguments
-    (``_record_visible_tool_call``), so a second derivation here would have no
+    (``_published_outcome``), so a second derivation here would have no
     argument to protect and would read the reported value as its own secret:
     a returned field merely *named* like a credential would be replaced in the
     Agent's own record of what it just called.
