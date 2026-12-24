@@ -30,7 +30,6 @@ from perdura.abi.notice.message import (
     MessageMeta,
     MessageSourceKind,
     RuntimeMessageSource,
-    require_closed_frozen_model_instance,
 )
 from perdura.abi.notice.message_definition import (
     MessageDefinition,
@@ -240,14 +239,6 @@ class ContextChanged(BaseModel):
                 f"causes={sorted(str(cause) for cause in causes)!r}"
             )
         return self
-
-
-def _context_changed_payload(message: Message, *, location: str) -> ContextChanged:
-    return require_closed_frozen_model_instance(
-        message.data,
-        model_type=ContextChanged,
-        location=location,
-    )
 
 
 # A change is told where it is shown; it is no input of its own.

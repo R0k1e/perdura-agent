@@ -6,9 +6,9 @@ native Inference it wakes, and lets it read the event and reply. A failing
 cycle fires an event and admits its Inference, which then fails before reading
 anything, so its input stays held for that Inference's retry. The probe then
 times, on the aged Context, one subscription's registration, its event's
-admission into the inbox, the release of input assigned to ended executions
-that every reduced Message runs, the next wake's scan of pending input, that
-wake's admission and its failure.
+admission into the inbox, the settling of inputs whose consumer ended that
+every reduced Message runs, the next wake's scan of pending input, that wake's
+admission and its failure.
 From the repository root, run:
 PYTHONPATH=.:packages/perdura/tests mise exec -- uv run --no-sync python \
     tools/perdura_development/scripts/benchmarks/profile_inbox_aging.py
@@ -22,31 +22,13 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from helpers.aging_context import CONTEXT_ID, SOURCE, open_aging_context
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
-from perdura.abi.notice.message import Message, MessageMeta
-from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.kernel.context.conversation_projection import (
-    reconcile_settled_conversation_input,
-)
-from perdura.kernel.context.execution_input import pending_context_wake_deliveries
-from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
-from perdura.primitive.identities import MessageId, OccurredAt
+from helpers.aging_context import open_aging_context
+from perdura.kernel.context.execution_input import pending_context_event_origins
+from perdura.kernel.inbox.settling import settle_ended_inputs
 
 PROBES = 5
 # (read cycles, failing cycles): a tenfold read history, then tenfold failures.
 SIZES = ((30, 10), (300, 10), (300, 100))
-# Release ignores which Message it follows; any reduced Message will do.
-REDUCED = Message(
-    meta=MessageMeta(
-        name=CONTEXT_OPENED, id=MessageId("probe"), at=OccurredAt(1), source=SOURCE
-    ),
-    data=ContextOpened(
-        context_id=CONTEXT_ID,
-        provisioning_message_id=MessageId("provisioned"),
-        responsible_endpoint_id=context_endpoint_id(CONTEXT_ID),
-    ),
-)
 
 
 async def _measure(root: Path, read_cycles: int, failing_cycles: int) -> dict:
@@ -58,7 +40,7 @@ async def _measure(root: Path, read_cycles: int, failing_cycles: int) -> dict:
         samples: dict[str, list[float]] = {
             "registration_ms": [],
             "event_admission_ms": [],
-            "release_ms": [],
+            "settle_ms": [],
             "wake_scan_ms": [],
             "wake_admission_ms": [],
             "failure_ms": [],
@@ -69,10 +51,10 @@ async def _measure(root: Path, read_cycles: int, failing_cycles: int) -> dict:
             fired, elapsed = await context.fire_timer(label)
             samples["event_admission_ms"].append(elapsed)
             start = perf_counter()
-            reconcile_settled_conversation_input(context.state, REDUCED)
-            samples["release_ms"].append((perf_counter() - start) * 1000)
+            settle_ended_inputs(context.state)
+            samples["settle_ms"].append((perf_counter() - start) * 1000)
             start = perf_counter()
-            pending_context_wake_deliveries(context.state, context.definitions)
+            pending_context_event_origins(context.state, context.definitions)
             samples["wake_scan_ms"].append((perf_counter() - start) * 1000)
             inference_id, elapsed = await context.admit(label, fired)
             samples["wake_admission_ms"].append(elapsed)
@@ -81,18 +63,8 @@ async def _measure(root: Path, read_cycles: int, failing_cycles: int) -> dict:
         return {
             "read_cycles": read_cycles,
             "failing_cycles": failing_cycles,
-            "frames": len(inbox.frames),
-            "deliveries": len(inbox.deliveries),
-            "deliveries_of_oldest_unread": len(
-                inbox.deliveries_of_message(MessageId("failing-0-event"))
-            ),
-            "runs_holding_pending": len(
-                {
-                    item.run_id
-                    for item in inbox.deliveries
-                    if item.phase is RunInboxDeliveryPhase.PENDING
-                }
-            ),
+            "live_inputs": len(inbox.entries),
+            "settled_inputs": len(inbox.settled_key_set()),
             **{name: round(median(values), 3) for name, values in samples.items()},
             "load_1m": round(os.getloadavg()[0], 2),
         }
