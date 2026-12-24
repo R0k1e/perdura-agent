@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from helpers.context_definitions import context_commands, context_message_registry
-from helpers.context_execution import bind_responsible, read_responsible
-from helpers.conversation_state import validated_conversation_state
-from helpers.inbox_eligibility import message_is_inbox_eligible
-from perdura.abi.execution.run_phase import RunPhase
+from helpers.context_execution import bind_responsible
+from helpers.context_store import SOURCE
+from helpers.lived_context import open_lived_context
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.notice.message import (
     Message,
@@ -19,7 +20,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
     ContextChanged,
@@ -50,6 +50,7 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.rows import INFERENCE, INPUT, context_record
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
@@ -69,23 +70,15 @@ from perdura.kernel.context.work.records import (
 )
 from perdura.kernel.context.work.state import WorkState
 from perdura.kernel.context.work.transform import work_change_lines
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-)
 from perdura.kernel.execution.provider_calls import InterruptedCall
 from perdura.kernel.run.configuration_storage import configuration_ref
-from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
     PluginName,
-    RunId,
     RuntimeComponentId,
-    StepId,
-    StepSeq,
     WorkItemId,
 )
 from pydantic import BaseModel, ValidationError
@@ -160,7 +153,7 @@ def test_a_work_line_reads_its_goal_from_the_fact_that_created_the_item() -> Non
 
 
 def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None:
-    state = _context_state(with_step=True)
+    state = _context_state()
     definition = next(
         item for item in context_commands() if item.name == CHANGE_CONTEXT_METADATA
     )
@@ -288,7 +281,7 @@ def _instructions_request(
 def test_unchanged_instructions_are_refused_and_a_title_only_fact_stays_unpublished() -> (
     None
 ):
-    state = _context_state(with_step=True)
+    state = _context_state()
     definition = _metadata_definition()
     with pytest.raises(ContextCommandRefused, match="unchanged"):
         definition.decision(_instructions_request(state, _GOAL), state)
@@ -310,18 +303,6 @@ def test_unchanged_instructions_are_refused_and_a_title_only_fact_stays_unpublis
     assert isinstance(title_only.data, ContextMetadataChanged)
     assert title_only.data.instructions == _GOAL
     assert title_only.data.previous_instructions is None
-    assert (
-        message_is_inbox_eligible(
-            state,
-            state.runs[-1],
-            context_message_registry()
-            .resolve_current(CONTEXT_METADATA_CHANGED)
-            .schema_version,
-            title_only,
-            context_message_registry(),
-        )
-        is False
-    )
     empty_goal = state.model_copy(
         update={"record": state.record.model_copy(update={"instructions": ""})}
     )
@@ -343,18 +324,33 @@ def test_unchanged_instructions_are_refused_and_a_title_only_fact_stays_unpublis
     assert isinstance(title_on_empty.data, ContextMetadataChanged)
     assert title_on_empty.data.instructions == ""
     assert title_on_empty.data.previous_instructions is None
-    assert (
-        message_is_inbox_eligible(
-            empty_goal,
-            empty_goal.runs[-1],
-            context_message_registry()
-            .resolve_current(CONTEXT_METADATA_CHANGED)
-            .schema_version,
-            title_on_empty,
-            context_message_registry(),
-        )
-        is False
+
+
+async def test_a_new_title_alone_neither_stops_nor_wakes_the_agent(
+    tmp_path: Path,
+) -> None:
+    lived = await open_lived_context(tmp_path / "domain.db")
+    answering = await lived.answers(await lived.hears("Draft the note"))
+    record = await lived.store.read(context_record)
+
+    await lived.happens(
+        CHANGE_CONTEXT_METADATA,
+        ChangeContextMetadata(
+            context_id=record.context_id,
+            expected_revision=record.revision,
+            title="Renamed",
+            message_id=MessageId("renamed"),
+            occurred_at=OccurredAt(lived.time),
+            source=SOURCE,
+        ),
     )
+
+    assert (await lived.store.read(context_record)).title == "Renamed"
+    (held,) = await lived.store.read(lambda rows: rows.all(INFERENCE))
+    assert held.lifecycle == answering.lifecycle
+    waiting = await lived.store.read(lambda rows: rows.all(INPUT))
+    assert MessageId("renamed") not in {entry.message_id for entry in waiting}
+    await lived.close()
 
 
 def test_an_addressed_plugin_line_reaches_only_its_context() -> None:
@@ -542,9 +538,8 @@ def test_lines_of_one_fact_must_share_one_cause() -> None:
         )
 
 
-def _context_state(*, with_step: bool) -> ContextState:
-    """Typed predicate fixture; actual HTTP/Actor/SQLite writes live separately."""
-    initial = bind_responsible(
+def _context_state() -> ContextState:
+    return bind_responsible(
         ContextState(
             record=ContextRecord(
                 context_id=_OWNER,
@@ -556,43 +551,3 @@ def _context_state(*, with_step: bool) -> ContextState:
             ),
         )
     )
-    lineage = ContextLineage(nodes=(initial.record,))
-    state = admit_run(
-        initial,
-        RunInvocation(
-            context_id=_OWNER,
-            run_id=RunId("run-line-owner"),
-            operation_id=OperationId("invoke-line-owner"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(initial),
-        system_recovery_ceiling=3,
-    )
-    run = state.runs[0]
-    step_id = StepId("step-0")
-    step_ids = (step_id,) if with_step else ()
-    run = run.model_copy(
-        update={
-            "phase": RunPhase.RUNNING,
-            "attempt": AttemptOrdinal(1),
-            "step_ids": step_ids,
-        }
-    )
-    steps = (
-        (
-            StepProjection(
-                context_id=_OWNER,
-                run_id=run.invocation.run_id,
-                step_id=step_id,
-                seq=StepSeq(0),
-                attempt=AttemptOrdinal(1),
-                started_message_id=MessageId("step-started"),
-                started_at=OccurredAt(2),
-                inbox_message_ids=(),
-            ),
-        )
-        if with_step
-        else ()
-    )
-    return validated_conversation_state(state, {"runs": (run,), "steps": steps})
