@@ -13,7 +13,7 @@ statement = "Authorized simplifying the sandbox process and its protocol without
 
 [change.contract]
 version = 1
-approved_base = "39f927ca93e54f99235f1aef11cf8fa7d72be446" # pragma: allowlist secret
+approved_base = "559960cada0758fe32e2eb8c90761f0be77a770c" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
