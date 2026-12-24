@@ -100,6 +100,7 @@ from perdura.kernel.messaging.actor_state_partitions import (
     accepts_partition_catalog,
 )
 from perdura.kernel.messaging.command import (
+    Command,
     CommandFingerprint,
     is_command_fingerprint,
 )
@@ -128,6 +129,8 @@ from perdura.kernel.messaging.message_log import (
 )
 from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.kernel.messaging.projected_identity import projected_slot
+from perdura.kernel.messaging.row_commands import CommittedCommand
+from perdura.kernel.messaging.rows import RowStore, Transaction
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.resource.errors import ResourceCorrupt
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS, step_exit_receipt
@@ -170,6 +173,7 @@ from .current_state_record import (
 )
 from .history_check import record_typed_checked_on, typed_checked_through_on
 from .message_index import message_index_row, write_message_index_on
+from .object_rows import SQLiteRows
 from .operation import (
     run_on_connection_thread,
     shielded_close_after_failure,
@@ -285,6 +289,7 @@ class _AttemptOutcome(BaseModel):
     receipt: AppendReceipt
     commit_pending: bool
     receipt_work: ReceiptWorkHistory | None = None
+    receipt_buckets: ReceiptBucketUpdate = ReceiptBucketUpdate()
 
 
 class _StoredCommitFacts(BaseModel):
@@ -1003,18 +1008,124 @@ class SQLiteMessageLog:
                 if isinstance(next_state, ContextState)
                 else ReceiptBucketUpdate()
             )
-            receipt = await self._commit_batch_with_retry_locked(
-                command_id=command_id,
-                command_name=command_name,
-                command_fingerprint=command_fingerprint,
-                messages=messages,
-                state_plan=state_plan,
-                tombstones=tombstones,
-                receipt_buckets=receipt_buckets,
+            receipt = await self._commit_with_retry_locked(
+                command_id,
+                partial(
+                    self._attempt_on_connection,
+                    command_id=command_id,
+                    command_name=command_name,
+                    command_fingerprint=command_fingerprint,
+                    messages=messages,
+                    state_plan=state_plan,
+                    tombstones=tombstones,
+                    receipt_buckets=receipt_buckets,
+                ),
             )
             if tombstones:
                 await self._truncate_wal_locked()
             return receipt
+
+    async def execute[TxT: Transaction](
+        self,
+        command: Command,
+        fingerprint: CommandFingerprint,
+        run: Callable[[RowStore, LogPosition], TxT],
+    ) -> CommittedCommand[TxT]:
+        """Run one Command inside the write transaction and commit what it wrote.
+
+        `run` reads and writes rows on the connection's thread and returns the
+        transaction that holds its facts. The rows, the facts and the receipt
+        commit together; a Command that already committed runs nothing.
+        """
+
+        _require_fingerprint(fingerprint)
+        ran: list[TxT] = []
+
+        def attempt(connection: sqlite3.Connection) -> _AttemptOutcome:
+            ran.clear()
+            connection.execute("BEGIN IMMEDIATE")
+            prior = self._prior_receipt_on(connection, command, fingerprint)
+            if prior is not None:
+                connection.rollback()
+                return _AttemptOutcome(receipt=prior, commit_pending=False)
+            start = self._high_water_on(connection)
+            tx = run(SQLiteRows(connection, start), start)
+            positions = self._append_facts_on(connection, command, fingerprint, tx)
+            ran.append(tx)
+            return _AttemptOutcome(
+                receipt=AppendReceipt(
+                    first_position=positions[0],
+                    last_position=positions[-1],
+                    message_ids=tuple(message.meta.id for message in tx.facts),
+                ),
+                commit_pending=True,
+            )
+
+        async with self._locked("SQLiteMessageLog.execute"):
+            receipt = await self._commit_with_retry_locked(command.command_id, attempt)
+            if ran and ran[0].tombstones:
+                await self._truncate_wal_locked()
+        return CommittedCommand(receipt, ran[0] if ran else None)
+
+    def _prior_receipt_on(
+        self,
+        connection: sqlite3.Connection,
+        command: Command,
+        fingerprint: CommandFingerprint,
+    ) -> AppendReceipt | None:
+        prior = self._command_receipt_on(connection, command_id=command.command_id)
+        if prior is None:
+            return None
+        if prior.command_fingerprint != fingerprint:
+            raise CommandIdReuseDetected(
+                command_id=command.command_id,
+                command_name=command.name,
+                stored_fingerprint=prior.command_fingerprint,
+                requested_fingerprint=fingerprint,
+            )
+        return prior.receipt
+
+    def _append_facts_on(
+        self,
+        connection: sqlite3.Connection,
+        command: Command,
+        fingerprint: CommandFingerprint,
+        tx: Transaction,
+    ) -> tuple[LogPosition, ...]:
+        """Append the facts of one Command at the positions it was told."""
+
+        messages = tuple(tx.facts)
+        if tx.tombstones:
+            connection.execute("PRAGMA secure_delete=ON")
+        committed = self._committed_messages_on(connection, messages)
+        self._validate_messages(messages, committed=committed)
+        positions = self._insert_messages_on(
+            connection,
+            command_id=command.command_id,
+            command_name=command.name,
+            command_fingerprint=fingerprint,
+            messages=messages,
+        )
+        if positions[0] != tx.start_position + 1:
+            raise ValueError(
+                "The log did not continue at the position the Command read; "
+                f"path={self._path} started_at={tx.start_position} "
+                f"appended_at={positions[0]}"
+            )
+        self._write_tombstones_on(connection, tuple(tx.tombstones))
+        return positions
+
+    async def read_rows[ReadT](
+        self, read: Callable[[RowStore, LogPosition], ReadT]
+    ) -> ReadT:
+        """Read rows of one committed position on the connection's thread."""
+
+        def on_connection(connection: sqlite3.Connection) -> ReadT:
+            position = self._high_water_on(connection)
+            return read(SQLiteRows(connection, position), position)
+
+        async with self._operation("SQLiteMessageLog.read_rows"):
+            return await run_on_connection_thread(self._connection, on_connection)
 
     async def read_command_receipt(
         self,
@@ -1549,20 +1660,14 @@ class SQLiteMessageLog:
             self._closed = True
             self._closing = False
 
-    async def _commit_batch_with_retry_locked(
+    async def _commit_with_retry_locked(
         self,
-        *,
         command_id: CommandId,
-        command_name: CommandName,
-        command_fingerprint: CommandFingerprint,
-        messages: tuple[Message, ...],
-        state_plan: ActorStateCommitPlan,
-        tombstones: tuple[MessageTombstone, ...],
-        receipt_buckets: ReceiptBucketUpdate,
+        run: Callable[[sqlite3.Connection], _AttemptOutcome],
     ) -> AppendReceipt:
         """Retry a locked-database attempt; translate and raise anything else.
 
-        `_attempt_commit_batch_locked` raises the *raw* `sqlite3` exception
+        `_attempt_commit_locked` raises the *raw* `sqlite3` exception
         (not yet translated) so this wrapper can classify it before any
         `MessageLogOperationFailed` is constructed. Only `sqlite3.
         OperationalError` is retried; every other `sqlite3.DatabaseError` is
@@ -1574,15 +1679,7 @@ class SQLiteMessageLog:
         attempt = 1
         while True:
             try:
-                return await self._attempt_commit_batch_locked(
-                    command_id=command_id,
-                    command_name=command_name,
-                    command_fingerprint=command_fingerprint,
-                    messages=messages,
-                    state_plan=state_plan,
-                    tombstones=tombstones,
-                    receipt_buckets=receipt_buckets,
-                )
+                return await self._attempt_commit_locked(run)
             except sqlite3.OperationalError as error:
                 if attempt >= _COMMIT_BATCH_MAX_ATTEMPTS:
                     logger.warning(
@@ -1626,26 +1723,18 @@ class SQLiteMessageLog:
                     reason=f"{type(error).__name__}: {error}",
                 ) from error
 
-    async def _attempt_commit_batch_locked(
-        self,
-        *,
-        command_id: CommandId,
-        command_name: CommandName,
-        command_fingerprint: CommandFingerprint,
-        messages: tuple[Message, ...],
-        state_plan: ActorStateCommitPlan,
-        tombstones: tuple[MessageTombstone, ...],
-        receipt_buckets: ReceiptBucketUpdate,
+    async def _attempt_commit_locked(
+        self, run: Callable[[sqlite3.Connection], _AttemptOutcome]
     ) -> AppendReceipt:
         """Run exactly one commit attempt; raw driver failures are not translated.
 
-        The caller (`_commit_batch_with_retry_locked`) classifies raw
+        The caller (`_commit_with_retry_locked`) classifies raw
         `sqlite3` exceptions to decide whether to retry, so translation to
         `MessageLogOperationFailed` happens there, not here.
 
         The attempt crosses to the connection's thread twice. The first
         crossing runs the whole transaction up to, not including, COMMIT
-        (`_attempt_on_connection`); the second is COMMIT. They are separate so
+        (`run`); the second is COMMIT. They are separate so
         a caller cancelled while the attempt runs still leaves nothing
         committed: the event loop cannot stop a function already running on
         the connection's thread, but the rollback it queues on cancellation
@@ -1657,19 +1746,7 @@ class SQLiteMessageLog:
         """
 
         try:
-            outcome = await run_on_connection_thread(
-                self._connection,
-                partial(
-                    self._attempt_on_connection,
-                    command_id=command_id,
-                    command_name=command_name,
-                    command_fingerprint=command_fingerprint,
-                    messages=messages,
-                    state_plan=state_plan,
-                    tombstones=tombstones,
-                    receipt_buckets=receipt_buckets,
-                ),
-            )
+            outcome = await run_on_connection_thread(self._connection, run)
         except BaseException as failure:
             await shielded_rollback_after_failure(self._connection, failure)
             raise
@@ -1680,6 +1757,7 @@ class SQLiteMessageLog:
         except BaseException as failure:
             await shielded_rollback_after_failure(self._connection, failure)
             raise
+        receipt_buckets = outcome.receipt_buckets
         if (
             outcome.receipt_work is not None
             or receipt_buckets.rows
@@ -1796,6 +1874,7 @@ class SQLiteMessageLog:
             ),
             commit_pending=True,
             receipt_work=receipt_work,
+            receipt_buckets=receipt_buckets,
         )
 
     def _write_tombstones_on(
@@ -1897,6 +1976,63 @@ class SQLiteMessageLog:
                 f"returned no row; path={self._path}"
             )
         committed_messages = dict(json.loads(_json_text(raw_row[4])))
+        self._add_projected_messages_on(
+            connection, committed_messages, wanted_message_ids
+        )
+        root_json = raw_row[2]
+        return _StoredCommitFacts(
+            receipt_rows=tuple(
+                tuple(row) for row in json.loads(_json_text(raw_row[0]))
+            ),
+            high_water=raw_row[1],
+            root_row=(
+                None if root_json is None else tuple(json.loads(_json_text(root_json)))
+            ),
+            descriptor_rows=tuple(
+                tuple(row) for row in json.loads(_json_text(raw_row[3]))
+            ),
+            committed_messages=tuple(committed_messages.items()),
+            existing_record_keys=frozenset(
+                (str(partition), str(record_key))
+                for partition, record_key in json.loads(_json_text(raw_row[5]))
+            ),
+        )
+
+    def _committed_messages_on(
+        self, connection: sqlite3.Connection, messages: tuple[Message, ...]
+    ) -> dict[str, object]:
+        """Which Messages this batch repeats or names are already committed."""
+
+        wanted = {
+            str(message_id): None
+            for message in messages
+            for message_id in (
+                message.meta.id,
+                message.meta.reply_to,
+                message.meta.caused_by,
+            )
+            if message_id is not None
+        }
+        committed: dict[str, object] = {
+            str(row[0]): row[1]
+            for row in _fetch_all(
+                connection,
+                "SELECT message_id, command_id FROM message_log WHERE message_id IN "
+                "(SELECT value FROM json_each(?))",
+                (json.dumps(list(wanted)),),
+            )
+        }
+        self._add_projected_messages_on(connection, committed, wanted)
+        return committed
+
+    def _add_projected_messages_on(
+        self,
+        connection: sqlite3.Connection,
+        committed_messages: dict[str, object],
+        wanted_message_ids: Mapping[str, None],
+    ) -> None:
+        """Add the wanted Messages that are views of a committed one."""
+
         projected_targets = {
             MessageId(identity): slot
             for identity in wanted_message_ids
@@ -1918,24 +2054,6 @@ class SQLiteMessageLog:
                     stored, kind, ordinal
                 ):
                     committed_messages[identity] = stored.command_id
-        root_json = raw_row[2]
-        return _StoredCommitFacts(
-            receipt_rows=tuple(
-                tuple(row) for row in json.loads(_json_text(raw_row[0]))
-            ),
-            high_water=raw_row[1],
-            root_row=(
-                None if root_json is None else tuple(json.loads(_json_text(root_json)))
-            ),
-            descriptor_rows=tuple(
-                tuple(row) for row in json.loads(_json_text(raw_row[3]))
-            ),
-            committed_messages=tuple(committed_messages.items()),
-            existing_record_keys=frozenset(
-                (str(partition), str(record_key))
-                for partition, record_key in json.loads(_json_text(raw_row[5]))
-            ),
-        )
 
     def _validate_state_plan(
         self,
@@ -2932,7 +3050,7 @@ def _validation_failed(*, reason: str, context: str) -> MessageLogValidationFail
 # SQLITE_LIMIT_LENGTH -- the standard 1e9 bytes -- with the text "string or
 # blob too big", which names no record, no field and no store. The repository
 # has no raise site for that text because it does not produce it: the driver
-# does, and `_commit_batch_with_retry_locked` relays it verbatim. A run that
+# does, and `_commit_with_retry_locked` relays it verbatim. A run that
 # hit the ceiling was therefore diagnosable only by opening the 5.34 GB store
 # it produced. This bound sits far below the ceiling so a value growing out of
 # control is refused while it is still describable, by a fact that says which

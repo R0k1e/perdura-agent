@@ -36,6 +36,7 @@ from .message_index import (
     message_index_row,
     write_message_index_on,
 )
+from .object_rows import OBJECT_SCHEMA_SQL, OBJECT_TABLES
 from .operation import run_on_connection_thread, shielded_rollback_after_failure
 from .prompt_sections import PROMPT_SECTION_TABLE, PROMPT_SECTION_TABLE_SQL
 from .receipt_work import (
@@ -156,19 +157,19 @@ EXPECTED_COLUMNS = (
     "data_json",
 )
 
-CURRENT_EXPECTED_TABLES = (
+_RELEASED_TABLES = (
     "actor_state_partition",
     "actor_state_record",
     "actor_state_root",
     "message_log",
 )
+CURRENT_EXPECTED_TABLES = (*_RELEASED_TABLES, *OBJECT_TABLES)
 # The current revision is this table set. A raw file that carries the current
-# user_version and an older table layout is not this revision.
-# Every revision of the chain shares it: a step moves rows, never tables, and a
-# multi-step upgrade validates the copy once it reaches the target revision.
+# user_version and an older table layout is not this revision. The upgrade
+# creates the object tables, and validates the copy once it has.
 _EXPECTED_TABLES_BY_GENERATION: dict[int, tuple[str, ...]] = {
-    generation: CURRENT_EXPECTED_TABLES
-    for generation in range(1, CURRENT_MESSAGE_LOG_GENERATION + 1)
+    **dict.fromkeys(range(1, CURRENT_MESSAGE_LOG_GENERATION), _RELEASED_TABLES),
+    CURRENT_MESSAGE_LOG_GENERATION: CURRENT_EXPECTED_TABLES,
 }
 
 
@@ -184,6 +185,8 @@ async def initialize_store(
         await connection.execute(ACTOR_STATE_ROOT_TABLE_SQL)
         await connection.execute(ACTOR_STATE_PARTITION_TABLE_SQL)
         await connection.execute(ACTOR_STATE_RECORD_TABLE_SQL)
+        for statement in OBJECT_SCHEMA_SQL.values():
+            await connection.execute(statement)
         if plan.scope is MessageScope.CONTEXT:
             await connection.execute(RECEIPT_WORK_TABLE_SQL)
             await connection.execute(RECEIPT_BUCKET_TABLE_SQL)
@@ -591,6 +594,7 @@ def _validate_store_on_connection(
         path=path,
         generation=actual_generation,
     )
+    _validate_object_schema(connection, path=path, generation=actual_generation)
     _validate_message_log_rows(
         connection,
         path=path,
@@ -677,6 +681,28 @@ def _validate_message_log_schema(
                 "message_log_schema_mismatch "
                 f"columns={columns!r} indexes={tuple(normalized_indexes)!r}"
             ),
+        )
+
+
+def _validate_object_schema(
+    connection: sqlite3.Connection, *, path: Path, generation: int
+) -> None:
+    if generation != CURRENT_MESSAGE_LOG_GENERATION:
+        return
+    stored = {
+        str(name): _normalize_sql(str(sql))
+        for name, sql in connection.execute(
+            "SELECT name, sql FROM sqlite_schema "
+            "WHERE tbl_name IN (?, ?) AND sql IS NOT NULL",
+            OBJECT_TABLES,
+        )
+    }
+    if stored != {name: _normalize_sql(sql) for name, sql in OBJECT_SCHEMA_SQL.items()}:
+        _raise_legacy(
+            path=path,
+            tables=OBJECT_TABLES,
+            actual_generation=generation,
+            reason="object_schema_mismatch",
         )
 
 

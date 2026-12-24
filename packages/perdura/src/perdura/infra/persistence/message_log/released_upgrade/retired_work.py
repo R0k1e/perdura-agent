@@ -1194,9 +1194,9 @@ def _append_settlements(
     for command, messages in settlements:
         fingerprint = hash_command_fingerprint(
             name=command.name,
-            projected_data=default_fingerprint_projector(
-                type(command.data)
-            ).project_input(command.data),
+            content=default_fingerprint_projector(type(command.data))
+            .project_input(command.data)
+            .model_dump(mode="json"),
         )
         connection.executemany(
             "INSERT INTO message_log (command_id, command_name, "

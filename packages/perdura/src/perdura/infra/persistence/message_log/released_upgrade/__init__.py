@@ -29,6 +29,7 @@ from .instance_merge import merge_instance_objects
 from .legacy_execution import move_legacy_execution
 from .message_index import index_context_messages
 from .object_merge import merge_context_objects
+from .object_tables import create_object_tables
 from .pending_event_firings import materialize_pending_event_firings
 from .results import move_results
 from .retired_work import convert_retired_work
@@ -54,6 +55,7 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     merge_context_objects,
     merge_instance_objects,
     settle_inbox,
+    create_object_tables,
     seal_released_upgrade,
 )
 
