@@ -24,6 +24,7 @@ import { flattenChannelMessagePages } from "@/infra/channelMessagePagination";
 import { openManagedEventSource } from "@/infra/eventSourceLifecycle";
 import { createMutationIntent, mutationRequestOptions, type MutationIntent } from "@/infra/platform/mutationIntent";
 import { requireApiClient } from "@/infra/platform/apiClient";
+import { takesMessages } from "@/infra/platform/agentOpenness";
 import { queryKeys } from "@/infra/query/keys";
 import { t } from "@/infra/i18n/t";
 import { tooltip } from "@/primitives/tooltip";
@@ -68,7 +69,7 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   const progressExecution = receiverExecution(progress.data?.inferences ?? [], target.inferenceId);
   const historicalExecution = useContextRunQuery(api, progress.isSuccess && target.inferenceId !== null && progressExecution === null ? target : null);
   const execution = progressExecution ?? historicalExecution.data?.inference;
-  const presented = presentedAgentStatus(progress.data, context.data?.lifecycle);
+  const presented = presentedAgentStatus(progress.data, context.data);
   const status = agentStatus({ available: progress.isSuccess, pendingDecisions: progress.data?.pending_requests.length ?? 0, runs: progress.data?.inferences ?? [], needsAttention: progress.data?.attention_inference_id != null });
   const explicitChannel = focus?.kind === "channel" || focus?.kind === "message" || focus?.kind === "thread" ? focus.channelId : null;
   const channel = channels.data?.find((item) => item.channel_id === explicitChannel) ?? (explicitChannel === null ? channels.data?.find((item) => item.is_default) : undefined);
@@ -238,7 +239,7 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       composerExamples={invite ? <FirstUseExamples target={target} /> : undefined}
       takeStarterPrompt={takeStarterPrompt}
       conversationOwner={owner} resetKey={owner ?? ""}
-      composer={{ canAttach: context.data?.lifecycle === "open", disabled: context.data?.lifecycle !== "open" && context.data?.reopens_on_message !== true, draftScope: owner ?? "", error: send.error, onSend: (snapshot) => send.mutateAsync(snapshot), placeholder: "", sending: send.isPending, target: { connectionId: target.connectionId, contextId: target.contextId, channelId: channel.channel_id } }}
+      composer={{ canAttach: context.data?.lifecycle === "open", disabled: !takesMessages(context.data), draftScope: owner ?? "", error: send.error, onSend: (snapshot) => send.mutateAsync(snapshot), placeholder: "", sending: send.isPending, target: { connectionId: target.connectionId, contextId: target.contextId, channelId: channel.channel_id } }}
       heading={null}
       flowNotes={flowNotes}
       surfaceError={messages.error}
