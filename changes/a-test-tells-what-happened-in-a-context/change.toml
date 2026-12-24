@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-test-tells-what-happened-in-a-context"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure, section 8.u of the consolidation plan, line B on the Context side: tests of the callers of a Context get its rows from the commands that write them."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost. Drafts of this change were written in a clone and are brought in after this record."
+
+[change.contract]
+version = 1
+approved_base = "2fe2a16b43598d864ad667aadae109ae3703fed0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A test states what happened in a Context, and the commands of the product write the rows."
+acceptance = ["The fixture runs on a real store file.", "Rows written without a command are limited to opening, closing and recording a call, which have no row command yet.", "The product does not change."]
+
+[change.contract.autonomy]
+allowed = ["Add and change test helpers and their tests"]
+requires_confirmation = ["The product changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add the fixture and one test of the rows it leaves."
