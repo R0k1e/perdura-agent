@@ -533,7 +533,7 @@ async def web_request_execution(
     private.mkdir(exist_ok=True)
     boundary = NativeRunOperationBoundary(root)
     recorded_arguments = TypeAdapter(JsonObject).validate_json(json.dumps(arguments))
-    operation = "web.download" if download else "web.request_start"
+    operation = "web.download" if download else "web.request"
     executor = boundary.executor(
         operation, recorded_arguments, operation_id=OperationId("web-request-source")
     )

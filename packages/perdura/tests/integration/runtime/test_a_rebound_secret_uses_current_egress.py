@@ -95,7 +95,7 @@ async def _call(client, host, created, number, *, send=True):
         calls = tuple(
             record
             for record in state.operations.operations
-            if record.request.name == "web.request_start"
+            if record.request.name == "web.request"
         )
         return (
             len(calls) == number

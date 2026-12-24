@@ -1681,6 +1681,18 @@ _CURRENT: DerivedIndex[ContextState, _CurrentHistory] = DerivedIndex()
 _CURRENT_VIEWS: DerivedIndex[ContextState, CurrentContextState] = DerivedIndex()
 
 
+def held_operations(state: ContextState) -> NativeOperationState:
+    """The Operations that hold a live call: a current view holds each unsettled one.
+
+    The resident state is a current view once its history goes unused, while
+    a call of code may still run.
+    """
+
+    if isinstance(state, CurrentContextState):
+        return state.current_operations
+    return state.operations
+
+
 def _current_history(state: ContextState) -> _CurrentHistory:
     chosen: set[StepId] = set()
     for run in state.runs:
