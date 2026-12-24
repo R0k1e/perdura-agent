@@ -24,9 +24,9 @@ from perdura.kernel.legacy.stored_execution import (
 from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.primitive.json import canonical_json
 
-from .partition_rewrite import delete_partition_records
 from .payload_bytes import decode_payload_bytes
 from .prompt_reference import is_prompt_reference, prompt_reference_payload
+from .released_upgrade.stored_records import delete_records
 from .retired_partitions import RetiredPartition
 
 _DELIVERY = RetiredPartition.RUN_INBOX_DELIVERY.value
@@ -136,7 +136,7 @@ def _release_ended_run_carries(connection: sqlite3.Connection) -> None:
             released.append(key)
         else:
             kept.append(key)
-    delete_partition_records(connection, _DELIVERY, released)
+    delete_records(connection, _DELIVERY, released)
 
 
 __all__ = ["release_settled_input_and_prompt_copies"]
