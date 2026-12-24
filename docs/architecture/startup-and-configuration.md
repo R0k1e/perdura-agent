@@ -615,7 +615,7 @@ those capabilities but do not override this current composition path.
 - `apps/perdura-cli/tests/integration/test_external_run_contract.py`
 - `packages/perdura/tests/unit/kernel/instance/test_provider_settings_replay.py`
 
-Use `uv run python tools/perdura_development/scripts/validation/test_gate.py changed` for an
+Use `uv run python tools/perdura_development/scripts/validation/test_gate.py changed <paths>` for an
 implementation change and the repository final gate when required.
 
 ## Operations
