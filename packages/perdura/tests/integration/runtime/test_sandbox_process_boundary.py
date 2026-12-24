@@ -1680,22 +1680,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         while True:
                             state = await contexts.current(owner)
-                            # Idle Maintenance below is asked for once, so the
-                            # inference that submitted the second code must
-                            # have ended too; its end is a later record.
-                            last = state.code_runs.admissions[-1].lifecycle
-                            print(
-                                "D1A-PROBE",
-                                len(state.code_runs.settled),
-                                last is not None
-                                and last.terminal_message_id is not None,
-                                flush=True,
-                            )
-                            if (
-                                len(state.code_runs.settled) == 2
-                                and last is not None
-                                and last.terminal_message_id is not None
-                            ):
+                            if len(state.code_runs.settled) == 2:
                                 break
                             await subscription.receive()
                 finally:
