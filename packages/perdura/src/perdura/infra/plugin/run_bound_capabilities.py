@@ -1,13 +1,10 @@
-"""Frozen Run Plugin capabilities from the canonical package and runtime view."""
+"""Plugin capabilities from the exact canonical package and runtime view."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
-from anyio import to_thread
 from perdura.abi.notice.agent_context import AgentDataPlaneSkill
-from perdura.abi.plugin.filesystem import ArtifactCopyResult, ArtifactCopyScope
 from perdura.abi.plugin.ownership import (
     IMProfileOwner,
     OwnerScopeKind,
@@ -15,32 +12,23 @@ from perdura.abi.plugin.ownership import (
 )
 from perdura.abi.plugin.runtime_settings import (
     CodexAppPackageServer,
-    EffectiveMcpServer,
     McpPackageServer,
     PackageMcpServer,
 )
+from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.plugin.use_cases import PluginUseCases
-from perdura.app.plugin_host.runtime_config_binding import (
-    project_context_runtime_config,
-)
-from perdura.app.secret_operations import SecretOperationPort
-from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
-    ResolvedPluginPackage,
-    materialize_pinned_plugin_artifacts,
-)
 from perdura.infra.plugin.package_archive import read_plugin_package_contents
-from perdura.kernel.context.filesystem import ContextFilesystemRoots
-from perdura.kernel.execution.capability_listing import (
-    CAPABILITY_LIST_LIMIT,
-    BoundMcpServer,
-    BoundSkill,
-    RunBoundCapabilityListing,
-)
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import PluginName
+from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.execution.skill_pin import ExecutionSkillPin
+from perdura.primitive.identities import ContextId, PluginName
+from perdura.primitive.text import clip_cell
+
+# What the prompt names of the Skills that are not active: this many, each in
+# one line of at most this many characters. skill.list() has the rest.
+INACTIVE_SKILL_LIMIT = 24
+INACTIVE_SKILL_LINE_CHARS = 320
 
 
 @dataclass(frozen=True)
@@ -48,57 +36,17 @@ class RunBoundCapabilities:
     use_cases: PluginUseCases
     runtime: PluginCatalogRuntime
     configurations: ContextRuntimeQueries
-    secret_backend: SecretOperationPort
-    plugin_data_root: Callable[[RunRecord, PluginName], Path]
+    plugin_data_root: Callable[[ContextId, PluginName], Path]
 
-    async def __call__(self, *, run: RunRecord) -> RunBoundCapabilityListing:
-        await self.configurations.plugin_configuration(
-            run.invocation.context_id, run.invocation.run_id
-        )
-        active = frozenset(pin.name for pin in run.execution_skills)
-        skills = tuple(
-            BoundSkill(
-                name=item.declaration.name, description=item.declaration.description
-            )
-            for item in self.use_cases.effective_skills(
-                self.runtime, configuration=run.configuration
-            )
-            if item.declaration.name not in active
-        )
-        registry = self.configurations.runtime_for(run.configuration).registry
-        tool_mcp = PluginName("tool-mcp")
-        servers: tuple[EffectiveMcpServer, ...] = ()
-        if any(
-            item.name == tool_mcp and item.binding is not None
-            for item in run.configuration.plugins
-        ):
-            servers = registry.read_mcp_effective_servers(
-                project_context_runtime_config(
-                    tool_mcp,
-                    configuration=run.configuration,
-                    registry=registry,
-                    secret_backend=self.secret_backend,
-                ),
-                self.package_servers(run=run),
-            )
-        return RunBoundCapabilityListing(
-            skills=skills[:CAPABILITY_LIST_LIMIT],
-            skills_not_listed=max(0, len(skills) - CAPABILITY_LIST_LIMIT),
-            mcp_servers=tuple(
-                BoundMcpServer(
-                    connect_id=item.connect_id,
-                    description=item.description,
-                    can_be_called=item.can_be_called,
-                )
-                for item in servers[:CAPABILITY_LIST_LIMIT]
-            ),
-            mcp_servers_not_listed=max(0, len(servers) - CAPABILITY_LIST_LIMIT),
-        )
+    def package_servers_for(
+        self, configuration: ResolvedContext
+    ) -> tuple[PackageMcpServer, ...]:
+        """The immutable package launch facts of this Context's configuration."""
 
-    def package_servers(self, *, run: RunRecord) -> tuple[PackageMcpServer, ...]:
-        view = self.configurations.runtime_for(run.configuration)
+        view = self.configurations.runtime_for(configuration)
+        context_id = configuration.lineage[-1].context_id
         servers: list[PackageMcpServer] = []
-        for selection in run.configuration.plugins:
+        for selection in configuration.plugins:
             binding = selection.binding
             if binding is None:
                 continue
@@ -110,7 +58,7 @@ class RunBoundCapabilities:
             apps = package.manifest.perdura_extension.codex_apps
             if declarations:
                 root = view.package_root(binding)
-                data_root = self.plugin_data_root(run, binding.name)
+                data_root = self.plugin_data_root(context_id, binding.name)
                 servers.extend(
                     McpPackageServer(
                         plugin_name=str(binding.name),
@@ -131,22 +79,56 @@ class RunBoundCapabilities:
             )
         return tuple(servers)
 
-    def active_skills(self, *, run: RunRecord) -> tuple[AgentDataPlaneSkill, ...]:
+    def inactive_skill_lines(
+        self, configuration: ResolvedContext, pins: tuple[ExecutionSkillPin, ...]
+    ) -> tuple[str, ...]:
+        """Each Skill of this configuration that ``pins`` does not hold, by name."""
+
+        active = {pin.name for pin in pins}
+        skills = [
+            item.declaration
+            for item in self.use_cases.effective_skills(
+                self.runtime, configuration=configuration
+            )
+            if item.declaration.name not in active
+        ]
+        lines = [
+            clip_cell(
+                f"{skill.name}: "
+                + " ".join((skill.when_to_use or skill.description).split()),
+                INACTIVE_SKILL_LINE_CHARS,
+                at_word=True,
+            )
+            for skill in skills[:INACTIVE_SKILL_LIMIT]
+        ]
+        if left_out := len(skills) - len(lines):
+            lines.append(f"{left_out} more: await skill.list()")
+        return tuple(lines)
+
+    def skills_for_configuration(
+        self,
+        *,
+        configuration: ResolvedContext,
+        pins: tuple[ExecutionSkillPin, ...],
+        tool_docs: ToolDocsSnapshot | None = None,
+    ) -> tuple[AgentDataPlaneSkill, ...]:
+        """Read the pinned Skill bodies from an admitted configuration."""
+
         effective = {
             item.declaration.name: item
             for item in self.use_cases.effective_skills(
                 self.runtime,
-                configuration=run.configuration,
+                configuration=configuration,
             )
         }
-        registry = self.configurations.runtime_for(run.configuration).registry
-        snapshot = registry.build_context_tool_docs_snapshot(run.configuration)
+        registry = self.configurations.runtime_for(configuration).registry
+        snapshot = tool_docs or registry.build_context_tool_docs_snapshot(configuration)
         skills: list[AgentDataPlaneSkill] = []
-        for pin in run.execution_skills:
+        for pin in pins:
             selected = effective.get(pin.name)
             if selected is None or selected.plugin_name != pin.plugin_name:
                 raise ValueError(
-                    "Run Skill pin does not match its frozen Plugin package"
+                    "Admitted Skill pin does not match its frozen Plugin package"
                 )
             contents = read_plugin_package_contents(
                 selected.content, expected_digest=selected.content_digest
@@ -171,51 +153,3 @@ class RunBoundCapabilities:
                 )
             )
         return tuple(skills)
-
-
-@dataclass(frozen=True)
-class RunPluginArtifactProvisioner:
-    use_cases: PluginUseCases
-    runtime: PluginCatalogRuntime
-    storage_guard: Callable[[], None]
-
-    async def __call__(
-        self, *, run: RunRecord, roots: ContextFilesystemRoots, marker_root: Path
-    ) -> tuple[ArtifactCopyResult, ...]:
-        self.storage_guard()
-        results: list[ArtifactCopyResult] = []
-        for selected in run.configuration.plugins:
-            binding = selected.binding
-            if binding is None:
-                continue
-            source = self.use_cases.exact_pinned_package(self.runtime, binding)
-            package = ResolvedPluginPackage(
-                name=binding.name,
-                version=binding.version,
-                content=source.content,
-                content_digest=binding.content_digest,
-                manifest=source.manifest,
-            )
-            pin = PinnedPluginArtifactBinding(
-                name=binding.name,
-                version=binding.version,
-                content_digest=binding.content_digest,
-                manifest=source.manifest,
-            )
-            for scope, root in (
-                (ArtifactCopyScope.CONTEXT, roots.shared),
-                (ArtifactCopyScope.RUN, roots.shared),
-            ):
-                copied = await to_thread.run_sync(
-                    partial(
-                        materialize_pinned_plugin_artifacts,
-                        binding=pin,
-                        package=package,
-                        scope=scope,
-                        target_root=root,
-                        marker_root=marker_root,
-                        storage_guard=self.storage_guard,
-                    )
-                )
-                results.extend(copied)
-        return tuple(results)

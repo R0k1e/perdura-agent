@@ -8,7 +8,10 @@ from threading import Event
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -16,9 +19,9 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
@@ -26,10 +29,7 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.diagnostics.native_diagnostics_adapter import (
     LocalObservabilityReadAdapter,
 )
-from perdura.infra.persistence.context.layout import context_store_path
-from perdura.infra.persistence.instance.store_layout import instance_message_log_path
-from perdura.infra.persistence.message_log.projection import PROJECTION_FORMAT
-from perdura.primitive import identities
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -64,7 +64,7 @@ report = {
 # retries a fenced block that has none until the acceptance budget exhausts.
 _RETURN_REPORT_PROGRAM = execute_python_turn(
     "Returning the report the previous Step observed.",
-    """return report""",
+    return_expression("report"),
 )
 
 
@@ -82,71 +82,44 @@ async def test_observability_query_uses_canonical_visible_info_tool_call(
     assert run.output == {
         "failed_tool_type": "OperationFailed",
     }
-    executions = await host.http.get(f"/ui-api/v1/contexts/{run.context_id}/runs")
+    executions = await host.http.get(f"/ui-api/v1/contexts/{run.context_id}/inferences")
     assert executions.status_code == 200, executions.text
     (execution,) = executions.json()["items"]
-    execution_id = execution["run_id"]
+    execution_id = execution["inference_id"]
 
-    prompt_reads = []
-    original_prompt = LocalObservabilityReadAdapter.recorded_prompt
-
-    async def counted_prompt(self, **arguments):
-        prompt_reads.append(arguments["operation"].operation_id)
-        return await original_prompt(self, **arguments)
-
-    monkeypatch.setattr(
-        LocalObservabilityReadAdapter, "recorded_prompt", counted_prompt
-    )
     response = await host.http.get(
-        f"/ui-api/v1/contexts/{run.context_id}/runs/{execution_id}/observability"
+        f"/ui-api/v1/contexts/{run.context_id}/inferences/{execution_id}/observability"
     )
     response.raise_for_status()
     observation = response.json()
     summary = observation["summary"]
-    rows = {row["name"]: row for row in summary["tools"]["by_name"]}
+    rows = {row["name"]: row for row in summary["operations"]["by_name"]}
 
     assert summary["context_id"] == run.context_id
-    assert summary["run_id"] == execution_id
+    assert summary["inference_id"] == execution_id
     assert "man" in rows, observation
-    assert summary["tools"]["call_count"] >= 3
-    assert summary["tools"]["failed_count"] == 1
+    assert summary["operations"]["call_count"] >= 3
+    assert summary["operations"]["failed_count"] == 1
     assert rows["man"]["call_count"] == 2
     assert rows["show"]["failed_count"] == 1
     assert rows["show"]["p95_duration_ms"] >= 0
-    assert (
-        observation["steps"][0]["context"]["provider_messages"]["current"]["characters"]
-        > 0
-    )
-    cold_reads = tuple(prompt_reads)
-    repeated = await host.http.get(
-        f"/ui-api/v1/contexts/{run.context_id}/runs/{execution_id}/observability"
-    )
-    repeated.raise_for_status()
-    assert repeated.json()["summary"] == summary
-    assert [step["context"] for step in repeated.json()["steps"]] == [
-        step["context"] for step in observation["steps"]
-    ]
-    assert len(cold_reads) >= 2
-    assert tuple(prompt_reads) == cold_reads
-    original_capture = LocalObservabilityReadAdapter.read_snapshot
+    assert summary["code_run_count"] == 2
+    assert summary["failed_code_run_count"] == 0
 
-    async def unavailable(self, context_id, after):
+    async def unavailable(self, context_id):
         raise ContextRuntimeUnavailableError(context_id)
 
-    monkeypatch.setattr(LocalObservabilityReadAdapter, "read_snapshot", unavailable)
-    refused = await host.http.get(
-        f"/ui-api/v1/contexts/{run.context_id}/runs/{execution_id}/observability"
-    )
-    assert refused.status_code == 503
-    monkeypatch.setattr(
-        LocalObservabilityReadAdapter, "read_snapshot", original_capture
-    )
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalObservabilityReadAdapter, "snapshot", unavailable)
+        refused = await host.http.get(
+            f"/ui-api/v1/contexts/{run.context_id}/inferences/{execution_id}/observability"
+        )
+        assert refused.status_code == 503
     recovered = await host.http.get(
-        f"/ui-api/v1/contexts/{run.context_id}/runs/{execution_id}/observability"
+        f"/ui-api/v1/contexts/{run.context_id}/inferences/{execution_id}/observability"
     )
     recovered.raise_for_status()
     assert recovered.json()["summary"] == summary
-    assert len(prompt_reads) == len(cold_reads)
 
 
 class _HeldSteps(QueuedInferenceServer):
@@ -154,7 +127,9 @@ class _HeldSteps(QueuedInferenceServer):
         super().__init__(
             (
                 execute_python_turn("Record the first value.", "value = 1"),
-                execute_python_turn("Return the recorded value.", "return value"),
+                execute_python_turn(
+                    "Return the recorded value.", return_expression("value")
+                ),
             )
         )
         self.loop = asyncio.get_running_loop()
@@ -172,27 +147,17 @@ class _HeldSteps(QueuedInferenceServer):
         return super()._select_response()
 
 
-async def test_run_route_reuses_persisted_rows_after_restart_and_refuses_deleted_owner(
+async def test_inference_route_survives_a_restart_and_refuses_a_deleted_owner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    prompt_reads = []
-    original_prompt = LocalObservabilityReadAdapter.recorded_prompt
-
-    async def counted_prompt(self, **arguments):
-        prompt_reads.append(arguments["operation"].operation_id)
-        return await original_prompt(self, **arguments)
-
-    monkeypatch.setattr(
-        LocalObservabilityReadAdapter, "recorded_prompt", counted_prompt
-    )
     with _HeldSteps() as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         try:
             async with open_lane_host(tmp_path) as host:
                 started = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Record and return one value.",
+                        instructions="Record and return one value.",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("incremental-run"),
@@ -202,40 +167,39 @@ async def test_run_route_reuses_persisted_rows_after_restart_and_refuses_deleted
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await inference.entered[0].wait()
                 executions = await host.http.get(
-                    f"/ui-api/v1/contexts/{run.context_id}/runs"
+                    f"/ui-api/v1/contexts/{run.context_id}/inferences"
                 )
                 assert executions.status_code == 200, executions.text
                 (execution,) = executions.json()["items"]
-                execution_id = execution["run_id"]
-                path = f"/ui-api/v1/contexts/{run.context_id}/runs/{execution_id}/observability"
+                execution_id = execution["inference_id"]
+                path = f"/ui-api/v1/contexts/{run.context_id}/inferences/{execution_id}/observability"
                 initial = await host.http.get(path)
                 initial.raise_for_status()
-                assert len(initial.json()["steps"]) == 1
+                assert initial.json()["summary"]["code_run_count"] == (
+                    0 if native_execution() else 1
+                )
                 inference.release[0].set()
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await inference.entered[1].wait()
                 advanced = await host.http.get(path)
                 advanced.raise_for_status()
-                assert len(advanced.json()["steps"]) == 2
-                assert advanced.json()["steps"][0]["terminal"]["kind"] == "completed"
+                assert advanced.json()["summary"]["code_run_count"] == (
+                    1 if native_execution() else 2
+                )
                 inference.release[1].set()
                 execution_state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=run.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and (
-                        snapshot.runs[-1].phase is RunPhase.SUCCEEDED
-                        or snapshot.runs[-1].phase
-                        in {RunPhase.FAILED, RunPhase.CANCELLED}
-                        or snapshot.record.goal_outcome is not None
-                    ),
-                    what="Context execution to reach SUCCEEDED",
+                    predicate=lambda snapshot: bool(inference_read_facts(snapshot))
+                    and snapshot.code_runs.active_inference() is None
+                    and inference_read_facts(snapshot)[-1].phase
+                    in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
+                    what="the inference settling",
                 )
-                assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, (
-                    execution_state.runs[-1]
-                )
-                settled = await wait_for_context_result(
-                    host.sdk, ContextId(run.context_id)
+                last = inference_read_facts(execution_state)[-1]
+                assert last.phase is RunPhase.SUCCEEDED, last
+                settled = await wait_for_store_completion(
+                    host.store_root, ContextId(run.context_id)
                 )
                 assert isinstance(settled, Success), settled
                 final = await host.http.get(path)
@@ -244,47 +208,25 @@ async def test_run_route_reuses_persisted_rows_after_restart_and_refuses_deleted
                 assert (await host.http.get(path)).json()["summary"] == final.json()[
                     "summary"
                 ]
-            prompt_reads.clear()
             async with open_lane_host(tmp_path) as restarted:
                 recovered = await restarted.http.get(path)
                 recovered.raise_for_status()
                 assert recovered.json()["summary"] == final.json()["summary"]
-                assert [row["context"] for row in recovered.json()["steps"]] == [
-                    row["context"] for row in final.json()["steps"]
-                ]
-                assert prompt_reads == []
-            database = instance_message_log_path(tmp_path)
-            with sqlite_transaction(database) as connection:
-                saved = connection.execute(
-                    "SELECT payload_json FROM run_projection WHERE context_id = ? AND run_id = ?",
-                    (run.context_id, execution_id),
-                ).fetchone()
-                assert saved is not None
-                connection.execute(
-                    "UPDATE run_projection SET payload_sha256 = ? WHERE context_id = ? AND run_id = ?",
-                    ("0" * 64, run.context_id, execution_id),
-                )
             async with open_lane_host(tmp_path) as restarted:
-
-                def positions():
-                    result = []
-                    for store in (
-                        database,
-                        context_store_path(
-                            tmp_path, identities.ContextId(run.context_id)
-                        ),
-                    ):
-                        with sqlite_transaction(store) as connection:
-                            result.append(
-                                connection.execute(
-                                    "SELECT position FROM actor_state_root"
-                                ).fetchone()
-                            )
-                    return result
-
-                # The returned workspace is reclaimed when the Host starts; the
-                # reclaim commits to the stores, so the positions are read only
-                # after it has settled.
+                # The Step path reclaims a returned workspace when the Host
+                # starts. Native workspaces stay open until a person archives
+                # them, so settle that same lifecycle boundary explicitly.
+                if native_execution():
+                    detail = await restarted.http.get(
+                        f"/ui-api/v1/contexts/{run.context_id}"
+                    )
+                    detail.raise_for_status()
+                    archived = await restarted.http.post(
+                        f"/api/v1/workspaces/{run.context_id}:archive?wait_for_archived=true",
+                        json={"expected_revision": detail.json()["revision"]},
+                        headers={"Idempotency-Key": "archive-incremental-context"},
+                    )
+                    assert archived.status_code == 200, archived.text
                 await wait_for_context_state(
                     host_server_state(restarted.app),
                     context_id=str(run.context_id),
@@ -292,12 +234,6 @@ async def test_run_route_reuses_persisted_rows_after_restart_and_refuses_deleted
                     is ContextLifecycle.CLOSED,
                     what="Perdura reclaimed the returned workspace",
                 )
-                before = positions()
-                rebuilt = await restarted.http.get(path)
-                rebuilt.raise_for_status()
-                assert rebuilt.json()["summary"] == final.json()["summary"]
-                assert len(prompt_reads) == 2
-                assert positions() == before
                 deleted = await restarted.http.post(
                     f"/api/v1/workspaces/{run.context_id}:delete",
                     headers={"Idempotency-Key": "delete-incremental-context"},
@@ -305,18 +241,6 @@ async def test_run_route_reuses_persisted_rows_after_restart_and_refuses_deleted
                 )
                 deleted.raise_for_status()
                 assert (await restarted.http.get(path)).status_code == 410
-                with sqlite_transaction(database) as connection:
-                    retained = connection.execute(
-                        "SELECT run_id FROM run_projection WHERE context_id = ?",
-                        (run.context_id,),
-                    ).fetchall()
-                assert retained == []
-                deleted_projection_format = PROJECTION_FORMAT.encode()
-                assert database.read_bytes().count(deleted_projection_format) == 0
-                wal = database.with_name(f"{database.name}-wal")
-                assert (wal.read_bytes() if wal.exists() else b"").count(
-                    deleted_projection_format
-                ) == 0
         finally:
             for release in inference.release:
                 release.set()

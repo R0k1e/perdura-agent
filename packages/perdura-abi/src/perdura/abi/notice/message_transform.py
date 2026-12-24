@@ -18,7 +18,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_visibility import MessageVisibility
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.temporal import (
     AgentVisibleTimestamp,
     validate_agent_visible_timestamp,
@@ -115,7 +114,7 @@ class WorkItemGoalBinding(BaseModel):
 
 
 class DeliveredHandleResult(BaseModel):
-    """The value an asynchronous Handle's ``get()`` returns, delivered unread.
+    """The value an asynchronous Handle awaits to, delivered unread.
 
     A wrapper rather than a bare value so that a result which is JSON ``null``
     stays distinct from no delivered result at all.
@@ -233,9 +232,8 @@ class AgentViewContext(BaseModel):
     # the goal that replaces it in a visible Work lifecycle projection.
     work_item_goals: tuple[WorkItemGoalBinding, ...] = ()
     # Every handle.ready in this batch's inbox messages, paired with the result
-    # it delivers and the call that created its Handle -- what
-    # `HandleReadyPresentation` and `handle_ready_guide` read, supplied the same
-    # way `work_item_goals` is.
+    # it delivers and the call that created its Handle, supplied the same way
+    # `work_item_goals` is.
     handle_results: tuple[HandleResultBinding, ...] = ()
     delivery_model_disclosures: tuple[DeliveryModelDisclosureBinding, ...] = ()
     im_activation_user_actions: tuple[IMActivationUserActionBinding, ...] = ()
@@ -347,29 +345,6 @@ def resolve_message_source_authority(
     raise ValueError(
         "resolve_message_source_authority: no registered endpoint descriptor; "
         f"endpoint_id={source.endpoint_id!r}"
-    )
-
-
-def viewer_open_work_items(
-    context: AgentViewContext,
-) -> tuple[WorkItemGoalBinding, ...]:
-    """The viewing Task's own open WorkItems, as the context binds them.
-
-    A pure ABI-level helper over ``AgentViewContext``/``WorkItemGoalBinding``
-    alone, so both a kernel guide contributor and a Plugin-owned guide
-    contributor (which may not import kernel, per the architecture DAG) can
-    share one authority instead of each re-deriving it.
-    """
-
-    viewer = context.viewer_endpoint_id
-    if viewer is None:
-        return ()
-    return tuple(
-        binding
-        for binding in context.work_item_goals
-        if binding.is_open
-        and binding.context_id
-        and context_endpoint_id(binding.context_id) == viewer
     )
 
 
@@ -573,17 +548,6 @@ def agent_visible_gist(data: JsonObject) -> JsonValue:
 
 
 @runtime_checkable
-class ContextGoalReference(Protocol):
-    """The current Context signature anchored to its committed opening Message."""
-
-    @property
-    def context_id(self) -> ContextId: ...
-
-    @property
-    def opened_message_id(self) -> MessageId: ...
-
-
-@runtime_checkable
 class AgentVisibleMessageCarrier(Protocol):
     """A sandbox-visible mailbox item exposing its identity through JSON meta.
 
@@ -754,5 +718,4 @@ __all__ = [
     "is_tool_result_envelope",
     "mailbox_item_kind",
     "resolve_message_source_authority",
-    "viewer_open_work_items",
 ]

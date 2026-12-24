@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from typing import Annotated
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
     OperationAuthorization,
     OperationAuthorizationState,
     OperationOrigin,
@@ -27,12 +27,11 @@ from perdura.abi.notice.message import (
     require_closed_frozen_model_instance,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.plugin.events import SpawnHoldReason
 from perdura.abi.tool.handle_ready import HandlePublicIdentity
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
-from perdura.kernel.execution.step_prompt_record import StepPromptRecord
+from perdura.kernel.legacy.steps import StepPromptRecord
 from perdura.kernel.operation.lifecycle import (
     transition_operation,
 )
@@ -111,16 +110,6 @@ class SyscallRequested(BaseModel):
         return self
 
 
-class SpawnTerminalNotice(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    context_id: ContextId
-    origin: EventOperationOrigin
-    fired_at: OccurredAt
-    paused: SpawnHoldReason | None = None
-    subscription_ended: bool = Field(default=False, exclude_if=lambda value: not value)
-
-
 class SettledHandleReadiness(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -142,11 +131,12 @@ class SyscallSucceeded(BaseModel):
     handle_ready: SettledHandleReadiness | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    spawn_notice: SpawnTerminalNotice | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
     value_ref: ResultValueRef | None = Field(
         default=None, exclude_if=lambda ref: ref is None
+    )
+    # The external sources the operation read, each with the version it read.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
     )
 
 
@@ -182,9 +172,6 @@ class SyscallSettledInError(BaseModel):
     handle_ready: SettledHandleReadiness | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    spawn_notice: SpawnTerminalNotice | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
 
 
 SETTLEMENT_OUTCOME_BY_MESSAGE: Mapping[MessageName, OperationOutcome] = {
@@ -193,6 +180,11 @@ SETTLEMENT_OUTCOME_BY_MESSAGE: Mapping[MessageName, OperationOutcome] = {
     SYSCALL_TIMED_OUT: OperationOutcome.TIMED_OUT,
     SYSCALL_CANCELLED: OperationOutcome.CANCELLED,
 }
+
+# Every Message that ends a recorded call.
+CALL_END_MESSAGE_NAMES: frozenset[MessageName] = frozenset(
+    (SYSCALL_SUCCEEDED, *SETTLEMENT_OUTCOME_BY_MESSAGE)
+)
 
 if frozenset(SETTLEMENT_OUTCOME_BY_MESSAGE.values()) | {
     OperationOutcome.SUCCEEDED
@@ -282,6 +274,7 @@ def reduce_syscall_message(state: BaseModel, message: Message) -> NativeOperatio
             error=None,
             shell_execution=succeeded.shell_execution,
             value_ref=succeeded.value_ref,
+            sources=succeeded.sources,
         )
     settlement_outcome = SETTLEMENT_OUTCOME_BY_MESSAGE.get(message.meta.name)
     if settlement_outcome is not None:
@@ -336,6 +329,7 @@ def _reduce_settlement(
     error: SyscallError | None,
     shell_execution: ShellExecutionInterval | None,
     value_ref: ResultValueRef | None = None,
+    sources: tuple[SourceRead, ...] = (),
 ) -> NativeOperationState:
     existing = state.get(operation_id)
     if existing is None:
@@ -369,6 +363,8 @@ def _reduce_settlement(
         settled = settled.model_copy(update={"shell_execution": shell_execution})
     if value_ref is not None:
         settled = settled.model_copy(update={"value_ref": value_ref})
+    if sources:
+        settled = settled.model_copy(update={"sources": sources})
     return state.replace(settled)
 
 
@@ -449,6 +445,7 @@ def _payload[PayloadT: BaseModel](
 
 
 __all__ = [
+    "CALL_END_MESSAGE_NAMES",
     "SYSCALL_AUTHORIZATION_NOTED",
     "SYSCALL_CANCELLED",
     "SYSCALL_EXECUTION_STARTED",

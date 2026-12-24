@@ -11,7 +11,7 @@ import { ExecutionEnvironment } from "./ExecutionEnvironment";
 vi.mock("@/app/providers", () => ({ useAppServices: () => ({ api: createApiClient("https://instance.example") }) }));
 vi.mock("@/app/clientConnectionState", () => ({ useClientConnectionState: () => ({ activeConnection: { id: "instance" } }) }));
 afterEach(() => vi.restoreAllMocks());
-const settings = { scope: "instance", context_id: null, run_id: null, revision: 1, lineage: [], read_only: false, surfaces: [], fields: [] };
+const settings = { scope: "instance", context_id: null, inference_id: null, revision: 1, lineage: [], read_only: false, surfaces: [], fields: [] };
 const DAY = 24 * 60 * 60;
 const report = (code: string | null = "optional-unavailable", measuredAt: number = Date.now() / 1000 - 2 * DAY) => ({ profile: "runtime", status: "ok", measured_at: measuredAt, items: [
   { id: "runtime.core", title: "Core", status: "ok", message: "Core available", guide: "", code: null },

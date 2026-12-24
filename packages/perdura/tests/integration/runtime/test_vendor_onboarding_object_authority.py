@@ -7,26 +7,36 @@ No provider, permission resolver, preparation binding or delivery queue is mocke
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import (
+    PARK_PROGRAM,
     describe_context_progress,
+    latest_inference_phase,
+    parked,
     wait_for_context_state,
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ExecutePythonTurn,
+    ProviderRequest,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    configure_local_provider,
     execute_python_turn,
-    scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
@@ -40,16 +50,18 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.messages import EmailDeliveryTarget
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
+from perdura.kernel.context.code_run_state import CodeRunOutcome, InferenceExecution
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
@@ -79,10 +91,47 @@ _INBOUND = (
 ).encode()
 
 
+# The program cites the operator message it answers, read from its input.
+_REQUEST_SLOT = "refs=[request]"
+
+
+def _input_message_id(payload: object) -> str:
+    assert isinstance(payload, dict), payload
+    messages = payload.get("messages") or payload.get("input") or ()
+    for message in reversed(messages):
+        content = message.get("content") if isinstance(message, dict) else None
+        texts = (
+            [content]
+            if isinstance(content, str)
+            else [part.get("text") for part in content or () if isinstance(part, dict)]
+        )
+        for text in reversed(texts):
+            _, marker, body = (text or "").rpartition("[Input]\n")
+            if marker:
+                current, _ = json.JSONDecoder().raw_decode(body.lstrip())
+                return current["message_id"]
+    raise AssertionError("The inference input names no operator message")
+
+
+class _VendorInference(QueuedInferenceServer):
+    """Answer each operator message with its own program, anything else in text.
+
+    A Context may also infer for inputs the test does not script, such as its
+    opening; those end in a reply that calls no tool and spend no program.
+    """
+
+    def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
+        selected = super()._answer_outside_the_script(request)
+        if isinstance(selected, ExecutePythonTurn) and _REQUEST_SLOT in selected.code:
+            cited = f"refs=[{_input_message_id(request.payload)!r}]"
+            return replace(selected, code=selected.code.replace(_REQUEST_SLOT, cited))
+        return selected if selected is not None else "Waiting for another request."
+
+
 def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
     return tuple(
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     )
@@ -146,13 +195,16 @@ async def _accepted_mail(
     await smtp.until(lambda: len(smtp.accepted_messages) == count, what=what)
 
 
-async def _goal(host: LaneHost, owner: str, goal: str, key: str) -> None:
+async def _instruct(host: LaneHost, owner: str, instructions: str, key: str) -> None:
     path = f"/ui-api/v1/contexts/{owner}"
     current = await host.http.get(path)
     assert current.status_code == 200, current.text
     response = await host.http.patch(
         path,
-        json={"expected_revision": current.json()["revision"], "goal": goal},
+        json={
+            "expected_revision": current.json()["revision"],
+            "instructions": instructions,
+        },
         headers=headers(key, key),
     )
     assert response.status_code == 200, response.text
@@ -214,61 +266,61 @@ async def refused_send(**kwargs):
         return failure.error.details["requirements"]
     raise AssertionError("An unauthorized recipient reached its transport")
 """
-    # An open WorkItem with no registered wait does not let suspend park.
-    park = "\nawait onboarding.wait(timeout=86400)\nawait suspend()"
-    return (
-        execute_python_turn(
+    # Each turn ends its inference; the namespace keeps `account`, `original`
+    # and `onboarding`, and the operator's next message starts the next one.
+    park = "\n" + PARK_PROGRAM
+    return {
+        "vendor-kickoff": execute_python_turn(
             "Read supplier materials and connect the mailbox after its card.",
             f"from pathlib import Path\nmaterials = Path({str(folder / 'supplier.txt')!r}).read_text()\nassert 'net thirty' in materials\nprint(materials)\n"
-            + """onboarding = await work.create(goal="Complete vendor onboarding", refs=[me.mailbox[0][0]], done_when=["Supplier correspondence delivered"])
-await onboarding.start()
-connecting = await comms.email.connect("vendor")
-await onboarding.wait(connecting)"""
+            + """onboarding = await work.create(goal="Complete vendor onboarding", refs=[request], done_when=["Supplier correspondence delivered"])
+account = await comms.email.connect("vendor")
+"""
             + park,
         ),
-        execute_python_turn(
+        "vendor-read": execute_python_turn(
             "Read supplier mail and check normalized recipient authority.",
             refused
-            + """account = await connecting.get()
-original = await account.open("INBOX", "7")
-message = await original.get()
+            + """original = await account.open("INBOX", "7")
+message = await original.read()
 assert "return the onboarding" in message["text"]
 first = await refused_send(subject="Onboarding", to="supplier@example.test", body="Ready")
 second = await refused_send(subject="Onboarding", to="SUPPLIER@example.test", body="Ready")
 assert first == second"""
             + park,
         ),
-        execute_python_turn(
+        "vendor-denied": execute_python_turn(
             "An explicit recipient revocation still refuses delivery.",
             'await refused_send(subject="Onboarding", to="supplier@example.test", body="Ready")'
             + park,
         ),
-        execute_python_turn(
+        "vendor-revised-kickoff": execute_python_turn(
             "A revised goal sends only after the blocking rule itself changes.",
             'await account.send(subject="Revised onboarding", to="supplier@example.test", body="Ready")'
             + park,
         ),
-        execute_python_turn(
+        "vendor-supplier-send": execute_python_turn(
             "Reuse supplier authority for a send and a threaded attachment reply.",
             f"""await account.send(subject="Onboarding accepted", to="supplier@example.test", body="Terms accepted")
 await original.reply(body="Signed agreement attached", files=[{str(folder / "agreement.txt")!r}])
 await refused_send(subject="Reviewer evidence", to="supplier@example.test", cc="reviewer@example.test", body="Review", files=[{str(folder / "reviewer-evidence.txt")!r}])"""
             + park,
         ),
-        execute_python_turn(
+        "vendor-reviewer-send": execute_python_turn(
             "Send only when every recipient is authorized.",
             f'await account.send(subject="Reviewer evidence", to="supplier@example.test", cc="reviewer@example.test", body="Review", files=[{str(folder / "reviewer-evidence.txt")!r}])'
             + park,
         ),
-        execute_python_turn(
+        "vendor-finish": execute_python_turn(
             "Complete onboarding after mail acceptance.",
-            "await onboarding.cancel()\nreturn",
+            "await onboarding.cancel()" + park,
         ),
-        execute_python_turn(
-            "A new goal cannot reuse the previous recipient task grant.",
-            'await refused_send(subject="New onboarding", to="supplier@example.test", body="New goal")\nreturn',
+        "vendor-next-kickoff": execute_python_turn(
+            "Later work in this workspace reuses its recipient grant.",
+            'await account.send(subject="New onboarding", to="supplier@example.test", body="Next batch")'
+            + park,
         ),
-    )
+    }
 
 
 def _requirements(card: PostedCommunicationMessage):
@@ -298,9 +350,28 @@ async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextSta
             what=what,
         )
     except AssertionError as error:
+        observed = host_server_state(host.app).services.runtime.resident_state(
+            ContextId(owner)
+        )
         raise AssertionError(
-            f"{what}: {describe_context_progress(host_server_state(host.app).services.runtime.resident_state(ContextId(owner)))}"
+            f"{what}: {describe_context_progress(observed)}; {_code_runs(observed)}"
         ) from error
+
+
+def _code_runs(state: ContextState) -> str:
+    records = {record.claim_id: record for record in state.code_runs.records}
+    return json.dumps(
+        [
+            {
+                "inference": str(
+                    getattr(records.get(item.claim.claim_id), "inference_id", None)
+                ),
+                "outcome": item.outcome.value,
+                "detail": item.detail[-800:],
+            }
+            for item in state.code_runs.settled
+        ]
+    )
 
 
 def _awaiting_operation(state: ContextState, name: str):
@@ -334,19 +405,26 @@ async def _settled(
     *,
     after: ContextState | None = None,
 ) -> ContextState:
-    # A message does not start its run synchronously, so the previous settled run
-    # still satisfies the phase check. `after` requires a Step the message caused.
-    floor = len(after.steps) if after is not None else 0
+    # A message does not start its inference synchronously, so the previous
+    # inference still satisfies the park check. `after` requires a CodeRun the
+    # message caused.
+    floor = len(after.code_runs.settled) if after is not None else 0
     state = await _until(
         host,
         owner,
-        lambda state: bool(state.runs)
+        lambda state: parked(state)
         and len(_cards(state)) == cards
-        and len(state.steps) > floor
-        and state.runs[-1].phase in SETTLED_RUN_PHASES,
+        and len(state.code_runs.settled) > floor,
         what,
     )
-    assert state.runs[-1].phase is RunPhase.WAITING, describe_context_progress(state)
+    # The turn's code ran to its end and the inference ended with it; the
+    # namespace stays for the operator's next message.
+    assert latest_inference_phase(state) is RunPhase.SUCCEEDED, (
+        describe_context_progress(state)
+    )
+    assert state.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED, _code_runs(
+        state
+    )
     return state
 
 
@@ -384,10 +462,13 @@ def _rule_change(block, *, level: str, lifetime: str) -> dict:
 
 
 def _denied_requirement(state: ContextState):
+    # The refusal belongs to the latest settled CodeRun, the turn that just ended.
+    latest = state.code_runs.settled[-1].claim.claim_id
     failures = [
         operation.error
         for operation in state.operations.operations
-        if state.operations.origin_step_id(operation) == state.steps[-1].step_id
+        if isinstance(operation.origin, CodeRunOperationOrigin)
+        and operation.origin.claim_message_id == latest
         and operation.error is not None
         and operation.error.code == "object_permission_denied"
     ]
@@ -423,14 +504,54 @@ async def _continue(host: LaneHost, owner: str, key: str) -> None:
     sent = await host.sdk.channels.send_message(
         SdkContextId(owner),
         ChannelId(str(operator_channel_id(ContextId(owner)))),
-        MessageRequest(message="Continue the vendor onboarding check."),
+        # The key is the message: it selects the program that answers it.
+        MessageRequest(message=key),
         idempotency_key=IdempotencyKey(key),
     )
     assert isinstance(sent, Success), sent
 
 
+def _prepare_after_the_kickoff(
+    host: LaneHost, owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prepare the owner's next inference only once its kickoff was posted.
+
+    That inference works on the revised instructions, and its prompt then
+    already shows the kickoff, which the inference after it answers.
+    """
+
+    runtime = host_server_state(host.app).services.runtime
+    read = ContextRuntimeQueries.inference_execution
+
+    async def read_after_the_kickoff(
+        self: ContextRuntimeQueries, state: ContextState, inference_id: OperationId
+    ) -> InferenceExecution:
+        if str(state.record.context_id) == owner:
+            subscription = runtime.subscribe(state.record.context_id)
+            try:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while not any(
+                        isinstance(message.content, TextMessageContent)
+                        and message.content.text == "vendor-kickoff"
+                        for message in runtime.resident_state(
+                            state.record.context_id
+                        ).communication.messages
+                    ):
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+        return await read(self, state, inference_id)
+
+    monkeypatch.setattr(
+        ContextRuntimeQueries, "inference_execution", read_after_the_kickoff
+    )
+
+
+@pytest.mark.parametrize(
+    "kickoff_shows_early", (False, True), ids=("as-it-comes", "kickoff-shows-early")
+)
 async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kickoff_shows_early: bool
 ) -> None:
     folder = tmp_path / "supplier-materials"
     folder.mkdir()
@@ -442,7 +563,10 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
         ScriptedSMTPServer() as smtp,
         ScriptedIMAPServer(mailbox={7: _INBOUND}, idle_silent=True) as imap,
     ):
-        async with scripted_inference(root, monkeypatch, _script(folder)) as inference:
+        with _VendorInference(()) as inference:
+            for key, turn in _script(folder).items():
+                inference.answer_when(key, turn)
+            await configure_local_provider(root, inference.port, monkeypatch)
             async with open_lane_host(root) as host:
                 created = await host.http.post(
                     "/ui-api/v1/contexts",
@@ -453,7 +577,9 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 owner = created.json()["context_id"]
                 await _select_model(host, owner)
                 await _configure_mail(host, owner, imap, smtp)
-                await _goal(
+                if kickoff_shows_early:
+                    _prepare_after_the_kickoff(host, owner, monkeypatch)
+                await _instruct(
                     host,
                     owner,
                     "Onboard the supplier using its materials and mailbox.",
@@ -555,17 +681,30 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                     ],
                     "vendor-revoke",
                 )
+                # The refusal answered the request that asked; the next one asks
+                # again, and the explicit revocation is the rule it must change.
                 await _continue(host, owner, "vendor-denied")
-                declined = await _settled(
+                revoked_state = await _pending(
                     host,
                     owner,
-                    2,
-                    "revocation and the recorded denial do not open another card",
-                    after=denied,
+                    3,
+                    "the revocation card for the next request",
+                    operation="email.send",
+                )
+                revoked_card = _cards(revoked_state)[-1]
+                assert revoked_card.content.request.waits_for_decision is True
+                assert _requirements(revoked_card) == (supplier_requirement,)
+                [revoked_block] = revoked_card.content.request.blocks
+                assert revoked_block.object == supplier
+                assert revoked_block.level is PermissionLevel.NONE
+                assert smtp.data_exchanges_begun == 0
+                await _answer(host, owner, revoked_card, "deny")
+                declined = await _settled(
+                    host, owner, 3, "a denied revocation card refuses the send"
                 )
                 assert _denied_requirement(declined) == supplier_requirement
                 assert smtp.data_exchanges_begun == 0
-                await _goal(
+                await _instruct(
                     host,
                     owner,
                     "Resume onboarding with revised terms.",
@@ -575,13 +714,9 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 revised_state = await _pending(
                     host,
                     owner,
-                    3,
-                    "the revocation card on the revised goal",
+                    4,
+                    "the revocation card under the revised instructions",
                     operation="email.send",
-                )
-                assert (
-                    revised_state.record.permission_goal_epoch
-                    > declined.record.permission_goal_epoch
                 )
                 assert smtp.data_exchanges_begun == 0
                 revision_card = _cards(revised_state)[-1]
@@ -624,7 +759,7 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                     [_rule_change(block, level="read_write", lifetime="continuing")],
                 )
                 revised = await _settled(
-                    host, owner, 3, "changing the blocking rule continues the send"
+                    host, owner, 4, "changing the blocking rule continues the send"
                 )
                 continued = next(
                     operation
@@ -645,7 +780,7 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 )
                 await _continue(host, owner, "vendor-supplier-send")
                 reviewer_state = await _pending(
-                    host, owner, 4, "the unrelated reviewer card"
+                    host, owner, 5, "the unrelated reviewer card"
                 )
                 await _accepted_mail(
                     host,
@@ -681,7 +816,7 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 assert attachments[0].get_payload(decode=True) == _REPLY_FILE
                 await _answer(host, owner, reviewer_card, "deny")
                 refused = await _settled(
-                    host, owner, 4, "denying the reviewer does not send the evidence"
+                    host, owner, 5, "denying the reviewer does not send the evidence"
                 )
                 assert len(smtp.accepted_messages) == 3
                 await _grant(
@@ -694,7 +829,7 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 authorized = await _settled(
                     host,
                     owner,
-                    4,
+                    5,
                     "the granted reviewer send needs no new card",
                     after=refused,
                 )
@@ -716,38 +851,29 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 assert parts[0].get_filename() == "reviewer-evidence.txt"
                 assert parts[0].get_payload(decode=True) == _BLOCKED_FILE
                 await _continue(host, owner, "vendor-finish")
-                finished = await wait_for_context_state(
+                await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=owner,
-                    predicate=lambda state: state.record.goal_outcome is not None,
-                    what="vendor onboarding goal completion",
+                    predicate=lambda state: run_outcome(state).status
+                    is not RunOutcomeStatus.PENDING,
+                    what="vendor onboarding to return",
                 )
-                assert (
-                    finished.record.permission_goal_epoch
-                    > authorized.record.permission_goal_epoch
-                )
-                await _goal(
+                await _instruct(
                     host, owner, "Onboard another supplier batch.", "vendor-next-goal"
                 )
                 await _continue(host, owner, "vendor-next-kickoff")
-                expired = await _pending(
-                    host, owner, 5, "the expired recipient grant asks again"
+                # The workspace keeps its grants under revised instructions.
+                await _accepted_mail(
+                    host, owner, smtp, 5, what="the later send under the same grant"
                 )
-                assert len(smtp.accepted_messages) == 4
-                expired_card = _cards(expired)[-1]
-                assert expired_card.content.request.blocks == ()
-                [expired_requirement] = _requirements(expired_card)
-                assert expired_requirement.object == supplier
-                await _answer(host, owner, expired_card, "deny")
-                next_goal = await _until(
+                later = await _until(
                     host,
                     owner,
-                    lambda state: state.record.goal_outcome is not None
-                    and len(_cards(state)) == 5,
-                    "new goal refuses the expired recipient grant",
+                    lambda state: run_outcome(state).status
+                    is RunOutcomeStatus.RETURNED,
+                    "the later batch to return",
                 )
-                assert _denied_requirement(next_goal) == supplier_requirement
-                assert len(smtp.accepted_messages) == 4
+                assert len(_cards(later)) == 5
                 model_inputs = json.dumps(inference.received_payloads)
                 assert "net thirty" in model_inputs
                 assert _MAIL_SECRET not in model_inputs

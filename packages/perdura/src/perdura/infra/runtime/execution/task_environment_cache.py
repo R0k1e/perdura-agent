@@ -35,12 +35,16 @@ cancelled for taking long. A waiter polls the lock. A holder that dies releases
 the flock through the operating system and a waiter takes over; a holder that
 is alive but has shown no progress for the window plus a grace is a hung one,
 and the waiter reports it.
+
+A Host that stops cancels its build and leaves no reason behind, so a waiter in
+another Host takes the lock and builds, and so does the next start.
 """
 
 from __future__ import annotations
 
 import fcntl
 import hashlib
+import math
 import os
 import shutil
 import stat
@@ -57,6 +61,7 @@ from typing import IO, TYPE_CHECKING
 import anyio
 import portalocker
 from anyio import CancelScope, to_thread
+from perdura.abi.plugin.provider_stream_liveness import wait_for_provider_stop
 from perdura.infra.config.host_environment import (
     PERDURA_TASK_ENVIRONMENT_CACHE_DIR_ENV,
 )
@@ -704,13 +709,48 @@ async def shared_build[T](
     when it has not moved for the stall window the build is cancelled, which
     kills the uv under it, and the failure is recorded for the waiters queued
     behind it. Any other failure of `build` is recorded and reported the same
-    way. Both leave the lock released.
+    way. Both leave the lock released. The stop of this Host ends the lock wait
+    and the build alike, and is no failure to tell a waiter about.
 
     Raises:
-        TaskEnvironmentUnavailable: the build failed or stalled, or a build
-            this call waited behind failed.
+        TaskEnvironmentUnavailable: the build failed or stalled, a build this
+            call waited behind failed, or this Host stops.
     """
 
+    outcome: list[T] = []
+    failures: list[Exception] = []
+
+    async def build_or_fail(scope: CancelScope) -> None:
+        try:
+            outcome.append(
+                await _locked_build(cache, identity, build, downloads=downloads)
+            )
+        except Exception as error:
+            failures.append(error)
+        scope.cancel()
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(build_or_fail, group.cancel_scope)
+        await wait_for_provider_stop(math.inf)
+        group.cancel_scope.cancel()
+    if outcome:
+        return outcome[0]
+    if failures:
+        raise failures[0]
+    raise TaskEnvironmentUnavailable(
+        "task_environment.shared_cache: the Host stopped before the shared task "
+        "environment was built; "
+        f"cache_key={shared_task_environment_cache_key(identity)}"
+    )
+
+
+async def _locked_build[T](
+    cache: SharedTaskEnvironmentCache,
+    identity: TaskEnvironmentSeedIdentity,
+    build: Callable[[], Awaitable[T]],
+    *,
+    downloads: Path | None,
+) -> T:
     async with cache.build_lock(identity):
         outcome: list[T] = []
         failures: list[Exception] = []
@@ -755,9 +795,11 @@ async def shared_build[T](
             )
         else:
             reason = (
-                "task_environment.shared_cache: the shared task environment "
-                f"build made no progress for {cache.stall_seconds}s and was "
-                f"cancelled; cache_key={key}"
+                "The shared task environment build made no progress for "
+                f"{cache.stall_seconds:g} s and was stopped. The next attempt "
+                "builds it again. If this repeats, check the Host's free disk "
+                "space and its connection to the package index. "
+                f"cache_key={key}"
             )
         cache.record_failure(identity, reason)
         if failures:

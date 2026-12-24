@@ -5,9 +5,10 @@ from __future__ import annotations
 from enum import StrEnum, unique
 
 from perdura.abi.context import ContextRevision
+from perdura.abi.execution.settings_fields import ALWAYS_ALLOW_FIELD, OPERATOR_FIELDS
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.ownership import OwnerScopeKind
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 from pydantic import BaseModel, ConfigDict
 
 
@@ -61,30 +62,23 @@ class DashboardSettingsGroupId(StrEnum):
 class DashboardSettingsFieldKey(StrEnum):
     """One setting the document carries, as section.name."""
 
-    PROFILE_USER_TIMEZONE = "profile.user_timezone"
-    DIAGNOSTICS_TRACE_ENABLED = "diagnostics.trace_enabled"
-    DIAGNOSTICS_RETENTION_MAX_TRACES = "diagnostics.retention_max_traces"
-    DIAGNOSTICS_EVALUATION_PRESET = "diagnostics.evaluation_preset"
-    NOTIFICATIONS_INTERACTION_POPUP_ENABLED = "notifications.interaction_popup_enabled"
-    NOTIFICATIONS_INTERACTION_SOUND_ENABLED = "notifications.interaction_sound_enabled"
-    MODELS_DEFAULT_MODEL_ID = "models.default_model_id"
-    MODELS_MODELS = "models.models"
-    EXECUTION_TEMPERATURE = "execution.temperature"
-    EXECUTION_SEED = "execution.seed"
-    EXECUTION_CONTEXT_BUDGET_MEASURED_FACTOR = (
-        "execution.context_budget_measured_factor"
+    # The settings SETTINGS_FIELDS declares; the members below are not settings.
+    vars().update(
+        {
+            f"{section}_{field.name}".upper(): f"{section}.{field.name}"
+            for section in (
+                "profile",
+                "diagnostics",
+                "notifications",
+                "models",
+                "execution",
+            )
+            for field in OPERATOR_FIELDS
+            if field.group is not None
+            and field.group.section == section
+            and field is not ALWAYS_ALLOW_FIELD
+        }
     )
-    EXECUTION_CONTEXT_BUDGET_ESTIMATED_FACTOR = (
-        "execution.context_budget_estimated_factor"
-    )
-    EXECUTION_CODE_CONTEXT_KEEP_STEPS = "execution.code_context_keep_steps"
-    EXECUTION_OBSERVATION_WINDOW = "execution.observation_window"
-    EXECUTION_OBSERVATION_WINDOW_CEILING = "execution.observation_window_ceiling"
-    EXECUTION_RETRY = "execution.retry"
-    EXECUTION_SANDBOX = "execution.sandbox"
-    EXECUTION_APPROVAL = "execution.approval"
-    EXECUTION_NETWORK = "execution.network"
-    EXECUTION_SUBAGENTS_ENABLED = "execution.subagents_enabled"
     EXECUTION_ALWAYS_ALLOW = "execution.always_allow"
     SECRETS_LOCATORS = "secrets.locators"  # pragma: allowlist secret
     SYSTEM_REPO_ROOT = "system.repo_root"
@@ -141,7 +135,7 @@ class DashboardScopedSettingsDocumentView(BaseModel):
 
     scope: OwnerScopeKind
     context_id: ContextId | None = None
-    run_id: RunId | None = None
+    inference_id: InferenceAddress | None = None
     lineage: tuple[ContextRevision, ...] = ()
     revision: int | None = None
     read_only: bool = False

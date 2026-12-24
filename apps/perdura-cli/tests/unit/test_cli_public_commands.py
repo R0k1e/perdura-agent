@@ -67,6 +67,7 @@ def test_cli_help_invalid_command_and_status_are_publicly_stable(
     assert set(registered.commands) == {
         "dashboard",
         "api-token",
+        "plugin-deps",
         "start",
         "stop",
         "run",
@@ -94,8 +95,15 @@ def test_cli_help_invalid_command_and_status_are_publicly_stable(
     assert cli_entrypoint.main(["acp-export", "--help"]) != 0
     assert cli_entrypoint.main(["diagnose", "--help"]) != 0
 
-    monkeypatch.setattr(cli_status, "run_status", lambda *, port, json_output: port)
-    assert cli_entrypoint.main(["status", "--port", "8123"]) == 8123
+    ports: list[int | None] = []
+
+    def capture_port(*, port: int | None) -> None:
+        ports.append(port)
+        raise typer.Exit(7)
+
+    monkeypatch.setattr(cli_status, "read_cli_status_snapshot", capture_port)
+    assert cli_entrypoint.main(["status", "--port", "8123"]) == 7
+    assert ports == [8123]
     assert cli_entrypoint.main(["status", "--diagnose"]) != 0
 
 
@@ -255,12 +263,12 @@ def test_local_command_observes_the_bound_global_instance(
 ) -> None:
     observed_paths: list[PerduraPaths] = []
 
-    def capture_status(*, port: int, json_output: bool) -> int:
-        del port, json_output
+    def capture_status(*, port: int | None) -> None:
+        del port
         observed_paths.append(resolve_perdura_paths())
-        return 0
+        raise typer.Exit(0)
 
-    monkeypatch.setattr(cli_status, "run_status", capture_status)
+    monkeypatch.setattr(cli_status, "read_cli_status_snapshot", capture_status)
 
     assert (
         cli_entrypoint.main(["--instance", str(tmp_path / "instance"), "status"]) == 0
@@ -329,7 +337,7 @@ def test_cli_start_passes_a_stdin_lifeline_on_to_the_host(
     ] == [(True, True)]
 
 
-def _checkout_plan(checkout: Path, *, git: str) -> cli.CliUpdatePlan:
+def _checkout_plan(checkout: Path, *, git: str) -> cli_update.CliUpdatePlan:
     manifest = checkout / "packages" / "perdura" / "pyproject.toml"
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(
@@ -338,7 +346,7 @@ def _checkout_plan(checkout: Path, *, git: str) -> cli.CliUpdatePlan:
     bash = shutil.which("bash")
     if bash is None:
         raise RuntimeError("CLI update behavior test requires bash")
-    return cli.CliUpdatePlan(
+    return cli_update.CliUpdatePlan(
         label="test-update",
         summary="Execute the test update.",
         checkout=SourceCheckout(root=checkout, git=git, bash=bash),
@@ -384,19 +392,19 @@ def test_cli_update_check_and_cancel_are_observable(
     if git is None:
         raise RuntimeError("CLI update behavior test requires git")
     plan = _checkout_plan(tmp_path, git=git)
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
         "build_cli_product_update_summary",
         lambda **_kwargs: _summary(ProductUpdateStatus.AVAILABLE),
     )
-    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: plan)
+    monkeypatch.setattr(cli_update, "resolve_cli_update_plan", lambda: plan)
 
     assert cli_entrypoint.main(["update", "--check"]) == 0
     check_output = capsys.readouterr().out
     assert "Chosen path: test-update" in check_output
 
-    monkeypatch.setattr(cli.typer, "confirm", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(cli_update.typer, "confirm", lambda *_args, **_kwargs: False)
     assert cli_entrypoint.main(["update"]) == 1
     assert cli_entrypoint.main(["update", "--rollback"]) == 1
 
@@ -411,7 +419,7 @@ def test_current_installation_reports_status_without_upgrade_steps(
     git = shutil.which("git")
     assert git is not None
     plan = _checkout_plan(tmp_path, git=git)
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(cli_update, "installed_dashboard_issue", lambda: None)
     monkeypatch.setattr(
         cli_update,
@@ -420,7 +428,7 @@ def test_current_installation_reports_status_without_upgrade_steps(
             update={"latest_product_version": "1.0.0"}
         ),
     )
-    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: plan)
+    monkeypatch.setattr(cli_update, "resolve_cli_update_plan", lambda: plan)
 
     assert cli_entrypoint.main(["update", *options]) == 0
     output = capsys.readouterr().out
@@ -439,8 +447,8 @@ def test_cli_update_check_unknown_exits_nonzero_without_an_upgrade_path(
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PERDURA_INSTANCE_DIR", str(tmp_path / "instance"))
-    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: None)
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(cli_update, "resolve_cli_update_plan", lambda: None)
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
         "build_cli_product_update_summary",
@@ -467,8 +475,8 @@ def test_cli_update_check_unpublished_exits_zero_without_an_upgrade_path(
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PERDURA_INSTANCE_DIR", str(tmp_path / "instance"))
-    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: None)
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "0.1.0")
+    monkeypatch.setattr(cli_update, "resolve_cli_update_plan", lambda: None)
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "0.1.0")
     unpublished = _summary(ProductUpdateStatus.UNPUBLISHED)
     unpublished = unpublished.model_copy(update={"latest_product_version": None})
     monkeypatch.setattr(
@@ -532,8 +540,10 @@ def test_source_update_uses_the_installer_interface_and_preserves_diagnostics(
     package_manifest = checkout / "packages/perdura/pyproject.toml"
     package_manifest.parent.mkdir(parents=True, exist_ok=True)
     package_manifest.touch()
-    monkeypatch.setattr(cli, "__file__", str(checkout / "apps/perdura-cli/app.py"))
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(
+        cli_update, "__file__", str(checkout / "apps/perdura-cli/app.py")
+    )
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
         "build_cli_product_update_summary",
@@ -553,8 +563,8 @@ def test_update_outside_a_checkout_uses_guided_instructions(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(cli, "__file__", "/outside-perdura-checkout/app.py")
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(cli_update, "__file__", "/outside-perdura-checkout/app.py")
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
         "build_cli_product_update_summary",
@@ -587,12 +597,12 @@ def test_update_preserves_a_failed_step_exit_status(
     failing_git.chmod(0o755)
     monkeypatch.setenv("PERDURA_INSTANCE_DIR", str(tmp_path / "instance"))
     plan = _checkout_plan(checkout, git=str(failing_git))
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
         "build_cli_product_update_summary",
         lambda **_kwargs: _summary(ProductUpdateStatus.AVAILABLE),
     )
-    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: plan)
+    monkeypatch.setattr(cli_update, "resolve_cli_update_plan", lambda: plan)
 
     assert cli_entrypoint.main(["update", "--yes"]) == 46

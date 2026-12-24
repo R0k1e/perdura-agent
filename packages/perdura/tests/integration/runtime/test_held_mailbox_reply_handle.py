@@ -1,61 +1,37 @@
-"""A mailbox reply Handle held in a variable still replies one Step later.
-
-`me` is rebound every Step, so the mailbox items an Agent reads are rebuilt from
-their private bindings each time. What the Agent keeps is an ordinary namespace
-variable, and the question this answers is whether that variable is still a
-working reply Handle after the Step whose mailbox produced it has ended. The
-answer is only observable end to end: the reply is a real Message posted through
-a real sandbox to a real channel, threaded under the inbound message the Handle
-was derived from.
-"""
+"""A reply Handle held in an Agent variable can answer across CodeRuns."""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_contextdir_file
-from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
-from perdura.abi.execution.run_phase import RunPhase
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.plugin.permission import (
-    PermissionRulesDraft,
-)
-from perdura.primitive.identities import (
-    ContextId as RuntimeContextId,
-)
-from perdura.sdk import (
-    ChannelId,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    ContextId,
-    IdempotencyKey,
-    MessageRequest,
-)
-from perdura.sdk._generated.models import ChannelTextMessageData
-from returns.result import Success
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.primitive.identities import ContextId
 
-_OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
+pytestmark = pytest.mark.contract_family("runtime.mailbox")
 
+_INBOUND_TEXT = "Operator message whose reply Handle must outlive its CodeRun."
+_FIRST_REPLY = "First reply, sent in the code that received the message."
+_LATER_REPLY = "Second reply, sent one CodeRun later from the same held Handle."
 
-_INBOUND_TEXT = "Operator message whose reply Handle must outlive its own Step."
-_FIRST_REPLY = "First reply, sent in the Step that received the message."
-_LATER_REPLY = "Second reply, sent one Step later from the same held Handle."
+_FIND_REQUEST = f"""page = await me.dashboard.messages(limit=10)
+request = next(row for row in page["messages"]
+               if row["data"].get("text") == {_INBOUND_TEXT!r})
+request_id = request["message_id"]
+"""
 
-_WAIT_FOR_THE_OPERATOR = execute_python_turn(
-    "Waiting for one operator Message.",
-    """await suspend()""",
-)
-
-_HOLD_AND_REPLY = execute_python_turn(
+_HOLD_AND_REPLY = code_tool_turn(
     "Replying and retaining the reply Handle.",
-    f"""request_mailbox_item = me.mailbox[me.step][0]
-held_reply_handle = request_mailbox_item.handle
+    _FIND_REQUEST
+    + f"""held_reply_handle = me.get(request_id)
 forged_reply_refused = False
 forged_reply = type(held_reply_handle)(channel_id=held_reply_handle.channel_id, owner_context_id=held_reply_handle.owner_context_id, reply_to_message_id="not-a-held-user-anchor")
 try:
@@ -65,9 +41,8 @@ except Exception:
 first_receipt = await held_reply_handle.reply({_FIRST_REPLY!r})""",
 )
 
-# A later Step. `held_reply_handle` is never re-derived from `me.mailbox`.
-_REUSE_THE_HELD_HANDLE = execute_python_turn(
-    "Reusing the Handle held from the previous Step.",
+_REUSE_THE_HELD_HANDLE = code_tool_turn(
+    "Reusing the Handle held from the previous CodeRun.",
     f"""second_receipt = await held_reply_handle.reply({_LATER_REPLY!r})
 report = {{
     "handle_type": type(held_reply_handle).__name__,
@@ -79,167 +54,87 @@ report = {{
 }}
 from pathlib import Path
 import json
-(Path(me.agentdir) / "report.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+(Path(me.agentdir) / "report.json").write_text(json.dumps(report), encoding="utf-8")""",
 )
 
-_ITEM_REPLY_PROGRAM = execute_python_turn(
-    "Replying on the mailbox item itself.",
-    f"""request_mailbox_item = me.mailbox[me.step][0]
-receipt = await request_mailbox_item.reply({_FIRST_REPLY!r})
-return True""",
+_DIRECT_REPLY = code_tool_turn(
+    "Replying on the Handle resolved from the inbound message.",
+    _FIND_REQUEST + f"receipt = await me.get(request_id).reply({_FIRST_REPLY!r})",
 )
 
 
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_held_mailbox_reply_handle_still_replies_one_step_later(
-    host: LaneHost,
-    lane_inference: QueuedInferenceServer,
+@pytest.mark.anyio
+async def test_a_held_reply_handle_still_replies_one_code_run_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _held_inference = lane_inference.load(
-        (
-            _WAIT_FOR_THE_OPERATOR,
-            _HOLD_AND_REPLY,
-            _REUSE_THE_HELD_HANDLE,
-        )
-    )
-    state = host_server_state(host.app)
-    started_result = await host.sdk.contexts.create(
-        ContextCreateRequest(
-            goal="hold one mailbox reply Handle across a Step boundary",
-            spec=ContextCreateSpec(
-                model_id="fake-model",
-                mcp_servers=(),
-            ),
-        ),
-        idempotency_key=IdempotencyKey("run:held-mailbox-handle"),
-    )
-    assert isinstance(started_result, Success), started_result
-    started = started_result.unwrap()
-
-    await host.on_loop(
-        wait_for_context_state,
-        state,
-        context_id=started.context_id,
-        predicate=lambda snapshot: any(
-            run.phase is RunPhase.WAITING for run in snapshot.runs
-        ),
-        what="the Context execution to suspend",
-    )
-    sent_result = await host.sdk.channels.send_message(
-        ContextId(started.context_id),
-        ChannelId(started.channel_id),
-        MessageRequest(message=_INBOUND_TEXT),
-        idempotency_key=IdempotencyKey("held-mailbox-handle-inbound"),
-    )
-    assert isinstance(sent_result, Success), sent_result
-    inbound_message_id = str(sent_result.unwrap().message_id)
-
-    run_result = await wait_for_context_result(host.sdk, ContextId(started.context_id))
-    assert isinstance(run_result, Success), run_result
-    run = run_result.unwrap()
-    messages_result = await host.sdk.channels.list_messages(
-        ContextId(started.context_id),
-        ChannelId(started.channel_id),
-        limit=200,
-    )
-    assert isinstance(messages_result, Success), messages_result
-    reply_texts = [
-        message.data.text
-        for message in messages_result.unwrap().messages
-        if isinstance(message.data, ChannelTextMessageData)
-        and message.meta.sender_endpoint_id
-        == str(context_endpoint_id(RuntimeContextId(started.context_id)))
-    ]
-
-    assert reply_texts == [_LATER_REPLY, _FIRST_REPLY]
-
-    assert run.status is ContextGoalStatus.RETURNED, (
-        f"location=test_held_mailbox_reply_handle cause=the run did not succeed, so the held Handle never sent context=outcome={run.status!r} error={run.error!r} output={run.output!r}"
-    )
-
-    report = json.loads(
-        await host.read(
-            read_test_contextdir_file,
-            RuntimeContextId(run.context_id),
-            "report.json",
-        )
-    )
-
-    assert report["handle_type"] == "UserChannelReplyHandle", report
-
-    assert report["forged_reply_refused"] is True, report
-
-    assert report["reply_to_message_id"] == inbound_message_id, (
-        f"location=test_held_mailbox_reply_handle cause=the held Handle lost the reply anchor of the message that produced it context=held_anchor={report['reply_to_message_id']!r} inbound_message_id={inbound_message_id!r}"
-    )
-
-    assert report["first_message_id"] != report["second_message_id"], (
-        f"location=test_held_mailbox_reply_handle cause=the later Step reused the earlier receipt instead of sending context=output={report!r}"
-    )
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (_HOLD_AND_REPLY, _REUSE_THE_HELD_HANDLE, "Both replies sent."),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            inbound = await post_directed_message(host, context, _INBOUND_TEXT)
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    note.text == "Both replies sent." for note in state.code_runs.notes
+                ),
+                what="both CodeRuns using the anchored Handle to settle",
+            )
+            assert len(observed.code_runs.settled) == 2
+            assert all(
+                settled.outcome is CodeRunOutcome.SUCCEEDED
+                for settled in observed.code_runs.settled
+            )
+            endpoint = context_endpoint_id(ContextId(context))
+            replies = [
+                message
+                for message in observed.communication.all_messages()
+                if message.sender_endpoint_id == endpoint
+            ]
+            assert [getattr(message.content, "text", None) for message in replies] == [
+                _FIRST_REPLY,
+                _LATER_REPLY,
+            ]
+            assert all(str(message.reply_to) == inbound for message in replies)
+            report = json.loads(
+                await host.read(
+                    read_test_contextdir_file, ContextId(context), "report.json"
+                )
+            )
+            assert report["handle_type"] == "ChannelHandle"
+            assert report["forged_reply_refused"] is True
+            assert report["reply_to_message_id"] == inbound
+            assert report["channel_id"] == str(replies[0].channel_id)
+            assert report["first_message_id"] == str(replies[0].message_id)
+            assert report["second_message_id"] == str(replies[1].message_id)
 
 
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_communication_mailbox_item_reply_posts(
-    host: LaneHost,
-    lane_inference: QueuedInferenceServer,
+@pytest.mark.anyio
+async def test_the_handle_resolved_from_an_inbound_message_replies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """await me.mailbox[step][i].reply(...) posts through the anchored Handle."""
-
-    _inference = lane_inference.load(
-        (
-            _WAIT_FOR_THE_OPERATOR,
-            _ITEM_REPLY_PROGRAM,
-        )
-    )
-    state = host_server_state(host.app)
-    started_result = await host.sdk.contexts.create(
-        ContextCreateRequest(
-            goal="reply on the mailbox item itself",
-            spec=ContextCreateSpec(
-                model_id="fake-model",
-                mcp_servers=(),
-            ),
-        ),
-        idempotency_key=IdempotencyKey("run:mailbox-item-reply"),
-    )
-    assert isinstance(started_result, Success), started_result
-    started = started_result.unwrap()
-
-    await host.on_loop(
-        wait_for_context_state,
-        state,
-        context_id=started.context_id,
-        predicate=lambda snapshot: any(
-            run.phase is RunPhase.WAITING for run in snapshot.runs
-        ),
-        what="the Context execution to suspend",
-    )
-    sent_result = await host.sdk.channels.send_message(
-        ContextId(started.context_id),
-        ChannelId(started.channel_id),
-        MessageRequest(message=_INBOUND_TEXT),
-        idempotency_key=IdempotencyKey("mailbox-item-reply-inbound"),
-    )
-    assert isinstance(sent_result, Success), sent_result
-
-    run_result = await wait_for_context_result(host.sdk, ContextId(started.context_id))
-    assert isinstance(run_result, Success), run_result
-    run = run_result.unwrap()
-    messages_result = await host.sdk.channels.list_messages(
-        ContextId(started.context_id),
-        ChannelId(started.channel_id),
-        limit=200,
-    )
-
-    assert run.status is ContextGoalStatus.RETURNED, run.error
-    assert isinstance(messages_result, Success), messages_result
-    posted_texts = [
-        message.data.text
-        for message in messages_result.unwrap().messages
-        if isinstance(message.data, ChannelTextMessageData)
-    ]
-    assert _FIRST_REPLY in posted_texts
-
-
-pytestmark = pytest.mark.contract_family("runtime.mailbox")
+    async with scripted_inference(
+        tmp_path, monkeypatch, (_DIRECT_REPLY, "Reply sent.")
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            inbound = await post_directed_message(host, context, _INBOUND_TEXT)
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    note.text == "Reply sent." for note in state.code_runs.notes
+                ),
+                what="the CodeRun that answered the incoming message to settle",
+            )
+            (settled,) = observed.code_runs.settled
+            assert settled.outcome is CodeRunOutcome.SUCCEEDED
+            (reply,) = [
+                message
+                for message in observed.communication.all_messages()
+                if str(message.reply_to) == inbound
+            ]
+            assert getattr(reply.content, "text", None) == _FIRST_REPLY

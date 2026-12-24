@@ -29,14 +29,14 @@ async function settle() {
   if (client !== undefined) await untilSettled(client);
 }
 
-async function render(grants: ContextResourceGrantOutput[] = [], failures = 0, runId: string | null = null, readOnly = false, resource: ResourceAccessSelection = { kind: "memory" }, directoryFailure = false) {
+async function render(grants: ContextResourceGrantOutput[] = [], failures = 0, inferenceId: string | null = null, readOnly = false, resource: ResourceAccessSelection = { kind: "memory" }, directoryFailure = false) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   Element.prototype.scrollIntoView = vi.fn();
   let current: DashboardContextResourceGrantsViewOutput = { context_id: "source", revision: 17, read_only: readOnly, resource_grants: grants };
   const patches: Array<{ url: string; body: unknown; key: string | null }> = [];
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).endsWith("/workspaces") && directoryFailure) return Response.json({ detail: "Directory unavailable" }, { status: 503 });
-    if (String(input).endsWith("/workspaces")) return Response.json({ observed_at: 1, items: ["reader", "source"].map((context_id) => ({ context_id, title: context_id === "reader" ? "Reader work" : "Source work", availability: "available", goal: "", lifecycle: "open", layer: "workspace", parent_context_id: null, revision: 1 })) });
+    if (String(input).endsWith("/workspaces")) return Response.json({ observed_at: 1, items: ["reader", "source"].map((context_id) => ({ context_id, title: context_id === "reader" ? "Reader work" : "Source work", availability: "available", instructions: "", lifecycle: "open", layer: "workspace", parent_context_id: null, revision: 1 })) });
     if (init?.method === "PATCH") {
       const rawBody: unknown = JSON.parse(String(init.body));
       const body = ContextResourceGrantsPatchRequest.parse(rawBody);
@@ -52,7 +52,7 @@ async function render(grants: ContextResourceGrantOutput[] = [], failures = 0, r
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  await act(async () => root?.render(<QueryClientProvider client={queryClient}><ResourceAccess target={{ connectionId: "remote", contextId: "source", runId }} resource={resource} /></QueryClientProvider>));
+  await act(async () => root?.render(<QueryClientProvider client={queryClient}><ResourceAccess target={{ connectionId: "remote", contextId: "source", inferenceId }} resource={resource} /></QueryClientProvider>));
   await settle();
   const setReadOnly = async () => {
     current = { ...current, read_only: true };

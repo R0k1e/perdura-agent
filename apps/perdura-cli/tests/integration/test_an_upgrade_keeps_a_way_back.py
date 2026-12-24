@@ -7,24 +7,38 @@ upgrade rewrites the stores and then raises, its Host starts but a Context
 cannot open, or its installer fails -- and the update must restore the stores,
 return to the old commit and start the old build on them. A working new build is confirmed and keeps its predecessor
 recorded, which `--rollback` returns to on the current data.
+
+A Context that was already unreadable before the update does not fail it and is
+named with its cause; one that the new build makes unreadable does.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shlex
+import shutil
 import socket
 import sqlite3
 import sys
 import time
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 
 import anyio
+import portalocker
 import pytest
+from helpers.first_version_store import (
+    remove_grounded_write_projection,
+    remove_pending_event_projection,
+    remove_work_terminal_projection,
+)
 from helpers.queued_inference import reserve_local_port
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import (
@@ -34,15 +48,16 @@ from helpers.subprocess_environment import (
 from perdura import __main__ as cli_entrypoint
 from perdura.abi.execution.process_environment import PERDURA_DASHBOARD_PORT_ENV
 from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
-from perdura.cli import app as cli
 from perdura.cli import version_switch
-from perdura.cli.composition import status as cli_status
 from perdura.cli.composition import update as cli_update
 from perdura.cli.version_switch import PREVIOUS_VERSION_REF
 from perdura.contracts.update_surface import ProductUpdateStatus
 from perdura.infra.persistence.instance.store_layout import (
     instance_message_log_path,
     instance_upgrade_snapshot_root,
+)
+from perdura.infra.persistence.message_log.format_identity import (
+    PERSISTENCE_FORMAT_REVISION,
 )
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
@@ -58,6 +73,8 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("cli.public")
 
 _OBSERVATION_WINDOW_CEILING = 40
+# The revision the grounded write upgrade starts from.
+_BEFORE_GROUNDED_WRITES = 4
 _GIT_IDENTITY = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
 
 _INSTALLER = """#!/usr/bin/env bash
@@ -121,6 +138,49 @@ async def refuse_to_open(cls, path, **kwargs):
     return await original_open(path, **kwargs)
 
 SQLiteMessageLog.open_with_state = classmethod(refuse_to_open)
+
+from perdura.__main__ import main
+
+raise SystemExit(main())
+"""
+
+
+def _damage_bytes(store: Path) -> None:
+    store.write_bytes(b"not a store" * 99)
+
+
+def _damage_record(store: Path) -> None:
+    with closing(sqlite3.connect(store)) as connection, connection:
+        changed = connection.execute(
+            "UPDATE actor_state_record SET payload_json = '{}' "
+            # Endpoints are stored under `context.channel` since revision 6
+            # and under their own partition before it.
+            "WHERE partition IN ('context.channel', 'context.communication_endpoint')"
+        )
+        assert changed.rowcount
+
+
+def _remove(store: Path) -> None:
+    store.unlink()
+
+
+_DAMAGES = pytest.mark.parametrize("damage", [_damage_bytes, _damage_record, _remove])
+
+
+def _damaging_launcher(damage: Callable[[Path], None]) -> str:
+    """A new build that damages every Context store before its Host opens them."""
+
+    return f"""#!{sys.executable}
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+{inspect.getsource(damage)}
+
+instance = Path(sys.argv[sys.argv.index("--instance") + 1])
+for store in instance.glob("contexts/*/domain.db"):
+    {damage.__name__}(store)
 
 from perdura.__main__ import main
 
@@ -225,12 +285,13 @@ def _recorded_previous_version(checkout: Path) -> str | None:
     return completed.stdout.decode().strip() or None
 
 
-@pytest.fixture
-def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFixture:
-    origin = tmp_path / "origin.git"
-    _git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main", str(origin))
-    publisher = tmp_path / "publisher"
-    _git(tmp_path, "clone", "--quiet", str(origin), str(publisher))
+def _build_source_template(root: Path) -> str:
+    """An installed checkout, its publisher and an Instance that has started once."""
+
+    origin = root / "origin.git"
+    _git(root, "init", "--quiet", "--bare", "--initial-branch=main", str(origin))
+    publisher = root / "publisher"
+    _git(root, "clone", "--quiet", str(origin), str(publisher))
     old_revision = _commit(
         publisher,
         {
@@ -241,8 +302,8 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         },
         "Old build",
     )
-    checkout = tmp_path / "checkout"
-    _git(tmp_path, "clone", "--quiet", str(origin), str(checkout))
+    checkout = root / "checkout"
+    _git(root, "clone", "--quiet", str(origin), str(checkout))
     anyio.run(
         partial(
             anyio.run_process,
@@ -251,7 +312,7 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         )
     )
 
-    instance = tmp_path / "instance"
+    instance = root / "instance"
     returncode, _stdout, stderr = _run_perdura(
         instance,
         "settings",
@@ -260,8 +321,6 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         str(_OBSERVATION_WINDOW_CEILING),
     )
     assert returncode == 0, stderr
-    port = str(reserve_local_port())
-    monkeypatch.setenv(PERDURA_DASHBOARD_PORT_ENV, port)
     # The first start creates the Personal Context, so every switch below has
     # a Context to open.
     returncode, stdout, stderr = _run_perdura(
@@ -269,12 +328,54 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         "start",
         "--no-open",
         "--check-and-stop",
-        environment=host_subprocess_environment(PERDURA_DASHBOARD_PORT=port),
+        environment=host_subprocess_environment(
+            PERDURA_DASHBOARD_PORT=str(reserve_local_port())
+        ),
     )
     assert returncode == 0, stderr
     assert json.loads(stdout.splitlines()[-1])["opened"]
-    monkeypatch.setattr(cli, "__file__", str(checkout / "apps/perdura-cli/app.py"))
-    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    return old_revision
+
+
+@pytest.fixture(scope="session")
+def source_template(
+    tmp_path_factory: pytest.TempPathFactory, testrun_uid: str
+) -> tuple[Path, str]:
+    """The template every worker of this run copies, built by the first to ask."""
+
+    base = tmp_path_factory.getbasetemp()
+    if base.name.startswith("popen-gw"):
+        base = base.parent
+    root = base / f"upgrade-template-{testrun_uid}"
+    revision = root / "old-revision"
+    with portalocker.Lock(
+        f"{root}.lock", mode="a", timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
+    ):
+        if not revision.is_file():
+            shutil.rmtree(root, ignore_errors=True)
+            root.mkdir()
+            revision.write_text(_build_source_template(root))
+    return root, revision.read_text()
+
+
+@pytest.fixture
+def source_fixture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source_template: tuple[Path, str],
+) -> SourceFixture:
+    template, old_revision = source_template
+    shutil.copytree(template, tmp_path, symlinks=True, dirs_exist_ok=True)
+    publisher = tmp_path / "publisher"
+    checkout = tmp_path / "checkout"
+    for clone in (publisher, checkout):
+        _git(clone, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
+    instance = tmp_path / "instance"
+    monkeypatch.setenv(PERDURA_DASHBOARD_PORT_ENV, str(reserve_local_port()))
+    monkeypatch.setattr(
+        cli_update, "__file__", str(checkout / "apps/perdura-cli/app.py")
+    )
+    monkeypatch.setattr(cli_update, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
         "build_cli_product_update_summary",
@@ -342,6 +443,181 @@ def test_a_failed_upgrade_restores_the_stores_and_the_old_build(
     assert refused_context is (build is NewBuild.CONTEXT_CANNOT_OPEN)
 
 
+def _context_store(instance: Path) -> Path:
+    (store,) = instance.glob("contexts/*/domain.db")
+    return store
+
+
+def _stored(store: Path) -> bytes | None:
+    return store.read_bytes() if store.exists() else None
+
+
+@_DAMAGES
+def test_a_context_damaged_before_an_update_does_not_stop_it(
+    source_fixture: SourceFixture,
+    damage: Callable[[Path], None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store = _context_store(source_fixture.instance)
+    damage(store)
+    before = _stored(store)
+    new_revision = _commit(
+        source_fixture.publisher,
+        {"launcher": _WORKING_LAUNCHER + "# new build\n"},
+        "New build",
+    )
+
+    assert _update(source_fixture) == 0
+
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == new_revision
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    (warning,) = (
+        line
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("Warning: Context ")
+    )
+    context_id = warning.split()[2]
+    assert sha256(context_id.encode()).hexdigest() == store.parent.name
+    assert warning.partition("Cause: ")[2]
+    assert _stored(store) == before
+
+
+@_DAMAGES
+def test_a_context_the_update_damages_fails_it_and_is_restored(
+    source_fixture: SourceFixture, damage: Callable[[Path], None]
+) -> None:
+    _commit(
+        source_fixture.publisher, {"launcher": _damaging_launcher(damage)}, "New build"
+    )
+
+    assert _update(source_fixture) != 0
+
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    returncode, stdout, stderr = _run_perdura(
+        source_fixture.instance,
+        "start",
+        "--no-open",
+        "--check-and-stop",
+        "--port",
+        "0",
+        environment=host_subprocess_environment(),
+    )
+    assert returncode == 0, stderr
+    report = json.loads(stdout.splitlines()[-1])
+    assert report["opened"]
+    assert not report["already_unreadable"]
+
+
+def test_damage_from_before_does_not_hide_a_context_the_new_build_cannot_open(
+    source_fixture: SourceFixture,
+) -> None:
+    """The new build refuses the Context for another reason than its damage."""
+
+    _damage_record(_context_store(source_fixture.instance))
+    _commit(
+        source_fixture.publisher,
+        _new_build_files(NewBuild.CONTEXT_CANNOT_OPEN),
+        "New build",
+    )
+
+    assert _update(source_fixture) != 0
+
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    # The old build is confirmed on the restored store with its old damage.
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+
+def _previous_format(store: Path) -> None:
+    """A store the update upgrades: its steps rewrite what they read.
+
+    It is marked before grounded write versions; the later steps rebuild the
+    projections removed here.
+    """
+
+    with closing(sqlite3.connect(store)) as connection, connection:
+        remove_grounded_write_projection(connection)
+        remove_pending_event_projection(connection)
+        remove_work_terminal_projection(connection)
+        connection.execute(f"PRAGMA user_version = {_BEFORE_GROUNDED_WRITES}")
+
+
+# The last upgrade step of the new build fails on every Context store.
+_FAILING_CONTEXT_STEP_LAUNCHER = f"""#!{sys.executable}
+from perdura.infra.persistence.context.layout import is_context_store_directory
+from perdura.infra.persistence.message_log import generation_materialization
+
+original_apply = generation_materialization.apply_generation_plan
+
+
+def apply_then_fail(target, plan):
+    if is_context_store_directory(target.parents[2], target.parent):
+        raise ValueError("fixture upgrade step failed on a Context store")
+    original_apply(target, plan)
+
+
+generation_materialization.apply_generation_plan = apply_then_fail
+
+from perdura.__main__ import main
+
+raise SystemExit(main())
+"""
+
+
+def test_a_context_that_cannot_be_upgraded_because_of_earlier_damage_passes(
+    source_fixture: SourceFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same failing step as below; only the earlier damage differs."""
+
+    store = _context_store(source_fixture.instance)
+    _previous_format(store)
+    _damage_record(store)
+    before = _stored(store)
+    new_revision = _commit(
+        source_fixture.publisher,
+        {"launcher": _FAILING_CONTEXT_STEP_LAUNCHER},
+        "New build",
+    )
+
+    assert _update(source_fixture) == 0
+
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == new_revision
+    assert any(
+        line.startswith("Warning: Context ")
+        for line in capsys.readouterr().err.splitlines()
+    )
+    assert _stored(store) == before
+
+
+def test_an_upgrade_step_that_fails_on_a_healthy_context_fails_the_update(
+    source_fixture: SourceFixture,
+) -> None:
+    _previous_format(_context_store(source_fixture.instance))
+    _commit(
+        source_fixture.publisher,
+        {"launcher": _FAILING_CONTEXT_STEP_LAUNCHER},
+        "New build",
+    )
+
+    assert _update(source_fixture) != 0
+
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    # The old build upgraded the restored store and confirmed it.
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    with closing(sqlite3.connect(_context_store(source_fixture.instance))) as store:
+        (revision,) = store.execute("PRAGMA user_version").fetchone()
+    assert revision == PERSISTENCE_FORMAT_REVISION
+
+
 def test_a_confirmed_upgrade_drops_its_snapshot_and_rollback_returns(
     source_fixture: SourceFixture,
 ) -> None:
@@ -394,6 +670,46 @@ def test_current_upstream_skips_snapshot_and_installer(
         == source_fixture.old_revision
     )
     assert _recorded_previous_version(source_fixture.checkout) is None
+
+
+def test_an_update_ends_when_the_git_server_does_not_answer(
+    source_fixture: SourceFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    git = shutil.which("git")
+    assert git is not None
+    silent = tmp_path / "silent-server" / "git"
+    silent.parent.mkdir()
+    silent.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" ls-remote "*) trap "" TERM; exec sleep 600 ;; esac\n'
+        f'exec {shlex.quote(git)} "$@"\n'
+    )
+    silent.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{silent.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(cli_update, "installed_dashboard_issue", lambda: None)
+    fail_after = anyio.fail_after
+    limits: list[float] = []
+
+    def end_a_network_read_early(limit: float):
+        limits.append(limit)
+        return fail_after(0.5 if limit > limits[0] else limit)
+
+    monkeypatch.setattr(anyio, "fail_after", end_a_network_read_early)
+    returncode = _update(source_fixture)
+    monkeypatch.setattr(anyio, "fail_after", fail_after)
+
+    assert returncode == 1
+    reported = capsys.readouterr().err
+    assert f"git ls-remote did not answer within {max(limits):.0f} s" in reported
+    assert "Nothing was changed." in reported
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
 
 
 def test_a_stale_dashboard_is_reinstalled_at_the_same_revision(

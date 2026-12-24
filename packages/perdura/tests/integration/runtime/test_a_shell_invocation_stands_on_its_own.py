@@ -39,22 +39,22 @@ pytestmark = pytest.mark.contract_family("runtime.shell")
 _CANCEL_PROGRAM = execute_python_turn(
     "Cancel an external invocation and keep using its own session.",
     """session = await shell.new_session()
-exported = await session.spawn(["export", "KEPT=session-value"])
-await exported.get()
-running = await session.spawn(["sleep", "30"], timeout=None)
-queued = await session.spawn(["bash", "-c", "printf '%s' \\"$KEPT\\""])
+exported = session.spawn(["export", "KEPT=session-value"])
+await exported
+running = session.spawn(["sleep", "30"], timeout=None)
+queued = session.spawn(["bash", "-c", "printf '%s' \\"$KEPT\\""])
 cancel_status = await running.cancel()
 try:
-    queued_stdout = (await queued.get())["stdout"]
+    queued_stdout = (await queued)["stdout"]
 except BaseException as exc:
     queued_stdout = f"raised {type(exc).__name__}"
 try:
-    after = await session.spawn(["bash", "-c", "printf after"])
-    after_stdout = (await after.get())["stdout"]
+    after = session.spawn(["bash", "-c", "printf after"])
+    after_stdout = (await after)["stdout"]
 except BaseException as exc:
     after_stdout = f"raised {type(exc).__name__}"
 try:
-    await running.get()
+    await running
     running_read = "returned"
 except BaseException as exc:
     running_read = type(exc).__name__
@@ -81,13 +81,13 @@ _BUILTIN_CANCEL_PROGRAM = execute_python_turn(
     "Observe cancellation and timeout of a builtin in its own session.",
     """clock = await shell.new_session()
 builtin_session = await shell.new_session()
-script = await builtin_session.spawn(
+script = builtin_session.spawn(
     ["bash", "-c", "mkfifo started-builtin release-builtin; printf 'printf ready > started-builtin\\\\nread -r release < release-builtin\\\\nexport FROM_SCRIPT=kept\\\\n' > slow.sh"]
 )
-await script.get()
-builtin = await builtin_session.spawn(["source", "slow.sh"], timeout=None)
-started = await clock.spawn(["bash", "-c", "cat started-builtin"])
-await started.get()
+await script
+builtin = builtin_session.spawn(["source", "slow.sh"], timeout=None)
+started = clock.spawn(["bash", "-c", "cat started-builtin"])
+await started
 try:
     builtin_observation = await builtin.observe()
 except BaseException as exc:
@@ -97,17 +97,17 @@ try:
     builtin_cancel = "returned"
 except BaseException as exc:
     builtin_cancel = type(exc).__name__
-released = await clock.spawn(["bash", "-c", "printf 'release\\\\n' > release-builtin"])
-await released.get()
-await builtin.get()
-cleared = await builtin_session.spawn(["unset", "FROM_SCRIPT"])
-await cleared.get()
-builtin = await builtin_session.spawn(["source", "slow.sh"], timeout=1)
-started = await clock.spawn(["bash", "-c", "cat started-builtin"])
-await started.get()
-behind = await builtin_session.spawn(["bash", "-c", "printf '%s' \\"$FROM_SCRIPT\\""])
+released = clock.spawn(["bash", "-c", "printf 'release\\\\n' > release-builtin"])
+await released
+await builtin
+cleared = builtin_session.spawn(["unset", "FROM_SCRIPT"])
+await cleared
+builtin = builtin_session.spawn(["source", "slow.sh"], timeout=1)
+started = clock.spawn(["bash", "-c", "cat started-builtin"])
+await started
+behind = builtin_session.spawn(["bash", "-c", "printf '%s' \\"$FROM_SCRIPT\\""])
 try:
-    await builtin.get()
+    await builtin
     builtin_exit = "returned"
     builtin_still_running = None
 except BaseException as exc:
@@ -116,10 +116,10 @@ except BaseException as exc:
     builtin_still_running = (
         details.get("still_running") if isinstance(details, dict) else None
     )
-released = await clock.spawn(["bash", "-c", "printf 'release\\\\n' > release-builtin"])
-await released.get()
+released = clock.spawn(["bash", "-c", "printf 'release\\\\n' > release-builtin"])
+await released
 try:
-    behind_stdout = (await behind.get())["stdout"]
+    behind_stdout = (await behind)["stdout"]
 except BaseException as exc:
     behind_stdout = f"raised {type(exc).__name__}"
 session_after_builtin = str((await builtin_session.state())["session"])
@@ -147,36 +147,36 @@ _OUTPUT_PROGRAM = execute_python_turn(
     "Read one invocation's output while it runs and after it ends.",
     """session = await shell.new_session()
 clock = await shell.new_session()
-prepared = await session.spawn(["mkfifo", "mixed-started", "mixed-release", "external-started", "external-release"])
-await prepared.get()
-mixed = await session.spawn([
+prepared = session.spawn(["mkfifo", "mixed-started", "mixed-release", "external-started", "external-release"])
+await prepared
+mixed = session.spawn([
     "bash", "-c",
     "echo o1; sleep 0.3; echo e1 >&2; sleep 0.3; echo o2; sleep 0.3; echo e2 >&2; printf ready > mixed-started; read -r release < mixed-release",
 ])
-started = await clock.spawn(["bash", "-c", "cat mixed-started"])
-await started.get()
+started = clock.spawn(["bash", "-c", "cat mixed-started"])
+await started
 try:
     live = await mixed.observe()
     live_history = await mixed.history()
 finally:
-    released = await clock.spawn(["bash", "-c", "printf 'release\\\\n' > mixed-release"])
-    await released.get()
-mixed_result = await mixed.get()
+    released = clock.spawn(["bash", "-c", "printf 'release\\\\n' > mixed-release"])
+    await released
+mixed_result = await mixed
 settled = await mixed.observe()
 history = await mixed.history()
-long_line = await session.spawn(
+long_line = session.spawn(
     ["bash", "-c", "head -c 70000 /dev/zero | tr '\\\\0' x; echo; echo tail"]
 )
-long_result = await long_line.get()
+long_result = await long_line
 long_lines = long_result["stdout"].split("\\n")
-external = await shell.external(
+external = shell.external(
     ["bash", "-c", "echo out; echo err >&2; printf ready > external-started; read -r release < external-release"],
     cwd=str(me.workspace),
     justification="Run this exact host command to read its output while it runs.",
     timeout=None,
 )
-started = await clock.spawn(["bash", "-c", "cat external-started"])
-await started.get()
+started = clock.spawn(["bash", "-c", "cat external-started"])
+await started
 try:
     external_live = await external.observe()
 except BaseException as exc:
@@ -190,7 +190,7 @@ try:
 finally:
     external_cancel = await external.cancel()
 try:
-    await external.get()
+    await external
     external_read = "returned"
 except BaseException as exc:
     external_read = type(exc).__name__
@@ -230,18 +230,18 @@ observation_report = {
 _SESSION_SHELL_SPEAKS_PROGRAM = execute_python_turn(
     "Run an ordinary command in a session whose own bash writes to stderr.",
     """session = await shell.new_session()
-speaks = await session.spawn([
+speaks = session.spawn([
     "trap",
     "echo 'bash: child setpgid (4242 to 4242): Operation not permitted' >&2",
     "DEBUG",
 ])
 try:
-    await speaks.get()
+    await speaks
 except BaseException:
     pass
-ordinary = await session.spawn(["bash", "-c", "echo out; echo err >&2"])
+ordinary = session.spawn(["bash", "-c", "echo out; echo err >&2"])
 try:
-    ordinary_result = await ordinary.get()
+    ordinary_result = await ordinary
     observation_report = {
         "read": "returned",
         "exit_code": ordinary_result["exit_code"],
@@ -250,9 +250,9 @@ try:
     }
 except BaseException as exc:
     observation_report = {"read": type(exc).__name__}
-refused = await session.spawn(["cat", "/home/perdura-unreachable/secret"])
+refused = session.spawn(["cat", "/home/perdura-unreachable/secret"])
 try:
-    await refused.get()
+    await refused
     observation_report["refused_read"] = "returned"
 except BaseException as exc:
     observation_report["refused_read"] = type(exc).__name__
@@ -265,12 +265,12 @@ await session.close()
 _OUTCOME_PROGRAM = execute_python_turn(
     "Read a command that exits 1 and one that runs past its timeout.",
     """session = await shell.new_session()
-exits_one = await session.spawn(["bash", "-c", "printf partial; exit 1"])
-exit_result = await exits_one.get()
+exits_one = session.spawn(["bash", "-c", "printf partial; exit 1"])
+exit_result = await exits_one
 exit_observed = await exits_one.observe()
-outlives = await session.spawn(["sleep", "30"], timeout=1)
+outlives = session.spawn(["sleep", "30"], timeout=1)
 try:
-    await outlives.get()
+    await outlives
     outlives_read = "returned"
 except BaseException as exc:
     outlives_read = type(exc).__name__

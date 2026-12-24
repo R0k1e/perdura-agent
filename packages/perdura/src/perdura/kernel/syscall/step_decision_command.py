@@ -31,7 +31,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.kernel.execution.step_prompt_record import StepPromptRecord
+from perdura.kernel.legacy.steps import StepPromptRecord
 from perdura.kernel.messaging.json_codec import canonical_model_json
 from perdura.kernel.syscall.messages import (
     SYSCALL_REQUESTED,

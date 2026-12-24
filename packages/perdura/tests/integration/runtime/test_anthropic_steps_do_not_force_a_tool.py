@@ -1,13 +1,13 @@
-"""A Step on an Anthropic Messages route runs code where forcing a tool is refused.
+"""An inference on an Anthropic Messages route runs code where forcing a tool is refused.
 
 Anthropic answers HTTP 400 ``tool_choice: type "tool" and "any" are not
 supported for this model.`` for current models, and accepts tool choice
 ``auto``. Each route that speaks Anthropic Messages -- the Claude Code
-subscription and LiteLLM's ``anthropic`` provider -- drives a real Run through
-the public boundary against an endpoint that answers exactly that way, and the
-Agent's code runs. A reply with text and no call is told to the Agent rather
-than failing the Run, and a refused request leaves its status and the
-upstream's own words in the Host log.
+subscription and LiteLLM's ``anthropic`` provider -- drives a real inference
+through the public boundary against an endpoint that answers exactly that way,
+and the Agent's code runs. A reply with text and no call ends the inference
+without failing it, and a refused request leaves its status and the upstream's
+own words in the Host log.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from helpers.anthropic_messages_endpoint import (
     messages_reply,
     route_messages_to,
 )
+from helpers.context_completion import RunOutcomeStatus
 from helpers.http_app import open_test_http_client, read_test_context_steps
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
@@ -35,7 +36,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from loguru import logger
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextExecutionStatus
 from PIL import Image
 
 pytestmark = pytest.mark.contract_family("runtime.provider")
@@ -44,28 +44,36 @@ _FORCED_CHOICE_REFUSAL = (
     'tool_choice: type "tool" and "any" are not supported for this model.'
 )
 _CLAUDE_CODE_TOKEN = "claude-code-test-token"  # pragma: allowlist secret
-_DONE_CODE = 'return "done"'
+# The CodeRun's last expression is its value; the reply after its result ends
+# the inference.
+_DONE_CODE = '"done"'
+_DONE_TEXT = "Done."
+# The native code tool, which `messages_reply` calls by default.
+_CODE_TOOL = "code"
 
 
 @dataclass
 class _AnthropicEndpoint:
     """Answers Messages requests the way Anthropic answers current models.
 
-    A Step request whose tool choice forces a tool is refused with HTTP 400.
-    Every other Step request is answered by the next scripted reply: a string
-    is text without a call, ``None`` is the code that returns.
+    A code-tool request whose tool choice forces a tool is refused with HTTP
+    400. Every other one is answered by the next scripted reply: a string is
+    text without a call, ``None`` is the code that ends with "done". The
+    request after that code's result is answered with text, which ends the
+    inference.
     """
 
     replies: list[str | None] = field(default_factory=list)
     step_requests: int = 0
     refused: int = 0
     next_code: str | None = None
+    done_served: bool = False
     step_payloads: list[dict[str, object]] = field(default_factory=list)
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         tools = payload.get("tools") or []
-        if not any(tool.get("name") == "execute_python" for tool in tools):
+        if not any(tool.get("name") == _CODE_TOOL for tool in tools):
             return messages_reply(
                 request, payload, sequence=self.step_requests, text="Anthropic step"
             )
@@ -86,6 +94,11 @@ class _AnthropicEndpoint:
             return messages_reply(
                 request, payload, sequence=self.step_requests, code=code
             )
+        if self.done_served:
+            return messages_reply(
+                request, payload, sequence=self.step_requests, text=_DONE_TEXT
+            )
+        self.done_served = True
         return messages_reply(
             request, payload, sequence=self.step_requests, code=_DONE_CODE
         )
@@ -121,7 +134,7 @@ async def _configure(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("model", _ROUTES)
-async def test_a_step_on_an_anthropic_route_runs_its_code(
+async def test_an_inference_on_an_anthropic_route_runs_its_code(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     model: AnthropicModel,
@@ -132,15 +145,15 @@ async def test_a_step_on_an_anthropic_route_runs_its_code(
     async with open_test_http_client(store_root) as client:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(client, "print the marker")
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == "done"
     assert endpoint.refused == 0
-    assert endpoint.step_requests == 1
+    assert endpoint.step_requests == 2
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("model", _ROUTES)
-async def test_a_run_continues_after_a_tool_shows_a_picture(
+async def test_an_inference_continues_after_a_tool_shows_a_picture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: AnthropicModel
 ) -> None:
     chart = tmp_path / "chart.png"
@@ -160,10 +173,11 @@ await show(path=str(chart_path))
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(client, "Show a chart and return done")
 
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == "done"
-    assert endpoint.step_requests == 2
-    messages = endpoint.step_payloads[-1]["messages"]
+    assert endpoint.step_requests == 3
+    # The request after the picture's CodeRun carries it.
+    messages = endpoint.step_payloads[1]["messages"]
     assert isinstance(messages, list)
     pictures = [
         block
@@ -181,7 +195,7 @@ await show(path=str(chart_path))
 
 
 @pytest.mark.anyio
-async def test_a_text_only_reply_is_told_to_the_agent_and_the_run_goes_on(
+async def test_a_text_only_reply_ends_the_inference_without_failing_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -196,21 +210,21 @@ async def test_a_text_only_reply_is_told_to_the_agent_and_the_run_goes_on(
     async with open_test_http_client(store_root) as client:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(client, "print the marker")
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.error
-    assert run.output == "done"
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
+    assert run.output is None
     assert endpoint.refused == 0
-    assert endpoint.step_requests == 2
+    assert endpoint.step_requests == 1
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("code", ["", " \n\t"])
-async def test_a_text_reply_then_empty_code_is_refused_and_the_run_goes_on(
+async def test_empty_code_is_refused_and_the_inference_goes_on(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     code: str,
 ) -> None:
     store_root = tmp_path / "instance"
-    endpoint = _AnthropicEndpoint(replies=["result"], next_code=code)
+    endpoint = _AnthropicEndpoint(next_code=code)
     await _configure(
         store_root,
         AnthropicModel(protocol="claude-code", model_name="claude-opus-5-5"),
@@ -221,34 +235,36 @@ async def test_a_text_reply_then_empty_code_is_refused_and_the_run_goes_on(
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(client, "return done")
         steps = await read_test_context_steps(store_root, ContextId(run.context_id))
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == "done"
-    errors = [step.error for step in steps if step.error is not None]
-    assert len(steps) == 2
-    assert len(errors) == 1
+    # The empty code is refused at its turn and submits no CodeRun.
+    assert len(steps) == 1
     assert steps[-1].error is None
-    assert all(error.strip() for error in errors)
-    assert endpoint.step_requests == 3
-    refusal_sentences: list[str] = []
-    for payload in endpoint.step_payloads[1:]:
-        for text in _payload_texts(payload.get("messages")):
-            for line in text.splitlines():
-                if line.startswith("gist = "):
-                    gist = json.loads(line.removeprefix("gist = "))
-                    if "error_sentence" in gist:
-                        refusal_sentences.append(gist["error_sentence"])
-                elif line.startswith("error: "):
-                    refusal_sentences.append(line.removeprefix("error: "))
-    assert refusal_sentences
-    assert all(sentence.strip() for sentence in refusal_sentences)
-    tool_errors = [
-        line.removeprefix("error: ")
-        for text in _payload_texts(endpoint.step_payloads[-1].get("messages"))
-        for line in text.splitlines()
-        if line.startswith("error: ")
+    assert [turn.code_run_id is not None for turn in run.state.code_runs.turns] == [
+        False,
+        True,
+        False,
     ]
-    assert tool_errors
-    assert all(sentence.strip() for sentence in tool_errors)
+    assert endpoint.step_requests == 3
+    # The model is told the refused answer did not run, and why.
+    refusals = _refusal_sentences(endpoint.step_payloads[1])
+    assert refusals
+    assert all(sentence.strip() for sentence in refusals)
+    assert _refusal_sentences(endpoint.step_payloads[-1]) == refusals
+
+
+def _refusal_sentences(payload: dict[str, object]) -> list[str]:
+    """The reasons a request carries for answers that did not run."""
+
+    sentences: list[str] = []
+    for text in _payload_texts(payload.get("messages")):
+        try:
+            told = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(told, dict) and told.get("outcome") == "not run":
+            sentences.append(str(told.get("error", "")))
+    return sentences
 
 
 def _payload_texts(value: object) -> list[str]:

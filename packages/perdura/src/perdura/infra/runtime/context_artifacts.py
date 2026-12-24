@@ -16,15 +16,19 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
 )
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
+from perdura.kernel.context.interrupted_request import (
+    OpenRequestReader,
+    no_open_request,
 )
 from perdura.kernel.context.skill.commands import SkillAvailability
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
+)
 from perdura.kernel.delivery.definitions import DeliveryPolicyResolver
 from perdura.kernel.messaging.command import CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
@@ -36,13 +40,6 @@ from perdura.kernel.messaging.definition_publication import (
     StartupMessageDefinitionLoader,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.delivery_wake import (
-    DeliveryWakeRule,
-    keep_declared_wake,
-)
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
 from perdura.kernel.resource.definitions import (
     ResourceCommandDependencies,
     resource_command_definitions,
@@ -53,7 +50,6 @@ from perdura.kernel.resource.models import ResourceScope
 @dataclass(frozen=True)
 class ContextMessageArtifacts:
     message_definitions: EffectiveMessageDefinitionRegistry
-    guides: MessageGuideContributionRegistry
     publication_loader: StartupMessageDefinitionLoader
     publication_installer: CommittedMessageDefinitionInstaller
 
@@ -66,7 +62,6 @@ def build_context_message_artifacts(
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
     builtin_definitions: tuple[MessageDefinition, ...],
     builtin_presentations: tuple[MessagePresentationRegistration, ...],
-    wake_rule: DeliveryWakeRule = keep_declared_wake,
 ) -> ContextMessageArtifacts:
     registry = MessageDefinitionRegistry()
     for definition in (*context_message_definitions(), *builtin_definitions):
@@ -75,23 +70,19 @@ def build_context_message_artifacts(
                 "Context bootstrap definitions require native Context scope"
             )
         registry.register(definition)
-    guides = MessageGuideContributionRegistry()
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=guides,
-        additional_presentations=builtin_presentations,
+        additional_registrations=builtin_presentations,
     )
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(
-        registry, wake_rule=wake_rule
-    )
+    definitions, installer = compose_effective_message_definition_registry(registry)
     publications = PinnedPluginMessageDefinitionPublicationLoader(
         instance_package_reader,
         builtin_package_identities,
         instance_catalog=instance_state,
         declarations=message_declarations,
     )
-    return ContextMessageArtifacts(definitions, guides, publications, installer)
+    return ContextMessageArtifacts(definitions, publications, installer)
 
 
 @dataclass(frozen=True)
@@ -103,10 +94,10 @@ class NativeContextArtifactsFactory:
     builtin_definitions: tuple[MessageDefinition, ...]
     builtin_presentations: tuple[MessagePresentationRegistration, ...]
     resource_dependencies: ResourceCommandDependencies
-    execution_config: StepExecutionConfig
+    execution_config: ExecutionConfig
     skill_is_effective: SkillAvailability
     delivery_policies: DeliveryPolicyResolver
-    wake_rule: DeliveryWakeRule = keep_declared_wake
+    open_request: OpenRequestReader = no_open_request
 
     async def build(self) -> ContextActorArtifacts:
         return await run_sync(self._build)
@@ -119,7 +110,6 @@ class NativeContextArtifactsFactory:
             builtin_package_identities=self.builtin_package_identities,
             builtin_definitions=self.builtin_definitions,
             builtin_presentations=self.builtin_presentations,
-            wake_rule=self.wake_rule,
         )
         commands = CommandDefinitionRegistry()
         for definition in (
@@ -128,6 +118,7 @@ class NativeContextArtifactsFactory:
                 message_definitions=messages.message_definitions,
                 skill_is_effective=self.skill_is_effective,
                 delivery_policies=self.delivery_policies,
+                open_request=self.open_request,
             ),
             *resource_command_definitions(
                 ResourceScope.CONTEXT, self.resource_dependencies
@@ -137,7 +128,6 @@ class NativeContextArtifactsFactory:
         commands.close()
         return ContextActorArtifacts(
             commands=commands,
-            guides=messages.guides,
             message_definitions=messages.message_definitions,
             publication_loader=messages.publication_loader,
             publication_installer=messages.publication_installer,

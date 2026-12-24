@@ -20,7 +20,6 @@ from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.plugin.channel import (
     ChannelOperation,
     ChannelSendIntent,
-    OperationCommunicationOrigin,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.resource_attachment import ResourceAttachment
@@ -46,16 +45,26 @@ from perdura.kernel.communication.interaction_commands import (
 )
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.lifecycle_commands import ReopenContext
+from perdura.kernel.context.operation_source import (
+    operation_source,
+    validate_live_operation_permission_origin,
+)
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.execution.python_value import PythonValueRepository
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.kernel.syscall.commands import RECORD_SYSCALL_AUTHORIZATION
-from perdura.primitive.identities import CommandId, ContextId, MessageId, OperationId
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OperationId,
+)
 
 
 def require_recorded_call(
@@ -102,7 +111,7 @@ def _granted_pre_effect_continuation(
     if step_id is None:
         return False
     try:
-        step = state.step(step_id)
+        step = legacy_steps.step_by_id(state, step_id)
     except (LookupError, ValueError):
         return False
     return step.context_id == operation.context_id and step.run_id == operation.run_id
@@ -132,7 +141,7 @@ class LocalContextExecutionAccess:
         operation: ContextHostOperation | ChannelOperation,
         arguments: JsonObject,
     ) -> ContextState:
-        return self._validate_recorded_call(
+        return await self._validate_recorded_call(
             await self.snapshot(caller), caller, operation, arguments
         )
 
@@ -142,11 +151,11 @@ class LocalContextExecutionAccess:
         operation: ContextHostOperation | ChannelOperation,
         arguments: JsonObject,
     ) -> ContextState:
-        return self._validate_recorded_call(
+        return await self._validate_recorded_call(
             await self.preparation_state(caller), caller, operation, arguments
         )
 
-    def _validate_recorded_call(
+    async def _validate_recorded_call(
         self,
         state: ContextState,
         caller: ContextCaller,
@@ -157,7 +166,9 @@ class LocalContextExecutionAccess:
         if recorded is None:
             raise ContextAccessDenied("Context operation is absent")
         configuration = (
-            state.run(caller.run_id).configuration
+            await self._configurations.run_configuration(
+                run_by_id(state, caller.run_id)
+            )
             if caller.run_id is not None
             else self._configurations.resident_configuration(caller.context_id)
         )
@@ -175,11 +186,18 @@ class LocalContextExecutionAccess:
         )
         if isinstance(operation, ContextHostOperation):
             availability = registry.resolve_syscall_availability(operation.value)
-            if availability is None or not availability.allows(
-                configuration.layer,
-                caller=caller.context_id,
-                arguments=arguments,
-            ):
+            if availability is None and operation is ContextHostOperation.CAPABILITIES:
+                # Only `me` calls it, and only for the caller's own Context.
+                allowed = (
+                    arguments.get("context_id", caller.context_id) == caller.context_id
+                )
+            else:
+                allowed = availability is not None and availability.allows(
+                    configuration.layer,
+                    caller=caller.context_id,
+                    arguments=arguments,
+                )
+            if not allowed:
                 raise ContextAccessDenied(
                     "Context operation is not available to this caller and target"
                 )
@@ -257,8 +275,11 @@ class LocalContextExecutionAccess:
             )
         if operation.phase not in phases:
             raise ContextAccessDenied(refusal)
+        if caller.run_id is None:
+            _require_live_source(state, operation, require_interactive=False)
+            return state
         step_id = state.operations.origin_step_id(operation)
-        active = state.active_step(caller.run_id)
+        active = legacy_steps.active_step(state, caller.run_id)
         owns_active_step = (
             step_id is not None and active is not None and active.step_id == step_id
         )
@@ -268,7 +289,7 @@ class LocalContextExecutionAccess:
             state, operation
         ):
             raise ContextAccessDenied("Context call does not own the active Step")
-        if state.run(caller.run_id).phase not in {
+        if run_by_id(state, caller.run_id).phase not in {
             RunPhase.RUNNING,
             RunPhase.PAUSING,
         }:
@@ -303,7 +324,6 @@ class LocalContextExecutionAccess:
         if (
             lifecycle is None
             or lifecycle.context_id != context_id
-            or lifecycle.run_id is None
             or lifecycle.phase is not OperationPhase.EXECUTING
             or lifecycle.request.name != SyscallName("im.setup.lifecycle")
             or lifecycle_arguments is None
@@ -365,9 +385,14 @@ class LocalContextExecutionAccess:
             raise ContextAccessDenied(
                 "IM setup refresh does not match its exact session"
             )
-        run = state.run(lifecycle.run_id)
+        if lifecycle.run_id is None:
+            # Code started it: it goes on while its Context is open and goes
+            # on with the same goal, after the code ended.
+            _require_live_source(state, lifecycle, require_interactive=False)
+            return state
+        run = run_by_id(state, lifecycle.run_id)
         step_id = state.operations.origin_step_id(source)
-        step = None if step_id is None else state.find_step(step_id)
+        step = None if step_id is None else legacy_steps.find_step(state, step_id)
         if (
             run.phase not in {RunPhase.RUNNING, RunPhase.WAITING}
             or run.attempt is None
@@ -440,11 +465,14 @@ class LocalContextExecutionAccess:
         state = await self._contexts.snapshot(context_id)
         lifecycle = state.operations.require(lifecycle_operation_id)
         if lifecycle.run_id is None:
-            raise ContextAccessDenied("IM setup replay has no original owning Run")
-        original = state.run(lifecycle.run_id)
+            # Code reads the Context's configuration as it is now.
+            return self._configurations.resident_configuration(context_id)
+        original = run_by_id(state, lifecycle.run_id)
         if original.invocation.context_id != context_id:
             raise ContextAccessDenied("IM setup replay Run belongs to another Context")
-        return original.configuration
+        return (
+            await self._configurations.run_with_configuration(original)
+        ).configuration
 
     async def im_setup_continuation_replay_profile_name(
         self,
@@ -684,36 +712,24 @@ class LocalContextExecutionAccess:
             raise ContextAccessDenied(
                 "Authorization command requires its unsettled operation"
             )
-        if operation.run_id is None:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating Step"
-            )
-        try:
-            step_id = state.operations.origin_step_id(operation)
-        except (LookupError, TypeError, ValueError) as error:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating Step"
-            ) from error
-        if step_id is None:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating Step"
-            )
-        try:
-            validate_live_operation_permission_origin(
-                OperationCommunicationOrigin(
-                    context_id=caller.context_id,
-                    run_id=operation.run_id,
-                    step_id=step_id,
-                    operation_id=caller.operation_id,
-                    goal_epoch=state.record.permission_goal_epoch,
-                ),
-                state,
-                require_interactive=asks_for_a_decision,
-            )
-        except ContextCommandRefused as error:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating operation"
-            ) from error
+        _require_live_source(state, operation, require_interactive=asks_for_a_decision)
+
+
+def _require_live_source(
+    state: ContextState, operation: OperationRecord, *, require_interactive: bool
+) -> None:
+    try:
+        validate_live_operation_permission_origin(
+            operation_source(
+                state, operation, goal_epoch=state.record.permission_goal_epoch
+            ),
+            state,
+            require_interactive=require_interactive,
+        )
+    except (ContextCommandRefused, LookupError, TypeError, ValueError) as error:
+        raise ContextAccessDenied(
+            "Authorization command has no live originating operation"
+        ) from error
 
 
 def _asks_for_a_decision(command: Command) -> bool:

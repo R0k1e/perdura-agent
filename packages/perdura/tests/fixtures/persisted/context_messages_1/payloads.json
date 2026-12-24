@@ -1,0 +1,753 @@
+{
+  "current": {
+    "context.changed": {
+      "lines": [
+        {
+          "cause": "owner_call",
+          "goal": "Check refusals",
+          "kind": "work",
+          "owner_context_id": "0101010101010101010101010101010101010101010101010101010101010101",
+          "registration_id": null,
+          "resolution_ids": [],
+          "transition": "cancelled",
+          "wake_reason": null,
+          "work_item_id": null
+        }
+      ]
+    },
+    "event.fired": {
+      "action": {
+        "kind": "msg",
+        "text": "last"
+      },
+      "source": {
+        "change": "created",
+        "kind": "file",
+        "occurred_at": 1797740702.95278,
+        "path": "last.csv"
+      },
+      "subscription_id": "event:0202020202020202020202020202020202020202020202020202020202020202",
+      "timer_due_at": null
+    },
+    "event.subscription_registered": {
+      "subscription": {
+        "action": {
+          "kind": "msg",
+          "text": "wake at"
+        },
+        "filesystem_source": null,
+        "name": null,
+        "origin": "agent",
+        "owner_context_id": "0303030303030303030303030303030303030303030303030303030303030303",
+        "registered_by_run_id": "0404040404040404040404040404040404040404040404040404040404040404",
+        "source": {
+          "fire_at": 1797739727.947537,
+          "kind": "timer",
+          "schedule": "at"
+        },
+        "subscription_id": "event:0505050505050505050505050505050505050505050505050505050505050505"
+      },
+      "timer_armed": true,
+      "timer_due_at": null
+    },
+    "event.subscription_updated": {
+      "subscription": {
+        "action": {
+          "kind": "msg",
+          "text": "wake at"
+        },
+        "filesystem_source": null,
+        "name": null,
+        "origin": "agent",
+        "owner_context_id": "0303030303030303030303030303030303030303030303030303030303030303",
+        "registered_by_run_id": "0404040404040404040404040404040404040404040404040404040404040404",
+        "source": {
+          "fire_at": 1797739727.947537,
+          "kind": "timer",
+          "schedule": "at"
+        },
+        "subscription_id": "event:0505050505050505050505050505050505050505050505050505050505050505"
+      }
+    },
+    "run.admitted": {
+      "run": {
+        "admitted_at": null,
+        "admitted_message_id": null,
+        "attempt": null,
+        "cancellation_mode": null,
+        "cancellation_mode_origin": null,
+        "cancellation_reason": null,
+        "configuration_ref": {
+          "sha256": "0606060606060606060606060606060606060606060606060606060606060606",
+          "size": 7392
+        },
+        "driver": {
+          "description": "",
+          "kind": "llm",
+          "model_id": null
+        },
+        "error": null,
+        "execution_skills": [],
+        "failure_claim_origin": null,
+        "invocation": {
+          "communication_origin": null,
+          "context_id": "ff3923cfeee548ffa99b5c0d9113530e",
+          "operation_id": "0707070707070707070707070707070707070707070707070707070707070707",
+          "recovery_of": null,
+          "run_id": "0707070707070707070707070707070707070707070707070707070707070707",
+          "wake_message_id": "0808080808080808080808080808080808080808080808080808080808080808"
+        },
+        "observed_handle_types": [],
+        "pause_requested": false,
+        "permission_goal_epoch": 2,
+        "phase": "queued",
+        "responsible_endpoint_id": "context:ff3923cfeee548ffa99b5c0d9113530e",
+        "settled_at": null,
+        "started_at": null,
+        "step_ids": [],
+        "system_recovery_ceiling": 3,
+        "system_recovery_restarts": 0,
+        "transition_message_id": null,
+        "transitioned_at": null,
+        "wait_message_ids": [],
+        "wait_reason": {
+          "kind": "requested",
+          "not_ready_handle": null,
+          "timeout_seconds": 600.0
+        }
+      }
+    },
+    "run.cancel_requested": {
+      "run": {
+        "admitted_at": 1797740188.650895,
+        "admitted_message_id": "0909090909090909090909090909090909090909090909090909090909090909",
+        "attempt": 1,
+        "cancellation_mode": "graceful",
+        "cancellation_mode_origin": "requested",
+        "cancellation_reason": "user_requested",
+        "configuration_ref": {
+          "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "size": 12123
+        },
+        "driver": {
+          "description": "",
+          "kind": "llm",
+          "model_id": "fake-model"
+        },
+        "error": null,
+        "execution_skills": [],
+        "failure_claim_origin": null,
+        "invocation": {
+          "communication_origin": null,
+          "context_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "operation_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "recovery_of": null,
+          "run_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "wake_message_id": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+        },
+        "observed_handle_types": [],
+        "pause_requested": false,
+        "permission_goal_epoch": 0,
+        "phase": "cancelling",
+        "responsible_endpoint_id": "context:0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "settled_at": null,
+        "started_at": 1797740189.323043,
+        "step_ids": [
+          "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
+        ],
+        "system_recovery_ceiling": 3,
+        "system_recovery_restarts": 0,
+        "transition_message_id": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+        "transitioned_at": 1797740189.489013,
+        "wait_message_ids": [],
+        "wait_reason": {
+          "kind": "requested",
+          "not_ready_handle": null,
+          "timeout_seconds": 600.0
+        }
+      }
+    },
+    "run.failed": {
+      "run": {
+        "admitted_at": 1797740186.444872,
+        "admitted_message_id": "0909090909090909090909090909090909090909090909090909090909090909",
+        "attempt": 1,
+        "cancellation_mode": "graceful",
+        "cancellation_mode_origin": "requested",
+        "cancellation_reason": "user_requested",
+        "configuration_ref": {
+          "sha256": "1010101010101010101010101010101010101010101010101010101010101010",
+          "size": 12123
+        },
+        "driver": {
+          "description": "",
+          "kind": "llm",
+          "model_id": "fake-model"
+        },
+        "error": null,
+        "execution_skills": [],
+        "failure_claim_origin": null,
+        "invocation": {
+          "communication_origin": null,
+          "context_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "operation_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "recovery_of": null,
+          "run_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "wake_message_id": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+        },
+        "observed_handle_types": [],
+        "pause_requested": false,
+        "permission_goal_epoch": 0,
+        "phase": "cancelled",
+        "responsible_endpoint_id": "context:0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "settled_at": 1797740187.122602,
+        "started_at": 1797740186.9056268,
+        "step_ids": [
+          "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
+        ],
+        "system_recovery_ceiling": 3,
+        "system_recovery_restarts": 0,
+        "transition_message_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "transitioned_at": 1797740187.122602,
+        "wait_message_ids": [],
+        "wait_reason": {
+          "kind": "requested",
+          "not_ready_handle": null,
+          "timeout_seconds": 600.0
+        }
+      }
+    },
+    "run.pause_requested": {
+      "run": {
+        "admitted_at": 1797740830.193891,
+        "admitted_message_id": "1212121212121212121212121212121212121212121212121212121212121212",
+        "attempt": 1,
+        "cancellation_mode": null,
+        "cancellation_mode_origin": null,
+        "cancellation_reason": null,
+        "configuration_ref": {
+          "sha256": "1313131313131313131313131313131313131313131313131313131313131313",
+          "size": 12123
+        },
+        "driver": {
+          "description": "",
+          "kind": "llm",
+          "model_id": "fake-model"
+        },
+        "error": null,
+        "execution_skills": [],
+        "failure_claim_origin": null,
+        "invocation": {
+          "communication_origin": null,
+          "context_id": "1414141414141414141414141414141414141414141414141414141414141414",
+          "operation_id": "1515151515151515151515151515151515151515151515151515151515151515",
+          "recovery_of": null,
+          "run_id": "1515151515151515151515151515151515151515151515151515151515151515",
+          "wake_message_id": "1616161616161616161616161616161616161616161616161616161616161616"
+        },
+        "observed_handle_types": [],
+        "pause_requested": true,
+        "permission_goal_epoch": 0,
+        "phase": "pausing",
+        "responsible_endpoint_id": "context:1414141414141414141414141414141414141414141414141414141414141414",
+        "settled_at": null,
+        "started_at": 1797740831.3660228,
+        "step_ids": [
+          "1717171717171717171717171717171717171717171717171717171717171717"
+        ],
+        "system_recovery_ceiling": 3,
+        "system_recovery_restarts": 0,
+        "transition_message_id": "1818181818181818181818181818181818181818181818181818181818181818",
+        "transitioned_at": 1797740833.5410628,
+        "wait_message_ids": [],
+        "wait_reason": {
+          "kind": "requested",
+          "not_ready_handle": null,
+          "timeout_seconds": 600.0
+        }
+      }
+    },
+    "step.exit_recorded": {
+      "attempt": 1,
+      "context_id": "1919191919191919191919191919191919191919191919191919191919191919",
+      "execution": {
+        "assert_executed": false,
+        "canonical_code": "await suspend()\n",
+        "code_history_compaction_result": null,
+        "execution_ms": 84.93700000690296,
+        "execution_result": {
+          "public_projection": null,
+          "value": null,
+          "value_excerpt": null
+        },
+        "intent_summary": "Wait for the transfer.",
+        "namespace_change_counts": {
+          "functions": 0,
+          "handles": 0,
+          "variables": 0
+        },
+        "observations": {
+          "namespace": {
+            "base": "run-step-exit:step-message:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+            "edits": [],
+            "hops": 1
+          },
+          "runtime": {
+            "base": "run-step-exit:step-message:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+            "edits": [
+              {
+                "kind": "set",
+                "path": [
+                  "step"
+                ],
+                "value": 1
+              },
+              {
+                "kind": "set",
+                "path": [
+                  "step_id"
+                ],
+                "value": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+              }
+            ],
+            "hops": 1
+          }
+        },
+        "reasoning_content": null,
+        "reasoning_continuity": null,
+        "text_output": {
+          "body_ref": null,
+          "content_sha256": null,
+          "display": "",
+          "total_characters": 0
+        },
+        "tool_calls": []
+      },
+      "first_reachable": [],
+      "idle": null,
+      "phase": "waiting",
+      "run_id": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
+      "step_id": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+      "terminal": {
+        "cancellation_mode": null,
+        "cancellation_mode_origin": null,
+        "cancellation_reason": null,
+        "error": null,
+        "execution": null,
+        "execution_result": null,
+        "failure_origin": null,
+        "interruption": null,
+        "kind": "completed",
+        "namespace_manifest_sha256": "1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d",
+        "output": {
+          "public_projection": null,
+          "value": null,
+          "value_excerpt": null
+        },
+        "progress": {
+          "new_input": false,
+          "observation_digest": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+          "state_changed": false,
+          "streak": 0
+        }
+      },
+      "transition": {
+        "kind": "wait",
+        "message_ids": [],
+        "reason": {
+          "kind": "requested",
+          "not_ready_handle": null,
+          "timeout_seconds": null
+        }
+      }
+    },
+    "step.report": {
+      "assert_executed": false,
+      "completion_notice": null,
+      "context_id": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "discarded_variable": null,
+      "error": {
+        "category": "execution_failed",
+        "developer": {
+          "summary": "suspend refused"
+        },
+        "agent_sentence": "A WorkItem has nothing to wake it.",
+        "location": "suspend",
+        "invoked_name": null,
+        "referenced_call_targets": [],
+        "boundary_refusal": {
+          "boundary": "wait",
+          "held_by": [
+            {
+              "work_item_id": "work-1",
+              "goal": "observe a reply",
+              "phase": "active",
+              "wait_kind": null,
+              "next_action": "active_with_no_waker"
+            }
+          ],
+          "compliant_open_items": 0
+        },
+        "return_not_taken": false
+      },
+      "executed_boundary": null,
+      "handles_now_reachable": [],
+      "index": 0,
+      "mode": "normal",
+      "no_progress_since": null,
+      "outcome": "failed",
+      "own_output_woke": false,
+      "parked": false,
+      "parked_for_approval": false,
+      "parked_on_not_ready_handle": null,
+      "run_id": "2020202020202020202020202020202020202020202020202020202020202020",
+      "step_id": "2121212121212121212121212121212121212121212121212121212121212121",
+      "text_output": "",
+      "text_truncated": false,
+      "unread_at_park": 0,
+      "unshown_structured_inputs": []
+    },
+    "step.started": {
+      "step": {
+        "attempt": 1,
+        "code_history_compaction": null,
+        "context_id": "80c3b8778a12416d8e89c11e522f176a",
+        "execution": null,
+        "inbox_message_ids": [],
+        "mode": "normal",
+        "namespace_predecessor": null,
+        "reference_inputs": [],
+        "retained_turn_window": {
+          "bound": 10,
+          "ceiling": 40,
+          "floor": 0,
+          "mode": "jumping"
+        },
+        "run_id": "2222222222222222222222222222222222222222222222222222222222222222",
+        "seq": 1,
+        "started_at": 1797740266.887646,
+        "started_message_id": "2323232323232323232323232323232323232323232323232323232323232323",
+        "step_id": "2424242424242424242424242424242424242424242424242424242424242424",
+        "terminal": null,
+        "terminal_at": null,
+        "terminal_message_id": null,
+        "wake_message_ids": [],
+        "work_item_ids": []
+      },
+      "wait_resolutions": []
+    },
+    "syscall.cancelled": {
+      "error": {
+        "agent_sentence": "IM setup was cancelled because its owning Context or Run stopped.",
+        "category": "external",
+        "code": "im_setup_lifecycle_cancelled",
+        "details": {},
+        "developer": {
+          "summary": "IM setup was cancelled because its owning Context or Run stopped."
+        },
+        "expected": false,
+        "prior_attempts": [],
+        "provider_called": false,
+        "usage": null
+      },
+      "operation_id": "im-setup-lifecycle:2525252525252525252525252525252525252525252525252525252525252525:6bc31ec46741",
+      "spawn_notice": {
+        "context_id": "2626262626262626262626262626262626262626262626262626262626262626",
+        "fired_at": 1797740555.338142,
+        "origin": {
+          "fired_message_id": "2727272727272727272727272727272727272727272727272727272727272727",
+          "kind": "event",
+          "subscription_id": "event:2828282828282828282828282828282828282828282828282828282828282828"
+        },
+        "paused": null
+      }
+    },
+    "syscall.failed": {
+      "error": {
+        "agent_sentence": "Path '/vault/log.md' was refused a write: it is outside the shell's writable task roots [/instance/contexts/2929292929292929292929292929292929292929292929292929292929292929/workspace, /instance/contexts/2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a/shared, /instance/contexts/2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a/workspace, /tmp].",
+        "category": "policy",
+        "code": "shell_boundary_denied",
+        "details": {
+          "denied_path": "/vault/log.md",
+          "exit_code": 1,
+          "guidance": "Path '/vault/log.md' was refused a write: it is outside the shell's writable task roots [/instance/contexts/2929292929292929292929292929292929292929292929292929292929292929/workspace, /instance/contexts/2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a/shared, /instance/contexts/2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a/workspace, /tmp].",
+          "permission_refusals": [],
+          "refusal_kind": null,
+          "route": null,
+          "stderr": "bash: line 1: /vault/log.md: Operation not permitted",
+          "stdout": "",
+          "writable_roots": [
+            "/instance/contexts/2929292929292929292929292929292929292929292929292929292929292929/workspace",
+            "/instance/contexts/2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a/shared",
+            "/instance/contexts/2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a/workspace",
+            "/tmp"
+          ]
+        },
+        "developer": {
+          "summary": "Shell invocation '2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b' was refused at a permission boundary"
+        },
+        "expected": true,
+        "prior_attempts": [],
+        "provider_called": false,
+        "usage": null
+      },
+      "operation_id": "handle:shell:2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+      "shell_execution": {
+        "seconds": 0.00886691699270159,
+        "started_at": 1797740295.966186
+      },
+      "spawn_notice": {
+        "context_id": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "fired_at": 1797740295.6545339,
+        "origin": {
+          "fired_message_id": "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+          "kind": "event",
+          "subscription_id": "event:2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"
+        },
+        "paused": null
+      }
+    },
+    "syscall.outcome_unknown": {
+      "error": {
+        "agent_sentence": "Effect may have run without a durable terminal result",
+        "category": "external",
+        "code": "terminal_outcome_unavailable",
+        "details": {
+          "operation_id": "2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
+        },
+        "developer": {
+          "summary": "Effect may have run without a durable terminal result"
+        },
+        "expected": false,
+        "prior_attempts": [],
+        "provider_called": false,
+        "usage": null
+      },
+      "operation_id": "2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f",
+      "spawn_notice": {
+        "context_id": "2626262626262626262626262626262626262626262626262626262626262626",
+        "fired_at": 1797740555.338142,
+        "origin": {
+          "fired_message_id": "2727272727272727272727272727272727272727272727272727272727272727",
+          "kind": "event",
+          "subscription_id": "event:2828282828282828282828282828282828282828282828282828282828282828"
+        },
+        "paused": null
+      }
+    },
+    "syscall.succeeded": {
+      "operation_id": "handle:shell:2626262626262626262626262626262626262626262626262626262626262626:3030303030303030303030303030303030303030303030303030303030303030",
+      "result": {
+        "committed_message_ids": [],
+        "value": {
+          "exit_code": 1,
+          "output_order": [],
+          "stderr": "",
+          "stdout": ""
+        }
+      },
+      "shell_execution": {
+        "seconds": 0.019972499983850867,
+        "started_at": 1797740555.740541
+      },
+      "spawn_notice": {
+        "context_id": "2626262626262626262626262626262626262626262626262626262626262626",
+        "fired_at": 1797740555.338142,
+        "origin": {
+          "fired_message_id": "2727272727272727272727272727272727272727272727272727272727272727",
+          "kind": "event",
+          "subscription_id": "event:2828282828282828282828282828282828282828282828282828282828282828"
+        },
+        "paused": null
+      }
+    },
+    "syscall.timed_out": {
+      "error": {
+        "agent_sentence": "IM setup did not commit its verified profile.",
+        "category": "timeout",
+        "code": "im_setup_lifecycle_timed_out",
+        "details": {
+          "exception_type": "TimeoutError"
+        },
+        "developer": {
+          "summary": "IM setup did not commit its verified profile."
+        },
+        "expected": false,
+        "prior_attempts": [],
+        "provider_called": false,
+        "usage": null
+      },
+      "operation_id": "im-setup-lifecycle:3131313131313131313131313131313131313131313131313131313131313131:2be9e6eb5f72",
+      "spawn_notice": {
+        "context_id": "2626262626262626262626262626262626262626262626262626262626262626",
+        "fired_at": 1797740555.338142,
+        "origin": {
+          "fired_message_id": "2727272727272727272727272727272727272727272727272727272727272727",
+          "kind": "event",
+          "subscription_id": "event:2828282828282828282828282828282828282828282828282828282828282828"
+        },
+        "paused": null
+      }
+    },
+    "work.completed": {
+      "context_change": {
+        "lines": [
+          {
+            "cause": "owner_call",
+            "goal": "Bind IM",
+            "kind": "work",
+            "owner_context_id": "3232323232323232323232323232323232323232323232323232323232323232",
+            "registration_id": null,
+            "resolution_ids": [],
+            "transition": "completed",
+            "wake_reason": null,
+            "work_item_id": null
+          }
+        ]
+      },
+      "publication": null,
+      "result": null,
+      "run_id": "3333333333333333333333333333333333333333333333333333333333333333",
+      "step_id": "3434343434343434343434343434343434343434343434343434343434343434",
+      "work_item_id": "work:3535353535353535353535353535353535353535353535353535353535353535"
+    },
+    "work.created": {
+      "context_change": {
+        "lines": [
+          {
+            "cause": "owner_call",
+            "goal": "Draft notes",
+            "kind": "work",
+            "owner_context_id": "0101010101010101010101010101010101010101010101010101010101010101",
+            "registration_id": null,
+            "resolution_ids": [],
+            "transition": "created",
+            "wake_reason": null,
+            "work_item_id": null
+          }
+        ]
+      },
+      "initial_refs": [],
+      "work_item": {
+        "context_id": "0101010101010101010101010101010101010101010101010101010101010101",
+        "created_by_run_id": "3636363636363636363636363636363636363636363636363636363636363636",
+        "created_from_step_id": "3737373737373737373737373737373737373737373737373737373737373737",
+        "done_when": [
+          "The notes exist."
+        ],
+        "goal": "Draft notes",
+        "origin": "agent",
+        "work_item_id": "work:3838383838383838383838383838383838383838383838383838383838383838"
+      }
+    },
+    "work.started": {
+      "context_change": {
+        "lines": [
+          {
+            "cause": "owner_call",
+            "goal": "Publish result",
+            "kind": "work",
+            "owner_context_id": "3e5ed3bdf97d493db71cb680d3b416e5",
+            "registration_id": null,
+            "resolution_ids": [],
+            "transition": "started",
+            "wake_reason": null,
+            "work_item_id": null
+          }
+        ]
+      },
+      "run_id": "conversation-3939393939393939393939393939393939393939393939393939393939393939",
+      "step_id": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+      "work_item_id": "work:3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b"
+    }
+  },
+  "retired": {
+    "context.changed": {
+      "lines": [
+        {
+          "cause": "runtime",
+          "goal": "Bind IM",
+          "kind": "work",
+          "owner_context_id": "3232323232323232323232323232323232323232323232323232323232323232",
+          "registration_id": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+          "resolution_ids": [
+            "3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d"
+          ],
+          "transition": "wait_resolved",
+          "wake_reason": "handle_ready",
+          "work_item_id": "work:3535353535353535353535353535353535353535353535353535353535353535"
+        }
+      ]
+    },
+    "run.suspend_deadline_reached": {
+      "run_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+      "step_id": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+      "timeout_seconds": 3.0
+    },
+    "schedule.registered": {
+      "due_at": 1797741060.86841,
+      "purpose": "work_deadline",
+      "schedule_id": "work-deadline:4040404040404040404040404040404040404040404040404040404040404040",
+      "target": {
+        "purpose": "work_deadline",
+        "registration_id": "4141414141414141414141414141414141414141414141414141414141414141",
+        "work_item_id": "work:4242424242424242424242424242424242424242424242424242424242424242"
+      }
+    },
+    "syscall.requested": {
+      "context_id": "4343434343434343434343434343434343434343434343434343434343434343",
+      "deadline_at": null,
+      "definition": null,
+      "host_admission": null,
+      "host_handle_source_operation_id": null,
+      "host_source_operation_id": null,
+      "operation_id": "handle:shell:4343434343434343434343434343434343434343434343434343434343434343:4444444444444444444444444444444444444444444444444444444444444444",
+      "origin": {
+        "fired_message_id": "4545454545454545454545454545454545454545454545454545454545454545",
+        "kind": "event",
+        "subscription_id": "event:4646464646464646464646464646464646464646464646464646464646464646"
+      },
+      "prompt": null,
+      "request": {
+        "arguments": {
+          "identity": {
+            "command": [
+              "true"
+            ],
+            "execution_boundary": "task_sandbox",
+            "execution_kind": "persistent_session",
+            "invocation_id": "4444444444444444444444444444444444444444444444444444444444444444",
+            "kind": "shell_invocation",
+            "session_id": "event-4444444444444444444444444444444444444444444444444444444444444444"
+          }
+        },
+        "invocation_key": null,
+        "name": "shell.invocation",
+        "result_authority": "runtime",
+        "tool_effect": null,
+        "tool_name": "shell.spawn"
+      },
+      "run_id": null
+    },
+    "work.wait.registered": {
+      "run_id": "4747474747474747474747474747474747474747474747474747474747474747",
+      "wait": {
+        "due_at": 1797741060.86841,
+        "kind": "deadline"
+      },
+      "work_item_id": "work:4242424242424242424242424242424242424242424242424242424242424242"
+    },
+    "work.wait.resolved": {
+      "registration_id": "4848484848484848484848484848484848484848484848484848484848484848",
+      "resolution_ids": [
+        "4949494949494949494949494949494949494949494949494949494949494949"
+      ],
+      "wake_reason": "timeout",
+      "work_item_id": "work:4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
+    },
+    "work.wait.withdrawn": {
+      "registration_id": "4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+      "work_item_id": "work:4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c"
+    }
+  }
+}

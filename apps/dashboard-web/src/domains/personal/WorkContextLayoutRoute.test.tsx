@@ -31,12 +31,12 @@ describe("native work layout", () => {
     { contextId: "personal", personal: true, title: "Perdura" },
     { contextId: "personal", personal: true, title: "Current title" },
     { contextId: "owner", personal: false, title: "Research" },
-  ])("describes the Personal Agent instead of showing its system goal (%o)", async ({ contextId, personal, title }) => {
+  ])("describes the Personal Agent instead of showing its system instructions (%o)", async ({ contextId, personal, title }) => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     availability.connected = true;
-    const goal = personal ? "You are the user's entry point. Handle small, bounded requests yourself." : "Prepare the report";
+    const instructions = personal ? "You are the user's entry point. Handle small, bounded requests yourself." : "Prepare the report";
     const detail = {
-      context_id: contextId, layer: personal ? "personal" : "workspace", parent_context_id: null, title, goal, lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0,
+      context_id: contextId, layer: personal ? "personal" : "workspace", parent_context_id: null, title, instructions, lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0,
       responsible: { endpoint_id: "endpoint", display_name: "Assistant", role: "Personal assistant", driver: { kind: "llm", description: "", model_id: null } },
     };
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => String(input).includes("/personal-context") ? Response.json({ ...detail, context_id: "personal" }) : Response.json(detail));
@@ -47,15 +47,15 @@ describe("native work layout", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     try {
-      await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId, runId: null }} page="settings" onNavigate={vi.fn()}><p>Body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+      await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId, inferenceId: null }} page="settings" onNavigate={vi.fn()}><p>Body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
       await vi.waitFor(() => expect(container.querySelector(".personal-work-head h1")).not.toBeNull(), untilObserved);
       const description = container.querySelector(".personal-progress-goal")?.textContent ?? "";
       if (personal) {
         expect(description).toBe(t("personal.personalAgentDescription"));
         expect(container.querySelector(".page-head-title")?.textContent).toBe(title);
-        expect(container.textContent).not.toContain(goal);
+        expect(container.textContent).not.toContain(instructions);
       } else {
-        expect(description).toContain(goal);
+        expect(description).toContain(instructions);
       }
     } finally {
       await act(async () => root.unmount());
@@ -67,7 +67,7 @@ describe("native work layout", () => {
   it("retains the work editor when a loaded Context refresh fails", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const detail = {
-      context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", goal: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0,
+      context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0,
       responsible: { endpoint_id: "endpoint", display_name: "Research lead", role: "Research", driver: { kind: "llm", description: "Research driver", model_id: null } },
     };
     let rejectContext = false;
@@ -79,7 +79,7 @@ describe("native work layout", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     try {
-      await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="settings" onNavigate={vi.fn()}><input aria-label="Draft" defaultValue="Initial draft" /></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+      await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page="settings" onNavigate={vi.fn()}><input aria-label="Draft" defaultValue="Initial draft" /></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
       const editor = container.querySelector<HTMLInputElement>('[aria-label="Draft"]');
       if (editor === null) throw new Error("The loaded editor was not rendered");
       editor.value = "Unsubmitted edit";
@@ -118,7 +118,7 @@ describe("native work layout", () => {
     const root = createRoot(container);
     const navigate = vi.fn();
     try {
-      await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="progress" onNavigate={navigate}><p>Work body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+      await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page="progress" onNavigate={navigate}><p>Work body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
       // A loading read never answers, so the wait is for the page body each state shows.
       await act(async () => { await vi.waitFor(() => expect(container.querySelector(".product-page-canvas")?.textContent).toBeTruthy(), untilObserved); });
       if (state === "failed") await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Work body"), untilObserved); });
@@ -132,7 +132,7 @@ describe("native work layout", () => {
         expect(container.querySelector('.personal-work-loading[aria-busy="true"] h2')?.textContent).toBe("Overview");
       }
       await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".personal-work-navigation button")].find(button => button.textContent === "Files")?.click());
-      expect(navigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "owner", runId: null }, "files");
+      expect(navigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "owner", inferenceId: null }, "files");
     } finally {
       await act(async () => root.unmount());
       client.clear();
@@ -144,7 +144,7 @@ describe("native work layout", () => {
   it("reads the selected owner and leaves execution scope when opening a Context page", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response(JSON.stringify({
-      context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", goal: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0,
+      context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0,
       responsible: { endpoint_id: "endpoint", display_name: "Research lead", role: "Research", driver: { kind: "llm", description: "Research driver", model_id: null } },
     }), { headers: { "content-type": "application/json" } }));
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
@@ -152,17 +152,17 @@ describe("native work layout", () => {
     const onNavigate = vi.fn();
     const container = document.createElement("div");
     const root = createRoot(container);
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: "run" }} page="records" onNavigate={onNavigate}><p>Execution body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: "run" }} page="records" onNavigate={onNavigate}><p>Execution body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     await untilSettled(client);
     expect(fetch.mock.calls[0]?.[0]).toBe("https://remote.example/ui-api/v1/contexts/owner");
     expect(container.querySelectorAll(".product-page")).toHaveLength(1);
     const applications = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === t("personal.views.applications"));
     await act(async () => applications?.click());
-    expect(onNavigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "owner", runId: null }, "applications");
+    expect(onNavigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "owner", inferenceId: null }, "applications");
     const settings = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Settings");
     await act(async () => settings?.click());
-    expect(onNavigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", runId: null }, "settings");
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="settings" onNavigate={onNavigate}><p>Context settings</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    expect(onNavigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", inferenceId: null }, "settings");
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page="settings" onNavigate={onNavigate}><p>Context settings</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     await act(async () => root.unmount());
     client.clear();
     vi.restoreAllMocks();
@@ -172,7 +172,7 @@ describe("native work layout", () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const sent: string[] = [];
     const detail = {
-      context_id: "owner", layer: "workspace", parent_context_id: "personal", title: "Research", goal: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0,
+      context_id: "owner", layer: "workspace", parent_context_id: "personal", title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0,
       responsible: { endpoint_id: "endpoint", display_name: "Research lead", role: "Research", driver: { kind: "llm", description: "Research driver", model_id: null } },
     };
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
@@ -183,13 +183,13 @@ describe("native work layout", () => {
         return new Response(JSON.stringify({ workspace_id: "owner", revision: 3, lifecycle: "closed", cursor: "cursor" }), { headers: { "content-type": "application/json" } });
       }
       if (url.endsWith("/workspaces")) {
-        return new Response(JSON.stringify({ observed_at: 1, items: [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Research", goal: "Prepare the report", lifecycle: "open", revision: 2 }] }), { headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ observed_at: 1, items: [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2 }] }), { headers: { "content-type": "application/json" } });
       }
       if (url.includes("/progress")) {
-        return new Response(JSON.stringify({ context_id: "owner", work_items: [], latest_run: null }), { headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ context_id: "owner", work_items: [], latest_inference: null }), { headers: { "content-type": "application/json" } });
       }
       if (url.includes("/state")) {
-        return new Response(JSON.stringify({ context_id: "owner", status: "idle", goal_status: "pending", control_revision: 1 }), { headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ context_id: "owner", status: "idle", control_revision: 1 }), { headers: { "content-type": "application/json" } });
       }
       return new Response(JSON.stringify(detail), { headers: { "content-type": "application/json" } });
     });
@@ -197,7 +197,7 @@ describe("native work layout", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const container = document.createElement("div");
     const root = createRoot(container);
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="progress" onNavigate={vi.fn()}><p>Work body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page="progress" onNavigate={vi.fn()}><p>Work body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     await untilSettled(client);
     document.body.append(container);
     expect(container.querySelectorAll(".personal-work-head .page-head-title button")).toHaveLength(1);
@@ -227,10 +227,10 @@ describe("native work layout", () => {
   it("restores an archived workspace from the head and deletes it after confirm", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     navigation.openPersonalPage.mockReset();
-    useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: { connectionId: "remote", contextId: "owner", runId: null } });
+    useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: { connectionId: "remote", contextId: "owner", inferenceId: null } });
     const sent: string[] = [];
     const detail = {
-      context_id: "owner", layer: "workspace", parent_context_id: "personal", title: "Research", goal: "Prepare the report", lifecycle: "closed", revision: 4, cursor: "cursor", observed_at: 1, application_count: 0,
+      context_id: "owner", layer: "workspace", parent_context_id: "personal", title: "Research", instructions: "Prepare the report", lifecycle: "closed", revision: 4, cursor: "cursor", observed_at: 1, application_count: 0,
       responsible: { endpoint_id: "endpoint", display_name: "Research lead", role: "Research", driver: { kind: "llm", description: "Research driver", model_id: null } },
     };
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
@@ -243,13 +243,13 @@ describe("native work layout", () => {
           : { workspace_id: "owner", revision: 5, lifecycle: "open", cursor: "cursor" }), { headers: { "content-type": "application/json" } });
       }
       if (url.endsWith("/workspaces")) {
-        return new Response(JSON.stringify({ observed_at: 1, items: [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Research", goal: "Prepare the report", lifecycle: "closed", revision: 4 }] }), { headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ observed_at: 1, items: [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Research", instructions: "Prepare the report", lifecycle: "closed", revision: 4 }] }), { headers: { "content-type": "application/json" } });
       }
       if (url.includes("/progress")) {
-        return new Response(JSON.stringify({ context_id: "owner", work_items: [], latest_run: null }), { headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ context_id: "owner", work_items: [], latest_inference: null }), { headers: { "content-type": "application/json" } });
       }
       if (url.includes("/state")) {
-        return new Response(JSON.stringify({ context_id: "owner", status: "idle", goal_status: "pending", control_revision: 1 }), { headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ context_id: "owner", status: "idle", control_revision: 1 }), { headers: { "content-type": "application/json" } });
       }
       return new Response(JSON.stringify(detail), { headers: { "content-type": "application/json" } });
     });
@@ -258,7 +258,7 @@ describe("native work layout", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="progress" onNavigate={vi.fn()}><p>Work body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page="progress" onNavigate={vi.fn()}><p>Work body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     await untilSettled(client);
     expect(container.querySelector(".page-head")?.textContent).toContain("Archived");
     const openMenu = async () => { await act(async () => container.querySelector<HTMLButtonElement>('.personal-work-head [aria-haspopup="menu"]')?.click()); };
@@ -282,16 +282,16 @@ describe("native work layout", () => {
 
 });
 
-it("keeps the workspace heading, status, and goal when switching tabs", async () => {
+it("keeps the workspace heading, status, and instructions when switching tabs", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(() => new Promise<Response>(() => {}));
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", goal: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
-  client.setQueryData(queryKeys.contextProgress("remote", "owner"), { context_id: "owner", observed_at: 1, cursor: "cursor", pending_requests: [], runs: [], attention_run_id: null, continuation_conditions: [], plan_counts: { completed: 3, total: 7 }, work_items: [{ context_id: "owner", work_item_id: "active-item", goal: "Compare recorded sources", phase: "active", refs: [], steps: [], done_when: null, result_ids: [], wait: null }] });
+  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
+  client.setQueryData(queryKeys.contextProgress("remote", "owner"), { context_id: "owner", observed_at: 1, cursor: "cursor", pending_requests: [], inferences: [], attention_inference_id: null, continuation_conditions: [], plan_counts: { completed: 3, total: 7 }, work_items: [{ context_id: "owner", work_item_id: "active-item", goal: "Compare recorded sources", phase: "active", refs: [], codeRuns: [], done_when: null, result_ids: [], wait: null }] });
   const container = document.createElement("div"), root = createRoot(container), onNavigate = vi.fn();
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="progress" onNavigate={onNavigate}><p>Work list</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page="progress" onNavigate={onNavigate}><p>Work list</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     expect(container.querySelector(".personal-work-head h1")?.textContent).toBe("Research");
     expect(container.querySelector(".page-head-meta")).toBeNull();
     const overview = container.querySelector(".personal-work-head");
@@ -299,16 +299,16 @@ it("keeps the workspace heading, status, and goal when switching tabs", async ()
     expect(overview?.querySelectorAll(".page-head-status")).toHaveLength(1);
     const overviewText = overview?.textContent;
     for (const page of ["files", "settings", "applications", "triggers"] as const) {
-      await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page={page} onNavigate={onNavigate}><p>Selected task body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+      await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page={page} onNavigate={onNavigate}><p>Selected task body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
       const compactHead = container.querySelector(".personal-work-head");
       expect(compactHead?.textContent).toBe(overviewText);
       expect(compactHead?.querySelector(".page-head-meta")).toBeNull();
       expect(compactHead?.querySelector('[aria-haspopup="menu"]')).not.toBeNull();
       expect(container.querySelectorAll(".personal-work-navigation button")).toHaveLength(5);
       await act(async () => container.querySelector<HTMLButtonElement>(".personal-work-primary-tabs button")?.click());
-      expect(onNavigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", runId: null }, "progress");
+      expect(onNavigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", inferenceId: null }, "progress");
     }
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="progress" onNavigate={onNavigate}><p>Work list</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page="progress" onNavigate={onNavigate}><p>Work list</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     expect(container.querySelector(".personal-work-head")?.textContent).toBe(overviewText);
   } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); }
 });
@@ -318,15 +318,15 @@ it("retains a known workspace title and exact page navigation while its detail i
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(() => new Promise<Response>(() => {}));
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(queryKeys.contextDirectory("remote"), { observed_at: 1, items: [{ context_id: "opaque-owner", title: "Recorded workspace title", availability: "available", layer: "workspace", parent_context_id: null, goal: "Recorded goal", lifecycle: "open", revision: 1 }] });
+  client.setQueryData(queryKeys.contextDirectory("remote"), { observed_at: 1, items: [{ context_id: "opaque-owner", title: "Recorded workspace title", availability: "available", layer: "workspace", parent_context_id: null, instructions: "Recorded instructions", lifecycle: "open", revision: 1 }] });
   const container = document.createElement("div"), root = createRoot(container), navigate = vi.fn();
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "opaque-owner", runId: null }} page="files" onNavigate={navigate}><p>Loaded files body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "opaque-owner", inferenceId: null }} page="files" onNavigate={navigate}><p>Loaded files body</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     expect(container.querySelector(".personal-work-pending-head h2")?.textContent).toBe("Recorded workspace title");
     expect(container.querySelector('.personal-work-loading[aria-busy="true"] h2')?.textContent).toBe("Files");
     expect(container.querySelector('.personal-work-navigation [aria-current="page"]')?.textContent).toBe("Files");
     await act(async () => container.querySelector<HTMLButtonElement>(".personal-work-primary-tabs button")?.click());
-    expect(navigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "opaque-owner", runId: null }, "progress");
+    expect(navigate).toHaveBeenCalledWith({ connectionId: "remote", contextId: "opaque-owner", inferenceId: null }, "progress");
   } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); }
 });
 
@@ -336,9 +336,9 @@ it("names the pending Overview after the workspace detail has loaded", async () 
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(input => { requests.push(String(input)); return new Promise<Response>(() => {}); });
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", goal: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
+  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
   const container = document.createElement("div"), root = createRoot(container), navigate = vi.fn();
-  const target = { connectionId: "remote", contextId: "owner", runId: null };
+  const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={target} page="progress" onNavigate={navigate}><WorkProgressRoute target={target} onNavigate={navigate} /></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     expect(requests.filter(url => url.endsWith("/contexts/owner/progress"))).toHaveLength(1);
@@ -356,10 +356,10 @@ it("keeps loaded file rows under one scoped owner fault with unavailable status"
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({ detail: { code: "unavailable", detail: { context_id: "owner" }, message: "Context owner is temporarily unavailable.", request_id: "file-owner-fault" } }, { status: 503, headers: { "X-Request-ID": "file-owner-fault" } }));
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", goal: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
-  client.setQueryData(queryKeys.contextFileRoots("remote", "owner", null), { context_id: "owner", roots: [{ root: "workspace", access: "read_write" }], run_id: null, cursor: "cursor", observed_at: 1 });
-  client.setQueryData(queryKeys.contextFileTree("remote", "owner", null, "workspace", ""), { context_id: "owner", nodes: [{ name: "report.md", path: "report.md", kind: "file", size: 100, modified_at: null }], run_id: null, cursor: "cursor", observed_at: 1 });
-  const target = { connectionId: "remote", contextId: "owner", runId: null };
+  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
+  client.setQueryData(queryKeys.contextFileRoots("remote", "owner", null), { context_id: "owner", roots: [{ root: "workspace", access: "read_write" }], inference_id: null, cursor: "cursor", observed_at: 1 });
+  client.setQueryData(queryKeys.contextFileTree("remote", "owner", null, "workspace", ""), { context_id: "owner", nodes: [{ name: "report.md", path: "report.md", kind: "file", size: 100, modified_at: null }], inference_id: null, cursor: "cursor", observed_at: 1 });
+  const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
   const container = document.createElement("div"), root = createRoot(container);
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={target} page="files" onNavigate={vi.fn()}><ContextFilesRoute target={target} focus={null} onNavigate={vi.fn()} /></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
@@ -379,9 +379,9 @@ it("shows active page status while a sent message awaits a recorded run", async 
   availability.connected = true;
   vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise<Response>(() => {}));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", goal: "Prepare report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
-  client.setQueryData(queryKeys.contextProgress("remote", "owner"), { context_id: "owner", observed_at: 1, cursor: "cursor", pending_requests: [], runs: [], continuation_conditions: [], work_items: [] });
-  client.setQueryData(queryKeys.contextState("remote", "owner"), { status: "idle", goal_status: "pending" });
+  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", instructions: "Prepare report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
+  client.setQueryData(queryKeys.contextProgress("remote", "owner"), { context_id: "owner", observed_at: 1, cursor: "cursor", pending_requests: [], inferences: [], continuation_conditions: [], work_items: [] });
+  client.setQueryData(queryKeys.contextState("remote", "owner"), { status: "idle" });
   let finish: (() => void) | undefined;
   function Composer() {
     const send = useMutation({ mutationKey: conversationSendKey("remote", "owner"), mutationFn: () => new Promise<void>(resolve => { finish = resolve; }) });
@@ -389,7 +389,7 @@ it("shows active page status while a sent message awaits a recorded run", async 
   }
   const container = document.createElement("div"), root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="progress" onNavigate={vi.fn()}><Composer /></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page="progress" onNavigate={vi.fn()}><Composer /></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     expect(container.querySelector('.page-head-status[data-tone="active"]')).toBeNull();
     await act(async () => container.querySelector<HTMLButtonElement>("[data-send]")?.click());
     await act(async () => { await vi.waitFor(() => expect(container.querySelector('.page-head-status[data-tone="active"]')).not.toBeNull(), untilObserved); });
@@ -405,22 +405,22 @@ it.each([Locale.EN, Locale.ZH_CN])("adds a sub-workspace with nothing measured t
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(() => new Promise<Response>(() => {}));
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", goal: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
+  client.setQueryData(queryKeys.contextDetail("remote", "owner"), { context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
   client.setQueryData(queryKeys.contextDirectory("remote"), { items: [{ context_id: "owner", layer: "workspace", descendant_context_ids: ["child"] }] });
-  const totals = (contextId: string, figures: object) => ({ context_id: contextId, cursor: "c", observed_at: 9, goal_status: "pending", created_at: 1, originating_requests: [], outcome_at: null, elapsed_seconds: 60, waiting_on_person_seconds: 0, request_count: 0, open_request_count: 0, ...figures });
+  const totals = (contextId: string, figures: object) => ({ context_id: contextId, cursor: "c", observed_at: 9, created_at: 1, originating_requests: [], outcome_at: null, elapsed_seconds: 60, waiting_on_person_seconds: 0, request_count: 0, open_request_count: 0, ...figures });
   const page = (contextId: string, figures: object) => ({ context_id: contextId, title: contextId, totals: totals(contextId, figures), items: [], unattributed: totals(contextId, figures), unassigned_results: [], pending_requests: [], continuation_conditions: [] });
-  client.setQueryData(queryKeys.workspaceReceipts("remote", "owner"), page("owner", { active_seconds: 30, step_count: 3, input_tokens: 30, output_tokens: 15, cost: 0.2, cost_basis: "billed" }));
-  client.setQueryData(queryKeys.workspaceReceipts("remote", "child"), page("child", { active_seconds: 12, step_count: 0, input_tokens: 0, output_tokens: 0, cost: null, cost_basis: "unknown" }));
+  client.setQueryData(queryKeys.workspaceReceipts("remote", "owner"), page("owner", { active_seconds: 30, code_run_count: 3, input_tokens: 30, output_tokens: 15, cost: 0.2, cost_basis: "billed" }));
+  client.setQueryData(queryKeys.workspaceReceipts("remote", "child"), page("child", { active_seconds: 12, code_run_count: 0, input_tokens: 0, output_tokens: 0, cost: null, cost_basis: "unknown" }));
   // Home reads the same workspace's measured time, summed over its sub-workspaces.
-  client.setQueryData(queryKeys.homeDirectory("remote"), { observed_at: 9, items: [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Research", goal: "Prepare the report", lifecycle: "open", revision: 2, descendant_context_ids: ["child"] }],
-    home: [{ context_id: "owner", updated_at: 9, totals: { active_seconds: 42, step_count: 3, input_tokens: 30, output_tokens: 15, cost: 0.2, cost_basis: "billed", received_count: 0, answered_count: 0 }, working: false, work: null, triggers: [] }] });
-  client.setQueryData(queryKeys.contextAttention("remote"), { observed_at: 9, sources: [], pending_requests: [], alerts: [], failed_runs: [], submissions: [] });
+  client.setQueryData(queryKeys.homeDirectory("remote"), { observed_at: 9, items: [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Research", instructions: "Prepare the report", lifecycle: "open", revision: 2, descendant_context_ids: ["child"] }],
+    home: [{ context_id: "owner", updated_at: 9, totals: { active_seconds: 42, code_run_count: 3, input_tokens: 30, output_tokens: 15, cost: 0.2, cost_basis: "billed", received_count: 0, answered_count: 0 }, working: false, work: null, triggers: [] }] });
+  client.setQueryData(queryKeys.contextAttention("remote"), { observed_at: 9, sources: [], pending_requests: [], alerts: [], failed_inferences: [], submissions: [] });
   const container = document.createElement("div"), root = createRoot(container);
   const home = document.createElement("div"), homeRoot = createRoot(home);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} page="progress" onNavigate={vi.fn()}><p>Work list</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider><WorkContextLayoutRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} page="progress" onNavigate={vi.fn()}><p>Work list</p></WorkContextLayoutRoute></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
     const figures = new Map([...container.querySelectorAll(".personal-work-head .work-figure")].map(row => [row.firstElementChild?.textContent, row.querySelector("dd")?.firstChild?.textContent]));
-    expect(figures.get(t("personal.receipt.total.steps"))).toBe("3");
+    expect(figures.get(t("personal.receipt.total.codeRuns"))).toBe("3");
     expect(figures.get(t("personal.receipt.total.cost"))).toBe(new Intl.NumberFormat(locale, { style: "currency", currency: "USD", minimumFractionDigits: 2 }).format(0.2));
     const head = container.querySelector(".personal-work-head .work-figures");
     expect(head?.querySelector('[data-figure="usage"]')).toBeNull();

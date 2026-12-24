@@ -21,6 +21,7 @@ import httpx
 import pytest
 import requests
 from helpers.json_narrowing import as_dict, as_list
+from helpers.result_gist import result_gist
 from helpers.streaming_origin import StreamingOrigin
 from helpers.web_request_execution import web_request_execution
 from perdura.abi.execution.network import NetworkDestinationRequirement
@@ -108,7 +109,7 @@ class _NetworkLineage:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Web network",
-                    goal="",
+                    instructions="",
                 ),
             ),
             network=network,
@@ -736,7 +737,7 @@ async def test_a_body_at_the_inline_limit_stays_in_the_value(tmp_path: Path) -> 
 
 def _row(snapshot: dict[str, object]) -> dict[str, object]:
     return as_dict(
-        WebRequestHandle.result_gist(WebRequestHandle.result_value(snapshot)),
+        result_gist(WebRequestHandle, WebRequestHandle.result_value(snapshot)),
         description="web.request row",
     )
 

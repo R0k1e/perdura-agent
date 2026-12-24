@@ -75,10 +75,10 @@ def register(ctx: PluginContext) -> None:
             update={
                 "info_doc": (
                     "Pass a short profile name as name and the mailbox address as email_address. "
-                    "Read the setup handle with get(). "
+                    "Await the setup handle for its state. "
                     "For Microsoft, show the verification page and code. "
                     "A Microsoft mailbox sends through Microsoft's mail interface. "
-                    "Call settle() and read get() on the returned Handle. "
+                    "Call settle() and await the returned Handle. "
                     "If a second code appears, show it for sending permission, then settle that Handle. "
                     "Connect with the result's name once its status is completed. "
                     "Call refresh() after an expired, failed or cancelled Microsoft sign-in for a fresh challenge."

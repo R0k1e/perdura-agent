@@ -262,7 +262,7 @@ async def test_linear_app_runs_through_existing_mcp_driver_contract(
         context_id=owner,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Call the declared synthetic Linear App",
+        instructions="Call the declared synthetic Linear App",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(
                 rules=(

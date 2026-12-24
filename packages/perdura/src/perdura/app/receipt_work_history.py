@@ -21,11 +21,8 @@ from perdura.kernel.context.work.models import (
     WorkCreated,
     WorkStarted,
     WorkUpdated,
-    WorkWaitResolved,
 )
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.run.admission_wait_facts import admission_wait_messages
-from perdura.kernel.run.messages import STEP_STARTED, StepStarted
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -97,7 +94,7 @@ class ReceiptWorkHistory(BaseModel):
     items: tuple[ReceiptWorkItemHistory, ...] = ()
     opening: ReceiptContextOpening | None = None
     metadata_position: LogPosition = LogPosition(0)
-    goal_revised: bool = False
+    instructions_revised: bool = False
 
     def with_facts(
         self, facts: Iterable[tuple[LogPosition, Message]]
@@ -105,7 +102,7 @@ class ReceiptWorkHistory(BaseModel):
         items = {item.item_id: item for item in self.items}
         opening = self.opening
         metadata_position = self.metadata_position
-        goal_revised = self.goal_revised
+        instructions_revised = self.instructions_revised
         for position, message in facts:
             payload = message.data
             if isinstance(payload, ContextOpened):
@@ -117,7 +114,7 @@ class ReceiptWorkHistory(BaseModel):
                 continue
             if isinstance(payload, ContextMetadataChanged):
                 metadata_position = position
-                goal_revised |= payload.previous_goal is not None
+                instructions_revised |= payload.previous_instructions is not None
                 continue
             if isinstance(payload, WorkCreated):
                 item_id = payload.work_item.work_item_id
@@ -143,10 +140,7 @@ class ReceiptWorkHistory(BaseModel):
             if isinstance(payload, WorkCancelled) and payload.note is not None:
                 updates["cancellation_note"] = payload.note
             if isinstance(payload, RECEIPT_VISIBLE_WORK_EVIDENCE):
-                identities = (message.meta.id,)
-                if isinstance(payload, WorkWaitResolved):
-                    identities += payload.resolution_ids
-                updates["activity"] = (*item.activity, *identities)
+                updates["activity"] = (*item.activity, message.meta.id)
                 if not isinstance(payload, WorkCompleted) or payload.result is not None:
                     previous = next(
                         (
@@ -177,14 +171,14 @@ class ReceiptWorkHistory(BaseModel):
             tuple(items.values()) == self.items
             and opening == self.opening
             and metadata_position == self.metadata_position
-            and goal_revised == self.goal_revised
+            and instructions_revised == self.instructions_revised
         ):
             return self
         return ReceiptWorkHistory.model_construct(
             items=tuple(items.values()),
             opening=opening,
             metadata_position=metadata_position,
-            goal_revised=goal_revised,
+            instructions_revised=instructions_revised,
         )
 
 
@@ -194,15 +188,12 @@ def receipt_work_names() -> tuple[MessageName, ...]:
         *activity_work_message_names(),
         CONTEXT_OPENED,
         CONTEXT_METADATA_CHANGED,
-        STEP_STARTED,
     )
 
 
 def receipt_work_facts(
     position: LogPosition, message: Message
 ) -> tuple[tuple[LogPosition, Message], ...]:
-    if isinstance(message.data, StepStarted):
-        return tuple((position, fact) for fact in admission_wait_messages(message))
     if message.meta.name in receipt_work_names():
         return ((position, message),)
     return ()

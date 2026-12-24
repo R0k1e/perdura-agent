@@ -53,7 +53,7 @@ def _context(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Retain useful work",
+                instructions="Retain useful work",
                 permission_goal_epoch=epoch,
                 declarations=declarations,
             ),

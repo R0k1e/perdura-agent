@@ -40,8 +40,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.specification import InteractionEndpointProtocol
 from perdura.abi.tool.visible_handles import (
-    UserChannelHandle,
-    UserChannelReplyHandle,
+    ChannelHandle,
 )
 from perdura.primitive.identities import InstanceId
 from pydantic import TypeAdapter, ValidationError
@@ -253,18 +252,20 @@ def test_each_agent_visible_interaction_method_returns_its_intents_handle() -> N
     ]
 
 
-_CHOICE_ARGUMENTS = ("title", "body", "question", "options")
+_CHOICE_ARGUMENTS = ("question", "options", "body")
+# The stored request keeps its title beside the question the card asks.
+_CHOICE_REQUEST_FIELDS = ("title", "body", "question", "options")
 _TEXT = st.text(max_size=12)
 _SELECTION = st.text(min_size=1, max_size=6)
 
 
 def test_a_choice_takes_its_question_and_options_and_nothing_else() -> None:
-    for handle in (UserChannelHandle, UserChannelReplyHandle):
+    for handle in (ChannelHandle,):
         for method in (handle.request_choice, handle.request_choices):
             parameters = inspect.signature(method.__call__).parameters
             assert tuple(parameters) == ("self", *_CHOICE_ARGUMENTS)
     for request_model in (ChooseOneRequest, ChooseManyRequest):
-        assert set(request_model.model_fields) == {"intent", *_CHOICE_ARGUMENTS}
+        assert set(request_model.model_fields) == {"intent", *_CHOICE_REQUEST_FIELDS}
 
 
 @given(st.one_of(st.none(), _SELECTION), _TEXT)
@@ -373,7 +374,7 @@ def test_confirmation_reader_rejects_non_string_cancel_label(label: object) -> N
 
 
 def test_confirmation_tool_keeps_its_existing_parameters() -> None:
-    for handle in (UserChannelHandle, UserChannelReplyHandle):
+    for handle in (ChannelHandle,):
         parameters = inspect.signature(handle.request_confirmation.__call__).parameters
-        assert tuple(parameters) == ("self", "title", "body", "comment_placeholder")
+        assert tuple(parameters) == ("self", "question", "body", "comment_placeholder")
         assert parameters["comment_placeholder"].default == ""

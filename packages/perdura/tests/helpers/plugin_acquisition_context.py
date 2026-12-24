@@ -29,7 +29,6 @@ from perdura.infra.runtime.execution.live_step_context import LiveStepKernelCont
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -40,7 +39,10 @@ from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 
 from helpers.actor_deadline import actor_test_deadline
 from helpers.granted_objects import granted
-from helpers.native_filesystem_views import acquired_native_filesystem_view
+from helpers.native_filesystem_views import (
+    HeldViewLookup,
+    acquired_native_filesystem_view,
+)
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.run_owned_operations import UnexpectedRunOwnedOperations
 
@@ -164,7 +166,7 @@ async def context(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Personal",
-            goal="Assist the person",
+            instructions="Assist the person",
         )
         if workspace
         else None
@@ -188,7 +190,7 @@ async def context(
             parent_context_id=parent.context_id if parent is not None else None,
             layer=AgentRole.WORKSPACE if workspace else AgentRole.PERSONAL,
             title="Archive",
-            goal="Author a Plugin",
+            instructions="Author a Plugin",
         ),
         approval=approval,
         ancestors=() if parent is None else (parent,),
@@ -205,15 +207,13 @@ async def context(
             home=home,
         )
 
-    views = NativeFilesystemViews()
     async with acquired_native_filesystem_view(
         bindings=projection.source_bindings(LOCAL_INSTANCE_ID, resolve=Path.resolve),
         ownership=projection.ownership(LOCAL_INSTANCE_ID, resolve=Path.resolve),
         instance_id=LOCAL_INSTANCE_ID,
         context_id=owner,
         run_id=run,
-        views=views,
-    ):
+    ) as view:
         ctx = LiveStepKernelContext(
             context_id=owner,
             workspace_context_id=owner if workspace else None,
@@ -232,7 +232,7 @@ async def context(
             workdir=root,
             private_root=private,
             filesystem_projection=projection,
-            filesystem_views=views,
+            filesystem_views=HeldViewLookup(view),
             file_policy_resolver=policy,
             # Acquisition never launches a Task; actual policy resolves the
             # obligations before this unused filesystem projection is yielded.
@@ -252,8 +252,6 @@ async def context(
             media_inputs_root=root / "media",
             shared_dir=None,
             settings=ExecutionSettings(),
-            input_resource_ids=(),
-            readonly_resource_roots=(),
             effective_sandbox_profile=SandboxProfile(profile_id="archive"),
             process_boundary=SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),

@@ -14,10 +14,10 @@ afterEach(() => vi.unstubAllGlobals());
 
 it.each([null, "actual-fire", "source-rejected"])("opens exact event evidence and links to its scoped timeline (%s)", async (activityId) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const target = { connectionId: "remote", contextId: "owner", runId: null };
-  const rule = { owner_context_id: "owner", event_id: "timer", origin: "agent", registered_at: 100, status: "exhausted", source_runtime: "unavailable", fire_count: 1, last_fired_at: 1786000000, next_fire_at: null, action: { kind: "msg", text: "Research" }, source: { kind: "timer", schedule: "every", seconds: 60, max_fires: 2 } };
+  const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
+  const rule = { owner_context_id: "owner", event_id: "timer", origin: "agent", registered_at: 100, status: "exhausted", source_runtime: "unavailable", fire_count: 1, last_fired_at: 1786000000, next_fire_at: null, action: null, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 60, max_fires: 2 } };
   const activity = [
-    { activity_id: "actual-fire", event_id: "timer", kind: "fired", occurred_at: 1786000000, occurrence: { kind: "timer", schedule_id: "schedule", fire_ordinal: 1, fired_at: 1786000000 }, execution: { kind: "msg", owner_context_id: "owner" }, outcome: null },
+    { activity_id: "actual-fire", event_id: "timer", kind: "fired", occurred_at: 1786000000, occurrence: { kind: "timer", schedule_id: "schedule", fire_ordinal: 1, fired_at: 1786000000 }, execution: { kind: "wake", owner_context_id: "owner" }, outcome: null },
     { activity_id: "source-rejected", event_id: "timer", kind: "source_rejected", occurred_at: 1786000001, occurrence: { kind: "timer", schedule_id: "schedule", fire_ordinal: 2, fired_at: 1786000001 }, rejection: "Source admission refused" },
   ];
   const requests: string[] = [];
@@ -30,7 +30,7 @@ it.each([null, "actual-fire", "source-rejected"])("opens exact event evidence an
   const navigate = vi.fn();
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={target} eventId="timer" activityId={activityId} onNavigate={navigate} onClose={vi.fn()} /></QueryClientProvider>));
-    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Research"), untilObserved); });
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain(t("events.action.wakeHeadline")), untilObserved); });
     const status = container.querySelector(".personal-event-status")?.textContent ?? "";
     expect(status).toContain(t("events.subscriptionStatus.exhausted"));
     expect(status).not.toContain(t("personal.sourceRuntime.unavailable"));
@@ -50,28 +50,28 @@ it.each([null, "actual-fire", "source-rejected"])("opens exact event evidence an
     const outcome = activityId === "actual-fire" ? t("events.fireTimeline.outcomeUnsettled") : t("events.fireTimeline.outcomeRejected");
     expect([...container.querySelectorAll(".ev-outcome")].map((item) => item.textContent)).toEqual([outcome]);
     if (activityId === "source-rejected") expect(container.textContent).toContain("Source admission refused");
-    if (activityId === "actual-fire") expect(container.textContent).toContain(t("events.fireTimeline.msgDelivered"));
+    if (activityId === "actual-fire") expect(container.textContent).toContain(t("events.fireTimeline.agentWoken"));
     expect(requests).toContain("https://events/ui-api/v1/contexts/owner/events/activity?event_id=timer");
   } finally { await act(async () => root.unmount()); client.clear(); app.remove(); }
 });
 
 it("keeps one long action, exact seconds, and a failed source on an exhausted rule", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const action = `Review every supplier quote.\n${"Keep the recorded price. ".repeat(20)}`;
-  const rule = { owner_context_id: "owner", event_id: "timer", origin: "agent", name: "Morning export", registered_at: 100, status: "exhausted", source_runtime: "failed", fire_count: 1, next_fire_at: null, last_fired_at: 1786000000, action: { kind: "msg", text: action }, source: { kind: "timer", schedule: "every", seconds: 86400, max_fires: 2 } };
+  const action = `async def review_quotes(event):\n${"    keep_recorded_price()\n".repeat(20)}`;
+  const rule = { owner_context_id: "owner", event_id: "timer", origin: "agent", name: "Morning export", registered_at: 100, status: "exhausted", source_runtime: "failed", fire_count: 1, next_fire_at: null, last_fired_at: 1786000000, action: { name: "review_quotes", code: action }, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 86400, max_fires: 2 } };
   const requests: string[] = [];
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
-    requests.push(String(input));
-    return Response.json([rule]);
+    const url = String(input); requests.push(url);
+    return Response.json(url.includes("/activity") ? [] : [rule]);
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const app = document.createElement("div"); const background = document.createElement("div"); const container = document.createElement("div"); container.id = "dialog-layer-root"; app.append(background, container); document.body.append(app); const root = createRoot(background);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", runId: null }} eventId="timer" activityId={null} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} eventId="timer" activityId={null} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector("p.personal-event-action")?.textContent).toBe(action), untilObserved); });
     const body = container.querySelector("p.personal-event-action");
     expect(container.querySelector("pre")).toBeNull();
-    expect(body?.classList.contains("personal-event-program")).toBe(false);
+    expect(body?.classList.contains("personal-event-program")).toBe(true);
     expect(container.textContent?.split(action)).toHaveLength(2);
     expect(body?.closest(".personal-event-configuration")).not.toBeNull();
     const toggle = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === t("events.detail.fullAction"));
@@ -89,29 +89,29 @@ it("keeps one long action, exact seconds, and a failed source on an exhausted ru
     expect(container.textContent).toContain(t("events.source.fireLimitLabel"));
     expect(container.textContent).toContain("86400");
     expect(container.querySelectorAll(".ev-fire")).toHaveLength(0);
-    expect(requests.some((url) => url.includes("/activity"))).toBe(false);
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector(".event-recent-runs-section")?.textContent).toContain(t("events.recentRuns.empty")), untilObserved); });
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === t("events.row.stopTrigger"))).toBe(false);
   } finally { await act(async () => root.unmount()); client.clear(); app.remove(); }
 });
 
 it("shows a selected code failure and an active source that is not ready", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const program = `Review every supplier quote.\n${"Keep the recorded price. ".repeat(20)}`;
+  const program = `async def review_quotes(event):\n${"    keep_recorded_price()\n".repeat(20)}`;
   const error = "The comparison stopped before a price was written.";
-  const rule = { owner_context_id: "owner", event_id: "timer", origin: "agent", name: "长指令失败", registered_at: 100, status: "active", source_runtime: "starting", fire_count: 1, next_fire_at: 1786000120, last_fired_at: 1786000000, action: { kind: "code", name: "review-quotes", program, arguments_ref: { python_value_id: "a".repeat(64) }, arguments_excerpt: "supplier quotes" }, source: { kind: "timer", schedule: "every", seconds: 3600, max_fires: 8 } };
-  const activity = [{ activity_id: "failed-1", event_id: "timer", kind: "fired", occurred_at: 1786000000, occurrence: { kind: "timer", schedule_id: "schedule", fire_ordinal: 1, fired_at: 1786000000 }, execution: { kind: "code", operation_id: "op-failed-instruction", phase: "settled", error }, outcome: "failed" }];
+  const rule = { owner_context_id: "owner", event_id: "timer", origin: "agent", name: "长指令失败", registered_at: 100, status: "active", source_runtime: "starting", fire_count: 1, next_fire_at: 1786000120, last_fired_at: 1786000000, action: { name: "review_quotes_now", code: program }, notify: "always", source: { kind: "timer", schedule: "every", seconds: 3600, max_fires: 8 } };
+  const activity = [{ activity_id: "failed-1", event_id: "timer", kind: "fired", occurred_at: 1786000000, occurrence: { kind: "timer", schedule_id: "schedule", fire_ordinal: 1, fired_at: 1786000000 }, execution: { kind: "code", phase: "settled", error }, outcome: "failed" }];
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => Response.json(String(input).includes("/activity") ? activity : [rule]))));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const app = document.createElement("div"); const background = document.createElement("div"); const container = document.createElement("div"); container.id = "dialog-layer-root"; container.style.width = "280px"; app.append(background, container); document.body.append(app); const root = createRoot(background);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", runId: null }} eventId="timer" activityId="failed-1" onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} eventId="timer" activityId="failed-1" onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".ev-fire-text")?.textContent).toBe(t("events.fireTimeline.codeFailed", { error })), untilObserved); });
     const body = container.querySelector("p.personal-event-action");
     expect(body?.classList.contains("personal-event-program")).toBe(true);
     expect(body?.textContent).toBe(program);
     expect(container.textContent?.split(program)).toHaveLength(2);
-    expect(container.textContent).toContain("supplier quotes");
-    expect(container.textContent?.split("supplier quotes")).toHaveLength(2);
+    expect(container.textContent?.split("review_quotes_now")).toHaveLength(2);
+    expect(container.textContent).toContain(t("events.notify.always"));
     expect(container.querySelector("pre.personal-event-action")).toBeNull();
     expect(body?.closest(".personal-event-configuration")).not.toBeNull();
     expect(container.querySelector(".personal-event-source")?.textContent).toBe(t("personal.sourceRuntime.starting"));
@@ -120,27 +120,26 @@ it("shows a selected code failure and an active source that is not ready", async
   } finally { await act(async () => root.unmount()); client.clear(); app.remove(); }
 });
 
-it("lists a paused command's recent runs with how each ended and the first line of its error", async () => {
+it("lists a paused function's recent runs with how each ended and the first line of its error", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const rule = { owner_context_id: "owner", event_id: "check", origin: "agent", name: "Inbox check", registered_at: 100, status: "paused", source_runtime: "ready", fire_count: 4, next_fire_at: null, last_fired_at: 1786000300, action: { kind: "spawn" }, source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 96 } };
-  const fire = (id: string, at: number, execution: object, outcome: string | null) => ({ activity_id: id, event_id: "check", kind: "fired", occurred_at: at, occurrence: { kind: "timer", schedule_id: "schedule", fire_ordinal: 1, fired_at: at }, execution: { kind: "spawn", selected: true, ...execution }, outcome });
+  const rule = { owner_context_id: "owner", event_id: "check", origin: "agent", name: "Inbox check", registered_at: 100, status: "paused", source_runtime: "ready", fire_count: 3, next_fire_at: null, last_fired_at: 1786000300, action: { name: "check_inbox", code: "async def check_inbox(event):\n    pass" }, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 96 } };
+  const fire = (id: string, at: number, execution: object, outcome: string | null) => ({ activity_id: id, event_id: "check", kind: "fired", occurred_at: at, occurrence: { kind: "timer", schedule_id: "schedule", fire_ordinal: 1, fired_at: at }, execution: { kind: "code", ...execution }, outcome });
   const activity = [
-    fire("ok", 1786000000, { phase: "settled", exit_code: 0, stderr_line: null }, "succeeded"),
-    fire("timed", 1786000100, { phase: "settled", error: "The command ran out of time.\nIt was stopped after 60 seconds." }, "timed_out"),
-    fire("skipped", 1786000150, { selected: false }, null),
-    fire("exit", 1786000300, { phase: "settled", exit_code: 1, stderr_line: "PermissionError: 00_Inbox" }, "succeeded"),
+    fire("ok", 1786000000, { phase: "settled", error: null }, "succeeded"),
+    fire("timed", 1786000100, { phase: "settled", error: "The function ran out of time.\nIt was stopped after 60 seconds." }, "timed_out"),
+    fire("failed", 1786000300, { phase: "settled", error: "PermissionError: 00_Inbox" }, "failed"),
   ];
   const requests: string[] = [];
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => { const url = String(input); requests.push(url); return Response.json(url.includes("/activity") ? activity : [rule]); })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const app = document.createElement("div"); const background = document.createElement("div"); const container = document.createElement("div"); container.id = "dialog-layer-root"; app.append(background, container); document.body.append(app); const root = createRoot(background);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", runId: null }} eventId="check" activityId={null} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} eventId="check" activityId={null} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelectorAll(".event-recent-run")).toHaveLength(3), untilObserved); });
     const runs = [...container.querySelectorAll<HTMLElement>(".event-recent-run")];
     expect(runs.map((run) => run.dataset.outcome)).toEqual(["failed", "failed", "succeeded"]);
-    expect(runs.map((run) => run.querySelector(".ev-outcome")?.textContent)).toEqual([t("events.recentRuns.exited", { code: 1 }), t("events.fireTimeline.outcomeFailed"), t("events.fireTimeline.outcomeSucceeded")]);
-    expect(runs.map((run) => run.querySelector(".event-recent-run-line")?.textContent ?? null)).toEqual(["PermissionError: 00_Inbox", "The command ran out of time.", null]);
+    expect(runs.map((run) => run.querySelector(".ev-outcome")?.textContent)).toEqual([t("events.fireTimeline.outcomeFailed"), t("events.fireTimeline.outcomeFailed"), t("events.fireTimeline.outcomeSucceeded")]);
+    expect(runs.map((run) => run.querySelector(".event-recent-run-line")?.textContent ?? null)).toEqual(["PermissionError: 00_Inbox", "The function ran out of time.", null]);
     expect(requests).toContain("https://events/ui-api/v1/contexts/owner/events/activity?event_id=check");
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === t("events.row.stopTrigger"))).toBe(true);
   } finally { await act(async () => root.unmount()); client.clear(); app.remove(); }

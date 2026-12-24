@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
 import os
+import stat
 import sys
 import webbrowser
 from pathlib import Path
@@ -13,12 +15,15 @@ import httpx
 import typer
 from perdura.abi.execution.process_environment import capture_host_execution_snapshot
 from perdura.cli.composition.stop import supervisor_lock
+from perdura.cli.context import cli_dependencies
 from perdura.cli.host_supervisor import (
     HostLaunch,
     SupervisedHost,
     SupervisionEnd,
     supervise_host,
 )
+from perdura.cli.process_logging import configure_process_logging
+from perdura.contracts.dashboard.access import DEFAULT_DASHBOARD_PORT
 from perdura.contracts.dashboard.authentication import DashboardSignInCode
 from perdura.infra.config.host_environment import (
     HostUvUnavailableError,
@@ -41,8 +46,50 @@ from perdura.infra.runtime.instance_lock import (
 )
 from perdura.infra.runtime.running_host import AttachKind, decide_attach
 from perdura.infra.update_surface import resolve_product_version
-from perdura.primitive.logging import HOST_LOG_RELATIVE_PATH
+from perdura.primitive.logging import (
+    HOST_LOG_RELATIVE_PATH,
+    PERDURA_LOG_LEVEL_ENV,
+    LogLevel,
+)
 from perdura.primitive.startup_collection import release_process_startup
+
+PORT_OPTION = typer.Option(
+    None,
+    "--port",
+    help=f"Port for the dashboard server. Defaults to PERDURA_DASHBOARD_PORT, else {DEFAULT_DASHBOARD_PORT}.",
+)
+DEBUG_OPTION = typer.Option(
+    False,
+    "--debug",
+    help="Raise the log level to DEBUG, including the sandbox boot trace.",
+)
+OPEN_OPTION = typer.Option(
+    True,
+    "--open/--no-open",
+    help="Print a single-use Dashboard sign-in URL once ready and open it in your browser. --no-open only prints the URL.",
+)
+STOP_ON_STDIN_EOF_OPTION = typer.Option(
+    False,
+    "--stop-on-stdin-eof",
+    help="Stop gracefully when standard input, which must be a pipe, reaches end of file. For a supervising app that holds the pipe's write end for its whole life, so the Runtime stops however that app ends.",
+)
+CHECK_AND_STOP_OPTION = typer.Option(
+    False,
+    "--check-and-stop",
+    help="Start, open every Context of the Instance once, print the result as JSON and stop. Exits 1 when a Context cannot open. perdura update uses it to confirm an installed version.",
+)
+HOST_LAUNCH_OPTION = typer.Option(
+    None,
+    "--host-launch",
+    hidden=True,
+    help="Run as the Host child of a supervising perdura start; never typed by a person.",
+)
+HOST_READY_FD_OPTION = typer.Option(
+    None,
+    "--host-ready-fd",
+    hidden=True,
+    help="The descriptor a supervised Host child writes one byte to once it is ready.",
+)
 
 
 def dashboard_sign_in_url(*, instance_root: Path, origin: str) -> str:
@@ -79,6 +126,26 @@ def _running_host_sign_in_url(
             f"answer at {origin} ({type(error).__name__}). "
             "Wait for it to finish starting, or stop it."
         ) from None
+
+
+def dashboard_command(
+    context: typer.Context,
+    open_browser: bool = typer.Option(
+        True,
+        "--open/--no-open",
+        help="Open the sign-in URL in your browser. --no-open only prints the URL.",
+    ),
+) -> int:
+    """Print and open a single-use sign-in URL for the running Host."""
+    try:
+        return open_running_dashboard(
+            instance_root=cli_dependencies(context).store_root,
+            open_browser=open_browser,
+        )
+    except (OSError, ValueError, httpx.HTTPError) as error:
+        raise typer.BadParameter(
+            "Dashboard sign-in requires the selected Instance Host to be running."
+        ) from error
 
 
 def open_running_dashboard(*, instance_root: Path, open_browser: bool) -> int:
@@ -202,3 +269,82 @@ def _restart_loop_statement(instance_dir: Path, supervised: SupervisedHost) -> s
         else host_restart_text(stopped)
     )
     return f"{statement} Its log is {instance_dir / HOST_LOG_RELATIVE_PATH}."
+
+
+def require_stdin_lifeline() -> None:
+    """Refuse a lifeline that cannot reach end of file when its holder ends."""
+
+    mode = os.fstat(0).st_mode
+    if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+        return
+    raise ValueError(
+        "Perdura cannot start: --stop-on-stdin-eof needs standard input to be a "
+        f"pipe or a socket its supervising parent holds; it is {_file_kind(mode)}."
+    )
+
+
+def _file_kind(mode: int) -> str:
+    if stat.S_ISCHR(mode):
+        return "a character device (a terminal or /dev/null)"
+    if stat.S_ISREG(mode):
+        return "a regular file"
+    if stat.S_ISDIR(mode):
+        return "a directory"
+    return f"of file mode {stat.S_IFMT(mode):#o}"
+
+
+def apply_debug_env(debug: bool) -> None:
+    if not debug:
+        return
+    # --debug is the CLI spelling of the process-tree log level, so it is
+    # projected onto the one environment representation every process reads.
+    os.environ[PERDURA_LOG_LEVEL_ENV] = LogLevel.DEBUG.value
+
+
+def start_command(
+    context: typer.Context,
+    port: int | None = PORT_OPTION,
+    debug: bool = DEBUG_OPTION,
+    open_browser: bool = OPEN_OPTION,
+    stop_on_stdin_eof: bool = STOP_ON_STDIN_EOF_OPTION,
+    check_and_stop: bool = CHECK_AND_STOP_OPTION,
+    host_launch: HostLaunch | None = HOST_LAUNCH_OPTION,
+    host_ready_fd: int | None = HOST_READY_FD_OPTION,
+) -> int:
+    """Start the dashboard and public SDK application host."""
+    # Set before the server boots so the deferred `perdura.api.http.app` import
+    # (uvicorn import string) sees the resolved level. The Host child inherits it.
+    apply_debug_env(debug)
+    try:
+        if stop_on_stdin_eof:
+            require_stdin_lifeline()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    # A check is one start of this version's own Host, in this process; it is
+    # never restarted and never attaches to another Host. A supervised child
+    # is the Host its supervisor started.
+    if host_launch is not None or check_and_stop:
+        # The supervisor lives as long as its Host and serves nothing itself, so
+        # the serving composition loads only in the process that serves.
+        serve_host = importlib.import_module("perdura.cli.composition.serve_host")
+        return serve_host.run_application_host(
+            port=port,
+            stop_on_stdin_eof=stop_on_stdin_eof,
+            open_browser=open_browser,
+            check_and_stop=check_and_stop,
+            launch=host_launch,
+            ready_fd=host_ready_fd,
+        )
+    # The supervisor writes no Host log: only its Host child owns that file.
+    configure_process_logging()
+    attached = attach_to_running_host(
+        instance_root=cli_dependencies(context).store_root,
+        open_browser=open_browser,
+    )
+    if attached is not None:
+        return attached
+    return start_cli_application_host(
+        port=port,
+        stop_on_stdin_eof=stop_on_stdin_eof,
+        open_browser=open_browser,
+    )

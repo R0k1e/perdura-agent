@@ -5,9 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.primitive.idempotency import IdempotencyKey
@@ -20,7 +27,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
 _RECORD_ACTIVITY = execute_python_turn(
     "Recording one Step for the Context activity directory.",
-    'return {"recorded": True}',
+    return_expression('{"recorded": True}'),
 )
 
 
@@ -35,30 +42,30 @@ async def test_context_directory_projects_newest_step_activity(
         async with open_lane_host(store_root) as host:
             first_result = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Record activity in the first Context.",
+                    instructions="Record activity in the first Context.",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("context-activity-first"),
             )
             assert isinstance(first_result, Success), first_result
             first_context = ContextId(first_result.unwrap().context_id)
-            first_completion = await wait_for_context_completion(
-                host.sdk, SdkContextId(first_context)
+            first_completion = await wait_for_store_completion(
+                host.store_root, SdkContextId(first_context)
             )
             assert isinstance(first_completion, Success), first_completion
             assert first_completion.unwrap().output == {"recorded": True}
 
             second_result = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Record activity in the second Context.",
+                    instructions="Record activity in the second Context.",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("context-activity-second"),
             )
             assert isinstance(second_result, Success), second_result
             second_context = ContextId(second_result.unwrap().context_id)
-            second_completion = await wait_for_context_completion(
-                host.sdk, SdkContextId(second_context)
+            second_completion = await wait_for_store_completion(
+                host.store_root, SdkContextId(second_context)
             )
             assert isinstance(second_completion, Success), second_completion
             assert second_completion.unwrap().output == {"recorded": True}
@@ -93,11 +100,9 @@ async def test_context_directory_projects_newest_step_activity(
         assert item["active_work_item_count"] == 0
         assert item["result_head_count"] == 0
         assert item["contextual_preview"] is None
-    assert first_item["latest_step_activity_at"] is not None
-    assert second_item["latest_step_activity_at"] is not None
-    assert (
-        second_item["latest_step_activity_at"] > first_item["latest_step_activity_at"]
-    )
+    assert first_item["latest_activity_at"] is not None
+    assert second_item["latest_activity_at"] is not None
+    assert second_item["latest_activity_at"] > first_item["latest_activity_at"]
     assert partial_response.status_code == 200, partial_response.text
     partial_items = {
         item["context_id"]: item for item in partial_response.json()["items"]
@@ -118,25 +123,23 @@ async def test_failed_step_activity_keeps_failure_separate_from_agent_note(
 ) -> None:
     store_root = tmp_path / "failed-step-instance"
     note = "Setup verification succeeded."
-    failed_turn = execute_python_turn(
-        note,
-        f"print({note!r})\nraise ValueError('verification_probe')",
-    )
+    failing_code = f"print({note!r})\nraise ValueError('verification_probe')"
+    failed_turn = code_tool_turn(note, failing_code, title=note)
     async with scripted_inference(
         store_root, monkeypatch, (failed_turn, _RECORD_ACTIVITY)
     ):
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Exercise a failed verification step.",
+                    instructions="Exercise a failed verification step.",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("failed-step-activity"),
             )
             assert isinstance(created, Success), created
             context_id = created.unwrap().context_id
-            completed = await wait_for_context_completion(
-                host.sdk, SdkContextId(context_id)
+            completed = await wait_for_store_completion(
+                host.store_root, SdkContextId(context_id)
             )
             assert isinstance(completed, Success), completed
             response = await host.http.get(f"/ui-api/v1/contexts/{context_id}/activity")
@@ -144,12 +147,15 @@ async def test_failed_step_activity_keeps_failure_separate_from_agent_note(
             outcome = next(
                 item
                 for item in response.json()["items"]
-                if item["kind"] == "step_outcome"
+                if item["kind"] == "code_run_outcome"
             )
-            assert outcome["intent_summary"] == note
-            assert outcome["terminal"]["kind"] in {"failed", "error"}
-            assert outcome["terminal"]["error"]["category"] == "execution_failed"
-            assert outcome["terminal"]["error"]["location"]
+            assert outcome["title"] == note
+            assert outcome["terminal"]["status"] == "failed"
+            error = outcome["terminal"]["error"]
+            assert error["exception_type"] == "ValueError"
+            assert "verification_probe" in error["summary"]
+            assert "ValueError: verification_probe" in error["traceback"]
+            assert "line 2" in error["traceback"]
 
 
 async def test_personal_context_reads_the_seeded_display_name_and_current_rename(

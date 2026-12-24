@@ -100,24 +100,6 @@ def render_account_usage_lines(
     return lines
 
 
-async def fetch_account_usage(
-    provider: str | None,
-    *,
-    base_url: str | None = None,
-    api_key: str | None = None,
-    auth_file: str | None = None,
-    plugin_registry: ProviderCatalog,
-) -> AccountUsageSnapshot | None:
-    result = await fetch_account_usage_result(
-        provider,
-        base_url=base_url,
-        api_key=api_key,
-        auth_file=auth_file,
-        plugin_registry=plugin_registry,
-    )
-    return result.snapshot
-
-
 async def fetch_account_usage_result(
     provider: str | None,
     *,
@@ -244,7 +226,6 @@ __all__ = [
     "AccountUsageSnapshot",
     "AccountUsageWindow",
     "account_usage_cache_key",
-    "fetch_account_usage",
     "fetch_account_usage_result",
     "render_account_usage_lines",
 ]

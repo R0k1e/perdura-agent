@@ -13,7 +13,6 @@ from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
     ResumeEventSubscription,
     RuntimeEventSourceSpec,
-    SpawnActionSpec,
     TimerAtSource,
     TimerCronSource,
     TimerEverySource,
@@ -40,13 +39,10 @@ from perdura.contracts.public.events.views import (
     EventActivityView,
     EventCodeExecutionView,
     EventFiredView,
-    EventLastRunView,
-    EventMsgExecutionView,
     EventScheduleOccurrenceView,
     EventSourceRejectedView,
     EventSourceSpecView,
-    EventSpawnExecutionView,
-    SpawnActionView,
+    EventWakeExecutionView,
     WebhookEventSourceView,
 )
 from perdura.kernel.context.events.commands import resumed_timer_due
@@ -55,8 +51,7 @@ from perdura.kernel.context.events.projections import (
     AgentEventRecord,
     EventActivityRecord,
     EventExecutionRecord,
-    EventMsgExecutionRecord,
-    EventSpawnExecutionRecord,
+    EventWakeExecutionRecord,
     build_context_event_activity,
     build_context_events,
 )
@@ -70,6 +65,7 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -176,9 +172,8 @@ def _context_event(record: AgentEventRecord, public_base_url: str) -> ContextEve
         owner_context_id=ContextId(record.owner_context_id),
         origin=record.origin,
         source=source_view(record.source, public_base_url),
-        action=SpawnActionView()
-        if isinstance(record.action, SpawnActionSpec)
-        else record.action,
+        action=record.action,
+        notify=record.notify,
         status=record.status,
         source_runtime=record.source_runtime,
         fire_count=record.fire_count,
@@ -186,9 +181,6 @@ def _context_event(record: AgentEventRecord, public_base_url: str) -> ContextEve
         next_fire_at=record.next_fire_at,
         last_fired_at=record.last_fired_at,
         name=record.name,
-        last_run=None
-        if record.last_run is None
-        else EventLastRunView.model_validate(record.last_run.model_dump()),
         pause_reason=record.pause_reason,
     )
 
@@ -230,24 +222,11 @@ def _event_schedule_occurrence(
 
 
 def _execution_view(record: EventExecutionRecord) -> EventActionExecutionView:
-    if isinstance(record, EventMsgExecutionRecord):
-        return EventMsgExecutionView(
+    if isinstance(record, EventWakeExecutionRecord):
+        return EventWakeExecutionView(
             owner_context_id=ContextId(record.owner_context_id)
         )
-    if isinstance(record, EventSpawnExecutionRecord):
-        return EventSpawnExecutionView(
-            selected=record.selected,
-            operation_id=record.operation_id,
-            phase=record.phase,
-            error=record.error,
-            exit_code=record.exit_code,
-            stderr_line=record.stderr_line,
-        )
-    return EventCodeExecutionView(
-        operation_id=record.operation_id,
-        phase=record.phase,
-        error=record.error,
-    )
+    return EventCodeExecutionView(phase=record.phase, error=record.error)
 
 
 class EventApplicationService(Protocol):
@@ -482,12 +461,12 @@ class EventUseCases:
         no firing left to arm left it exhausted.
         """
 
-        message_id = derive_message_id(command_id, 0)
+        message_id = stored_message_id(command_id, prior.receipt.message_ids)
+        if message_id is None:
+            raise RuntimeError("Resume receipt does not identify its resumed fact")
         positioned = await self._runtime.get_message(context_id, message_id)
-        if (
-            message_id not in prior.receipt.message_ids
-            or positioned is None
-            or not isinstance(positioned[2].data, EventSubscriptionResumed)
+        if positioned is None or not isinstance(
+            positioned[2].data, EventSubscriptionResumed
         ):
             raise RuntimeError("Resume receipt does not identify its resumed fact")
         if positioned[2].data.subscription_id != event_id:

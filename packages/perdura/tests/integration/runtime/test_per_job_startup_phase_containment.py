@@ -67,7 +67,7 @@ def _intent(
         source_context_id=parent_id,
         operation_id=OperationId(f"create:{context_id}"),
         title=str(context_id),
-        goal="Keep a sibling Context available through owner failure",
+        instructions="Keep a sibling Context available through owner failure",
         initial_declarations=ContextDeclarations(),
         initial_responsible=responsible_descriptor(context_id),
         parent_endpoint=responsible_descriptor(parent_id),

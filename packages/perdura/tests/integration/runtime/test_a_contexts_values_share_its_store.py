@@ -1,0 +1,274 @@
+"""A Context's Python values and long text live in its one content-addressed store.
+
+On a real Host a CodeRun leaves a large variable, a value and a long text
+body; they are in the store, indexed, and readable after two restarts. A
+Context upgraded from before values were content-addressed adopts its old
+value directory on first open, to the same result whichever step a kill
+interrupts, and a later open adopts nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import sqlite3
+from contextlib import closing
+from hashlib import sha256
+from multiprocessing.connection import Connection
+from pathlib import Path
+
+import perdura.infra.runtime.value_adoption as value_adoption
+import pytest
+from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.host_context_observation import parked, wait_for_context_state
+from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
+from helpers.host_state import host_server_state
+from helpers.http_app import create_test_http_app
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import (
+    code_tool_turn,
+    scripted_inference,
+    written_report_return,
+)
+from helpers.tool_sandbox_lane_support import read_written_json_object
+from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
+from perdura.infra.persistence.context.layout import (
+    context_resources_root,
+    context_store_path,
+    context_store_root,
+)
+from perdura.infra.runtime.python_value_repository import (
+    FilesystemPythonValueRepository,
+    LegacyValue,
+    legacy_values_root,
+)
+from perdura.infra.runtime.sandbox.python_value import materialize_python_value
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.value_index import StoredValue, ValueKind
+from perdura.kernel.execution.namespace_generation import dump_namespace
+from perdura.kernel.execution.python_value import (
+    PYTHON_VALUE_FORMAT_ID,
+    PYTHON_VALUE_FORMAT_REVISION,
+)
+from perdura.primitive.identities import ContextId
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.storage")]
+
+_LONG_TEXT = "L" * 40_000
+
+_KEEP = (
+    "big_value = {'rows': list(range(60000))}\n"
+    "sent = await me.dashboard.send(text='L' * 40000)\n"
+    "report = {'sent': repr(sent)}\n" + written_report_return()
+)
+_READ = (
+    "agent = me.get(me.context_id)\n"
+    "mail = await agent.search('LLLLLLLL', plane='messages', limit=1)\n"
+    "kept = await me.history(refs=[mail[0]['message_id']])\n"
+    "report = {'rows': len(big_value['rows']), 'kept': kept}\n"
+    + written_report_return()
+)
+
+_FIXTURE = (
+    Path(__file__).resolve().parents[2]
+    / "fixtures"
+    / "persisted"
+    / "native_inference_pre_authority_1"
+)
+
+
+def _stored(store_root: Path, context_id: ContextId) -> dict[str, bytes]:
+    root = context_resources_root(store_root, context_id) / "sha256"
+    return {path.name: path.read_bytes() for path in sorted(root.glob("*/*"))}
+
+
+async def test_values_and_long_text_survive_two_restarts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = (code_tool_turn("Keep values.", _KEEP), code_tool_turn("Read.", _READ))
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Keep values")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda current: len(current.code_runs.settled) == 1
+                and parked(current),
+                what="the keeping CodeRun to settle",
+            )
+            context_id = ContextId(context)
+            state = await host_server_state(host.app).services.runtime.context_snapshot(
+                context_id
+            )
+        stored = _stored(tmp_path, context_id)
+        text_digest = sha256(_LONG_TEXT.encode()).hexdigest()
+        assert stored[text_digest] == _LONG_TEXT.encode()
+        kinds = {
+            entry.kind
+            for entry in state.value_index.entries
+            if isinstance(entry, StoredValue)
+        }
+        assert kinds == {ValueKind.LONG_TEXT, ValueKind.PYTHON_VALUE}
+        assert all(entry.digest in stored for entry in state.value_index.entries)
+        assert not legacy_values_root(context_store_root(tmp_path, context_id)).exists()
+
+        async with open_lane_host(tmp_path):
+            pass
+        async with open_lane_host(tmp_path) as host:
+            await post_directed_message(host, context, "Read them back")
+            settled = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda current: len(current.code_runs.settled) == 2
+                and parked(current),
+                what="the reading CodeRun to settle",
+            )
+            assert all(
+                item.outcome is CodeRunOutcome.SUCCEEDED
+                for item in settled.code_runs.settled
+            ), [(item.outcome, item.detail) for item in settled.code_runs.settled]
+            report = await read_written_json_object(
+                tmp_path, context_id, context="values read back"
+            )
+    assert report["rows"] == 60000
+    assert _LONG_TEXT in json.dumps(report["kept"])
+    values = FilesystemPythonValueRepository(context_store_root(tmp_path, context_id))
+    for entry in state.value_index.entries:
+        if isinstance(entry, StoredValue) and entry.kind is ValueKind.LONG_TEXT:
+            assert values.read_text(entry.ref) == _LONG_TEXT
+
+
+def _legacy_value(context_root: Path, name: str, payload: bytes, encoding: str) -> str:
+    python_value_id = sha256(name.encode()).hexdigest()
+    directory = legacy_values_root(context_root) / python_value_id
+    directory.mkdir(parents=True)
+    (directory / "value-graph.cloudpickle").write_bytes(payload)
+    (directory / "manifest.json").write_text(
+        json.dumps(
+            {
+                "format_id": PYTHON_VALUE_FORMAT_ID,
+                "format_revision": PYTHON_VALUE_FORMAT_REVISION,
+                "python_value_id": python_value_id,
+                "encoding": encoding,
+                "byte_size": len(payload),
+                "checksum": sha256(payload).hexdigest(),
+                "producer": {"kind": "code_run", "producer_id": name},
+                "slot": "code_return_value",
+                "created_at": 1.0,
+            }
+        )
+    )
+    return python_value_id
+
+
+def _prepare_upgraded_store(root: Path) -> tuple[ContextId, dict[str, bytes]]:
+    identity = json.loads((_FIXTURE / "identities.json").read_text())
+    shutil.copytree(_FIXTURE / "instance", root)
+    context_id = ContextId(identity["context_id"])
+    owner = context_store_root(root, context_id)
+    for name in ("workspace", "shared", "resources"):
+        (owner / name).mkdir(exist_ok=True)
+    graph = dump_namespace({"kept": ["before", 1]})
+    text = ("old long text " * 4000).encode()
+    values = {
+        _legacy_value(owner, "graph", graph, "cloudpickle_value_graph"): graph,
+        _legacy_value(owner, "text", text, "utf8_text"): text,
+    }
+    # An interrupted write of the old layout never published.
+    (legacy_values_root(owner) / ".staging-unpublished").mkdir()
+    return context_id, values
+
+
+def _adoptions(database: Path) -> int:
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        return int(
+            db.execute(
+                "SELECT count(*) FROM message_log WHERE name = 'value.adopted'"
+            ).fetchone()[0]
+        )
+
+
+def _index(database: Path) -> tuple[str, ...]:
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        return tuple(
+            key
+            for (key,) in db.execute(
+                "SELECT record_key FROM actor_state_record "
+                "WHERE partition IN ('context.history_blob', 'context.value') ORDER BY ordinal"
+            )
+        )
+
+
+def _adopting_host(root: Path, connection: Connection, cut: str) -> None:
+    context_id = ContextId(
+        json.loads((_FIXTURE / "identities.json").read_text())["context_id"]
+    )
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        if cut == "stored":
+            original_put = value_adoption.store_legacy_values
+
+            def put(context_root: Path, values: tuple[LegacyValue, ...]) -> None:
+                original_put(context_root, values)
+                hold_host_at_cut(connection, b"stored")
+
+            monkeypatch.setattr(value_adoption, "store_legacy_values", put)
+        else:
+
+            def remove(context_root: Path) -> None:
+                hold_host_at_cut(connection, b"indexed")
+
+            monkeypatch.setattr(value_adoption, "remove_legacy_values", remove)
+
+        async def run() -> None:
+            app = create_test_http_app(root)
+            async with app.router.lifespan_context(app):
+                await host_server_state(app).services.runtime.contexts.current(
+                    context_id
+                )
+                raise AssertionError("The Host never reached its adoption cut")
+
+        asyncio.run(run())
+
+
+@pytest.mark.parametrize("cut", ["stored", "indexed"])
+async def test_old_values_are_adopted_once_whatever_a_kill_interrupts(
+    tmp_path: Path, cut: str
+) -> None:
+    root = tmp_path / "instance"
+    context_id, values = _prepare_upgraded_store(root)
+    owner = context_store_root(root, context_id)
+    database = context_store_path(root, context_id)
+
+    assert (await kill_host_at_cut(_adopting_host, root, cut)).decode() == cut
+    assert legacy_values_root(owner).is_dir()
+    assert set(values) <= {path.name for path in legacy_values_root(owner).iterdir()}
+    assert _adoptions(database) == (0 if cut == "stored" else 1)
+
+    for _ in range(2):
+        app = create_test_http_app(root)
+        async with app.router.lifespan_context(app):
+            state = await host_server_state(app).services.runtime.contexts.current(
+                context_id
+            )
+            assert state.record.context_id == context_id
+        assert not legacy_values_root(owner).exists()
+        assert _adoptions(database) == 1
+
+    stored = _stored(root, context_id)
+    index = _index(database)
+    repository = FilesystemPythonValueRepository(owner)
+    for python_value_id, payload in values.items():
+        digest = sha256(payload).hexdigest()
+        assert stored[digest] == payload
+        assert any(python_value_id in key and digest in key for key in index)
+        # A reference recorded before values carried their digest.
+        reference = PythonValueRef(python_value_id=PythonValueId(python_value_id))
+        assert repository.fingerprint(reference) == digest
+    graph_id = next(
+        identity for identity, payload in values.items() if payload.startswith(b"\x80")
+    )
+    assert materialize_python_value(
+        repository.read(PythonValueRef(python_value_id=PythonValueId(graph_id)))
+    ) == {"kept": ["before", 1]}

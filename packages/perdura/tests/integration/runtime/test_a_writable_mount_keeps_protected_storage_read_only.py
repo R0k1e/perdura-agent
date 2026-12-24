@@ -60,7 +60,6 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_root,
     context_store_path,
     context_workspace_root,
-    step_output_root,
 )
 from perdura.infra.persistence.instance.protected_storage import (
     protected_storage_directories,
@@ -104,6 +103,7 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.models import AttemptOrdinal
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
@@ -174,7 +174,7 @@ class _Layout:
             "mount_elsewhere": self.home / "projects",
             "own_workdir": self.workdir,
             "own_runtime_artifacts": own_runtime_artifacts_root,
-            "own_step_output_spool": step_output_root(own_runtime_artifacts_root),
+            "own_package_cache": self.runtime_root / "package-cache",
             "other_context_run_workdir": context_workspace_root(
                 self.instance, other_context
             ),
@@ -224,7 +224,7 @@ class _Layout:
                     dict.fromkeys(
                         (
                             *profile.runtime_rw_paths,
-                            str(self.targets["own_step_output_spool"].resolve()),
+                            str(self.targets["own_package_cache"].resolve()),
                         )
                     )
                 )
@@ -242,7 +242,7 @@ def _expected(denial: str) -> dict[str, str]:
         "mount_elsewhere": "ok",
         "own_workdir": "ok",
         "own_runtime_artifacts": denial,
-        "own_step_output_spool": "ok",
+        "own_package_cache": "ok",
         "other_context_run_workdir": "ok",
         "instance_private": denial,
         "instance_memory": "ok",
@@ -264,7 +264,7 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Read",
-                goal="",
+                instructions="",
             )
         )
     )
@@ -335,8 +335,7 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
     )
     return resolver(
         activation=RunActivation(
-            run=state.run(run_id),
-            goal_signature=state.record.goal_signature,
+            run=run_by_id(state, run_id),
             attempt=AttemptOrdinal(1),
             # full-access releases the filesystem boundary. The protected-read
             # denial is proved under workspace-write.

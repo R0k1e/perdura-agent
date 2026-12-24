@@ -28,6 +28,8 @@ from perdura.plugins.builtin.browser.locator_chain import (
     RegexValue,
 )
 from perdura.plugins.builtin.browser.locator_handle import LocatorHandle
+from perdura.plugins.builtin.browser.locator_members import bind_member_arguments
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 from pydantic import ValidationError
 
 
@@ -133,13 +135,19 @@ def test_a_locator_of_another_page_is_refused_before_any_host_call() -> None:
 async def test_an_argument_that_does_not_bind_is_refused_with_the_parameter_list() -> (
     None
 ):
-    _context()
+    """The sandbox refuses what it cannot name; the Host binds the rest."""
+    ctx = _context({"value": None})
     button = _page().get_by_role("button", name="Go")
 
-    with pytest.raises(TypeError) as refused:
-        await button.click(nonexistent_option=1)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="takes 0 positional arguments"):
         await button.click("positional")
+    ctx.sys_call.assert_not_called()
+
+    await button.click(nonexistent_option=1)
+    (_, payload), _ = ctx.sys_call.call_args
+    click = next(member for member in LOCATOR_MEMBERS if member.name == "click")
+    with pytest.raises(TypeError) as refused:
+        bind_member_arguments(click, (), dict(payload["arguments"]))
 
     assert "nonexistent_option" in str(refused.value)
     assert "click takes (" in str(refused.value)
@@ -214,7 +222,7 @@ async def test_an_async_browser_wait_answer_becomes_a_durable_handle() -> None:
         }
     )
 
-    waited = await _page().locator("#late").wait_for(state="visible")
+    waited = await _page().locator("#late").wait_for(state="visible").handle()
 
     assert isinstance(waited, BrowserWaitHandle)
     assert waited.operation_id == "handle:browser:job-1:wait-1"
@@ -269,7 +277,7 @@ async def test_a_browser_wait_result_always_carries_value_and_held_at_start() ->
     settled = {"wait_kind": "page_event", "value": None, "held_at_start": None}
     _context(_settled(settled))
 
-    result = await _wait_handle().get()
+    result = await _wait_handle()
 
     assert result == settled
 
@@ -280,7 +288,7 @@ async def test_a_browser_wait_result_always_carries_value_and_held_at_start() ->
     [
         {"wait_kind": "page_event", "event": "load"},
         # PERSISTED-SHAPES-MIGRATE-OR-INVALIDATE: a wait settled before
-        # held_at_start existed no longer reads through get().
+        # held_at_start existed no longer reads by awaiting it.
         {"wait_kind": "page_event", "value": None},
     ],
 )
@@ -290,4 +298,4 @@ async def test_a_browser_wait_result_of_another_shape_is_refused(
     _context(_settled(committed))
 
     with pytest.raises(ValidationError):
-        await _wait_handle().get()
+        await _wait_handle()

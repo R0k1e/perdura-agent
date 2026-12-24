@@ -3,7 +3,7 @@
 The settings-command composition skips resident-runtime machinery. `perdura
 provider set` and `perdura settings set` open
 `ApplicationServicesFactory.open_settings_command`; `settings get` reads the
-committed snapshot. Both avoid the full resident `.open`, skipping `ProcessBroker`'s OS subprocess, `ZMQHub`, OS
+committed snapshot. Both avoid the full resident `.open`, skipping `ProcessBroker`'s OS subprocess, OS
 sandbox-capability probing, full builtin-plugin driver convergence, and Job
 recovery/quarantine/resident-supervisor startup.
 
@@ -38,7 +38,6 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     ProcessBoundaryResolver,
     ResolvedProcessBoundary,
 )
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
@@ -49,7 +48,7 @@ _TEST_API_KEY = "test-provider-key"  # pragma: allowlist secret
 
 # The resident machinery a Task needs and a settings Command does not, named
 # by the entry point that starts each.
-_RESIDENT_MACHINERY = frozenset({"process_broker", "zmq_hub", "process_boundary_probe"})
+_RESIDENT_MACHINERY = frozenset({"process_broker", "process_boundary_probe"})
 
 
 def _record_resident_machinery(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -57,7 +56,6 @@ def _record_resident_machinery(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     started: list[str] = []
     real_running = ProcessBroker.running
-    real_ensure_started = ZMQHub.ensure_started
     real_resolve = ProcessBoundaryResolver.resolve
 
     @asynccontextmanager
@@ -68,16 +66,11 @@ def _record_resident_machinery(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         async with real_running(on_lost=on_lost) as broker:
             yield broker
 
-    async def _ensure_started(self: ZMQHub) -> None:
-        started.append("zmq_hub")
-        await real_ensure_started(self)
-
     async def _resolve(self: ProcessBoundaryResolver) -> ResolvedProcessBoundary:
         started.append("process_boundary_probe")
         return await real_resolve(self)
 
     monkeypatch.setattr(ProcessBroker, "running", _running)
-    monkeypatch.setattr(ZMQHub, "ensure_started", _ensure_started)
     monkeypatch.setattr(ProcessBoundaryResolver, "resolve", _resolve)
     return started
 

@@ -2,462 +2,514 @@
 
 ## Responsibility boundary
 
-This page owns runtime admission, committed Steps, execution endings,
-correction limits and Context continuation. The Context is the durable Agent:
-it owns its goal signature, current outcome and immutable completion history, messages, Work, conversation,
-namespace and environment. An execution is internal evidence from one
-actionable wake to one stop. Only Dashboard reads expose its opaque key.
+This page owns scheduling, the Inbox claim, the wake table, settlement,
+correction limits and WorkItem settlement. The Context is the durable Agent:
+it owns its instructions, messages, Work, context sections, namespace,
+history and environment. Inference and CodeRun are its only executions. Only
+the Dashboard reads their evidence; Agent Python, the Public API and the SDK
+address Contexts and WorkItems.
 
-## Creation, messages and goal outcome
+## Creation and instructions
 
-`agents.create(goal, *, args=None, returns=None, files=None)`
-creates a child Context sharing the caller's workspace while
-`subagents_enabled` is true (the default). Python arguments and
-the optional Python type/TypeAdapter return shape are fixed at creation; the
-operator may revise the goal text. The
-returned AgentHandle addresses that child, and `await child.result()` reads
-its goal outcome. Creation validates file and workspace authority before side
-effects and recovers provisioning/first input idempotently. A child starts with
-an empty namespace and its own conversation. A new function call creates a new
-Context; an existing Context cannot receive a replacement signature.
+`workspace.open(instructions, *, folder=None, model=None)` (Personal only)
+and `agents.create(instructions)` (workspace Agents and their children while
+`subagents_enabled` is true) run one `ContextCreateOptions` pipeline. The
+entry fixes the role and its defaults; workspace isolation and a child's
+inheritance of its parent's permissions are applied in the pipeline, not per
+entry. Creation validates folder and workspace authority before side effects
+and recovers provisioning idempotently. A child starts with an empty
+namespace and its own context. Creation carries no work, arguments or return
+shape.
 
-The public completion report aggregates the Context and the goals it created
-transitively. Its family is selected from the Instance directory's immutable
-creator links before current snapshots are read. Only family members are read;
-an unrelated unavailable Context does not prevent the report.
+A folder needs the person's answer. `workspace.open(folder=...)` in a CodeRun
+posts one folder card in Personal's conversation and the code waits for it.
+Approval opens the workspace on that folder; a refusal raises
+`OperationFailed` with the person's words in the waiting code and opens nothing. The
+approval admits one opening of that folder and leaves no standing rule. The
+card stays answerable across a Host restart; the CodeRun that waited is
+interrupted by the restart, so the answer goes to the model, and its next
+opening of the same folder takes the approval.
 
-Only Personal has `workspace.open(goal, *, files=None, folder=None, model=None)`, `workspace.list(*,
-include_archived=False)` and `AgentHandle.reopen()`. Opening creates a direct
-child of Personal with its own workspace; listing returns Handles for the open
-workspaces, and for closing and closed ones too when asked. Workspace agents and their children
-have `agents.create` while `subagents_enabled` is true; workspace.settings and workspace.secrets expose their
-role-available own-space reads, with management writes and workspace.plugins
-limited to Personal and workspace agents.
+Instructions say who the Agent is and what it is responsible for. They are
+the head of the standing context section, written only by the creator (the
+person, Personal or the parent Agent) and never settled. A revision is an
+Inbox input that wakes the Agent. Claims and controlled effects recheck the
+instructions revision current when they run.
 
-The generic `handle.state()` reads the declared Step-frozen observation of
-the Agent's goal, status, lifecycle, scheduling control and Work plan.
-Active Agent-created subscription observations retain their source,
-action, origin and canonical next pending timer instant. The latest submitted
-deliverable is read from the newest head in the Context's immutable file result store. The next Step refreshes
-the Handle observation; repeated state reads within a Step are frozen and
-perform no new authority I/O. Internal instruction watches remain Host evidence;
-their execution identities never enter Agent state. `handle.history()` and `handle.search()` retain
-authorized target reads. No id-based Context read module remains.
+A child Agent closes once it is idle and holds no open WorkItem. A message, a
+delegation or `await child.reopen()` reopens it with its namespace and
+context restored from snapshots. A workspace persists until the person
+archives or deletes it; idleness reclaims only its process.
 
-`agent.send(message)` supplies directed text/files to an existing Context and
-returns the existing message/reply anchor for `wait`. The received message's
-`reply(text, files=...)` answers through its Channel. Replies have no Agent
-return contract. Human interaction requests retain their own typed answers,
-secret collection and one-time permission grants.
+## Work and settlement
 
-A valid typed `return value` commits the current Context goal outcome, with its
-Step evidence and execution ending. `raise RunFailed(reason)` leaving the
-Step uncaught commits goal failure; the creator's result read raises
-with the recorded classification. The result remains readable across execution
-loss, namespace rebind, compaction and Actor/SQLite restart. Cross-store value
-copy and creator readiness derive from that outcome through idempotent transfer;
-a notification is never a second writable result.
+The WorkItem is the only unit of work and settlement. It has two sources:
 
-An execution that finally failed for a system reason -- a runtime or provider
-fault, a sandbox failure past its recoveries, or a declared limit -- commits the
-goal's failure the same way, with its classification, except in Personal, whose
-goal never settles, and except an execution admitted for a goal the person has
-since revised, which settles nothing of the revised goal. `kernel/run/final_failure.py` is the one question of
-whether a failure is final: a sandbox failure still owed a recovery
-(`max_system_recovery_restarts`, pinned on each admitted execution) commits
-nothing and keeps the Context working. `kernel/context/goal_status.py` is the
-one derivation of the goal status every reader states (pending, returned, failed, or closed for a Context closed before an outcome) and of the
-failed execution a person is shown. A Step that completed with a return while
-its execution was being cancelled settles the goal and the execution succeeds;
-a Step that was itself cancelled ends it cancelled.
-A creator's result read states the child's current outcome through the same
-mapping that settled its result operation (`context_goal_terminal`), so a child
-that reopened and settled again is read with its newer value or failure; a
-child working again or closed leaves the recorded result.
-The result operation settles once, at the first outcome. Each later outcome of
-a reopened child restates the creator's `handle.ready` with the newer status
-(`plan_context_goal_restatement`). It resolves under the same delivery and
-wake rule as every readiness. It wakes Personal, which hears every outcome of
-a workspace it opened, the first and each later one, after its turn ended as
-well. Any other creator it wakes only while its current execution is going or
-parked: a creator whose execution ended with a return, failure or
-cancellation reads it on its next wake. The newest readiness of a Handle
-supersedes older ones; a restated one binds no recorded value.
+- `item = await agent.delegate(task, done_when=..., returns=..., inputs=...,
+  parent=...)` sends a message carrying a delegation identity derived from the
+  call (a retry reuses it) and the delegator's anchor. The receiving
+  ContextActor creates the receiver's WorkItem in the transaction that
+  receives the message, recording the delegation and its anchor. The receiver's
+  prompt states the delegation and its WorkItem. Personal delegating for the
+  person omits `parent`; its anchor is the person's message. One delegation is
+  one WorkItem.
+- `await work.create(...)` records the Agent's own work. Local items do not
+  nest; they reference each other through `refs`.
 
-Without a pending typed return shape, bare `return` or `return None` ends
-current work without a function value. For a Context with no return shape,
-that explicit return commits a returned goal with no value; `await child.result()` resolves
-to None. A valueless return may follow other statements of its block. Non-None
-completion needs a declared shape, and a declared shape refuses None. New actionable messages reopen returned or failed goals to pending,
-using the same transition as operator goal revision. Historical completions
-remain immutable; creation arguments and return shape stay fixed. Explicit submitted deliverables and Work
-completion remain separate facts. A workspace Personal opened tells Personal
-each result it delivers, a WorkItem completed with files, as one
-`context.result_delivered` notice naming the workspace's Handle, the result
-title and each file by the id `fetch()` takes. It is posted to the execution
-that opened the workspace once the workspace execution that delivered it parks
-or ends, whether or not its goal settled, and wakes Personal as a readiness
-does. No other creator receives it.
+| Phase | Written by | Delegator sees | Wakes the delegator's model |
+| --- | --- | --- | --- |
+| Created on receipt | Runtime, in the receiving transaction | Accepted | No |
+| In progress | Owner, `item.update(progress=...)` | Progress | No; shown in current state and the Dashboard |
+| Waiting | Owner, `await item.update(waiting_for=h)` | The reason and `h`'s current state | A question to the delegator wakes it as a message; a card waits under the original request |
+| Completed, failed, cancelled | Owner, `item.complete(...)` or `item.cancel(result="failed", note=...)` | Final phase and result version | A live `await item` receives it; otherwise the delegator wakes once |
 
-## Internal admission and continuation
+`waiting_for` accepts any object with an end: a card, a sent question, an
+Operation or a child WorkItem. The snapshot shows the awaited object and its
+state, which clears itself when that object ends. Without a declaration the
+snapshot shows the item in progress and the CodeRuns that called its methods.
+Each successful Work operation records its WorkItem on the live CodeRun in
+the same Context transaction, so receipt reads need only the current record.
+The Runtime never infers what an item waits for.
 
-Only actionable creation, directed input, an event message or a satisfied
-recorded wake condition admits execution. Opening a Context with a non-blank
-goal is actionable creation. Personal’s entry-point role text is bootstrap
-guidance and does not admit work by itself. A name-only Context whose goal is blank stays
-idle until later actionable input. Ambient imported history never wakes.
-### Wake decision
+`await item.complete(result=..., files=[...])` records the Agent's claim that
+the acceptance conditions are met and the exact immutable versions of its
+files, without verification or inference. When the delegator declared
+`returns`, the result is validated and a non-conforming value raises in the
+owner's code, leaving the item open; its content is not judged. Without
+`returns` the result may be omitted or any serializable value. `await
+item.cancel(result="failed", note=...)` records attempted work that failed,
+with the owner's optional bounded account; `result="abandoned"` records work no
+longer needed. A cancelled item is not reopened; a completed one reopens only
+by its owner's `reopen`, keeping earlier versions.
 
-Arrival records what a message is, whom it addresses and which subscription or
-wait it answers. Inbox deliveries retain no wake eligibility. The single
-`context_input_wakes` function decides whether pending input is actionable
-against the current goal, execution and registered waits when the runtime
-chooses what runs next: after a Step/execution returns, suspends/parks or fails,
-and upon arrival while the Context is idle (parked or settled). Park checks,
-Step input selection, conversation admission and execution dispatch use this
-same decision; none rechecks an answer made at arrival.
+The delegator reads the owner's snapshot and never writes it; a late older
+version does not overwrite a newer state. `await item` returns the result or
+raises carrying the failure note. `await item.cancel()` from the delegator is
+a cancellation request: it wakes the owner, whose model decides which code to
+cancel and settles the item `cancelled`; the Runtime does not guess which
+CodeRuns belong to an item. A delegation with `parent=W` places the receiver's
+item under W across Agents; a parent never completes because its children
+did, and cancelling it sends a request to each open child. Each layer reads
+only its direct children; the Dashboard shows the tree. An open item is not
+transferred to another Agent.
 
-A workspace, worker or child whose goal returned or failed is reopened only by
-a message to that Context or a goal revision. Runtime notices remain in the
-inbox for a later actionable execution, including readiness that arrived during
-the returning Step. Personal never settles its goal: a return ends its turn,
-and the readiness of what it started or delegated can still wake it,
-including a workspace's restated readiness. Another creator is woken by a
-child's restated readiness only while its current execution is still going or
-parked. A readiness covered by an active wait wakes when that wait is
-satisfied or unsatisfiable. Unread readiness already present when a wait starts
-retains the same matching rule. An ordinary message must follow registration;
-an identity-addressed Handle may use an earlier matching readiness, and an
-identity-addressed reply may use an earlier message with the named reply edge.
-The planner and final resolution decision apply the same eligibility rule and
-visible match condition. Each conjunctive match consumes a distinct Message.
+When a WorkItem reaches a final phase the Dashboard shows its receipt under
+the original request, with the text and files the owner returned; a completion
+that returned neither adds no message. A coroutine awaiting it receives it.
+Otherwise the delegator's model wakes once, sees the delegation, the original
+request and the result, and decides whether to add anything; the person
+already sees the receipt. After a Host restart, settled results and
+delegation records are redelivered, deduplicated by delegation identity and
+final phase.
 
-A suspend deadline records its target Step and execution as message facts.
-The wake decision accepts it only while that execution is the Context's latest
-and still parked on that Step. A superseded deadline is recorded as fired and
-its notice stays available without waking. Timer subscription firings follow
-the same current-state decision and retain the configured event-wake policy.
+An owner can be lost while its delegated item is open: its Agent is closed, is
+deleted, or is quarantined because its owner cannot open. The delegator's
+ledger then takes one input, `work.delegation_owner_lost`, with the item id,
+the reason and the last progress the owner recorded; the progress is absent
+when the owner's state cannot be read. Each close is reported once, and a
+deletion or quarantine only when no loss of that delegation was. `await item`
+raises with the reason instead of waiting. The item keeps its phase, because
+only its owner ends it: reopening a closed Agent lets it go on. A close is
+reported as soon as it commits, and again is read from the current state at
+Host start, so a crash in between loses nothing.
 
-At most one mutating execution and Step exists per Context. Admission freezes
-the current driver, settings, Plugin pins, secrets and permission scopes; the
-account and counterpart grants follow their declared lifetime. A sandbox
-task answer covers that Context's current goal within its Host, and an Allow
-once answer the one Step that takes it. Current capability checks
-still apply at dispatch.
+Reconciliation treats each delegation on its own. A delegator or owner that is
+refused, deleted or unable to serve leaves that delegation for a later advance
+and does not hold back the Context's other delegations, routing or admission.
+A reply routed to a lost owner is recorded as refused with the cause. A
+settled delegation reads its owner again while that owner is open, or after its
+metadata changed, to record a later end of a reopened item.
 
-| Condition | Committed result |
+When an Agent is idle -- no running code, no pending input, no declared
+wait -- while its own WorkItems are open, the Runtime reminds it once and
+lists them.
+
+## Scheduling
+
+Each Context has two lanes, each under a global limit:
+
+| Lane | Within one Context | Global |
+| --- | --- | --- |
+| Inference | At most one at a time; new input joins the next one | Rotated under each provider's concurrency limit |
+| Code | Several CodeRuns run concurrently in the one resident event loop | Resident process cap and CPU slots |
+
+The ready index is rebuilt at Host start from pending Inbox inputs, pending
+CodeRuns and due timers. A claim is bound to the Host session and an attempt
+number. Taking a claim and every controlled effect recheck current
+authorization and the instructions revision. A committed claim is the
+activation barrier for environment provisioning, Plugin materialization,
+process startup and provider work.
+
+## Inbox and wakes
+
+Every reason to wake a model is one typed Inbox input in the Context's Inbox
+partition. Each fact has exactly one consumer, claimed atomically by the
+ContextActor in fixed order:
+
+1. a live coroutine awaiting it (a reply, a card, an Operation, a WorkItem);
+2. a Subscription whose source matches it;
+3. the wake table below.
+
+The claimant is recorded. If an awaiting coroutine was lost to a restart, the
+input passes to the next consumer and is never dropped.
+Input arriving after an inference's admission waits for the next admission.
+The open Inference holds the inputs it claimed when it started.
+
+| Input | Wakes the model |
 | --- | --- |
-| Idle plus actionable input | A new execution with current frozen authority |
-| Working plus directed input | Input joins the next fixed Step mailbox |
-| `await suspend()` or registered wait | Current execution ends; Context retains continuation/wake condition |
-| Waiting plus actionable input or satisfied wake | A new execution, never a reopened old record |
-| Pause | Current execution ends and Context scheduling becomes paused |
-| Paused plus input/event/readiness | Input queues until explicit resume; admission reopens a settled goal |
-| Settled non-Personal goal plus a runtime notice (Handle readiness, suspend deadline, failed send) | Nothing is admitted; the notice stays pending and the next execution a message or goal revision admits shows it. A failed send no execution has read is a Dashboard attention alert and keeps the workspace from reclaim |
-| Resume | Clears pause under the current-state guard; admits fresh execution only if actionable |
-| Retry | Only for an open, unpaused Context with no current work whose latest execution failed other than by the Agent's own RunFailed; admits one new execution through the resume wake admission, posts no Message and executes no recorded code again |
-| Return, failure or cancellation | Ends execution permanently; a return, a claimed failure or a final system failure changes goal outcome, a recoverable sandbox failure and a cancellation do not |
+| A message from a person or another Agent | Yes; a follow-up anchored to a delegation or card is routed to its owner first |
+| CodeRun settlement, `origin=inference` | By default on every outcome; the submitting model answers for it |
+| CodeRun settlement, `origin=subscription` | By default only on failure, `NeedsDecision` or an unknown outcome |
+| Either default above | Overridden by `notify` (`"always"`, `"on_failure"` or `"never"`) on the `code` tool or `events.subscribe` |
+| `NeedsDecision` | Once per settlement |
+| Long-running reminder | Yes, without failing anything |
+| A result consumed by a live `await` | No |
+| A delegated result nobody awaits | Wakes the delegator once |
+| Terminal external delivery of a queued CodeRun send | Wakes the sender once; acceptance, partial recipient refusal or abandonment is visible |
+| Instructions revised by the creator | Yes |
+| A Skill activated or deactivated | The next inference reads the admitted Skill set; the activation itself is not a native wake |
+| Maintenance due | Starts a Maintenance inference |
+| An inference ended because its context was full | Goes on with the same work in a new inference after Maintenance |
 
-Operator pause/resume/cancel/retry carry revision/conflict protection:
-`control_revision` is the control generation, so a stale operator control
-cannot override a later pause, resume or cancel. Agent pause/resume/cancel carry
-no observed revision and select current work when the owning Actor decides the
-command. Both use the same canonical controlled fact; no conflict refreshes and
-retries an earlier intent. Timer fire, execution admission and settlement do not
-consume the generation. Cancellation preserves the goal, pending input, conversation,
-namespace and history. Waiting/paused scheduling, goal outcome and
-OPEN/CLOSING/CLOSED retention are separate authorities.
+An inference claims every pending input atomically when it starts; input
+arriving during it waits for the next inference. When messages are pending,
+the first message's inference is admitted and claims every other pending
+message, whatever it replies to, and every pending event input with it; its
+input names each claimed message by its id and channel, so each gets its own
+reply. Work that goes on, such as that of an inference that ran full, keeps
+its own inference first. A settlement returned inline
+as the `code` tool's result is already claimed and wakes nothing. While a
+Context's execution stops, or its start settles the CodeRuns a previous Host
+left running, no inference is admitted, though messages still move: those
+CodeRuns settle interrupted first, and one inference claims all of them.
 
-Every ending releases unread input reservations. A committed Step read consumes
-input; canonical Handle result reads retain their consumption rule. An exact
-Channel/Message can originate one automatic execution. If that execution ends
-without reading it, it stays pending without originating a retry chain. Later
-independent input can bring it into work, including after restart.
+## Inference
 
-## Step commitment and activation
+An inference's input is the rendered prompt revision and the inputs it
+claimed. Its text is recorded only in the Agent's own context and is sent to
+nobody: every outbound message is sent from code, one reply per input when
+it claimed several. Its calls are `code` submissions; it may also cancel a
+CodeRun by its `r_` id. A message that arrives while code runs starts its own
+inference; running CodeRuns continue.
 
-The Context writer commits ordered input Message ids, wake provenance and
-StepMode before PythonRuntimeActor constructs volatile execution. Committed
-`step.started` is the activation barrier for environment provisioning, Plugin
-materialization, sandbox startup and provider work. Merely admitting execution
-is not that barrier. The Actor owns canonical execution/Step facts;
-PythonRuntimeActor owns replaceable model and sandbox residency.
+One renderer builds every inference's prompt from the Context's state
+snapshot, never from raw records, in this order:
 
-Provider completion commits before deterministic parsing. Canonical code,
-Step execution evidence, visible ToolCallRecords and durable Operation outcomes
-are independently recorded. One visible call may contain several syscall
-records; those remain audit/idempotency evidence rather than additional GUI
-tool calls. Supported structured child awaits cancel and drain unfinished
-children before failure or caller cancellation leaves the Step. Their Tool/Work
-context is coroutine-local, not another durable owner.
+1. the system segment: the execution protocol and the catalog of the calls its
+   code can make;
+2. the role, `me` with the content other Contexts delivered to it, and the
+   permissions;
+3. `AGENTS.md` and the active Skills, then the maintained standing context;
+4. the work history;
+5. the conversation tail, where the Agent's own notes interleave with the
+   Channel's messages, and the current state (the running CodeRuns with their
+   titles, running times and written names, the observed namespace, the Memory
+   Index and what Plugins contribute);
+6. the permissions granted so far, the time, the claimed input and the
+   memories its text recalls, then its images.
 
-The code a Step executes is derived from the completion's `code` argument by
-`perdura.abi.execution.canonical_code`, the one place a Step body's source is
+Upgrading a Context with retained Step history carries that earlier work into
+the snapshot. Before its first inference after such work, one
+`context.steps_carried` fact writes what the Agent did
+since its last Maintenance into the tail, each Step as its code and its outcome
+at the time of each, and an earlier compressed summary into the work history
+with the Steps it covers as its source. The sections record how far the Steps
+are in, so a stop before the request neither loses nor repeats them, and no
+later prompt reads a Step. Entries are only added: what the Agent wrote or
+edited natively keeps its text and its order.
+
+A cache breakpoint follows each of parts 2, 3 and 4. Nothing that changes
+between two inferences without an edit, such as the time, stands before them.
+`ContextInferenceFacts` gathers what the snapshot does not hold, at the start
+of each inference. It asks the Context's file policy, which also checks every
+call, for the answers the permissions state, under the flags of the request
+this inference answers. An image goes to a model that reads images; for another
+model the prompt says the image is not shown. Either way the message names its
+path under `me.agentdir`, where code opens it.
+
+A completion is classified once as EXECUTE, EXECUTE_FIRST_OF_MANY, NO_CALL,
+MALFORMED_CALL, CUT_AT_LIMIT or FILTERED. Markdown code blocks are text and
+carry no executable call. A malformed call is answered with a correction and
+re-requested within a bound of two. Length and filtered replies run nothing;
+the next result explains why. Adapters preserve empty and malformed
+responses, and item counts are structured completion evidence. Transport
+retry handles transport and capacity failures only. Streaming inference is
+bounded by idle time; healthy chunks do not consume a second total clock.
+
+Every request is committed as `inference.prompt_recorded` just before it is
+sent: the messages and the tools, the inference, its turn, the model and the
+time. A refused or interrupted request therefore has a record too, and a turn
+that is sent again after a restart has one for each sending. A transport retry
+repeats the same request and is an attempt of the turn's completion. Media is
+recorded by path and digest, and configured secrets as a placeholder. The
+record is what the Provider adapter received; the adapter then writes it in its
+own protocol, and shows a model that reads no images a line of text for each.
+The Dashboard reads a CodeRun's prompt and every request of an Inference from
+these records on request. No runtime path reads them. Inference display names come
+from recorded request text and CodeRun titles; historical names and their
+provider usage remain readable. No separate naming inference is started.
+
+## CodeRun submission
+
+The `code` tool submits one CodeRun with `title` (one sentence naming what
+the code does), `notify`, `wait`, `cancel` and `progress_reminder`. It
+waits for settlement and returns it as the tool result, so the model
+continues in the same inference; past the wait window (30 seconds by
+default), or earlier once a message from someone else arrives, it
+returns "still running" and the code continues in the background, never
+interrupted or rerun. `wait=0` returns at once.
+
+The code a CodeRun executes is derived from the call's `code` argument by
+`perdura.abi.execution.canonical_code`, the one place submitted source is
 rewritten. Python's own tokenizer says where string literals and comments
 are; `canonicalize_agent_code` applies NFKC and maps typographic quotes to
 ASCII ones in everything outside them, so a literal's value and a comment's
-text are never changed in code that parses. A source the tokenizer refuses --
-one written with typographic quotes or fullwidth operators -- is first read
-by a quote-following scanner, mapping quotes alone and then folding what it
-takes for code, and the first result the tokenizer can read is folded by the
-tokenizer's reading. `parse_agent_code` then parses the result; a
-`SyntaxWarning` is reported in the Step's text output and does not refuse the
-block. When the parse raises a `SyntaxError`, the scanner writes every raw
-line break it finds inside a single-line string literal as its escape (`\n`,
-`\r\n`, `\r`) and the result is parsed once more. That source becomes the canonical code only when
-it parses and Python's own tokenizer places every written escape inside a
-single-line string literal; otherwise the first error stands and the Step
-fails before it runs. A source that parses as submitted is never read a second
-time, so a continuation backslash, triple-quoted text, and a line break in an
-f-string replacement field stay as written. The host's completion check
-(`parse_agent_completion`) and the sandbox both call `parse_agent_code`; the
-recorded completion keeps the submitted `code`, the Step's `canonical_code`
-is what ran, and a failure's line number and quoted line are those of the
-canonical code.
+text are never changed in code that parses. A source the tokenizer refuses is
+first read by a quote-following scanner, mapping quotes alone and then
+folding what it takes for code. `parse_agent_code` parses the result; a
+`SyntaxWarning` is reported in the output and does not refuse the code. When
+the parse raises a `SyntaxError`, the scanner writes every raw line break it
+finds inside a single-line string literal as its escape and parses once
+more; otherwise the first error stands and the CodeRun fails before it runs.
+A source that parses as submitted is never read a second time. The recorded
+submission keeps the submitted `code`, the CodeRun's canonical code is what
+ran, and a failure's line number and quoted line are those of the canonical
+code.
 
-## Python values and return validation
+Code compiles as a module with top-level `await` against the Agent's shared
+namespace. Submission extracts the top-level names the code writes and
+reports any overlap with running code in the submission receipt. There is no
+top-level `return`: the last expression's value is the CodeRun's value,
+written to the settlement (a large value by reference) and shown only to the
+model. Work is delivered with `item.complete(...)`; `raise
+NeedsDecision(reason, evidence=...)` asks the Agent's own model to judge.
 
-Context arguments, return contracts and goal values are immutable
-PythonValueRef graphs. Canonical Messages persist references rather than
-JSON-coerced copies. The sandbox materializes them at its execution boundary.
-A missing/corrupt graph is an integrity failure, with structured Step evidence;
-retrying the same files cannot repair it. The producing sandbox records one
-bounded excerpt and public JSON projection while the value is live. Host
-reads of those projections do not deserialize the durable Python graph.
+## Settlement
 
-Typed returns retain final-statement, reached-line, observed-value and
-unread-local-output checks before contract validation. Invalid return attempts
-leave the goal pending. A direct held name can be returned even if this Step
-bound it; composed expressions retain their held-name rule. No return is held
-by unread Channel input. See [Code-act execution](code-act-execution.md) for
-canonical-code and output details.
+A CodeRun ends `succeeded`, `failed`, `cancelled`, `interrupted` or
+`needs_decision`. Each settlement commits one settlement fact with the value
+summary, stdout and stderr tails, the traceback on failure, and every
+Operation it committed with its final state, unknown outcomes included. A
+waking model reads that fact's rendering; there is no other failure channel.
+`needs_decision` commits the namespace and wakes the Agent's model once; it
+never crosses to another Agent.
 
-Return the usable finished parts as the declared shape allows; a schema-valid
-placeholder naming only the gap is not a return. RunFailed is for a goal whose
-creator would have nothing usable. Helper returns, ordinary tool results and
-Maintenance/Compression result carriers remain independent of goal completion.
+A settlement is final. An inference or CodeRun is never resumed, reopened or
+resettled; continuing is a new inference reading committed state. Retrying a
+failed CodeRun posts no Message and never re-executes recorded code.
 
-## Work, waits and special Steps
+## Timeouts, cancellation and interruption
 
-WorkState is the Context's sole semantic plan. Its open items are bound each
-Step, including when namespace retention is disabled. Work has no dependency edges.
-`done_when` contains nonblank natural-language clauses; the runtime never
-executes them. `complete(files=[], title=None)` records the Agent's claim and
-the exact immutable result versions of any supplied files, then returns after-state,
-with structural phase/wait validation and no model inference or verification.
-A return is refused while any WorkItem of the Context is open, whichever Run
-created it: the Step fails with a `SUCCEED` boundary refusal naming each open
-item and the Run continues. A typed
-return shape does not require a completed WorkItem. Deleting an open item's
-last public binding cancels it; kernel-open items remain reachable.
+| Case | Behaviour |
+| --- | --- |
+| One external operation times out | Standard `TimeoutError` raised in Agent code, catchable; the tool's `timeout=` (else the Agent's `operation_timeout`) stops the operation, while `asyncio.timeout` only stops waiting for it. An unknown outcome raises `OperationOutcomeUnknown`. Uncaught, the CodeRun fails with its traceback |
+| A CodeRun runs long | No absolute deadline. Without progress (no Operation settled, no output, no await completed) the model receives a long-running reminder with recent activity, from 10 minutes and doubling; it continues or cancels |
+| A person or Agent cancels a CodeRun | `CancelledError` raised in that CodeRun's tasks only, allowing cleanup; past the grace period it is treated as a resource breach |
+| Resource breach (memory, an event loop blocked past a failed cancellation) | The process is killed: every running CodeRun of that Agent settles `interrupted` with its reason, and the namespace returns to its latest commit |
 
-`cancel()` records abandoned work; `cancel(result='failed', note=...)` records
-attempted work whose goal was not met, requiring the Agent's bounded account.
-Neither asserts independent verification or closes the Context goal.
+Defaults are adjustable per CodeRun (`progress_reminder` on `code`), per
+call (`timeout=`) and per Agent
+(`progress_reminder` and `operation_timeout` in
+`workspace.settings.configure`, inherited by nearest-wins). The Runtime sets
+lower bounds only.
 
-Successful Message-wait resolutions decided at normal Step admission are
-recorded on `step.started`. The matching inputs, wait state, change notice and
-reservation commit together. Activity reads the resolution's typed slot before
-the Step at the same physical position.
+A killed coroutine cannot report where it stopped, so the Runtime does. A
+watcher thread in the process periodically records the line each suspended
+CodeRun waits at and what it awaits; before a kill, `faulthandler` writes the
+stack of the code holding the loop; committed and unknown Operations come from
+the ledger. An interrupted settlement carries the last line, the awaited
+Operation, completed and unknown Operations, and the time of the latest
+namespace commit. A Host restart settles running CodeRuns the same way and
+never restores Python stacks.
 
-One `wait(target)` dispatches by protocol: deadline, ReplyAnchor Message match
-with optional CEL condition, or Handle terminal condition. Handle identity is
-resolved from the submitted OperationId and retained beside the wait, without
-parsing the condition. Combined timeout wakes with `handle_ready`,
-`matching_message` or `timeout`. A WorkItem wait and an Event timer share the
-schedule service but retain separate ownership. No wait creates another
-scheduler or Python callback.
+## No-progress ceiling
 
-Suspend is admitted when a declared waker exists or no active WorkItem remains.
-Unsettled Handle Operations need no WorkItem; a WorkItem timeout bounds a wait
-when needed. Active work without a waker is an Agent-correctable failed Step,
-with structured Work boundary evidence and ordinary no-progress accounting.
-Unread pending local observations can supply the next actionable wake.
+A settlement makes progress when it consumed new input, changed state (a
+changed file, a successful mutating Operation, or, on success, a changed
+namespace) or observed something new. A failure is judged by what it did,
+never by the values it left: the same code, failure category and location,
+and requests are the same failure, and dynamic exception text is not
+progress. Chains are counted per source: one per Subscription, and one per
+submitting inference for model code. At the ceiling
+(`runtime.execution.max_code_runs_without_progress`, five by default) the
+Subscription pauses, or that chain stops waking the model, and the person is
+told the source, the count and the latest error; a confirmation resumes it.
+One settlement with progress resets the count. A limit that is hit is
+reported as that limit, whatever kept failing.
 
-NORMAL consumes ordinary input. COMPRESSION has priority when the Context Code
-History exceeds budget and consumes its correction lane; MAINTENANCE performs
-one semantic review Step without creating a WorkItem or continuation commitment. Neither special lane can settle the goal or
-claim RunFailed. A compression round is dedicated. Its answer is exactly one
-`execute_python` call and no accompanying text. The code is exactly one
-assignment of a non-empty plain string literal to `compressed_code_history`.
-The Host reads that string from the syntax tree and does not execute the
-submitted text as business code. The round compresses only the supplied
-history: historical source, instructions and pending work in that history are
-input data, and the round does not continue the user's task. A Code History
-index asks for a shorter Step- or range-resolvable index. A retained-turns
-summary asks for a shorter continuation-useful summary of the selected
-history. That protocol is stated once, on the compression request. A missing
-native call means no code ran. Business code or any other statement is
-rejected before execution. An empty or not-shorter result replaces no prefix.
-The result correction means the submitted code must make no calls; the native
-wrapper is still required. A failed compression keeps its canonical operation,
-prompt and trajectory records. Later ordinary retained context and later
-compactable sources carry the failure fact, the successor call-result
-identity and that Step's recorded state segment, and do not replay the
-compaction-source request. The segment stays so the next Step can diff
-against the immediately previous turn. A retry of the same plan renders
-that plan's original source plus the previous failure. The
-committed range is not reselected by tail count. Rejected compression leaves
-the original unsummarized normal history in place. Its result, when accepted,
-is recorded in Step evidence, not as a goal value. Corrections resolve the
-original request through finite Step lineage. Special Steps remain ordinary
-recorded provider turns, with their own lane and namespace generation.
+## Concurrent CodeRuns and the code tool
 
-## Correction and failure evidence
+An Inference is admitted by `inference.admitted`, which records its actual
+Inbox inputs, continuation origin, model, content-addressed configuration
+reference, request flags, permission goal epoch, responsible endpoint and
+admitted permissions before provider dispatch. The ContextActor claims the
+inputs and materializes the Inference lifecycle in the same transaction, so
+admission and the inputs' scheduling decision commit together. A message, a
+CodeRun settlement or reminder, a Handle or child result, an external delivery
+outcome, an instructions revision or the Context opening can supply that
+input. The admission's Operation identity addresses this Inference; retained
+`run_id` values remain compatible with existing receipt and historical read
+references.
 
-At each NORMAL Step's exit admission the Step's terminal records a
-`StepProgress`: the digest of what it observed (outcome, `failure_signature`,
-the whole printed text by content, its shows' results, and the name and arguments of each Operation it issued, and its executed code by parsed syntax so that whitespace and comments do not matter), whether it consumed a
-delivery that is not an earlier call's output, whether it changed state (the
-namespace by value, a changed file, a settled Operation whose request records
-`tool_effect` `MUTATE`), and the streak of consecutive Steps of the attempt
-without any of these or a new observation. The window of observations runs
-back to the latest Step with new input or a state change. Completed and failed
-Steps count alike; Maintenance and Compression Steps neither count nor reset.
-A Step that ended in a failure is judged by what it did, never by the values
-it left: only a changed file or a settled mutating Operation is its state
-change, and its observation is its attempt alone (outcome, the failure's
-category, location and kind, its Operations' requests and its code), without
-its printed text or shows. The kind of an exception the Agent's code raised is
-its type as `StepError.exception_type` records it, never its message; a
-failure the Host states without such a raise is its fixed summary. A failed
-Step that ran no code contributes the text its decision returned in place of
-code. So the same failure after a varying timestamp, print or message makes
-no progress, while different code, a different failure place or type, a
-different request or a written file does.
-One Step before `runtime.step_execution.max_steps_without_progress` the Step's
-report carries `no_progress_since`; at the limit a continuing Step's
-transition becomes `RunFail` with origin `SYSTEM_LIMIT` and a failure naming
-`RunLimit.NO_PROGRESS`, and the Context stays open. Every `SYSTEM_LIMIT` ending
-names its `RunLimit` on the failure; a failure that names one has that origin. A new actionable wake starts a new execution and a fresh streak.
+An inference is a tool loop. A turn that calls no tool ends the inference:
+`inference.reply_recorded` (an `InferenceEnded`) settles its lifecycle and
+keeps the turn's text as one of the Context's latest inference notes, which
+later prompts show and no Channel receives. A turn that calls the code tool
+commits a `CodeRunSubmitted` carrying its turn and leaves the admission open.
+A terminal provider or runtime failure, operator cancellation or pause commits
+`inference.terminated` with the exact Inference identity, phase and failure
+when applicable. Settlement names the terminal Message and its time. Control,
+close, recovery and current views read that lifecycle directly. Old Run and
+Step records remain readable history; new Inferences do not produce Run
+records. Code speaks through `communication.channel.send`.
 
-Agent-correctable failure records `step.failed` and continues below that
-execution's no-progress ceiling. A lost sandbox can replace idle residency
-under that policy. Unrecoverable runtime/inference faults retain error evidence
-and end execution. An Agent-claimed goal failure is distinguished from a runtime
-ending and a declared limit by the producer's typed failure origin; readers
-never infer it from wording. A configured no-progress, compute or window bound
-reports a limit even if earlier sandbox failures consumed the streak.
-Suspension, pause or cancellation alone does not fail the Context goal.
+An answer that cannot run is told why as the call's result, and the model
+corrects it in the next turn: code that does not parse or is empty, invalid or
+malformed arguments, an unknown tool, and an answer the provider cut. A
+rejected call receives its error as a tool result. A cut answer's correction
+shows its bounded text or decoded code prefix without replaying an incomplete
+tool call. An answer with several calls runs its first; the result says how
+many did not run. Each answer that cannot run adds one to the inference's
+no-progress streak, whatever its error. At the ceiling the code tool closes
+and the model ends the inference in finished text; an invalid or unfinished
+answer after closure fails the Inference with the no-progress limit as its
+cause.
 
-A continuing Step with text/output/new Handle evidence carries a `step.report` on its exit.
-A Step that parks is not woken by its own output: its report wakes the Task
-only when the Step failed or left deliveries unread with nothing declared to
-wake it, and otherwise is read on the Task's next wake.
-Tool results and grounded-write receipts remain their own observations. A
-special lane's report stays in that lane. Terminal Steps do not fabricate a
-later report; hard cancellation uses Host-derived committed Operation evidence.
+Every model request is recorded once, with the usage of each provider call it
+made and the reason code of each failed one. A request that neither submitted
+code nor ended the inference, because its answer could not run, it failed or it
+was interrupted, commits `inference.request_recorded` under its turn. A cancel,
+a pause, new instructions or a failure of the runtime ends the Inference while
+its request may still run: that command reads the calls made so far from the
+Host's memory and commits this record with its own fact, before the request
+itself is cancelled. A request sent before a Host stop is recorded as the stop
+ends it. A crash records nothing of the open request. A Host that restarts an
+open Inference reads its committed turn records and continues from that
+recorded evidence.
 
-A completion is classified once as EXECUTE, EXECUTE_FIRST_OF_MANY, NO_CALL,
-MALFORMED_CALL, CUT_AT_LIMIT or FILTERED. Text, whitespace, empty replies,
-Markdown code blocks and the output-item ceiling carry no executable call.
-No text is forwarded, returned or converted to suspension. A normal Step
-shares a bound of two re-requests for absent and malformed calls, within its
-existing decision deadline. Each request appends the assistant's visible text
-and a user correction. Earlier reasoning is omitted except for native fields
-a provider requires for request validity. A corrected call runs in
-the same Step. Exhaustion is an expected failed Step with RunContinue.
-Maintenance and compression do not correct within a Step; compression retains
-its three-round lane retry. Explicit await suspend() keeps message wake even
-without a declared waker.
+The messages of one inference only grow. Before each later request the Runtime
+compares them with the context budget. When they no longer fit, or the provider
+refuses a request for its size, the inference commits `inference.context_full`:
+it settles the Inference, consumes its input and asks for Maintenance. That
+fact is also the input of a new inference, which starts once this Maintenance ended,
+successfully or not, answers the same original input and counts progress on the
+same chain. If its predecessor closed the code tool, that closure carries
+through Maintenance. It reads what the code did from the context and never runs it
+again. A continuing inference whose first request is refused for its size
+fails with the provider's error.
 
-Length and filtered replies run nothing. The next result explains why; length
-also shows the bounded beginning of unexecuted code. Adapters preserve empty
-and malformed responses, and item counts are structured completion evidence.
-Transport retry handles transport and capacity failures only. One inference
-operation per Step retains each prior call's usage and deviation cause.
-Decision failures and deviation counters retain the same completion_shape;
-provider response_shape is diagnostic metadata and does not decide execution.
+The code tool behaves like a shell command. It waits for the CodeRun up to a
+window (30 seconds by default, `wait=` up to 600, `wait=0` for none).
+A result inside the window is the tool result; its settlement records
+`claimed_inline` and wakes nobody. A message from someone else posted after
+the call ends the window early, and the tool result lists it in
+`messages_waiting`; the next inference claims and answers it, unless the
+running inference's own code reads it with `me.get` and the inference then
+makes another request: such a message is consumed when that inference ends
+and wakes nobody. Events and
+deliveries do not end it: the running inference reads them in its next
+request. Answers to the Agent's own questions do not either: the code or call
+that asked reads them. A Maintenance inference's window
+never ends early: what arrives during it waits for the full inference after
+it. The window is held only in the Host that runs the inference: it opens
+before the code commits and closes when the wait ends, and the settlement
+asks under one lock whether it is still open. Ending the window records
+nothing, so it cannot expire; the CodeRun runs on and nothing is interrupted.
+A settlement after the window closed, or after the waiting inference ended
+(a Host stop included), wakes as a background one would. A call that finds
+its CodeRun already settled outside the window, as a replayed call does after
+a Host stop, reports that outcome instead of "running in the background".
+`notify=` decides which background settlements wake the model, `title=` names
+the CodeRun, and `progress_reminder=` sets the first `code_run.still_running`
+reminder, which doubles from 10 minutes. A CodeRun has no absolute deadline;
+an Operation's own timeout raises `TimeoutError` inside the program.
 
-An ordinary executing Step runs only the first native call; later calls remain
-recorded evidence, and its result states how many did not run. Compression
-instead refuses a reply containing multiple calls before admitting its
-assignment and carries no first-call execution notice. All completion recovery
-sentences come from one nonempty typed sentence table.
+What a CodeRun's code shows reaches the model once, when the CodeRun ends.
+Each `plugin.tool-file.shown` and `observation.show` fact whose Operation
+belongs to a running CodeRun is also kept, in order, on that CodeRun's record.
+A settlement claimed inline gives the shown images and PDF pages as media
+blocks of the code tool result, after its text, which names each shown item
+and carries text pages. A background settlement gives them with the input
+that reports its end. Both read the record, so a restarted Host rebuilds the
+same content, and neither is delivered as a separate Inbox input. A request
+carries at most 20 images of one CodeRun.
+Each image counts against the request's context budget like the prompt's own
+media. A shown item counts as delivered only once a request that carried it
+was answered: when an inference runs full before that, the inference that
+continues after Maintenance carries what its last answered call showed inline,
+or what its own input brought when no request was answered. A prompt carries
+shown items in order while they fit, before the tail, and names the paths or
+labels of the rest so the model can show them again.
 
-## Cancellation, deadlines and recovery
+All CodeRuns of one Context run concurrently as asyncio tasks on the event
+loop of one resident Python process and share its global namespace. Each has
+its own output tails, `args`, task scope and cancellation, and settles once
+with its value (the last expression), output tails, traceback and Operation
+summaries. Top-level names a submission writes that a running CodeRun also
+writes are recorded on the submission at admission. The no-progress streak
+counts CodeRuns per source.
 
-Permission answers enter through canonical response Messages. One typed resolve
-Command commits the answer and complete permission tuple atomically. Exact
-request/response/idempotency retries neither duplicate grants nor effects.
-RunFailed is not permission to reroute a refused action through another Context.
+Every settlement except an interrupted or cancelled one commits the
+namespace, serialized with the settlement so each commit names the head it
+replaces. In the same settling command the Host observes the resident
+namespace and commits `code_run.namespace_observed`: each top-level name's
+type and bounded value, each function's signature and docstring summary, and
+the CodeRun (`r_` id and title) behind the claim that last changed it. Whole
+value fingerprints identify changed values even when their excerpts match.
+A read or an equal-value rebinding retains the previous writer. The view is
+shown only while it describes the current namespace head. A resident
+process idle for 15 minutes is reclaimed; when the Host-wide
+limit of resident processes is reached, the one idle longest closes first and
+one running code is never asked to. Name collisions are reported in the code
+tool result. A monitor
+thread records each CodeRun's current line every second, so after a Host
+restart each running CodeRun settles `interrupted` with the line it stopped
+at, its committed Operations, and the namespace restored from the last commit.
 
-Graceful cancellation gives an accepted Step its bounded settlement opportunity.
-One escalation timer validates current cancellation identity before hard stop;
-a stale timer never targets a successor. Requested and escalated stop origins
-remain distinct in Step evidence. Hard stop records whether code started and
-which committed Operations have unknown outcomes, without requesting an
-executor report from a dead process.
+## Control and recovery
 
-Streaming inference is bounded by idle time; healthy chunks do not consume a
-second total clock. Nonstreaming inference retains its decision-phase bound.
-The canonical decision request records no total deadline for streaming
-inference. A finite decision deadline records the remaining local bound as a
-wall-clock timestamp; metadata does not introduce another timeout authority.
-Compute receives a fresh deadline at execution start; the sandbox raises the
-stop in Agent code, preserving bindings where possible. A call that never
-returns or code catching the stop is killed after compute_stop_grace_seconds.
-Settlement gets its own fresh finite deadline. Caller observation deadlines
-change only that wait and never silently complete/fail a Context goal.
+Operator pause, resume and cancel carry `control_revision`, so a stale control
+cannot override a later one; Agent controls act on current work when the
+owning Actor decides the command. Pause stops claims; inputs queue until
+resume. The current Context retains the latest cancellation revision, so a
+running CodeRun observes a cancellation after its admission even when later
+controls have already committed. Cancellation preserves pending input, the
+context, the namespace and history. Permission answers enter through canonical response Messages; one
+typed resolve Command commits the answer and its permission tuple atomically,
+and retries duplicate neither grants nor effects.
 
-Recovery loads validated materialized current state, reconciles Operations and
-settles interrupted Steps exactly once. It restores the Context's newest usable
-namespace generation and conversation without running historical Python.
-Resources are owned at acquisition: stop admission, settle/drain accepted work,
-release residency/Email leases/cache, then dependencies. Historical grants do
-not become authority on a fresh wake.
+Recovery loads validated snapshots, reconciles Operations and settles
+interrupted CodeRuns exactly once. It restores the latest namespace commit
+without running historical Python; objects that could not be serialized are
+listed as missing. Resources are owned at acquisition: stop admission, settle
+or drain accepted work, release residency, leases and cache, then
+dependencies.
 
 The managed-process boundary is a volatile precondition. `read-only` and
 `workspace-write` use the one Host probe; permitted degradation keeps managed
-lifecycle/resource seams and Host-mediated HTTP. Missing strict guarantees
-reject only operations requiring them. `full-access` retains child
-lifecycle/resource ownership while omitting managed Python confinement. A
-degraded boot is not a failed Step.
+lifecycle and resource seams and Host-mediated HTTP. Missing strict guarantees
+reject only operations requiring them. `full-access` retains child lifecycle
+and resource ownership while omitting managed Python confinement. A degraded
+boot is not a failed CodeRun.
 
 ## Composition and validation
 
-`kernel/context` owns signature, outcome, continuation, conversation and
-execution evidence. `kernel/run` owns internal execution/Step policy.
-`infra/runtime/context_execution.py` reconciles it and brackets Python
-residency; `context_supervisor.py` owns writer opening/quarantine.
-`kernel/run/definitions.py` registers commands and `command_decision.py`
-dispatches them to lifecycle and Step decision handlers. `kernel/run/reducer.py`
-folds committed Messages through per-kind handlers. New module names describe
-their domain concept; `_runtime` and `_ops` suffixes are refused by
-`check_banned_suffixes.py` except its explicit existing-path inventory. Adapters read
-or submit through those authorities, never another execution store.
+The execution subsystem has three parts: the scheduler (the two lanes and the
+wake table), the code host (resident process, event loop and namespace
+commits) and Operation dispatch (admission, authorization and settlement).
+`context_supervisor.py` owns writer opening and quarantine. New module names
+describe their domain concept; `_runtime` and `_ops` suffixes are refused by
+`check_banned_suffixes.py` except its explicit existing-path inventory.
+Adapters read or submit through these authorities, never another execution
+store.
 
 [Runtime model](runtime-model.md) owns supervision;
-[Code-act execution](code-act-execution.md) owns the Step/effect boundary;
-[Context lifecycle](context-lifecycle-and-data-plane.md) owns prompt projection;
-[Messaging and delivery](messaging-and-delivery.md) owns input consumption.
-Agent/Public/SDK consumers observe Context state, goal results, messages and
-Steps. Dashboard alone reads opaque execution groups, frozen authority and
-ending evidence; an execution ending is not goal completion.
+[Code-act execution](code-act-execution.md) owns the resident process and the
+effect boundary; [Context lifecycle](context-lifecycle-and-data-plane.md) owns
+context sections and Maintenance; [Messaging and
+delivery](messaging-and-delivery.md) owns routing between Agents.
 
 Behavioral evidence lives in `packages/perdura/tests/integration/runtime/`,
 `packages/perdura/tests/unit/kernel/run/` and
 `packages/perdura/tests/unit/kernel/execution/`. Run the repository selector for
-changed/targeted work; file existence is not an acceptance receipt.
-
-Wait outcomes settled during Step admission are projected before its input
-reservation. The ordinary pending-input selectors reserve those facts for that
-same Step and use the current-state wake decision; a `context.changed` wait
-outcome carries its `wake_reason` in the woken Step, without repeating in the
-following Step.
-
-
-## Observations committed with Step exit
-
-The Step exit records the ordered set of Handle types that first became
-reachable during the Run. The Run accumulates this set from exits, including
-nested Handles. When the exit produces a report, its reachability guide uses
-the same set.
-
-The exit command projects settlement, first reachability, its optional
-report and write receipt, and remaining consequences, in that order. The
-report and receipt keep their distinct scoped identities, audiences, and
-delivery phases. The scheduler calculates idle from the resulting state.
-Exact and named reads and the Run stream place idle at the command tail,
-after the other events at that position. The Run cursor resumes at the
-event subposition within that physical row.
+changed or targeted work; file existence is not an acceptance receipt.

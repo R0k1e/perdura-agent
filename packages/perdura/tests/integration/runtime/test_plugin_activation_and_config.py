@@ -11,6 +11,7 @@ from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from perdura.app.plugin_host.activation import PluginActivationRuntimeContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 
 pytestmark = pytest.mark.contract_family("runtime.plugins")
 
@@ -85,7 +86,7 @@ def test_activation_changes_only_the_selected_scope_and_returns_canonical_shape(
             "status": "active",
             "activation_message_id": result["activation_message_id"],
         }
-        assert len(result["activation_message_id"]) == 64
+        assert is_short_object_id(result["activation_message_id"], ObjectKind.MESSAGE)
 
         after = client.get("/ui-api/v1/plugins/catalog").json()
         after_bindings = after["bindings"]["instance"]

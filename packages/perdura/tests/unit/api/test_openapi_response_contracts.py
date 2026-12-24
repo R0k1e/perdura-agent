@@ -32,11 +32,11 @@ def test_dashboard_collection_responses_use_named_component_schemas() -> None:
     document = _plane_schema(HttpPlane.DASHBOARD)
     expected = {
         "/ui-api/v1/workspaces": ("get", "DashboardWorkspaceDirectoryView"),
-        "/ui-api/v1/contexts/{context_id}/runs": ("get", "DashboardRunListView"),
-        "/ui-api/v1/contexts/{context_id}/runs/{run_id}/steps": (
+        "/ui-api/v1/contexts/{context_id}/inferences": (
             "get",
-            "DashboardRunStepPage",
+            "DashboardInferenceListView",
         ),
+        "/ui-api/v1/contexts/{context_id}/code-runs": ("get", "DashboardCodeRunPage"),
         "/ui-api/v1/contexts/{context_id}/applications": (
             "get",
             "DashboardContextApplicationListView",
@@ -124,10 +124,6 @@ def test_dashboard_sse_responses_publish_payload_component_schemas() -> None:
             "/ui-api/v1/contexts/{context_id}/projections/events",
             "get",
         ): "DashboardProjectionEvent",
-        (
-            "/ui-api/v1/contexts/{context_id}/runs/{run_id}/execution/events",
-            "get",
-        ): "DashboardRunExecutionEvent",
         ("/ui-api/v1/plugins/{name}/im/session-events/{session_id}", "get"): (
             "DashboardIMSetupSessionStatusView"
         ),
@@ -140,8 +136,7 @@ def test_dashboard_sse_responses_publish_payload_component_schemas() -> None:
     assert set(event_schema["properties"]) == {
         "kind",
         "context_id",
-        "run_id",
-        "step_id",
+        "inference_id",
         "families",
         "cursor",
     }
@@ -252,6 +247,11 @@ def test_public_schema_keeps_execution_identities_out_of_transitive_dtos() -> No
         "origin_run_id",
         "source_run_id",
         "registered_by_run_id",
+        "inference_id",
+        "owner_inference_id",
+        "origin_inference_id",
+        "source_inference_id",
+        "registered_by_inference_id",
     }
     leaked = {
         f"{name}.{field}"

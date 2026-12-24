@@ -12,14 +12,12 @@ import os
 from pathlib import Path
 
 import pytest
-from helpers.entropy_surface import preserved_entropy_surface
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox import SandboxProfile, sandbox_profile_allows
 from perdura.abi.plugin.capability import AccessScope
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    step_output_root,
 )
 from perdura.infra.runtime.sandbox import patches
 from perdura.infra.runtime.sandbox.process_env import build_patch_config
@@ -33,12 +31,11 @@ _NATIVE_FILE_SURFACE = snapshot_file_surface()
 
 @pytest.fixture(autouse=True)
 def _restore_installed_access():
-    with preserved_entropy_surface():
-        surface = snapshot_file_surface()
-        try:
-            yield
-        finally:
-            restore_file_surface(surface)
+    surface = snapshot_file_surface()
+    try:
+        yield
+    finally:
+        restore_file_surface(surface)
 
 
 def _installed_file_access(
@@ -74,7 +71,6 @@ def _installed_file_access(
             rlimit_as_mb=security.rlimit_as_mb,
             rlimit_cpu_seconds=security.rlimit_cpu_seconds,
         ),
-        high_water_mark=1000,
         builtin_module_specs=(),
         top_level_tool_specs=(),
         sandbox_ctx_setter_spec=None,
@@ -139,7 +135,6 @@ def test_managed_process_writes_only_its_own_environment(
             rlimit_as_mb=security.rlimit_as_mb,
             rlimit_cpu_seconds=security.rlimit_cpu_seconds,
         ),
-        high_water_mark=1000,
         builtin_module_specs=(),
         top_level_tool_specs=(),
         sandbox_ctx_setter_spec=None,
@@ -167,29 +162,28 @@ def test_managed_process_writes_only_its_own_environment(
         run_id=RunId("run"),
         runtime_identity="lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        try:
-            patches.install_patches(config, ctx)
-            package = environment / "installed.py"
-            with open(package, "w") as handle:
-                handle.write("VALUE = 42\n")
-            with open(package) as handle:
-                assert handle.read() == "VALUE = 42\n"
-            os.unlink(package)
-            for denied in (
-                runtime / "protected.txt",
-                artifacts / "boot" / "patch-config.json",
-                core_dump_path(artifacts, "lease"),
-                foreign / "installed.py",
-                escaped / "installed.py",
-                native_link,
-                native,
-            ):
-                with pytest.raises(PermissionError, match="Path escapes workdir"):
-                    open(denied, "w")
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    try:
+        patches.install_patches(config, ctx)
+        package = environment / "installed.py"
+        with open(package, "w") as handle:
+            handle.write("VALUE = 42\n")
+        with open(package) as handle:
+            assert handle.read() == "VALUE = 42\n"
+        os.unlink(package)
+        for denied in (
+            runtime / "protected.txt",
+            artifacts / "boot" / "patch-config.json",
+            core_dump_path(artifacts, "lease"),
+            foreign / "installed.py",
+            escaped / "installed.py",
+            native_link,
+            native,
+        ):
+            with pytest.raises(PermissionError, match="Path escapes workdir"):
+                open(denied, "w")
+    finally:
+        restore_file_surface(originals)
     assert native.read_bytes() == b"shared native bytes"
 
 
@@ -261,13 +255,13 @@ def test_confinement_verdict_matches_profile_roots(tmp_path: Path) -> None:
     check(os.path.join(tmp_root, "t"), is_write=False)
     check(os.path.join(tmp_root, "t"), is_write=True)
 
-    # Runtime artifacts are readable but protected; only the Step output spool
-    # inside that root is writable by the runtime.
+    # Runtime artifacts are readable but protected; only the media inputs
+    # inside that root are writable by the runtime.
     check(os.path.join(runtime_artifacts_root, "artifact"), is_write=False)
     with pytest.raises(PermissionError):
         check(os.path.join(runtime_artifacts_root, "artifact"), is_write=True)
-    spool_root = str(step_output_root(Path(runtime_artifacts_root)))
-    check(os.path.join(spool_root, "step.txt"), is_write=True)
+    media_inputs = os.path.join(runtime_artifacts_root, "media-inputs")
+    check(os.path.join(media_inputs, "input.txt"), is_write=True)
     dump = core_dump_path(Path(runtime_artifacts_root), "current-residency")
     for path in (dump, dump.with_suffix(".json.tmp")):
         with pytest.raises(PermissionError):

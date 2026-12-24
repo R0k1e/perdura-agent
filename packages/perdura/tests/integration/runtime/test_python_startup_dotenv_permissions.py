@@ -7,7 +7,11 @@ from helpers.conversation_runs import permitted_personal_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import patch_context_permission_rules
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
@@ -16,6 +20,7 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -52,7 +57,7 @@ async def test_a_workspace_dotenv_none_does_not_stop_python_startup(
             "Record that Python startup completed.",
             '(me.workspace / "python-started.marker").write_text("started")',
         ),
-        execute_python_turn("Finish the startup probe.", "return"),
+        execute_python_turn("Finish the startup probe.", return_expression()),
     )
     async with scripted_inference(store, monkeypatch, programs) as inference:
         async with open_lane_host(store) as host:
@@ -80,7 +85,7 @@ async def test_a_workspace_dotenv_none_does_not_stop_python_startup(
                 "/ui-api/v1/contexts",
                 json={
                     "name": "Denied startup",
-                    "goal": "Run the startup probe",
+                    "instructions": "Run the startup probe",
                     "folder": str(folder),
                 },
                 headers=headers("dotenv-startup-context", "dotenv-startup-context"),
@@ -90,13 +95,17 @@ async def test_a_workspace_dotenv_none_does_not_stop_python_startup(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(owner),
-                predicate=lambda state: bool(state.runs)
-                and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                predicate=lambda state: bool(inference_read_facts(state))
+                and all(
+                    fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(state)
+                ),
                 what="the workspace startup to finish",
             )
             state = host_server_state(host.app).services.runtime.resident_state(owner)
-            assert state.runs
-            assert all(run.error is None for run in state.runs), state.runs
+            facts = inference_read_facts(state)
+            assert facts
+            assert all(fact.error is None for fact in facts), facts
             # The stored filesystem none is not admission. Startup reads the
             # ordinary workspace dotenv and the queued program runs.
             assert marker.read_text(encoding="utf-8") == "started"

@@ -55,7 +55,7 @@ def test_secret_disable_and_release_have_distinct_recursive_meanings(decision, e
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(secret_bindings=(binding,)),
     )
     leaf = ContextRecord(
@@ -63,7 +63,7 @@ def test_secret_disable_and_release_have_distinct_recursive_meanings(decision, e
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Leaf",
-        goal="",
+        instructions="",
         opened_message_id=MessageId("opened"),
         declarations=ContextDeclarations(secret_bindings=(binding,)),
     )
@@ -116,7 +116,7 @@ def test_resource_sharing_uses_the_source_revision_and_can_be_revoked():
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Preferences",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("open"),
         ),
     )

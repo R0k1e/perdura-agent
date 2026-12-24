@@ -46,7 +46,7 @@ type _Payload = Annotated[
 
 
 def test_adapted_partition_decoder_validates_discriminated_union_payload() -> None:
-    partition = ActorStatePartition.CONTEXT_PERMISSION_RULE
+    partition = ActorStatePartition.CONTEXT_DECLARATION
     payload = _SecondPayload(identity="policy-2")
     captured = ActorStateRecordValue.capture(
         partition=partition,

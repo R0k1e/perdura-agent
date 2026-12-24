@@ -1,29 +1,116 @@
 """Maintenance uses the durable history and idle deadline of a Context."""
 
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from re import fullmatch
 from time import time
 
 import anyio
 import pytest
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    answered,
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
+from helpers.delegated_work import DelegatedWorkInference
+from helpers.first_version_store import remove_pending_event_projection
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
-from helpers.instance_settings import set_instance_settings
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.idle_maintenance import worth_folding
+from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    code_tool_turn,
+    configure_local_provider,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.step_mode import StepMode
+from helpers.streaming_origin import StreamingOrigin
+from helpers.wire_recording_origin import WireRecordingOrigin
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+)
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
+from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.resource import MediaType
+from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
+from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.inbox.scheduler import ExecuteCodeRun
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log import CURRENT_MESSAGE_LOG_GENERATION
+from perdura.infra.persistence.message_log.current_state_record import (
+    read_current_state_partitions,
+)
+from perdura.infra.persistence.message_log.schema import read_store_generation
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.communication.context_opening import (
+    operator_channel_id,
+    parent_context_channel_id,
+)
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
+)
+from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.context.code_run_state import (
+    CodeRunOutcome,
+    CodeRunSubmission,
+    InferencePhase,
+)
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
+    ChangeContextMetadata,
+)
+from perdura.kernel.context.partitions.metadata import (
+    CONTEXT_CODE_GOAL_REVISION,
+    CONTEXT_METADATA,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.commands import (
+    CANCEL_WORK,
+    COMPLETE_WORK,
+    CREATE_WORK,
+    START_WORK,
+)
+from perdura.kernel.context.work.models import (
+    CancelWorkItem,
+    CompleteWorkItem,
+    CreateWorkItem,
+    StartWorkItem,
+)
+from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.context.work.records import WorkCancellationReason
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.kernel.run.special_requests import RunMaintenanceRequested
-from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    RuntimeComponentId,
+    WorkItemId,
+)
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -31,62 +118,92 @@ from perdura.sdk import (
     PublicContextControlRequest,
 )
 from perdura.sdk import ContextId as PublicContextId
-from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
-_NORMAL = execute_python_turn(
-    "Answering the incoming message.",
-    'await me.mailbox[me.step][0].reply("done")\nreturn',
+
+# What the Agent says to the reminder of an item it left open.
+_STILL_OPEN = "The item stays open."
+
+# Committed progress from the live Python process: one recorded WorkItem creation,
+# then a wait that only a cancellation or a restart ends.
+_PROGRESS_THEN_WAIT = (
+    "import asyncio\n"
+    "await work.create('Progress item', done_when='It is recorded.')\n"
+    "await asyncio.Event().wait()"
 )
-_MAINTAIN = execute_python_turn("Maintaining the namespace.", "maintained = True")
 
 
-@pytest.mark.anyio
-async def test_short_executions_share_the_maintenance_round_after_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turns = (_NORMAL, _NORMAL, _NORMAL, _MAINTAIN, _NORMAL, _NORMAL)
-    async with scripted_inference(tmp_path, monkeypatch, turns):
-        await set_instance_settings(
-            tmp_path, ("--observation-window", "1", "--observation-window-ceiling", "2")
-        )
-        async with open_lane_host(tmp_path) as host:
-            context_id = await personal_context_id(host)
-            for i in range(3):
-                await converse(host, context_id, f"Before maintenance {i}")
-            before = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
-            )
-            assert [step.mode for step in before.steps] == [StepMode.NORMAL] * 3
-            assert len({step.run_id for step in before.steps}) == 3
+def _read_and_ended(state: ContextState, message_id: MessageId) -> bool:
+    """Whether an Inference that took this message as its input has ended."""
 
-        async with open_lane_host(tmp_path) as host:
-            await converse(host, context_id, "Cross the ceiling")
-            await converse(host, context_id, "After the round reset")
-            after = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
-            )
-
-    assert [step.mode for step in after.steps] == [
-        StepMode.NORMAL,
-        StepMode.NORMAL,
-        StepMode.NORMAL,
-        StepMode.MAINTENANCE,
-        StepMode.NORMAL,
-        StepMode.NORMAL,
-    ]
-    frame = after.inbox.frame(after.steps[3].inbox_message_ids[0])
-    request = RunMaintenanceRequested.model_validate(frame.payload)
-    assert request.effective_interval_steps == 3
-    assert tuple(reference.step_id for reference in request.evidence_steps) == tuple(
-        step.step_id for step in before.steps
+    return any(
+        message_id in (item.origin.input_message_id, *item.additional_input_ids)
+        and item.lifecycle is not None
+        and item.lifecycle.phase is not InferencePhase.QUEUED
+        for item in state.code_runs.admissions
     )
 
 
 @pytest.mark.anyio
+async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with open_lane_host(tmp_path) as host:
+        created = await host.http.post(
+            "/ui-api/v1/contexts",
+            json={"name": "Review invoices"},
+            headers={"Idempotency-Key": "legacy-instructions-workspace"},
+        )
+        assert created.status_code == 200, created.text
+        owner = ContextId(created.json()["context_id"])
+        runtime = host_server_state(host.app).services.runtime
+        assert isinstance(runtime, ContextHostRuntime)
+        for key, edit in (
+            ("first-instructions", {"instructions": "Check invoice 42"}),
+            ("title-only", {"title": "Invoice review"}),
+            ("second-instructions", {"instructions": "Check invoice 43"}),
+        ):
+            state = await runtime.contexts.current(owner)
+            changed = await host.http.patch(
+                f"/ui-api/v1/contexts/{owner}",
+                json={"expected_revision": state.record.revision, **edit},
+                headers={"Idempotency-Key": key},
+            )
+            assert changed.status_code == 200, changed.text
+        assert (
+            await runtime.contexts.current(owner)
+        ).code_runs.goal_revision.value == 2
+
+    materialization = read_current_state_partitions(
+        context_store_path(tmp_path, owner),
+        scope=MessageScope.CONTEXT,
+        partitions=(CONTEXT_METADATA.partition,),
+    )
+    assert materialization.root is not None
+    # The revision follows from the log, so the metadata does not store it.
+    assert not CONTEXT_CODE_GOAL_REVISION.holds_records(materialization)
+
+    async with open_lane_host(tmp_path) as host:
+        runtime = host_server_state(host.app).services.runtime
+        assert isinstance(runtime, ContextHostRuntime)
+        reopened = await runtime.contexts.current(owner)
+        assert reopened.record.instructions == "Check invoice 43"
+        assert reopened.code_runs.goal_revision.value == 2
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("paused", [False, True])
-async def test_idle_schedule_uses_outstanding_steps_once(
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed CodeRun sends an ordinary dashboard Message and evaluates a literal; it acquires no external process or dependency.",
+)
+async def test_native_idle_schedule_maintains_the_context_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paused: bool
 ) -> None:
     armed = anyio.Event()
@@ -110,7 +227,11 @@ async def test_idle_schedule_uses_outstanding_steps_once(
 
     monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
     monkeypatch.setattr(SystemScheduleClock, "now", schedule_time)
-    async with scripted_inference(tmp_path, monkeypatch, (_NORMAL,)) as inference:
+    normal = execute_python_turn(
+        "Answering the incoming message.",
+        'await me.dashboard.send("done")\n' + return_expression(),
+    )
+    async with scripted_inference(tmp_path, monkeypatch, (normal,)) as inference:
         async with open_lane_host(tmp_path) as host:
             context_id = await personal_context_id(host)
             state = host_server_state(host.app)
@@ -119,17 +240,23 @@ async def test_idle_schedule_uses_outstanding_steps_once(
             context = ContextId(context_id)
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True
+                    context, OccurredAt(time() + 3600)
                 )
                 is None
             )
-            assert not runtime.resident_state(context).runs
-            await converse(host, context_id, "Leave some names to maintain")
+            assert not runtime.resident_state(context).code_runs.admissions
+            assert runtime.resident_state(context).runs == ()
+            await converse(
+                host, context_id, worth_folding("Leave some names to maintain")
+            )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await armed.wait()
-            waiting = runtime.resident_state(context)
-            assert [step.mode for step in waiting.steps] == [StepMode.NORMAL]
-            settled_at = waiting.runs[-1].settled_at
+            waiting = await runtime.snapshot(context)
+            assert waiting.steps == ()
+            (normal_admission,) = waiting.code_runs.admissions
+            assert normal_admission.lifecycle is not None
+            assert normal_admission.lifecycle.phase is InferencePhase.SUCCEEDED
+            settled_at = normal_admission.lifecycle.settled_at
             assert settled_at is not None
             assert deadline == settled_at + 1800
             if paused:
@@ -146,23 +273,23 @@ async def test_idle_schedule_uses_outstanding_steps_once(
                 ).unwrap()
                 assert (
                     await runtime.conversations.reconcile_idle_maintenance(
-                        context, OccurredAt(time() + 3600), lambda *_: True
+                        context, OccurredAt(time() + 3600)
                     )
                     is None
                 )
-                assert len(runtime.resident_state(context).runs) == 1
+                assert len(runtime.resident_state(context).code_runs.admissions) == 1
                 return
 
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: False
+                    context, OccurredAt(settled_at + 1799)
                 )
-                is None
+                == deadline
             )
-            assert len(runtime.resident_state(context).runs) == 1
+            assert len(runtime.resident_state(context).code_runs.admissions) == 1
             owner = PublicContextId(context_id)
             before = (await host.sdk.contexts.state(owner)).unwrap()
-            inference.load((_MAINTAIN,))
+            inference.load(("Maintained.",))
             inference.hold_first_response()
             try:
                 advance.set()
@@ -171,70 +298,2745 @@ async def test_idle_schedule_uses_outstanding_steps_once(
                 )
                 during = (await host.sdk.contexts.state(owner)).unwrap()
                 assert during.status is before.status
+                current = runtime.resident_state(context)
+                # Any view holds the newest Message.
+                boundary = current.communication.latest_message()
+                assert boundary is not None
+                late_message = MessageId("maintenance-concurrent-message")
+                await runtime.commands.submit(
+                    context,
+                    Command(
+                        command_id=CommandId("maintenance-concurrent-message"),
+                        name=POST_MESSAGE,
+                        data=PostCommunicationMessage(
+                            channel_id=boundary.channel_id,
+                            sender_endpoint_id=context_endpoint_id(context),
+                            content=TextMessageContent(
+                                kind=MessageContentKind.TEXT,
+                                text="Arrived during Maintenance",
+                            ),
+                            attachments=(),
+                            message_id=late_message,
+                            occurred_at=OccurredAt(time()),
+                            reply_to=None,
+                            origin=None,
+                        ),
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
             finally:
                 inference.release_first_response()
             settled = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 2
-                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 2
+                and snapshot.code_runs.active_inference() is None,
                 what="the idle Maintenance execution to settle",
             )
-            assert [step.mode for step in settled.steps] == [
-                StepMode.NORMAL,
-                StepMode.MAINTENANCE,
-            ]
+            assert settled.communication.posted_message(boundary.message_id) == boundary
+            assert settled.communication.posted_message(
+                late_message
+            ).content == TextMessageContent(
+                kind=MessageContentKind.TEXT, text="Arrived during Maintenance"
+            )
+            assert (await runtime.snapshot(context)).steps == ()
+            assert settled.runs == ()
+            maintenance_admission = settled.code_runs.admissions[-1]
+            assert maintenance_admission.maintenance
+            assert maintenance_admission.lifecycle is not None
+            assert maintenance_admission.lifecycle.phase is InferencePhase.SUCCEEDED
             after = (await host.sdk.contexts.state(owner)).unwrap()
             assert after.status is before.status
+            # The Agent's own message is no input, whenever it is looked at.
+            await runtime.conversations.dispatch_pending_context_conversation(context)
             assert (
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True
+                    context, OccurredAt(time() + 3600)
                 )
                 is None
             )
-            assert len(runtime.resident_state(context).runs) == 2
+            assert len(runtime.resident_state(context).code_runs.admissions) == 2
 
 
 @pytest.mark.anyio
-async def test_a_settled_goal_runs_no_idle_maintenance(
+async def test_a_message_behind_a_queued_native_maintenance_follows_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    keep_watching = execute_python_turn(
-        "Keep the workspace watching after the goal returned.",
-        'await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn True',
-    )
-    async with scripted_inference(tmp_path, monkeypatch, (keep_watching, _MAINTAIN)):
+    async with scripted_inference(tmp_path, monkeypatch, ("Noted.",)) as inference:
         async with open_lane_host(tmp_path) as host:
-            created = await host.sdk.contexts.create(
-                ContextCreateRequest(
-                    goal="Return and keep watching",
-                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
-                ),
-                idempotency_key=IdempotencyKey("settled-goal-workspace"),
-            )
-            assert isinstance(created, Success), created
-            context_id = str(created.unwrap().context_id)
+            context_id = await personal_context_id(host)
             state = host_server_state(host.app)
             runtime = state.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            settled = await wait_for_context_state(
+            context = ContextId(context_id)
+            await converse(host, context_id, worth_folding("Remember invoice 42"))
+            await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: snapshot.record.goal_outcome is not None
-                and bool(snapshot.runs)
-                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
-                what="the workspace goal to return",
+                predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
+                and snapshot.code_runs.active_inference() is None,
+                what="the conversation to finish before Maintenance",
             )
-            assert settled.record.lifecycle is ContextLifecycle.OPEN
-            assert [step.mode for step in settled.steps] == [StepMode.NORMAL]
-            context = ContextId(context_id)
-            assert (
+            inference.load(("Maintained.", "The answer."))
+            inference.hold_first_response()
+            try:
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time() + 3600), lambda *_: True
+                    context, OccurredAt(time() + 3600)
                 )
-                is None
+                await post_directed_message(host, context_id, "Are you there?")
+                await runtime.conversations.dispatch_pending_context_conversation(
+                    context
+                )
+                resident = runtime.resident_state(context)
+                queued = resident.code_runs.active_inference()
+                assert queued is not None and queued.maintenance
+                assert queued.origin.run_id is None
+                staged = resident.context_sections.head.maintenance
+                assert staged is not None
+                assert staged.inference_id == queued.origin.operation_id
+                assert staged.run_id is None
+                assert (
+                    queued.lifecycle is not None
+                    and queued.lifecycle.phase is InferencePhase.QUEUED
+                )
+            finally:
+                inference.release_first_response()
+            answered = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: len(snapshot.code_runs.admissions) == 3
+                and snapshot.code_runs.active_inference() is None,
+                what="the message to be answered after Maintenance",
             )
-            await anyio.sleep(1)
-            after = runtime.resident_state(context)
-            assert len(after.runs) == len(settled.runs)
-            assert [step.mode for step in after.steps] == [StepMode.NORMAL]
+            assert answered.runs == ()
+            terminal = answered.code_runs.admissions[-1].lifecycle
+            assert terminal is not None and terminal.phase is InferencePhase.SUCCEEDED
+
+
+@pytest.mark.anyio
+async def test_native_code_restores_the_committed_context_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Keep the invoice values in the Context namespace.",
+                "invoice_values = [40, 2]\n" + return_expression(),
+            ),
+            execute_python_turn(
+                "Update the saved values.",
+                "invoice_values.append(8)\nsum(invoice_values)",
+            ),
+            "The new total is 50.",
+            execute_python_turn(
+                "Read the saved values and check their provenance.",
+                "page = await me.history(limit=1)\n"
+                "assert page['items'][0]['result'] == '50'\n"
+                "sum(invoice_values)",
+            ),
+            "The saved total is 50.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Keep the invoice values")
+            kept = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: snapshot.namespace_head is not None,
+                what="the first CodeRun to commit its namespace",
+            )
+            (first,) = kept.code_runs.settled
+            first_claim_id = first.claim.claim_id
+
+        async with open_lane_host(tmp_path) as host:
+            await post_directed_message(host, context, "Read the saved total")
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: (
+                    len(snapshot.code_runs.settled) == 2
+                    and all(
+                        fact.phase in SETTLED_RUN_PHASES
+                        for fact in inference_read_facts(snapshot)
+                    )
+                ),
+                what="native CodeRun to settle after reading the restored namespace",
+            )
+            code = observed.code_runs.settled[-1]
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
+            assert code.value_excerpt == "50"
+            assert code.namespace_commit is not None
+            assert code.namespace_commit.predecessor is not None
+            assert code.namespace_commit.predecessor.code_run_claim_id == first_claim_id
+            second_claim_id = code.claim.claim_id
+            assert observed.namespace_head is not None
+            assert observed.namespace_head.code_run_claim_id == second_claim_id
+
+        async with open_lane_host(tmp_path) as host:
+            await post_directed_message(host, context, "Read the updated total")
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 3,
+                what="native CodeRun to settle after a second Host restart",
+            )
+            third = observed.code_runs.settled[-1]
+            assert third.outcome is CodeRunOutcome.SUCCEEDED, third.traceback
+            assert third.value_excerpt == "50"
+            assert third.namespace_commit is not None
+            assert third.namespace_commit.predecessor is not None
+            assert (
+                third.namespace_commit.predecessor.code_run_claim_id == second_claim_id
+            )
+
+
+@pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The Python program only interpolates a repr-quoted URL from the local streaming fixture and reads its downloaded file.",
+)
+async def test_native_download_waits_for_the_body_without_blocking_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with StreamingOrigin() as origin:
+        url = origin.url("/gated?count=2&size=65536")
+        async with scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (
+                code_tool_turn(
+                    "Download a file and report its size.",
+                    "import asyncio\n"
+                    "from pathlib import Path\n"
+                    f"transfer = asyncio.ensure_future(web.download({url!r}, filename='sample.bin', timeout=45))\n"
+                    "path = await transfer\n"
+                    "Path(path).stat().st_size",
+                    background=True,
+                    notify="never",
+                ),
+                "The download is still running.",
+                "The download has finished.",
+            ),
+        ):
+            run_permissions_preview(tmp_path)
+            async with open_lane_host(tmp_path) as host:
+                context = await personal_context_id(host)
+                anchor = await post_directed_message(
+                    host, context, "Download the sample"
+                )
+                server = host_server_state(host.app)
+                waiting = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: (
+                        any(
+                            record.request.name == "operation.result.read"
+                            and record.phase is OperationPhase.EXECUTING
+                            for record in state.operations.operations
+                        )
+                        and answered(state, anchor)
+                    )
+                    or bool(state.code_runs.settled),
+                    what="the managed Python download to wait for its file",
+                )
+                assert waiting.code_runs.running, waiting.code_runs.settled
+                progress = await host.http.get(
+                    f"/ui-api/v1/contexts/{context}/progress"
+                )
+                assert progress.status_code == 200, progress.text
+                assert progress.json()["code_execution"] == {
+                    "active": True,
+                    "queued": 0,
+                    "waits": ["download"],
+                }
+                channel = operator_channel_id(ContextId(context))
+                history = await host.http.get(
+                    f"/ui-api/v1/contexts/{context}/channels/{channel}/messages",
+                    params={"limit": 50},
+                )
+                assert history.status_code == 200, history.text
+                original = next(
+                    msg
+                    for msg in history.json()["messages"]
+                    if msg["message_id"] == anchor
+                )
+                (delivery,) = original["inference_inbox_deliveries"]
+                assert delivery["phase"] == "consumed"
+                assert delivery["inference_failed"] is False
+                assert await anyio.to_thread.run_sync(
+                    origin.first_block_written.wait, 10
+                )
+                other = await post_directed_message(host, context, "Can you reply now?")
+                concurrent = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: answered(state, other),
+                    what="the Agent to reply while the download origin holds the body",
+                )
+                assert concurrent.code_runs.running[0] == waiting.code_runs.running[0]
+                origin.release.set()
+                settled = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: bool(state.code_runs.settled),
+                    what="the managed Python download to return its file",
+                )
+                (completed,) = settled.code_runs.settled
+                assert completed.outcome is CodeRunOutcome.SUCCEEDED
+                assert completed.value_excerpt == "131072"
+
+
+@pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The program interpolates a repr-quoted local fixture URL and uses an opaque credential reference.",
+)
+async def test_native_download_resolves_an_opaque_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with WireRecordingOrigin() as origin:
+        async with scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (
+                execute_python_turn(
+                    "Download the protected file.",
+                    "from pathlib import Path\n"
+                    "from perdura.abi.plugin.security import OpaqueSecretRef\n"
+                    "reference = str(OpaqueSecretRef(name='download_token'))\n"
+                    f"path = await web.download({origin.url('/fixture')!r}, "
+                    "headers={'Authorization': reference})\n"
+                    "Path(path).stat().st_size",
+                ),
+                "The protected file was downloaded.",
+            ),
+        ):
+            run_permissions_preview(tmp_path)
+            async with open_lane_host(tmp_path) as host:
+                context = await personal_context_id(host)
+                settings = await host.http.get(
+                    f"/ui-api/v1/contexts/{context}/settings"
+                )
+                bound = await host.http.patch(
+                    f"/ui-api/v1/contexts/{context}/secrets/download_token",
+                    json={
+                        "expected_revision": settings.json()["revision"],
+                        "decision": "bind",
+                        "value": "fixture-download-credential",
+                    },
+                    headers={"Idempotency-Key": "native-download-credential"},
+                )
+                assert bound.status_code == 200, bound.text
+                await post_directed_message(
+                    host, context, "Download the protected file"
+                )
+                state = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                    what="the credentialed download to settle",
+                )
+                assert state.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED, (
+                    state.code_runs.settled[0].traceback
+                )
+                assert (
+                    dict(origin.only_request_for("/fixture").headers)["authorization"]
+                    == "fixture-download-credential"
+                )
+
+
+@pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The program interpolates a repr-quoted local fixture URL and Message ID and cancels the resulting download.",
+)
+async def test_native_download_cancellation_reaches_the_awaiting_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with StreamingOrigin() as origin:
+        async with scripted_inference(tmp_path, monkeypatch, ("",)) as inference:
+            run_permissions_preview(tmp_path)
+            async with open_lane_host(tmp_path) as host:
+                context = await personal_context_id(host)
+                # The script names the message id once the message exists,
+                # before the held first turn answers.
+                inference.hold_first_response()
+                anchor = await post_directed_message(host, context, "Start a download")
+                assert await anyio.to_thread.run_sync(
+                    inference.first_response_requested.wait, 10.0
+                )
+                inference.load(
+                    (
+                        execute_python_turn(
+                            "Cancel the download when the operator replies.",
+                            "import asyncio\n"
+                            "from perdura.abi.execution.syscall import OperationCancelled\n"
+                            "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
+                            f"download = await web.download({origin.url('/gated?count=2&size=65536')!r}).handle()\n"
+                            f"await CommunicationMessageHandle(message_id={anchor!r}).response()\n"
+                            "await asyncio.create_task(download.cancel())\n"
+                            "try:\n"
+                            "    await download\n"
+                            "except OperationCancelled:\n"
+                            "    result = 1\n"
+                            "else:\n"
+                            "    result = 0\n"
+                            "result",
+                        ),
+                        "The download was cancelled.",
+                    )
+                )
+                server = host_server_state(host.app)
+                waiting = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: any(
+                        op.request.name == AWAIT_MESSAGE_REPLY
+                        and op.phase is OperationPhase.EXECUTING
+                        for op in state.operations.operations
+                    )
+                    or bool(state.code_runs.settled),
+                    what="the CodeRun to wait for the cancellation message",
+                )
+                assert waiting.code_runs.running, waiting.code_runs.settled
+                assert await anyio.to_thread.run_sync(
+                    origin.first_block_written.wait, 10
+                )
+                channel = operator_channel_id(ContextId(context))
+                posted = await host.http.post(
+                    f"/api/v1/contexts/{context}/channels/{channel}/messages",
+                    json={"message": "Cancel", "reply_to_message_id": anchor},
+                    headers={"Idempotency-Key": "native-download-cancel"},
+                )
+                assert posted.status_code == 200, posted.text
+                state = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                    what="the CodeRun to observe its cancelled download",
+                )
+                assert state.code_runs.settled[0].value_excerpt == "1"
+                assert any(
+                    op.request.name == "web.download"
+                    and op.outcome is OperationOutcome.CANCELLED
+                    for op in state.operations.operations
+                )
+
+
+@pytest.mark.anyio
+async def test_code_run_cannot_await_an_unowned_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Check whether I can read this download.",
+                "from perdura.abi.execution.current_context import get_sandbox_ctx\n"
+                "try:\n"
+                "    await get_sandbox_ctx().sys_call('operation.result.read', "
+                "{'operation_id': 'unknown-download', 'settle_seconds': None})\n"
+                "except Exception:\n"
+                "    result = 1\n"
+                "else:\n"
+                "    result = 0\n"
+                "result",
+            ),
+            "The download is unavailable.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Read an unknown download")
+            settled = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the CodeRun to receive a refusal for the unknown download",
+            )
+            assert settled.code_runs.settled[0].value_excerpt == "1", (
+                settled.code_runs.settled[0].traceback
+            )
+            operation = next(
+                item
+                for item in settled.operations.operations
+                if item.request.name == "operation.result.read"
+            )
+            assert operation.error is not None
+            assert operation.error.developer is not None
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Accepts one Message ID as repr-quoted data and awaits its reply.",
+)
+def _await_reply_program(message_id: str) -> str:
+    """Await the first reply to the message the model was shown."""
+
+    return (
+        "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
+        f"name = await CommunicationMessageHandle(message_id={message_id!r}).response()\n"
+        "len(name['text'])"
+    )
+
+
+@pytest.mark.anyio
+async def test_matching_followup_resumes_the_same_code_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(tmp_path, monkeypatch, ("",)) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            # The model reads the message id from its prompt; the script names
+            # it once the message exists, before the held first turn answers.
+            inference.hold_first_response()
+            anchor = await post_directed_message(host, context, "Wait for a filename")
+            assert await anyio.to_thread.run_sync(
+                inference.first_response_requested.wait, 10.0
+            )
+            inference.load(
+                (
+                    code_tool_turn(
+                        "Use the filename supplied as a direct reply.",
+                        _await_reply_program(anchor),
+                        background=True,
+                    ),
+                    "I am waiting for the filename.",
+                    "I can answer while waiting for the filename.",
+                    "The filename was received.",
+                    "I am ready for another request.",
+                )
+            )
+            server = host_server_state(host.app)
+            waiting = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                and any(
+                    item.request.name == AWAIT_MESSAGE_REPLY
+                    and item.phase is OperationPhase.EXECUTING
+                    for item in snapshot.operations.operations
+                ),
+                what="the original CodeRun to await its anchored reply",
+            )
+            other = await post_directed_message(host, context, "Can you respond now?")
+            still_waiting = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: answered(snapshot, other),
+                what="the independent response to a message outside the awaited thread",
+            )
+            assert still_waiting.code_runs.running[0] == waiting.code_runs.running[0]
+            channel = operator_channel_id(ContextId(context))
+            posted = await host.http.post(
+                f"/api/v1/contexts/{context}/channels/{channel}/messages",
+                json={"message": "invoice.pdf", "reply_to_message_id": anchor},
+                headers={"Idempotency-Key": "workspace-input-filename"},
+            )
+            assert posted.status_code == 200, posted.text
+            settled = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the direct reply to resume the waiting CodeRun",
+            )
+            (run,) = settled.code_runs.settled
+            assert run.claim == waiting.code_runs.running[0]
+            assert run.outcome is CodeRunOutcome.SUCCEEDED
+            assert run.value_excerpt == "11"
+            assert run.namespace_commit is not None
+            followup = next(
+                msg.message_id
+                for msg in settled.communication.all_messages()
+                if msg.reply_to == anchor
+                and msg.sender_endpoint_id
+                == settled.communication.posted_message(anchor).sender_endpoint_id
+            )
+            barrier = await post_directed_message(host, context, "Are you ready?")
+            completed = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: answered(snapshot, barrier),
+                what="ordinary conversation after the CodeRun reply",
+            )
+            assert not any(
+                msg.reply_to == followup
+                for msg in completed.communication.all_messages()
+            )
+
+
+@pytest.mark.anyio
+async def test_code_exception_preserves_the_resident_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Prepare two values before reporting a failed calculation.",
+                "import os\nprocess_id = os.getpid()\nvalues = [40, 2]\n"
+                "raise ValueError('The original calculation failed')",
+            ),
+            "The first calculation failed.",
+            execute_python_turn(
+                "Retry using the values already in the live interpreter.",
+                "assert os.getpid() == process_id\nsum(values)",
+            ),
+            "The saved values total 42.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Run the first calculation")
+            server = host_server_state(host.app)
+            failed = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the failed CodeRun to settle",
+            )
+            assert failed.code_runs.settled[0].outcome is CodeRunOutcome.FAILED
+            # The live namespace keeps what the failed CodeRun bound, and each
+            # settlement commits it.
+            assert failed.namespace_head is not None
+
+            await converse(host, context, "Retry using the saved values")
+            settled = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                what="the retry to settle in the resident process",
+            )
+            retry = settled.code_runs.settled[-1]
+            assert retry.outcome is CodeRunOutcome.SUCCEEDED
+            assert retry.value_excerpt == "42"
+            assert retry.namespace_commit is not None
+
+
+@pytest.mark.anyio
+async def test_host_runs_code_submissions_in_the_native_context_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Write the result to a file and return twelve.",
+                "from pathlib import Path\n"
+                "Path('native-progress.txt').write_text('12')\n"
+                "3 * 4",
+            ),
+            "The result is 12.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Compute 3 times 4")
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                and all(
+                    fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(snapshot)
+                ),
+                what="the CodeRun and its inference to end on the production Host",
+            )
+            (code,) = observed.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED
+            assert code.value_excerpt == "12"
+            effects = observed.operations.recent_of_code_run(
+                code.claim.claim_id, limit=16
+            )
+            assert any(
+                "write" in effect.request.name
+                and effect.outcome is OperationOutcome.SUCCEEDED
+                and "native-progress.txt" in str(effect.request.arguments)
+                for effect in effects
+            )
+            assert not observed.steps
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Accepts one Context ID as data in a fixed sandbox handoff program.",
+)
+def _invoice_handoff_program(
+    workspace_id: str, *, twice: bool = False, delegated: bool = False
+) -> str:
+    if fullmatch(r"(?:[0-9a-f]{64}|a_[a-z2-7]{12,52})", workspace_id) is None:
+        raise ValueError("Expected a Workspace Context ID")
+    call = "delegate" if delegated else "send"
+    invoice = (
+        "from perdura.abi.tool.agent_handle import AgentHandle\n"
+        f"workspace = AgentHandle(context_id={workspace_id!r})\n"
+        f"await workspace.{call}('Check invoice 42')\n"
+    )
+    if twice:
+        invoice += f"await workspace.{call}('Check its payment receipt')\n"
+    return invoice + "None"
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Accepts a Channel ID, the reply text and a Message ID as repr-quoted data.",
+)
+def _reply_program(channel_id: str, text: str, handoff_id: str) -> str:
+    """Answer one handoff from code."""
+
+    return (
+        "from perdura.abi.tool.communication_message import send_to_channel\n"
+        f"await send_to_channel({channel_id!r}, {text!r}, reply_to={handoff_id!r})\n"
+    )
+
+
+def noted(state: ContextState, text: str) -> bool:
+    """Whether an inference of this Context ended with ``text``, its own note."""
+
+    return any(note.text == text for note in state.code_runs.notes)
+
+
+async def _opened_workspace(host: LaneHost, *, instructions: str, key: str) -> str:
+    """Open a Workspace whose scripted opening answer is the next turn."""
+
+    created = (
+        await host.sdk.contexts.create(
+            ContextCreateRequest(
+                instructions=instructions,
+                spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
+            ),
+            idempotency_key=IdempotencyKey(key),
+        )
+    ).unwrap()
+    workspace = str(created.context_id)
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=workspace,
+        predicate=lambda state: bool(inference_read_facts(state))
+        and inference_read_facts(state)[-1].phase in SETTLED_RUN_PHASES,
+        what="the Workspace to finish opening",
+    )
+    return workspace
+
+
+def _parent_channel(workspace: str, personal: str) -> str:
+    return str(parent_context_channel_id(ContextId(workspace), ContextId(personal)))
+
+
+@pytest.mark.anyio
+async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipient: ContextId | None = None
+    dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
+
+    async def hold_recipient(
+        dispatcher: ContextConversationDispatcher, context_id: ContextId
+    ) -> None:
+        if context_id != recipient:
+            await dispatch(dispatcher, context_id)
+
+    monkeypatch.setattr(
+        ContextConversationDispatcher,
+        "dispatch_pending_context_conversation",
+        hold_recipient,
+    )
+    async with scripted_inference(
+        tmp_path, monkeypatch, ("Describe invoice review.",)
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            personal = await personal_context_id(host)
+            created = (
+                await host.sdk.contexts.create(
+                    ContextCreateRequest(
+                        instructions="Review invoices",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("two-invoice-handoffs"),
+                )
+            ).unwrap()
+            server = host_server_state(host.app)
+            workspace = str(created.context_id)
+            await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
+                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                what="the Workspace to complete opening",
+            )
+            recipient = ContextId(workspace)
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Send two independent instructions.",
+                        _invoice_handoff_program(workspace, twice=True, delegated=True),
+                    ),
+                    "",
+                )
+            )
+            first_request = await post_directed_message(
+                host, personal, "Check the invoice and payment"
+            )
+            settled = await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                and all(
+                    fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(snapshot)
+                ),
+                what="the CodeRun to submit both deliveries",
+            )
+            (run,) = settled.code_runs.settled
+            assert run.outcome is CodeRunOutcome.SUCCEEDED
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            messages = runtime.resident_state(recipient).communication.all_messages()
+            (invoice, payment) = tuple(
+                message
+                for message in messages
+                if getattr(message.content, "text", None)
+                in {"Check invoice 42", "Check its payment receipt"}
+            )
+            assert invoice.message_id != payment.message_id
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Send the follow-up to the same Workspace.",
+                        _invoice_handoff_program(workspace, delegated=True),
+                    ),
+                    "",
+                )
+            )
+            second_request = await post_directed_message(
+                host, personal, "Independently check the invoice"
+            )
+            await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2
+                and all(
+                    fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(snapshot)
+                ),
+                what="the second Personal request to complete its delegation",
+            )
+            items = runtime.resident_state(recipient).work.items
+            assert [item.goal for item in items] == [
+                "Check invoice 42",
+                "Check its payment receipt",
+                "Check invoice 42",
+            ]
+            requests = tuple(
+                zip((first_request, first_request, second_request), items, strict=True)
+            )
+            projected = await host.http.get(
+                "/ui-api/v1/personal/delegations",
+                params=[
+                    ("request_message_id", str(request))
+                    for request in (first_request, second_request)
+                ],
+            )
+            assert projected.status_code == 200, projected.text
+            assert {
+                (
+                    row["request_message_id"],
+                    row["workspace_id"],
+                    row["work_item_id"],
+                    row["phase"],
+                )
+                for row in projected.json()
+            } == {
+                (str(request), workspace, str(item.work_item_id), item.phase.value)
+                for request, item in requests
+            }
+            assert not any(
+                message.reply_to in {first_request, second_request}
+                for message in runtime.resident_state(
+                    ContextId(personal)
+                ).communication.all_messages()
+            )
+
+            # The person cancels one task under its own request only.
+            cancelled = items[0].work_item_id
+            cancel_url = (
+                f"/ui-api/v1/personal/delegations/{workspace}/{cancelled}:cancel"
+            )
+            wrong = await host.http.post(
+                cancel_url,
+                params={"request_message_id": str(second_request)},
+                headers={"Idempotency-Key": "wrong-invoice-request"},
+            )
+            assert wrong.status_code == 404, wrong.text
+            for _ in range(2):
+                response = await host.http.post(
+                    cancel_url,
+                    params={"request_message_id": str(first_request)},
+                    headers={"Idempotency-Key": "cancel-invoice-review"},
+                )
+                assert response.status_code == 204, response.text
+            assert [
+                item.phase.value
+                for item in (await runtime.current(recipient)).work.items
+            ] == ["cancelled", items[1].phase.value, items[2].phase.value]
+
+
+@pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The programs quote the streaming fixture URL and the recorded Workspace WorkItem identity as literal data.",
+)
+async def test_personal_can_await_a_delegated_workspace_work_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with StreamingOrigin() as origin:
+        with DelegatedWorkInference(
+            "Workspace ready.",
+            tasks={
+                "Check invoice 42": f"invoice = web.download({origin.url('/gated?count=2')!r}, timeout=45)\n"
+                "await invoice\n"
+                "await item.complete()\n"
+                "item.phase"
+            },
+        ) as inference:
+            await configure_local_provider(tmp_path, inference.port, monkeypatch)
+            run_permissions_preview(tmp_path)
+            async with open_lane_host(tmp_path) as host:
+                personal = await personal_context_id(host)
+                created = (
+                    await host.sdk.contexts.create(
+                        ContextCreateRequest(
+                            instructions="Review invoices",
+                            spec=ContextCreateSpec(
+                                model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                            ),
+                        ),
+                        idempotency_key=IdempotencyKey("await-delegated-workspace"),
+                    )
+                ).unwrap()
+                workspace = str(created.context_id)
+                server = host_server_state(host.app)
+                await wait_for_context_state(
+                    server,
+                    context_id=workspace,
+                    predicate=lambda state: bool(inference_read_facts(state))
+                    and inference_read_facts(state)[-1].phase in SETTLED_RUN_PHASES,
+                    what="the Workspace to finish opening",
+                )
+                inference.load(
+                    (
+                        code_tool_turn(
+                            "Delegate invoice verification and await the resulting WorkItem.",
+                            "from pathlib import Path\n"
+                            "from perdura.abi.tool.agent_handle import AgentHandle\n"
+                            f"workspace = AgentHandle(context_id={workspace!r})\n"
+                            "Path('invoice-note.txt').write_text('Verify the amount and date.')\n"
+                            "child = await workspace.delegate('Check ' + 'invoice 42', files=['invoice-note.txt'])\n"
+                            "await child\n"
+                            "child.phase",
+                            background=True,
+                        ),
+                        "I delegated the invoice check.",
+                    )
+                )
+                await post_directed_message(
+                    host, personal, "Delegate invoice verification"
+                )
+                workspace_waiting = await wait_for_context_state(
+                    server,
+                    context_id=workspace,
+                    predicate=lambda state: any(
+                        op.request.name == "operation.result.read"
+                        and op.phase is OperationPhase.EXECUTING
+                        for op in state.current_operations.operations
+                    )
+                    or bool(state.code_runs.settled),
+                    what="the Workspace to start its delegated WorkItem",
+                )
+                assert workspace_waiting.code_runs.running, (
+                    workspace_waiting.code_runs.settled
+                )
+                (child_item,) = workspace_waiting.work.items
+                assert child_item.goal == "Check invoice 42"
+                forwarded = next(
+                    msg
+                    for msg in workspace_waiting.communication.all_messages()
+                    if isinstance(msg.content, TextMessageContent)
+                    and msg.content.text == "Check invoice 42"
+                )
+                assert tuple(file.name for file in forwarded.attachments) == (
+                    "invoice-note.txt",
+                )
+                inference.load(
+                    (
+                        "The delegated work has finished.",
+                        "Invoice verification is complete.",
+                    )
+                )
+                waiting = await wait_for_context_state(
+                    server,
+                    context_id=personal,
+                    predicate=lambda state: any(
+                        op.request.name == "work.await_completion"
+                        and op.phase is OperationPhase.EXECUTING
+                        for op in state.current_operations.operations
+                    )
+                    or bool(state.code_runs.settled),
+                    what="Personal to wait on the active Workspace WorkItem",
+                )
+                assert waiting.code_runs.running, waiting.code_runs.settled
+                origin.release.set()
+                done = await wait_for_context_state(
+                    server,
+                    context_id=personal,
+                    predicate=lambda state: bool(state.code_runs.settled),
+                    what="the same Personal CodeRun to receive the Workspace terminal",
+                )
+                assert done.code_runs.settled[-1].claim == waiting.code_runs.running[0]
+                assert done.code_runs.settled[-1].value_excerpt == "'completed'"
+                # Each settled CodeRun wakes its Context for one closing reply;
+                # those wakes are admitted after the CodeRun settles.
+                await inference.await_script_consumed()
+                for context_id in (workspace, personal):
+                    await wait_for_context_state(
+                        server,
+                        context_id=context_id,
+                        predicate=lambda state: not state.code_runs.running
+                        and bool(inference_read_facts(state))
+                        and all(
+                            fact.phase in SETTLED_RUN_PHASES
+                            for fact in inference_read_facts(state)
+                        ),
+                        what="the delegation's Runs to settle",
+                    )
+                runtime = server.services.runtime
+                assert isinstance(runtime, ContextHostRuntime)
+                inference.load(("Invoice 42 was verified.",))
+                await converse(
+                    host, personal, worth_folding("Record the verdict for invoice 42")
+                )
+                await wait_for_context_state(
+                    server,
+                    context_id=personal,
+                    predicate=lambda state: bool(inference_read_facts(state))
+                    and all(
+                        fact.phase in SETTLED_RUN_PHASES
+                        for fact in inference_read_facts(state)
+                    ),
+                    what="the verdict conversation to finish before Maintenance",
+                )
+                inference.load(
+                    (
+                        code_tool_turn(
+                            "Retain the completed invoice verification.",
+                            "me.context.history.append(\n"
+                            "    {'kind': 'history', 'text': 'Invoice 42 verified.'}\n"
+                            ")\n"
+                            "None",
+                        ),
+                        "Maintained.",
+                    )
+                )
+                context = ContextId(personal)
+                due_at = await runtime.conversations.reconcile_idle_maintenance(
+                    context, OccurredAt(time())
+                )
+                assert due_at is not None
+                await runtime.conversations.reconcile_idle_maintenance(context, due_at)
+                maintained = await wait_for_context_state(
+                    server,
+                    context_id=personal,
+                    predicate=lambda state: state.context_sections.head.published_version
+                    > 0,
+                    what="Maintenance to curate the delegation's conversation",
+                )
+                assert any(
+                    entry.text == "Invoice 42 verified."
+                    for entry in maintained.context_sections.history
+                )
+                assert any(
+                    outcome.claim == waiting.code_runs.running[0]
+                    and outcome.value_excerpt == "'completed'"
+                    for outcome in maintained.code_runs.settled
+                )
+
+
+@pytest.mark.anyio
+async def test_native_host_routes_interleaved_workspace_results_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paused_deliveries: set[ContextId] = set()
+    delayed_reply_owner: ContextId | None = None
+    second_report = "Independent invoice verification report"
+    dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
+
+    async def pause_result_delivery(
+        dispatcher: ContextConversationDispatcher, context_id: ContextId
+    ) -> None:
+        if context_id in paused_deliveries:
+            return
+        if context_id == delayed_reply_owner and any(
+            getattr(message.content, "text", None) == second_report
+            for message in runtime.resident_state(
+                context_id
+            ).communication.all_messages()
+        ):
+            return
+        await dispatch(dispatcher, context_id)
+
+    monkeypatch.setattr(
+        ContextConversationDispatcher,
+        "dispatch_pending_context_conversation",
+        pause_result_delivery,
+    )
+    opening = execute_python_turn(
+        "Keep the Workspace open for future work.",
+        "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
+        ")\nTrue",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, (opening, "")) as inference:
+        async with open_lane_host(tmp_path) as host:
+            personal = await personal_context_id(host)
+            created = (
+                await host.sdk.contexts.create(
+                    ContextCreateRequest(
+                        instructions="Review invoices",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("native-invoice-workspace"),
+                )
+            ).unwrap()
+            workspace = str(created.context_id)
+            server = host_server_state(host.app)
+            await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
+                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                what="the Workspace to complete opening",
+            )
+            permission_path = f"/ui-api/v1/contexts/{workspace}/permissions"
+            permission_before = await host.http.get(permission_path)
+            assert permission_before.status_code == 200, permission_before.text
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Use the invoice working subdirectory.",
+                        "import os\nfrom pathlib import Path\n"
+                        "Path('invoices').mkdir()\nos.chdir('invoices')\n"
+                        "Path('cwd-proof.txt').write_text('ready')\n"
+                        "Path.cwd().name",
+                    ),
+                    "The invoice directory is ready.",
+                )
+            )
+            move_id = await post_directed_message(
+                host, workspace, "Work from the invoice subdirectory"
+            )
+            moved = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: answered(snapshot, move_id),
+                what="the Workspace Python process to change its working directory",
+            )
+            changed_directory = moved.code_runs.settled[-1]
+            assert changed_directory.outcome is CodeRunOutcome.SUCCEEDED
+            assert changed_directory.value_excerpt == "'invoices'"
+            assert (
+                await host.http.get(permission_path)
+            ).json() == permission_before.json()
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            paused_deliveries.add(ContextId(workspace))
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Delegate the invoice work.",
+                        _invoice_handoff_program(workspace, delegated=True),
+                    ),
+                    "",
+                )
+            )
+            anchor = await post_directed_message(
+                host, personal, "Have the invoice workspace check invoice 42"
+            )
+            await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                and all(
+                    fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(snapshot)
+                ),
+                what="Personal to delegate and end its inference",
+            )
+            provider_messages = inference.received_payloads[0]["messages"]
+            assert any(
+                workspace in str(message.get("content"))
+                and "Review invoices" in str(message.get("content"))
+                for message in provider_messages
+            )
+            delegated = runtime.resident_state(ContextId(workspace))
+            (delegated_item,) = delegated.work.items
+            (handoff,) = tuple(
+                message
+                for message in delegated.communication.all_messages()
+                if getattr(message.content, "text", None) == "Check invoice 42"
+            )
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Complete the delegated WorkItem.",
+                        f"item = me.get({str(delegated_item.work_item_id)!r})\n"
+                        "from pathlib import Path\n"
+                        "Path('managed-invoice.txt').write_text('Invoice 42 verified by Python.')\n"
+                        + _reply_program(
+                            _parent_channel(workspace, personal),
+                            "Invoice 42 was checked.",
+                            str(handoff.message_id),
+                        )
+                        + "await item.complete(files=['managed-invoice.txt'])\n"
+                        "item.phase",
+                    ),
+                    "I reported the check.",
+                )
+            ).answer_when("work.delegation_settled", "")
+            paused_deliveries.clear()
+            await runtime.conversations.dispatch_pending_context_conversation(
+                ContextId(workspace)
+            )
+            target = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: noted(snapshot, "I reported the check.")
+                and any(
+                    getattr(message.content, "text", None) == "Invoice 42 was checked."
+                    for message in snapshot.communication.all_messages()
+                ),
+                what="Workspace inference to answer the handoff",
+            )
+            assert any(
+                message.reply_to == handoff.message_id
+                and getattr(message.content, "text", None) == "Invoice 42 was checked."
+                for message in target.communication.all_messages()
+            )
+            assert not target.steps
+            (work_from_code,) = target.work.items
+            assert work_from_code.phase.value == "completed"
+            observed = await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: sum(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "Invoice 42 was checked."
+                    for message in snapshot.communication.all_messages()
+                )
+                == 1
+                and any(
+                    message.reply_to == anchor and message.attachments
+                    for message in snapshot.communication.all_messages()
+                )
+                and all(
+                    fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(snapshot)
+                )
+                and bool(snapshot.code_runs.settled),
+                what="the forwarded Workspace reply and the settled handoff",
+            )
+            (managed_delivery,) = tuple(
+                message
+                for message in observed.communication.all_messages()
+                if message.reply_to == anchor and message.attachments
+            )
+            (managed_attachment,) = managed_delivery.attachments
+            assert managed_attachment.name == "managed-invoice.txt"
+            live_runtime = server.services.runtime
+            assert isinstance(live_runtime, ContextHostRuntime)
+            assert (
+                live_runtime.resources(ContextId(personal)).read(
+                    managed_attachment.resource_id
+                )
+                == b"Invoice 42 verified by Python."
+            )
+            (delegation,) = observed.code_runs.settled
+            assert delegation.outcome is CodeRunOutcome.SUCCEEDED
+            assert delegation.conversation_reply_to == anchor
+            assert not observed.steps
+
+            inference.load(("The latest conversation is separate.",))
+            later_anchor = await post_directed_message(
+                host, personal, "A separate question"
+            )
+            await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: answered(snapshot, later_anchor),
+                what="an unrelated Personal request to end its inference",
+            )
+            owner = ContextId(workspace)
+            paused_deliveries.add(owner)
+            at = OccurredAt(time())
+            source = runtime.resources(owner)
+            invoice = b"Invoice 42: checked."
+            resource = await source.register(
+                idempotency_key=IdempotencyKey("invoice-report-file"),
+                data=invoice,
+                media_type=MediaType("text/plain"),
+                occurred_at=at,
+            )
+            reply_id = MessageId("invoice-workspace-reply-with-file")
+            await runtime.commands.submit(
+                owner,
+                Command(
+                    command_id=CommandId(str(reply_id)),
+                    name=POST_MESSAGE,
+                    data=PostCommunicationMessage(
+                        channel_id=parent_context_channel_id(
+                            owner, ContextId(personal)
+                        ),
+                        sender_endpoint_id=context_endpoint_id(owner),
+                        content=TextMessageContent(
+                            kind=MessageContentKind.TEXT,
+                            text="Attached invoice evidence",
+                        ),
+                        attachments=(
+                            ResourceAttachment(
+                                resource_id=resource, name="evidence.txt"
+                            ),
+                        ),
+                        reply_to=handoff.message_id,
+                        message_id=reply_id,
+                        occurred_at=at,
+                        origin=None,
+                    ),
+                ),
+                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            )
+            inference.load((opening, ""))
+            second = (
+                await host.sdk.contexts.create(
+                    ContextCreateRequest(
+                        instructions="Independently review invoices",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("native-second-invoice-workspace"),
+                )
+            ).unwrap()
+            second_owner = ContextId(second.context_id)
+            await wait_for_context_state(
+                server,
+                context_id=str(second_owner),
+                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
+                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                what="the second Workspace to complete opening",
+            )
+            delayed_reply_owner = second_owner
+            # The second Workspace's first turn is held until the handoff it
+            # answers exists, so its script can name that message.
+            inference.load(("",)).answer_when(
+                "second workspace independently",
+                execute_python_turn(
+                    "Delegate the independent invoice check.",
+                    _invoice_handoff_program(str(second_owner), delegated=True),
+                ),
+            ).answer_when("second workspace independently", "")
+            inference.hold_first_response()
+            second_anchor = await post_directed_message(
+                host,
+                personal,
+                "Have the second workspace independently check invoice 42",
+            )
+            assert await anyio.to_thread.run_sync(
+                inference.first_response_requested.wait,
+                RUNTIME_OBSERVATION_BUDGET_SECONDS,
+            )
+            (second_handoff,) = tuple(
+                message.message_id
+                for message in runtime.resident_state(
+                    second_owner
+                ).communication.all_messages()
+                if getattr(message.content, "text", None) == "Check invoice 42"
+            )
+            (second_item,) = runtime.resident_state(second_owner).work.items
+            # The held turn was counted before the script that answers it.
+            held_requests = inference.request_count
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Report the independent check.",
+                        _reply_program(
+                            _parent_channel(str(second_owner), personal),
+                            second_report,
+                            str(second_handoff),
+                        )
+                        + f"await me.get({str(second_item.work_item_id)!r}).complete()",
+                    ),
+                    "",
+                )
+            ).answer_when("second workspace independently", "").answer_when(
+                "work.delegation_settled", ""
+            )
+            await wait_for_context_state(
+                server,
+                context_id=str(second_owner),
+                predicate=lambda snapshot: any(
+                    getattr(message.content, "text", None) == second_report
+                    for message in snapshot.communication.all_messages()
+                ),
+                what="the second Workspace to persist its reply",
+            )
+            assert not any(
+                getattr(message.content, "text", None) == second_report
+                for message in runtime.resident_state(
+                    ContextId(personal)
+                ).communication.all_messages()
+            )
+            # Its follow-up turn ends before the restart; a host stop would
+            # otherwise end that turn without consuming its scripted answer.
+            await wait_for_context_state(
+                server,
+                context_id=str(second_owner),
+                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
+                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                what="the second Workspace to end its turn",
+            )
+
+            requests = [
+                ("request_message_id", str(item))
+                for item in (anchor, second_anchor, later_anchor)
+            ]
+            response = await host.http.get(
+                "/ui-api/v1/personal/delegations", params=requests
+            )
+            assert response.status_code == 200, response.text
+            delegations = response.json()
+            assert {
+                (
+                    row["request_message_id"],
+                    row["workspace_id"],
+                    row["work_item_id"],
+                    row["phase"],
+                )
+                for row in delegations
+            } == {
+                (str(anchor), workspace, str(work_from_code.work_item_id), "completed"),
+                (
+                    str(second_anchor),
+                    str(second_owner),
+                    str(second_item.work_item_id),
+                    "completed",
+                ),
+            }
+
+        paused_deliveries.clear()
+        delayed_reply_owner = None
+        async with open_lane_host(tmp_path) as host:
+            server = host_server_state(host.app)
+            refreshed = await host.http.get(
+                "/ui-api/v1/personal/delegations", params=requests
+            )
+            assert refreshed.status_code == 200, refreshed.text
+            assert refreshed.json() == delegations
+            await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: any(
+                    message.reply_to == second_anchor
+                    and getattr(message.content, "text", None) == second_report
+                    for message in snapshot.communication.all_messages()
+                )
+                and any(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "Attached invoice evidence"
+                    for message in snapshot.communication.all_messages()
+                ),
+                what="the background result on the original Personal request",
+            )
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            await runtime.conversations.dispatch_pending_context_conversation(
+                ContextId(workspace)
+            )
+            await runtime.conversations.dispatch_pending_context_conversation(
+                second_owner
+            )
+            projected = runtime.resident_state(ContextId(personal))
+            for title, expected_anchor in (
+                (second_report, second_anchor),
+                ("Attached invoice evidence", anchor),
+            ):
+                assert [
+                    message.reply_to
+                    for message in projected.communication.all_messages()
+                    if getattr(message.content, "text", None) == title
+                ] == [expected_anchor]
+            evidence_reply = next(
+                message
+                for message in projected.communication.all_messages()
+                if getattr(message.content, "text", None) == "Attached invoice evidence"
+            )
+            (evidence,) = evidence_reply.attachments
+            assert evidence.name == "evidence.txt"
+            assert (
+                runtime.resources(ContextId(personal)).read(evidence.resource_id)
+                == invoice
+            )
+            # The delegation, the report, its follow-up and Personal's two: one
+            # after delegating and one woken by the settled task.
+            await inference.await_script_consumed()
+            await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: all(
+                    record.outcome is not None for record in snapshot.delegations
+                )
+                and not snapshot.code_runs.pending
+                and all(
+                    fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(snapshot)
+                )
+                and held_requests + inference.request_count >= 5,
+                what="Personal to take the settled task",
+            )
+            assert held_requests + inference.request_count == 5
+
+
+@pytest.mark.anyio
+async def test_native_host_replies_during_code_and_recovers_its_interrupted_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Record some progress and wait for more work.",
+                _PROGRESS_THEN_WAIT,
+                background=True,
+            ),
+            "The job is running.",
+            "I can reply while the job is running.",
+            "The earlier job was interrupted.",
+            # The Runtime reminds the idle Agent of the item it left open.
+            _STILL_OPEN,
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Start the long job")
+            server = host_server_state(host.app)
+            running = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                and any(
+                    str(operation.request.name) == "work.create"
+                    and operation.outcome is OperationOutcome.SUCCEEDED
+                    for operation in snapshot.operations.operations
+                ),
+                what="committed progress from the live Python process",
+            )
+            claim = running.code_runs.running[0]
+            assert claim is not None
+            follow_up = await post_directed_message(host, context, "Can you reply now?")
+            replied = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: answered(snapshot, follow_up),
+                what="an independent inference while the CodeRun waits",
+            )
+            assert replied.code_runs.running[0] == claim
+
+        async with open_lane_host(tmp_path) as host:
+            (await host.sdk.contexts.state(PublicContextId(context))).unwrap()
+            recovered = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                and len(inference_read_facts(snapshot))
+                > len(inference_read_facts(replied))
+                and all(
+                    fact.phase in SETTLED_RUN_PHASES
+                    for fact in inference_read_facts(snapshot)
+                ),
+                what="the recovered CodeRun outcome to wake an inference",
+            )
+            (settlement,) = recovered.code_runs.settled
+            assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+            assert settlement.claim == claim
+            (progress,) = running.operations.recent_of_code_run(
+                claim.claim_id, limit=16
+            )
+            assert progress.request.name == "work.create"
+            assert progress.outcome is OperationOutcome.SUCCEEDED
+            assert any(
+                str(progress.terminal_message_id) in str(message.get("content"))
+                and "work.create" in str(message.get("content"))
+                # The three requests before it went to the first Host.
+                for message in inference.received_payloads[3]["messages"]
+            )
+            assert not recovered.code_runs.running
+            assert not recovered.steps
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("coalesced", [False, True])
+async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coalesced: bool
+) -> None:
+    starting = anyio.Event()
+    release = anyio.Event()
+    open_residency = ContextCodeRuntimeFactory.__call__
+
+    @asynccontextmanager
+    async def hold_initial_residency(
+        self: ContextCodeRuntimeFactory,
+        submission: CodeRunSubmission,
+        *,
+        file_policy: CurrentFilePolicy,
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        async with open_residency(self, submission, file_policy=file_policy) as execute:
+            if not starting.is_set():
+                starting.set()
+                await release.wait()
+            yield execute
+
+    if coalesced:
+        monkeypatch.setattr(
+            ContextCodeRuntimeFactory, "__call__", hold_initial_residency
+        )
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Run until cancelled.",
+                _PROGRESS_THEN_WAIT,
+            ),
+            "The job was cancelled.",
+            # The Runtime reminds the Agent of the open item each time it goes
+            # idle, before or after the next message.
+            *([_STILL_OPEN] * 2),
+        ),
+    ) as inference:
+        for turn in (
+            execute_python_turn("Calculate the new result.", "6 * 7"),
+            "The new result is 42.",
+        ):
+            inference.answer_when("Multiply 6 by 7", turn)
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Start a long task")
+            server = host_server_state(host.app)
+            if coalesced:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await starting.wait()
+            running = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                and (
+                    coalesced
+                    or any(
+                        operation.request.name == "work.create"
+                        and operation.outcome is OperationOutcome.SUCCEEDED
+                        for operation in snapshot.operations.operations
+                    )
+                ),
+                what="the active CodeRun before Context control",
+            )
+            cancelled_inference = running.code_runs.active_inference()
+            assert cancelled_inference is not None
+            owner = PublicContextId(context)
+            try:
+                cancelled = (
+                    await host.sdk.contexts.cancel(
+                        owner,
+                        PublicContextControlRequest(
+                            expected_revision=running.record.control_revision
+                        ),
+                        idempotency_key=IdempotencyKey("cancel-running-code"),
+                    )
+                ).unwrap()
+                if coalesced:
+                    paused = (
+                        await host.sdk.contexts.pause(
+                            owner,
+                            PublicContextControlRequest(
+                                expected_revision=cancelled.control_revision
+                            ),
+                            idempotency_key=IdempotencyKey("pause-after-cancel"),
+                        )
+                    ).unwrap()
+                    (
+                        await host.sdk.contexts.resume(
+                            owner,
+                            PublicContextControlRequest(
+                                expected_revision=paused.control_revision
+                            ),
+                            idempotency_key=IdempotencyKey("resume-after-cancel"),
+                        )
+                    ).unwrap()
+            finally:
+                release.set()
+            stopped = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: noted(snapshot, "The job was cancelled."),
+                what="the cancelled CodeRun's reply",
+            )
+            (stopped_code,) = stopped.code_runs.settled
+            assert stopped_code.outcome is CodeRunOutcome.CANCELLED
+            assert stopped_code.claim == running.code_runs.running[0]
+            stopped_inference = stopped.code_runs.inference_admission(
+                cancelled_inference.origin.operation_id
+            )
+            assert (
+                stopped_inference is not None
+                and stopped_inference.lifecycle is not None
+            )
+            assert stopped_inference.lifecycle.phase is InferencePhase.CANCELLED
+            assert (
+                stopped_inference.model_copy(
+                    update={"lifecycle": cancelled_inference.lifecycle}
+                )
+                == cancelled_inference
+            )
+
+            await post_directed_message(host, context, "Multiply 6 by 7")
+            completed = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: noted(snapshot, "The new result is 42."),
+                what="the next CodeRun to start in a new Python residency and finish",
+            )
+            assert completed.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert completed.code_runs.settled[-1].value_excerpt == "42"
+            assert completed.runs == ()
+            assert not completed.steps
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Accepts only a Context ID for a fixed WorkItem Handle await.",
+)
+def _operator_work_wait_program(context_id: str) -> str:
+    if fullmatch(r"(?:[0-9a-f]{32,64}|a_[a-z2-7]{12,52})", context_id) is None:
+        raise ValueError("Expected a Context ID")
+    return (
+        "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
+        f"item = WorkItemHandle(context_id={context_id!r}, work_item_id='operator-review')\n"
+        "await item\n"
+        "item.phase"
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reopen", [False, True])
+async def test_native_work_item_wait_releases_on_durable_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen: bool
+) -> None:
+    coordinators: list[ContextAdmissionCoordinator] = []
+    open_residency = ContextCodeRuntimeFactory.__call__
+
+    @asynccontextmanager
+    async def observe_residency(
+        self: ContextCodeRuntimeFactory,
+        submission: CodeRunSubmission,
+        *,
+        file_policy: CurrentFilePolicy,
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        coordinators.append(self.runtime.coordinator)
+        async with open_residency(self, submission, file_policy=file_policy) as execute:
+            yield execute
+
+    monkeypatch.setattr(ContextCodeRuntimeFactory, "__call__", observe_residency)
+    async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            owner = ContextId(context)
+            work = WorkItemId("operator-review")
+            for name, data in (
+                (
+                    CREATE_WORK,
+                    CreateWorkItem(
+                        work_item_id=work,
+                        context_id=owner,
+                        goal="Approve the review",
+                        initial_refs=(),
+                        origin=WorkItemOrigin.RUNTIME,
+                        message_id=MessageId("create-operator-review"),
+                        occurred_at=OccurredAt(time()),
+                    ),
+                ),
+            ):
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId(str(data.message_id)), name=name, data=data
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Wait for the review.", _operator_work_wait_program(context)
+                    ),
+                    "The review is complete.",
+                    # The Runtime reminds the Agent of the reopened item each
+                    # time it goes idle, before or after the next message.
+                    *([_STILL_OPEN] * 2),
+                )
+            )
+            for turn in (
+                execute_python_turn(
+                    "Attempt a wait using foreign ownership.",
+                    _operator_work_wait_program("a" * 64),
+                ),
+                "The foreign wait was denied.",
+            ):
+                inference.answer_when("Check the foreign wait", turn)
+            await post_directed_message(host, context, "Wait for the review")
+            waiting = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    operation.request.name == "work.await_completion"
+                    and operation.outcome is None
+                    for operation in snapshot.operations.operations
+                ),
+                what="the live CodeRun to await the committed WorkItem",
+            )
+            assert waiting.code_runs.running
+            completion = CompleteWorkItem(
+                work_item_id=work,
+                message_id=MessageId("complete-operator-review"),
+                occurred_at=OccurredAt(time()),
+            )
+            # Keep the reader out until both transitions commit, so the test
+            # exercises the log even if the live WorkItem is already active again.
+            (coordinator,) = coordinators
+            async with coordinator.hold():
+                await runtime.commands.submit_held(
+                    owner,
+                    Command(
+                        command_id=CommandId(str(completion.message_id)),
+                        name=COMPLETE_WORK,
+                        data=completion,
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                if reopen:
+                    await runtime.commands.submit_held(
+                        owner,
+                        Command(
+                            command_id=CommandId("reopen-operator-review"),
+                            name=START_WORK,
+                            data=StartWorkItem(
+                                work_item_id=work,
+                                message_id=MessageId("reopen-operator-review"),
+                                occurred_at=OccurredAt(time()),
+                            ),
+                        ),
+                        deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                    )
+            settled = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: noted(snapshot, "The review is complete."),
+                what="the result of awaiting a completed WorkItem",
+            )
+            (code,) = settled.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, (
+                code.detail,
+                code.traceback,
+            )
+            assert code.value_excerpt == "'completed'"
+            assert settled.work.require(work).phase.value == (
+                "active" if reopen else "completed"
+            )
+            assert not settled.steps
+
+            await post_directed_message(host, context, "Check the foreign wait")
+            refused = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: noted(
+                    snapshot, "The foreign wait was denied."
+                ),
+                what="the foreign WorkItem receiver to be refused",
+            )
+            assert refused.code_runs.settled[-1].outcome is CodeRunOutcome.FAILED
+            assert (
+                "WorkItem is unavailable in this Context"
+                in refused.code_runs.settled[-1].detail
+            )
+
+
+async def _start_runtime_work_item(
+    runtime: ContextHostRuntime, owner: ContextId, work: WorkItemId
+) -> None:
+    for name, data in (
+        (
+            CREATE_WORK,
+            CreateWorkItem(
+                work_item_id=work,
+                context_id=owner,
+                goal=f"Work on {work}",
+                initial_refs=(),
+                origin=WorkItemOrigin.RUNTIME,
+                message_id=MessageId(f"create-{work}"),
+                occurred_at=OccurredAt(time()),
+            ),
+        ),
+    ):
+        await runtime.commands.submit(
+            owner,
+            Command(command_id=CommandId(str(data.message_id)), name=name, data=data),
+            deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+        )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("revise_goal", (False, True))
+@pytest.mark.parametrize(
+    "upgrade_from_v5", (False, True), ids=("current", "upgrade-v5")
+)
+async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    revise_goal: bool,
+    upgrade_from_v5: bool,
+) -> None:
+    # A store from before this format skipped a firing whose instructions had
+    # changed, and its upgrade does not run it now.
+    dropped = revise_goal and upgrade_from_v5
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            "Workspace ready.",
+            execute_python_turn(
+                "Register this invoice calculation.",
+                "async def invoice_total(event):\n"
+                "    return {'invoice': 42}[event['work_item_id']]\n"
+                "subscription = await events.subscribe("
+                "events.source.work_item('invoice'), invoice_total, "
+                "name='Invoice calculation')\n"
+                "subscription",
+            ),
+            "The job is registered.",
+            "The item is still under review.",
+        ),
+    ) as inference:
+        # Each Inference that ends while the item is open and unwaited is
+        # reminded once, so the item can be reminded more than once. The
+        # continuation itself asks the model nothing.
+        if not revise_goal:
+            inference.answer_when(
+                "work.idle_reminded", "The item is still under review."
+            )
+        async with open_lane_host(tmp_path) as host:
+            context = await _opened_workspace(
+                host, instructions="Review invoices", key="invoice-event-workspace"
+            )
+            owner = ContextId(context)
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            await _start_runtime_work_item(runtime, owner, WorkItemId("invoice"))
+            await post_directed_message(host, context, "Register this background job")
+            opening = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: noted(snapshot, "The job is registered.")
+                and (
+                    not revise_goal
+                    or noted(snapshot, "The item is still under review.")
+                ),
+                what="the registration",
+            )
+            (registration,) = opening.code_runs.settled
+            assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
+                registration.detail,
+                registration.traceback,
+            )
+            (event,) = opening.events.subscriptions
+            assert event.subscription.name == "Invoice calculation"
+            paused = (
+                await host.sdk.contexts.pause(
+                    PublicContextId(context),
+                    PublicContextControlRequest(
+                        expected_revision=opening.record.control_revision
+                    ),
+                    idempotency_key=IdempotencyKey("pause-before-code-event-fire"),
+                )
+            ).unwrap()
+            fire = Command(
+                command_id=CommandId("complete-invoice"),
+                name=COMPLETE_WORK,
+                data=CompleteWorkItem(
+                    work_item_id=WorkItemId("invoice"),
+                    message_id=MessageId("complete-invoice"),
+                    occurred_at=OccurredAt(time()),
+                ),
+            )
+            for _ in range(2):
+                await runtime.commands.submit(
+                    owner,
+                    fire,
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+            queued = runtime.resident_state(owner)
+            assert not queued.code_runs.pending
+            (queued_firing,) = queued.pending_event_firings
+            assert queued_firing.subscription_id == event.subscription.subscription_id
+            assert (
+                queued_firing.message_id
+                == queued.events.require(
+                    queued_firing.subscription_id
+                ).last_fired_message_id
+            )
+            if revise_goal:
+                previous = runtime.resident_state(owner)
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId("revise-invoice-goal"),
+                        name=CHANGE_CONTEXT_METADATA,
+                        data=ChangeContextMetadata(
+                            context_id=owner,
+                            expected_revision=previous.record.revision,
+                            instructions="Calculate the replacement invoice.",
+                            message_id=MessageId("invoice-goal-revised"),
+                            occurred_at=OccurredAt(time()),
+                            source=RuntimeMessageSource(
+                                kind=MessageSourceKind.RUNTIME,
+                                content_authority=MessageAuthority.RUNTIME,
+                                component_id=RuntimeComponentId("test"),
+                            ),
+                        ),
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                assert runtime.resident_state(owner).code_runs.goal_revision.value == 1
+                assert runtime.resident_state(owner).pending_event_firings == (
+                    queued_firing,
+                )
+
+        database = context_store_path(tmp_path, owner)
+        if upgrade_from_v5:
+            with closing(sqlite3.connect(database)) as connection, connection:
+                remove_pending_event_projection(connection)
+                connection.execute("PRAGMA user_version = 5")
+            assert read_store_generation(database) == 5
+        if revise_goal:
+            inference.enqueue_response("I can calculate the replacement invoice.")
+        async with open_lane_host(tmp_path) as host:
+            restored = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: snapshot.record.paused,
+                what="the paused Context and outstanding firing to reopen",
+            )
+            assert read_store_generation(database) == CURRENT_MESSAGE_LOG_GENERATION
+            assert restored.pending_event_firings == (
+                () if dropped else (queued_firing,)
+            )
+            assert not restored.code_runs.pending
+            (
+                await host.sdk.contexts.resume(
+                    PublicContextId(context),
+                    PublicContextControlRequest(
+                        expected_revision=paused.control_revision
+                    ),
+                    idempotency_key=IdempotencyKey("resume-after-code-event-fire"),
+                )
+            ).unwrap()
+            if revise_goal:
+                assert await anyio.to_thread.run_sync(
+                    inference.all_scripted_responses_sent.wait,
+                    RUNTIME_OBSERVATION_BUDGET_SECONDS,
+                )
+                assert "Calculate the replacement invoice." in str(
+                    inference.received_payloads[-1]["messages"]
+                )
+            if dropped:
+                runtime = host_server_state(host.app).services.runtime
+                assert isinstance(runtime, ContextHostRuntime)
+                observed = runtime.resident_state(owner)
+                assert observed.code_runs.settled == (registration,)
+                assert not observed.code_runs.pending
+                return
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                what="the retained event CodeRun to settle after restart",
+            )
+            original, code = observed.code_runs.settled
+            assert original == registration
+            assert code.outcome is CodeRunOutcome.SUCCEEDED
+            assert code.value_excerpt == "42"
+            assert not observed.pending_event_firings
+            assert not observed.steps
+            activity = await host.http.get(
+                f"/ui-api/v1/contexts/{context}/events/activity"
+            )
+            assert activity.status_code == 200, activity.text
+            (firing,) = activity.json()
+            assert firing["occurrence"]["terminal_message_id"] == "complete-invoice"
+            assert firing["outcome"] == "succeeded"
+            assert firing["execution"]["phase"] == "settled"
+            assert firing["execution"].get("error") is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cancel", (False, True))
+async def test_native_work_item_event_continues_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            "Workspace ready.",
+            execute_python_turn(
+                "Register the continuation.",
+                "async def continue_review(event):\n"
+                "    return event['terminal_message_id']\n"
+                "await events.subscribe(\n"
+                "    events.source.work_item('review'),\n"
+                "    continue_review,\n"
+                "    name='Review continuation',\n"
+                ")",
+            ),
+            "The continuation is registered.",
+            "The item is still under review.",
+        ),
+    ) as inference:
+        # Each Inference that ends while the item is open and unwaited is
+        # reminded once, so the item can be reminded more than once. The
+        # continuation itself asks the model nothing.
+        inference.answer_when("work.idle_reminded", "The item is still under review.")
+        work = WorkItemId("review")
+        terminal_id = MessageId("end-review")
+        async with open_lane_host(tmp_path) as host:
+            context = await _opened_workspace(
+                host, instructions="Review invoices", key="review-event-workspace"
+            )
+            owner = ContextId(context)
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            for name, data in (
+                (
+                    CREATE_WORK,
+                    CreateWorkItem(
+                        work_item_id=work,
+                        context_id=owner,
+                        goal="Review the invoice",
+                        initial_refs=(),
+                        origin=WorkItemOrigin.RUNTIME,
+                        message_id=MessageId("create-review"),
+                        occurred_at=OccurredAt(time()),
+                    ),
+                ),
+            ):
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId(str(data.message_id)), name=name, data=data
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+            await post_directed_message(host, context, "Continue after review")
+            opening = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: noted(
+                    snapshot, "The continuation is registered."
+                ),
+                what="the subscription",
+            )
+            (registration,) = opening.code_runs.settled
+            assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
+                registration.detail,
+                registration.traceback,
+            )
+            paused = (
+                await host.sdk.contexts.pause(
+                    PublicContextId(context),
+                    PublicContextControlRequest(
+                        expected_revision=opening.record.control_revision
+                    ),
+                    idempotency_key=IdempotencyKey("hold-review-handler"),
+                )
+            ).unwrap()
+            at = OccurredAt(time())
+            terminal = Command(
+                command_id=CommandId(str(terminal_id)),
+                name=CANCEL_WORK if cancel else COMPLETE_WORK,
+                data=CancelWorkItem(
+                    work_item_id=work,
+                    reason=WorkCancellationReason.REQUESTED,
+                    message_id=terminal_id,
+                    occurred_at=at,
+                )
+                if cancel
+                else CompleteWorkItem(
+                    work_item_id=work,
+                    message_id=terminal_id,
+                    occurred_at=at,
+                ),
+            )
+            for _ in range(2):
+                await runtime.commands.submit(
+                    owner,
+                    terminal,
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+            assert not runtime.resident_state(owner).code_runs.pending
+
+        async with open_lane_host(tmp_path) as host:
+            (
+                await host.sdk.contexts.resume(
+                    PublicContextId(context),
+                    PublicContextControlRequest(
+                        expected_revision=paused.control_revision
+                    ),
+                    idempotency_key=IdempotencyKey("resume-review-handler"),
+                )
+            ).unwrap()
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                what="the WorkItem continuation after restart",
+            )
+            assert observed.code_runs.settled[-1].value_excerpt == repr(terminal_id)
+            response = await host.http.get(
+                f"/ui-api/v1/contexts/{context}/events/activity"
+            )
+            assert response.status_code == 200, response.text
+            (firing,) = response.json()
+            assert firing["occurrence"]["terminal_message_id"] == terminal_id
+            assert firing["occurrence"]["phase"] == (
+                "cancelled" if cancel else "completed"
+            )
+            assert firing["outcome"] == "succeeded"
+
+
+@pytest.mark.anyio
+async def test_managed_python_creates_and_completes_its_work_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Record the review work and complete it.",
+                "item = await work.create('Review invoice', "
+                "done_when='Invoice 42 has been checked.')\n"
+                "from pathlib import Path\n"
+                "Path('valid.txt').write_text('Checked.')\n"
+                "try:\n"
+                "    await item.complete(files=['valid.txt', 'missing.txt'])\n"
+                "except Exception:\n"
+                "    pass\n"
+                "else:\n"
+                "    raise AssertionError('Completion accepted a missing file')\n"
+                "await item.complete()\n"
+                "item.phase",
+            ),
+            "Invoice 42 has been checked.",
+            execute_python_turn(
+                "Recheck the amount of the same invoice.",
+                "await item.reopen()\nawait item.complete()\n'second check'",
+            ),
+            "I checked it again.",
+            execute_python_turn(
+                "Create a separate WorkItem.",
+                "await work.create('Unrelated purchase', done_when='Purchase checked.')",
+            ),
+            "I recorded the separate purchase.",
+            # The Runtime reminds the Agent of the purchase each time it goes
+            # idle, before or after the next message.
+            *([_STILL_OPEN] * 2),
+        ),
+    ) as inference:
+        for turn in (
+            execute_python_turn(
+                "Read the work item's original execution.",
+                "page = await me.history(limit=1, work_item_id=item.work_item_id)\n"
+                "assert len(page['items']) == 1\n"
+                "assert 'second check' in page['items'][0]['code']\n"
+                "older = await me.history(limit=1, work_item_id=item.work_item_id, before=page['next_before'])\n"
+                "assert len(older['items']) == 1\n"
+                "assert 'Review invoice' in older['items'][0]['code']\n"
+                "assert 'next_before' not in older\n"
+                "assert not (await me.history(work_item_id='unrelated'))['items']\n"
+                "page['items'][0]['status']",
+            ),
+            "I found the recorded check.",
+        ):
+            inference.answer_when("Find the original check for invoice 42", turn)
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Check invoice 42")
+            settled = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the native WorkItem mutations to settle",
+            )
+            (code,) = settled.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.detail
+            assert code.value_excerpt == "'completed'"
+            (item,) = settled.work.items
+            assert item.phase.value == "completed"
+            assert item.origin is WorkItemOrigin.AGENT
+            assert item.refs == ()
+            assert not settled.results.versions
+            assert any(
+                op.request.name == "work.complete"
+                and op.outcome is OperationOutcome.FAILED
+                for op in settled.operations.operations
+            )
+            assert not settled.steps
+            for instruction, reply in (
+                ("Check invoice 42 again", "I checked it again."),
+                ("Record a separate purchase", "I recorded the separate purchase."),
+            ):
+                await post_directed_message(host, context, instruction)
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda snapshot, reply=reply: noted(snapshot, reply),
+                    what=reply,
+                )
+            await post_directed_message(
+                host, context, "Find the original check for invoice 42"
+            )
+            read = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: noted(
+                    snapshot, "I found the recorded check."
+                ),
+                what="the WorkItem-specific history query to finish",
+            )
+            assert read.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert read.code_runs.settled[-1].value_excerpt == "'succeeded'"
+
+
+@pytest.mark.anyio
+async def test_managed_judgment_runs_without_another_user_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    final_text = "Use the approved invoice amount of 42."
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Request a judgment about the invoice.",
+                "amount = 42\nraise NeedsDecision('Choose the approved invoice amount')",
+            ),
+            execute_python_turn("Reuse the approved amount.", "amount"),
+            final_text,
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            anchor = await post_directed_message(host, context, "Resolve the invoice")
+            settled = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: noted(snapshot, final_text),
+                what="an automatic judgment and its result on the original request",
+            )
+            judgment, continuation = settled.code_runs.settled
+            assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
+            assert judgment.decision is not None
+            assert judgment.decision.reason == "Choose the approved invoice amount"
+            assert continuation.outcome is CodeRunOutcome.SUCCEEDED
+            assert continuation.value_excerpt == "42"
+            assert not settled.steps
+            assert inference.request_count == 3
+            decision_messages = inference.received_payloads[1]["messages"]
+            assert any(
+                "needs_decision" in str(message.get("content"))
+                and judgment.decision.reason in str(message["content"])
+                for message in decision_messages
+            )
+        async with open_lane_host(tmp_path) as host:
+            runtime = host_server_state(host.app).services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            retained = await runtime.snapshot(ContextId(context))
+            assert retained.code_runs.settled == (judgment, continuation)
+            assert noted(retained, final_text)
+            assert not any(
+                message.reply_to == anchor
+                for message in retained.communication.all_messages()
+            )
+            assert inference.request_count == 3
+
+
+@pytest.mark.anyio
+async def test_policy_change_replaces_idle_code_residency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changed = False
+    original = ContextRuntimeQueries.runtime_file_policy
+
+    async def policy(
+        queries: ContextRuntimeQueries, state: ContextState
+    ) -> CurrentFilePolicy:
+        current = await original(queries, state)
+        if not changed:
+            return current
+        return current.model_copy(
+            update={"lineage": current.lineage.model_copy(update={"network": False})}
+        )
+
+    monkeypatch.setattr(ContextRuntimeQueries, "runtime_file_policy", policy)
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Remember the prior interpreter and invoice value.",
+                "import os\nprior_pid = os.getpid()\ninvoice_value = 42\ninvoice_value",
+            ),
+            "The amount is 42.",
+            execute_python_turn(
+                "Check the replacement interpreter can read committed values.",
+                "import os\nassert os.getpid() != prior_pid\ninvoice_value",
+            ),
+            "The amount is still 42.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Record the invoice amount")
+            server = host_server_state(host.app)
+            await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: snapshot.namespace_head is not None,
+                what="the original CodeRun namespace to commit",
+            )
+            changed = True
+            await converse(host, context, "Check the posted amount")
+            after = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                what="code under the changed policy to settle",
+            )
+            latest = after.code_runs.settled[-1]
+            assert latest.outcome is CodeRunOutcome.SUCCEEDED
+            assert latest.value_excerpt == "42"
+
+
+@pytest.mark.anyio
+async def test_native_conversation_stays_native_after_instruction_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Remember the invoice value.",
+                "invoice_value = 42\ninvoice_value",
+            ),
+            "The amount is 42.",
+            "I will check the revised goal.",
+            execute_python_turn(
+                "Read the committed value under the new instructions.",
+                "invoice_value",
+            ),
+            "The amount is still 42.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Record the invoice amount")
+            server = host_server_state(host.app)
+            before = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: snapshot.namespace_head is not None
+                and noted(snapshot, "The amount is 42."),
+                what="the original CodeRun namespace to commit",
+            )
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            owner = ContextId(context)
+            await runtime.commands.submit(
+                owner,
+                Command(
+                    command_id=CommandId("change-idle-invoice-goal"),
+                    name=CHANGE_CONTEXT_METADATA,
+                    data=ChangeContextMetadata(
+                        context_id=owner,
+                        expected_revision=before.record.revision,
+                        instructions="Check the posted invoice amount",
+                        message_id=MessageId("idle-invoice-goal"),
+                        occurred_at=OccurredAt(time()),
+                        source=RuntimeMessageSource(
+                            kind=MessageSourceKind.RUNTIME,
+                            content_authority=MessageAuthority.RUNTIME,
+                            component_id=RuntimeComponentId("test"),
+                        ),
+                    ),
+                ),
+                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            )
+            revised = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: _read_and_ended(
+                    snapshot, MessageId("idle-invoice-goal")
+                )
+                or bool(snapshot.steps),
+                what="the goal revision to settle without a legacy Step",
+            )
+            assert not revised.steps
+            await post_directed_message(host, context, "Check the posted amount")
+            after = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2
+                or bool(snapshot.steps),
+                what="code under the changed policy to settle",
+            )
+            assert not after.steps
+            assert len(after.code_runs.settled) == 2
+            latest = after.code_runs.settled[-1]
+            assert latest.outcome is CodeRunOutcome.SUCCEEDED, (
+                latest.detail,
+                latest.traceback,
+            )
+            assert latest.value_excerpt == "42"
+
+
+@pytest.mark.anyio
+async def test_parent_instruction_change_leaves_workspace_code_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Keep the Workspace available.",
+                "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
+                ")\nTrue",
+            ),
+            "",
+            execute_python_turn(
+                "Wait in the Workspace until it is safe to proceed.",
+                _PROGRESS_THEN_WAIT,
+            ),
+            "Continuing the check.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            parent = ContextId(await personal_context_id(host))
+            opened = (
+                await host.sdk.contexts.create(
+                    ContextCreateRequest(
+                        instructions="Check the invoice",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("ancestor-policy-workspace"),
+                )
+            ).unwrap()
+            workspace = str(opened.context_id)
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
+                and inference_read_facts(snapshot)[-1].phase in SETTLED_RUN_PHASES,
+                what="the Workspace to finish opening",
+            )
+            await post_directed_message(host, workspace, "Begin the check")
+            active = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                and (claim := snapshot.code_runs.running[0]) is not None
+                and any(
+                    op.origin == CodeRunOperationOrigin(claim_message_id=claim.claim_id)
+                    and op.request.name == "work.create"
+                    and op.outcome is OperationOutcome.SUCCEEDED
+                    for op in snapshot.operations.operations
+                ),
+                what="the Workspace to reach its live code wait",
+            )
+            assert active.record.parent_context_id == parent
+            previous = await runtime.contexts.current(parent)
+            await runtime.commands.submit(
+                parent,
+                Command(
+                    command_id=CommandId("change-ancestor-goal"),
+                    name=CHANGE_CONTEXT_METADATA,
+                    data=ChangeContextMetadata(
+                        context_id=parent,
+                        expected_revision=previous.record.revision,
+                        instructions="Review all approved invoices",
+                        message_id=MessageId("changed-ancestor-goal"),
+                        occurred_at=OccurredAt(time()),
+                        source=RuntimeMessageSource(
+                            kind=MessageSourceKind.RUNTIME,
+                            content_authority=MessageAuthority.RUNTIME,
+                            component_id=RuntimeComponentId("test"),
+                        ),
+                    ),
+                ),
+                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            )
+            revised = await runtime.contexts.current(parent)
+            assert revised.record.instructions == "Review all approved invoices"
+            # The revision reaches the Workspace's admission before it is read.
+            await post_directed_message(host, workspace, "Keep going")
+            current = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: len(snapshot.inbox.all_entries())
+                > len(active.inbox.all_entries()),
+                what="a later input to reach the Workspace",
+            )
+            assert current.code_runs.running == active.code_runs.running
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change_goal", [False, True], ids=["policy", "instructions"])
+async def test_changed_authority_cancels_an_active_code_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_goal: bool
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Start work under the first goal.",
+                _PROGRESS_THEN_WAIT,
+            ),
+            # The inference that waited inline reads the cancellation; under a
+            # revised goal its reply is refused and its Run fails.
+            "The first check stopped.",
+            *(("I will use the revised goal.",) if change_goal else ()),
+            # The Runtime reminds the idle Agent of the item it left open.
+            _STILL_OPEN,
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            owner = ContextId(context)
+            await post_directed_message(host, context, "Check the first invoice")
+            server = host_server_state(host.app)
+            running = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.running)
+                and any(
+                    operation.request.name == "work.create"
+                    and operation.outcome is OperationOutcome.SUCCEEDED
+                    for operation in snapshot.operations.operations
+                ),
+                what="the old code to reach its asynchronous wait",
+            )
+            assert running.code_runs.running
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            if change_goal:
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId("supersede-running-invoice"),
+                        name=CHANGE_CONTEXT_METADATA,
+                        data=ChangeContextMetadata(
+                            context_id=owner,
+                            expected_revision=running.record.revision,
+                            instructions="Check the replacement invoice.",
+                            message_id=MessageId("replacement-invoice-goal"),
+                            occurred_at=OccurredAt(time()),
+                            source=RuntimeMessageSource(
+                                kind=MessageSourceKind.RUNTIME,
+                                content_authority=MessageAuthority.RUNTIME,
+                                component_id=RuntimeComponentId("test"),
+                            ),
+                        ),
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+            else:
+                narrowed = await host.http.patch(
+                    "/ui-api/v1/settings/instance",
+                    json={"execution": {"network": False}},
+                    headers={"Idempotency-Key": "close-the-network"},
+                )
+                assert narrowed.status_code == 200, narrowed.text
+            stopped = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the superseded CodeRun to stop without an operator cancel",
+            )
+            (settled,) = stopped.code_runs.settled
+            assert settled.claim == running.code_runs.running[0]
+            assert settled.outcome is CodeRunOutcome.CANCELLED
+            assert settled.detail == (
+                "The Context goal changed during this CodeRun"
+                if change_goal
+                else "The Context execution authority changed during this CodeRun"
+            )
+            assert not stopped.code_runs.pending
+            assert stopped.namespace_head is None
+            if not change_goal:
+                await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda snapshot: noted(
+                        snapshot, "The first check stopped."
+                    ),
+                    what="the waiting inference to report the cancellation",
+                )
+            if change_goal:
+                await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda snapshot: _read_and_ended(
+                        snapshot, MessageId("replacement-invoice-goal")
+                    ),
+                    what="the revised goal inference to settle",
+                )

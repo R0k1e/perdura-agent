@@ -108,7 +108,7 @@ class _DeliveryLineage:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Send",
-            goal="Deliver the prepared message",
+            instructions="Deliver the prepared message",
             declarations=ContextDeclarations(
                 permissions=PermissionConfiguration(
                     rules=tuple(

@@ -15,6 +15,8 @@ import threading
 from types import ModuleType
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from perdura.plugins.builtin.litellm.endpoint import check_litellm_requests
+
 
 class _Attempt:
     def __init__(self) -> None:
@@ -45,6 +47,7 @@ def _import_litellm_sdk() -> ModuleType:
         litellm = importlib.import_module("litellm")
         tiktoken = importlib.import_module("tiktoken")
         importlib.import_module("litellm.litellm_core_utils.default_encoding")
+        check_litellm_requests()
         tiktoken.get_encoding("o200k_base")
         litellm.set_verbose = False
         litellm.suppress_debug_info = True

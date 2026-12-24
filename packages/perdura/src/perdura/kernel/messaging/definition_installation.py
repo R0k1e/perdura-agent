@@ -15,13 +15,11 @@ from perdura.abi.notice.message_definition import (
     MessageScope,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import (
-    MessagePresentation,
-    MessagePresentationRegistration,
-)
+from perdura.abi.notice.message_transform import MessagePresentationRegistration
 from perdura.abi.notice.message_visibility import MessageVisibility
 from perdura.kernel.messaging.definition_publication_names import (
     CONTEXT_PLUGIN_BOUND,
+    INFERENCE_ADMITTED,
     INSTANCE_PLUGIN_BOUND,
     RUN_ADMITTED,
 )
@@ -29,10 +27,6 @@ from perdura.kernel.messaging.definition_registry import (
     DefinitionInstallationError,
     DefinitionRegistryError,
     MessageDefinitionRegistry,
-)
-from perdura.kernel.messaging.delivery_wake import (
-    DeliveryWakeRule,
-    keep_declared_wake,
 )
 from perdura.primitive.identities import LogPosition, MessageId, SchemaVersion
 from pydantic import BaseModel
@@ -82,13 +76,10 @@ class EffectiveMessageDefinitionRegistry:
     def __init__(
         self,
         bootstrap: MessageDefinitionRegistry,
-        *,
-        wake_rule: DeliveryWakeRule = keep_declared_wake,
     ) -> None:
         bootstrap._require_closed()
         self._snapshot = bootstrap
         self._snapshot_lock = Lock()
-        self._wake_rule = wake_rule
 
     @property
     def is_closed(self) -> bool:
@@ -118,28 +109,13 @@ class EffectiveMessageDefinitionRegistry:
     def supported_versions(self, name: MessageName) -> tuple[SchemaVersion, ...]:
         return self.snapshot().supported_versions(name)
 
-    def resolve_presentation(self, name: MessageName) -> MessagePresentation:
-        return self.snapshot().resolve_presentation(name)
-
     def resolve_visibility(self, name: MessageName) -> MessageVisibility:
-        """The registration's visibility, holding the wake this run resolves."""
+        """The registration's declared visibility."""
 
-        declared = self.snapshot().resolve_visibility(name)
-        wake = self._wake_rule(name, declared.wake)
-        if wake is declared.wake:
-            return declared
-        return declared.model_copy(update={"wake": wake})
+        return self.snapshot().resolve_visibility(name)
 
-    def has_presentation(self, name: MessageName) -> bool:
-        return self.snapshot().has_presentation(name)
-
-    def validate_payload(
-        self,
-        name: MessageName,
-        schema_version: SchemaVersion,
-        payload: BaseModel,
-    ) -> BaseModel:
-        return self.snapshot().validate_payload(name, schema_version, payload)
+    def has_visibility(self, name: MessageName) -> bool:
+        return self.snapshot().has_visibility(name)
 
     def validate_current_payload(
         self,
@@ -225,21 +201,19 @@ class _CommittedMessageDefinitionInstaller:
                 if definition.name in superseded_names:
                     continue
                 next_snapshot.register(definition)
-            for registered in current_snapshot._presentations_for_installation():
+            for registered in current_snapshot._visibilities_for_installation():
                 if registered.target in superseded_names:
                     continue
-                next_snapshot.register_presentation(
+                next_snapshot.register_visibility(
                     registered.target,
-                    registered.presentation,
                     owner=registered.owner,
                     visibility=registered.visibility,
                 )
             for definition in definitions:
                 next_snapshot.register(definition)
             for registration in presentations:
-                next_snapshot.register_presentation(
+                next_snapshot.register_visibility(
                     registration.target,
-                    registration.presentation,
                     owner=f"current:{registration.target}",
                     visibility=registration.visibility,
                 )
@@ -322,21 +296,19 @@ class _CommittedMessageDefinitionInstaller:
                 # two MessageDefinition objects for the same MessageName
                 continue
             next_snapshot.register(definition)
-        for registered in current_snapshot._presentations_for_installation():
+        for registered in current_snapshot._visibilities_for_installation():
             if registered.target in published_names:
                 continue
-            next_snapshot.register_presentation(
+            next_snapshot.register_visibility(
                 registered.target,
-                registered.presentation,
                 owner=registered.owner,
                 visibility=registered.visibility,
             )
         for definition in published_definitions:
             next_snapshot.register(definition)
         for registration in published_presentations:
-            next_snapshot.register_presentation(
+            next_snapshot.register_visibility(
                 registration.target,
-                registration.presentation,
                 owner=f"published:{registration.target}",
                 visibility=registration.visibility,
             )
@@ -381,29 +353,31 @@ class _CommittedMessageDefinitionInstaller:
             ) from error
 
     def _publication_scope(self, message: Message) -> MessageScope:
-        if message.meta.name in {CONTEXT_PLUGIN_BOUND, RUN_ADMITTED}:
+        if message.meta.name in {
+            CONTEXT_PLUGIN_BOUND,
+            INFERENCE_ADMITTED,
+            RUN_ADMITTED,
+        }:
             return MessageScope.CONTEXT
         if message.meta.name == INSTANCE_PLUGIN_BOUND:
             return MessageScope.INSTANCE
         raise DefinitionInstallationError(
             "CommittedMessageDefinitionInstaller.install: validated capability "
             "must carry instance.plugin_bound, context.plugin_bound, or "
-            "run.admitted; "
+            "inference.admitted or run.admitted; "
             f"message_id={message.meta.id!r} name={message.meta.name!r}"
         )
 
 
 def compose_effective_message_definition_registry(
     bootstrap: MessageDefinitionRegistry,
-    *,
-    wake_rule: DeliveryWakeRule = keep_declared_wake,
 ) -> tuple[
     EffectiveMessageDefinitionRegistry,
     CommittedMessageDefinitionInstaller,
 ]:
     """Create the resolver and its separately held composition capability."""
 
-    resolver = EffectiveMessageDefinitionRegistry(bootstrap, wake_rule=wake_rule)
+    resolver = EffectiveMessageDefinitionRegistry(bootstrap)
     installer = _CommittedMessageDefinitionInstaller(resolver)
     return resolver, installer
 

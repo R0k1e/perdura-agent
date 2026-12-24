@@ -6,10 +6,13 @@ from collections.abc import Callable
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, allow_covers
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationAuthorization,
     OperationAuthorizationState,
     OperationPhase,
+    OperationRecord,
 )
 from perdura.abi.notice.message import (
     EndpointMessageSource,
@@ -34,6 +37,7 @@ from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import (
     PermissionConfiguration,
     PermissionLevel,
+    PermissionRequirement,
 )
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.kernel.communication.channel_commands import (
@@ -59,6 +63,7 @@ from perdura.kernel.communication.policy import (
     validate_registered_context_resources,
 )
 from perdura.kernel.communication.queries import (
+    approval_answer,
     channel_dashboard_reader_endpoint,
     context_operator_channel,
     interaction_response_for,
@@ -75,13 +80,30 @@ from perdura.kernel.context.authorization import (
     replace_rules,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.operation_source import (
+    operation_source,
+    validate_live_operation_permission_origin,
+)
+from perdura.kernel.context.permission_match import (
+    object_covers,
+    rule_applies_to_context,
+)
 from perdura.kernel.context.permissions import level_covers
 from perdura.kernel.context.security_commands import (
     ContextPermissionsChanged,
     ContextSecretChanged,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import (
+    ContextHistoryNotLoaded,
+    ContextState,
+    CurrentContextState,
+)
+from perdura.kernel.context.workspace_grants import (
+    CONTEXT_WORKSPACE_GRANTED,
+    workspace_grant_fact,
+)
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -159,7 +181,7 @@ def _require_request(
         raise LookupError("Interaction request does not exist in this Context")
     if command.run_id is not None:
         try:
-            state.run(command.run_id)
+            run_by_id(state, command.run_id)
         except ValueError as error:
             raise ContextCommandRefused(
                 "Interaction owning Run is unavailable"
@@ -215,6 +237,7 @@ def _require_request(
             state=state,
             run_id=content.run_id,
             subscription_id=content.subscription_id,
+            request_message_id=command.request_message_id,
         )
     return content
 
@@ -293,11 +316,18 @@ def _policies(
         raise ValueError("Only a secret request response can contain secret bindings")
     if not isinstance(request, ApprovalRequest):
         return ()
-    return approval_permission_facts(command, request, state)
+    if content.answered_each_time:
+        # The code's operation reads this answer itself and uses it once, so it
+        # leaves no rule that would admit a second effect.
+        return ()
+    return approval_permission_facts(command, content, request, state)
 
 
 def approval_permission_facts(
-    command: ResolveInteraction, request: ApprovalRequest, state: ContextState
+    command: ResolveInteraction,
+    content: InteractionRequestContent,
+    request: ApprovalRequest,
+    state: ContextState,
 ) -> tuple[Message, ...]:
     response = command.response
     if not isinstance(response, ApprovalResponse):
@@ -313,9 +343,11 @@ def approval_permission_facts(
     if request.goal_epoch != state.record.permission_goal_epoch:
         raise ContextCommandRefused("Approval belongs to an expired task goal")
     _require_explicit_block_edits(request, response)
-    # Sandbox Allow once and task grants stay on the Host. Sandbox Always
-    # allow stays on the instance. A domain object becomes a rule on the
-    # requesting Context.
+    # Sandbox Allow once stays on the Host for its one Operation. A sandbox
+    # workspace answer is recorded on the requesting Context by
+    # `_workspace_grants`. Sandbox Always allow stays on the instance. A
+    # domain object becomes a rule on the requesting Context, except that
+    # Allow once on a card of code admits its one call and leaves no rule.
     try:
         request.sandbox_entries_for(response)
         edited = replace_rules(
@@ -328,11 +360,15 @@ def approval_permission_facts(
         )
     except ValueError as error:
         raise ContextCommandRefused(str(error)) from error
-    added = domain_rules_for_approval(
-        request,
-        decision=response.decision,
-        owner_context_id=state.record.context_id,
-        request_message_id=command.request_message_id,
+    added = (
+        ()
+        if content.run_id is None and response.decision is ApprovalDecision.APPROVE
+        else domain_rules_for_approval(
+            request,
+            decision=response.decision,
+            owner_context_id=state.record.context_id,
+            request_message_id=command.request_message_id,
+        )
     )
     merged = (*edited, *added)
     if merged == state.record.declarations.permissions.rules:
@@ -355,6 +391,34 @@ def approval_permission_facts(
                     *(change.rule_id for change in response.rule_changes),
                 ),
             ),
+        ),
+    )
+
+
+def _workspace_grants(
+    command: ResolveInteraction, content: InteractionRequestContent, state: ContextState
+) -> tuple[Message, ...]:
+    """A workspace answer to a sandbox leaving, recorded on the asking Context."""
+
+    request, response = content.request, command.response
+    if (
+        not isinstance(request, ApprovalRequest)
+        or not isinstance(response, ApprovalResponse)
+        or response.decision is not ApprovalDecision.TASK
+    ):
+        return ()
+    entries = request.sandbox_entries_for(response)
+    if not entries:
+        return ()
+    return workspace_grant_fact(
+        state=state,
+        entries=entries,
+        goal_epoch=request.goal_epoch,
+        request_message_id=command.request_message_id,
+        response_message_id=command.response_message_id,
+        occurred_at=command.occurred_at,
+        source=EndpointMessageSource(
+            kind=MessageSourceKind.ENDPOINT, endpoint_id=command.sender_endpoint_id
         ),
     )
 
@@ -451,7 +515,8 @@ def decide_resolve_interaction(
         resource_validator=validate_registered_context_resources,
         delivery_planner=plan_provider_deliveries,
     )
-    return (*messages, *policies)
+    workspace = _workspace_grants(command, content, current)
+    return (*messages, *policies, *workspace)
 
 
 class AdmitPermissionApproval(BaseModel):
@@ -463,6 +528,54 @@ class AdmitPermissionApproval(BaseModel):
     # without the operation, or the operation without the card.
     operation_id: OperationId | None = None
     authorization_message_id: MessageId | None = None
+
+
+def _require_code_call(
+    command: AdmitPermissionApproval, request: ApprovalRequest, state: ContextState
+) -> None:
+    """Prove a card without a Run by the running code whose call asks."""
+
+    operation = (
+        None
+        if command.operation_id is None
+        else state.operations.get(command.operation_id)
+    )
+    in_flight = command.post.content
+    in_flight_id = (
+        in_flight.in_flight_operation_id
+        if isinstance(in_flight, InteractionRequestContent)
+        else None
+    )
+    # A call that has not entered asks with its pre-effect note; a call in
+    # flight asks with a card that names it. Either way it is its code's call.
+    phase = (
+        OperationPhase.REQUEST_COMMITTED
+        if in_flight_id is None
+        else OperationPhase.EXECUTING
+    )
+    submission = (
+        state.code_runs.running_submission(operation.origin.claim_message_id)
+        if operation is not None
+        and operation.context_id == state.record.context_id
+        and operation.run_id is None
+        and operation.phase is phase
+        and (in_flight_id is None or in_flight_id == operation.operation_id)
+        and isinstance(operation.origin, CodeRunOperationOrigin)
+        else None
+    )
+    if (
+        operation is None
+        or submission is None
+        or str(submission.code_run_id) != command.post.code_run_id
+    ):
+        raise ContextCommandRefused(
+            "An approval without a Run requires the live call of running code"
+        )
+    validate_live_operation_permission_origin(
+        operation_source(state, operation, goal_epoch=request.goal_epoch),
+        state,
+        require_interactive=request.waits_for_decision,
+    )
 
 
 def decide_admit_permission_approval(
@@ -487,8 +600,11 @@ def decide_admit_permission_approval(
         raise ContextCommandRefused(
             "Permission admission requires one current requirement vector"
         )
+    from_code = content.from_code
     if content.run_id is not None:
-        current.run(content.run_id)
+        run_by_id(current, content.run_id)
+    elif from_code:
+        _require_code_call(command, content.request, current)
     else:
         # A subscription's card does not wait: no Run or operation holds it.
         require_current_approval_source(current, None, content.subscription_id)
@@ -497,6 +613,11 @@ def decide_admit_permission_approval(
                 "A subscription's approval is not an authorization wait"
             )
     permission = content.request.permissions[0]
+    among = (
+        cards_of_one_code_call(current, command.operation_id)
+        if from_code and content.request.waits_for_decision
+        else None
+    )
     uncovered = []
     # None marks a requirement this command still has to post. A retained card
     # keeps its id. Requirement order is the canonical selection.
@@ -510,6 +631,8 @@ def decide_admit_permission_approval(
             blocks=content.request.blocks,
             waits_for_decision=content.request.waits_for_decision,
             subscription_id=content.subscription_id,
+            without_run=from_code,
+            among=among,
         )
         if pending is None:
             uncovered.append(requirement)
@@ -594,22 +717,235 @@ _SETTLED_RUN_PHASES = frozenset(
 )
 
 
+def cards_of_one_code_call(
+    state: ContextState, operation_id: OperationId | None
+) -> tuple[MessageId, ...]:
+    """The cards this call waits on.
+
+    Allow once admits one call of code, so no other call waits on the same
+    card.
+    """
+
+    operation = None if operation_id is None else _code_call(state, operation_id)
+    if operation is None:
+        return ()
+    noted = (
+        ()
+        if operation.authorization is None
+        else operation.authorization.request_message_ids
+    )
+    return tuple(dict.fromkeys((*noted, *_cards_naming(state, operation_id))))
+
+
+def _cards_naming(
+    state: ContextState, operation_id: OperationId | None
+) -> tuple[MessageId, ...]:
+    """The cards a call of code in flight waits on, in the order they were posted."""
+
+    return tuple(
+        posted.message_id
+        for posted in state.communication.interaction_requests()
+        if isinstance(content := posted.content, InteractionRequestContent)
+        and content.in_flight_operation_id == operation_id
+    )
+
+
+def _in_flight_call(
+    state: ContextState, request_message_id: MessageId
+) -> OperationRecord | None:
+    """The call of code in flight that a card names."""
+
+    asked = message_by_id(state.communication, request_message_id)
+    if asked is None or not isinstance(asked.content, InteractionRequestContent):
+        return None
+    operation_id = asked.content.in_flight_operation_id
+    return None if operation_id is None else _code_call(state, operation_id)
+
+
+def _code_call(
+    state: ContextState, operation_id: OperationId
+) -> OperationRecord | None:
+    """A call of code by identity, read from a current view while it is unsettled.
+
+    A current view holds every unsettled Operation; a settled one is history.
+    """
+
+    if not isinstance(state, CurrentContextState):
+        return state.operations.get(operation_id)
+    operation = state.current_operations.get(operation_id)
+    if operation is None:
+        raise ContextHistoryNotLoaded(
+            state.record.context_id, f"operation:{operation_id}"
+        )
+    return operation
+
+
+def allowed_once_for_code_call(
+    state: ContextState, operation_id: OperationId
+) -> tuple[AlwaysAllowEntry, ...]:
+    """The leavings a person allowed once on this call's own cards.
+
+    They admit traffic the call opens in another task, such as a browser
+    page's requests, as they admit the call itself.
+    """
+
+    entries: list[AlwaysAllowEntry] = []
+    for message_id in cards_of_one_code_call(state, operation_id):
+        answer = approval_answer(state.communication, message_id)
+        content = state.communication.posted_message(message_id).content
+        if (
+            answer is None
+            or answer.decision is not ApprovalDecision.APPROVE
+            or not isinstance(content, InteractionRequestContent)
+            or not isinstance(content.request, ApprovalRequest)
+        ):
+            continue
+        entries.extend(content.request.sandbox_entries_for(answer))
+    return tuple(dict.fromkeys(entries))
+
+
+def code_waits_on_card(state: ContextState, request_message_id: MessageId) -> bool:
+    """Whether a call of code asked this card: its Allow once is that call's."""
+
+    in_flight = _in_flight_call(state, request_message_id)
+    if in_flight is not None and isinstance(in_flight.origin, CodeRunOperationOrigin):
+        return True
+    return any(
+        operation.authorization is not None
+        and request_message_id in operation.authorization.request_message_ids
+        and isinstance(operation.origin, CodeRunOperationOrigin)
+        for operation in state.operations.operations
+    )
+
+
+def unspent_approval(
+    state: ContextState, requirement: PermissionRequirement
+) -> MessageId | None:
+    """The card code asked itself, allowed once, that no call has used yet."""
+
+    return next(
+        (
+            posted.message_id
+            for posted in state.communication.interaction_requests()
+            if isinstance(content := posted.content, InteractionRequestContent)
+            and content.from_code
+            and isinstance(request := content.request, ApprovalRequest)
+            and request.goal_epoch == state.record.permission_goal_epoch
+            and any(
+                requirement in permission.requirements
+                for permission in request.permissions
+            )
+            and (answer := approval_answer(state.communication, posted.message_id))
+            is not None
+            and answer.decision is ApprovalDecision.APPROVE
+            and not code_waits_on_card(state, posted.message_id)
+        ),
+        None,
+    )
+
+
+def covered_by_a_standing_grant(
+    state: ContextState,
+    request_message_id: MessageId,
+    always_allow: tuple[AlwaysAllowEntry, ...],
+) -> bool:
+    """Whether the grants in force now allow all that this open card asks.
+
+    ``always_allow`` is what Settings hold now. An earlier answer for good
+    allows nothing by itself: its entry may have been removed since. An
+    object a lasting answer allows is a rule by then.
+    """
+
+    asked = message_by_id(state.communication, request_message_id)
+    if (
+        asked is None
+        or not isinstance(asked.content, InteractionRequestContent)
+        or asked.content.run_id is not None
+        or not isinstance(card := asked.content.request, ApprovalRequest)
+        or card.blocks
+    ):
+        return False
+    workspace = (
+        state.workspace_grants
+        if state.record.permission_goal_epoch == card.goal_epoch
+        else ()
+    )
+    covered = all(
+        any(allow_covers(entry, item) for entry in (*workspace, *always_allow))
+        for item in card.always_allow
+    )
+    ruled = all(
+        _is_ruled(state, requirement)
+        for permission in card.permissions
+        for requirement in permission.requirements
+        if is_domain_authorization(requirement)
+    )
+    return covered and ruled
+
+
+def _is_ruled(state: ContextState, requirement: PermissionRequirement) -> bool:
+    """Whether a rule of this Context allows the object now."""
+
+    context_id = state.record.context_id
+    return any(
+        rule_applies_to_context(
+            rule, context_id, context_id, state.record.permission_goal_epoch
+        )
+        and object_covers(rule.object, requirement.object)
+        and level_covers(rule.level, requirement.level)
+        for rule in state.record.declarations.permissions.rules
+    )
+
+
+def _waiting_calls_ended(state: ContextState, request_message_id: MessageId) -> bool:
+    """Whether calls of code waited on this card and every one of them ended."""
+
+    def waits_on_it(operation: OperationRecord) -> bool:
+        return (
+            operation.authorization is not None
+            and request_message_id in operation.authorization.request_message_ids
+        )
+
+    if any(
+        waits_on_it(operation) and operation.phase is not OperationPhase.SETTLED
+        for operation in state.current_operations.operations
+    ):
+        return False
+    in_flight = _in_flight_call(state, request_message_id)
+    if in_flight is not None and in_flight.phase is not OperationPhase.SETTLED:
+        return False
+    return code_waits_on_card(state, request_message_id)
+
+
 def _approval_source_refusal(
     state: ContextState,
     run_id: RunId | None,
     subscription_id: SubscriptionId | None,
+    request_message_id: MessageId | None,
     *,
     lasting_only: bool,
 ) -> str | None:
     """Why a positive answer to an approval of this Run is refused, if it is.
 
     A pause refuses for as long as it lasts; ``lasting_only`` leaves it out
-    and names only what no later event undoes. A card a subscription raised
-    has no Run: it is current while its Context is open and the subscription
-    is not cancelled; its goal epoch is checked against the request.
+    and names only what no later event undoes. A card a CodeRun asked belongs
+    to its Context and is current while that is open, whether or not the code
+    still waits. A card one of the code's calls waits on is current only until
+    the last such call ended: allowing it later would grant what nobody asks
+    for any more. A card a subscription raised has no Run either: it is current
+    while its Context is open and the subscription is not cancelled. The goal
+    epoch is checked against the request.
     """
 
     record = state.record
+    if run_id is None and subscription_id is None:
+        if record.lifecycle is not ContextLifecycle.OPEN:
+            return "Approval belongs to an Agent that is closed"
+        if request_message_id is not None and _waiting_calls_ended(
+            state, request_message_id
+        ):
+            return "The call that asked for this approval has ended"
+        return None
     if run_id is None:
         subscription = (
             None if subscription_id is None else state.events.get(subscription_id)
@@ -621,12 +957,12 @@ def _approval_source_refusal(
         ):
             return "Approval belongs to a subscription that is no longer active"
         return None
-    if record.lifecycle is not ContextLifecycle.OPEN or record.goal_outcome is not None:
+    if record.lifecycle is not ContextLifecycle.OPEN:
         return "Approval belongs to a task that is no longer current"
     if not lasting_only and record.paused:
         return "Approval belongs to a task that is no longer current"
     try:
-        run = state.run(run_id)
+        run = run_by_id(state, run_id)
     except ValueError:
         return "Interaction owning Run is unavailable"
     if run.permission_goal_epoch != record.permission_goal_epoch:
@@ -649,24 +985,29 @@ def require_current_approval_source(
     state: ContextState,
     run_id: RunId | None,
     subscription_id: SubscriptionId | None = None,
+    request_message_id: MessageId | None = None,
 ) -> None:
     """Refuse an approval whose requesting task is no longer this goal."""
 
     refusal = _approval_source_refusal(
-        state, run_id, subscription_id, lasting_only=False
+        state, run_id, subscription_id, request_message_id, lasting_only=False
     )
     if refusal is not None:
         raise ContextCommandRefused(refusal)
 
 
 def approval_still_applies(
-    state: ContextState, content: InteractionRequestContent
+    state: ContextState,
+    content: InteractionRequestContent,
+    request_message_id: MessageId,
 ) -> bool:
     """Whether a waiting approval can still be allowed, ever.
 
     ``state`` is the requesting Context. A request whose goal ended, whose Run
     settled or whose goal epoch passed is refused by every positive answer,
-    so no surface offers one. Any other request applies.
+    so no surface offers one. Any other request applies, and so does one whose
+    calls only the history that is not loaded could show as ended: its answer
+    reads that history and decides.
     """
 
     request = content.request
@@ -674,12 +1015,17 @@ def approval_still_applies(
         return True
     if request.goal_epoch != state.record.permission_goal_epoch:
         return False
-    return (
-        _approval_source_refusal(
-            state, content.run_id, content.subscription_id, lasting_only=True
+    try:
+        refusal = _approval_source_refusal(
+            state,
+            content.run_id,
+            content.subscription_id,
+            request_message_id,
+            lasting_only=True,
         )
-        is None
-    )
+    except ContextHistoryNotLoaded:
+        return True
+    return refusal is None
 
 
 def approval_answer_is_current(
@@ -716,7 +1062,12 @@ def approval_answer_is_current(
     if response.decision is ApprovalDecision.DENY:
         return
     if request.waits_for_decision:
-        require_current_approval_source(state, content.run_id, content.subscription_id)
+        require_current_approval_source(
+            state,
+            content.run_id,
+            content.subscription_id,
+            command.request_message_id,
+        )
     if response.decision is ApprovalDecision.ALWAYS and not request.allow_always:
         raise ContextCommandRefused("This request does not offer continuing approval")
     if response.decision is ApprovalDecision.TASK and not request.allow_task:
@@ -751,12 +1102,19 @@ def _linked_authorization_note(
     if command.operation_id is None:
         return ()
     content = post.content
-    if (
-        not isinstance(content, InteractionRequestContent)
-        or not isinstance(content.request, ApprovalRequest)
-        or not content.request.waits_for_decision
+    if not isinstance(content, InteractionRequestContent) or not isinstance(
+        content.request, ApprovalRequest
     ):
+        raise ContextCommandRefused("An authorization wait requires its card")
+    if not content.request.waits_for_decision:
+        if content.run_id is None:
+            # Code names its call to prove who asks; that card waits for nothing.
+            return ()
         raise ContextCommandRefused("A non-waiting card is not an authorization wait")
+    if content.in_flight_operation_id is not None:
+        # The card names the call in flight; its effect began, so no
+        # pre-effect note records the wait.
+        return ()
     if command.authorization_message_id is None:
         raise ContextCommandRefused("Authorization wait requires its note identity")
     if not request_message_ids:
@@ -841,6 +1199,7 @@ def interaction_command_definitions(
                 DELIVERY_REQUESTED,
                 PERMISSIONS_CHANGED,
                 SECRET_CHANGED,
+                CONTEXT_WORKSPACE_GRANTED,
             ),
         ),
     )

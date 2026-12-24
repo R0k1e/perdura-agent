@@ -8,6 +8,7 @@ public HTTP application and the generated Remote SDK are the only surfaces used.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -136,21 +137,23 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
     reduce_communication,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
+    HostApprovalGrants,
     resolve_context_permissions,
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.run.task_grants import refusal_stands
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
@@ -385,7 +388,7 @@ class _ContextAccess:
             update={"opened_message_id": MessageId("context-opened")}
         )
         state = state.model_copy(update={"record": record})
-        run = state.run(_RUN).model_copy(
+        run = run_by_id(state, _RUN).model_copy(
             update={
                 "phase": run_phase,
                 "configuration": resolve_context(ContextLineage(nodes=(record,))),
@@ -398,7 +401,7 @@ class _ContextAccess:
         self.state: ContextState = native_state
         self.commands: list[Command] = []
         self._receipts: dict[str, AppendReceipt] = {}
-        self._next_log_position = len(communication.messages) + 1
+        self._next_log_position = len(communication.all_messages()) + 1
 
     @asynccontextmanager
     async def hold(self):
@@ -427,7 +430,7 @@ class _ContextAccess:
         if replay is not None:
             return replay
         definitions = context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=30)
+            ExecutionConfig(runtime_operation_timeout_seconds=30)
         )
         definition = next(item for item in definitions if item.name == command.name)
         if not definition.authorizer(command.data, self.state):
@@ -569,7 +572,7 @@ def _provider_approval(
     service = CommunicationIngressService(
         _IngressRuntime(access),
         sessions=_IngressSessions(),
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
     )
     return access, service, profile, event
 
@@ -621,6 +624,7 @@ async def test_provider_decline_preserves_the_answer_without_a_permission_grant(
             access.state.communication,
             context_id=access.state.record.context_id,
             goal_epoch=access.state.record.permission_goal_epoch,
+            stands=partial(refusal_stands, access.state),
             requirement=requirement,
         )
         is not None
@@ -703,7 +707,6 @@ def _secret_use_cases(
         runtime,
         SettingsUseCases(
             SecretOperationBackend(
-                tmp_path / "operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
             _UnusedSettingsConfig(),
@@ -757,7 +760,7 @@ async def test_response_identity_is_derived_from_canonical_state_only() -> None:
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.APPROVE),
@@ -789,14 +792,14 @@ async def test_approval_and_form_values_commit_one_typed_response_each() -> None
     form_access = _ContextAccess(_communication_state(with_input=True))
 
     approval_result = await InteractionUseCases(
-        approval_access, goal_grants=GoalApprovalGrants()
+        approval_access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.ALWAYS, "ship it"),
         call_context=_mutation_context("approval-2"),
     )
     form_result = await InteractionUseCases(
-        form_access, goal_grants=GoalApprovalGrants()
+        form_access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -909,7 +912,7 @@ async def test_unresolvable_interaction_requests_conflict_without_continuation(
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.APPROVE),
@@ -930,7 +933,7 @@ async def test_recorded_request_remains_answerable_without_changing_its_run_phas
     access = _ContextAccess(
         _communication_state(with_approval=True), run_phase=run_phase
     )
-    use_cases = InteractionUseCases(access, goal_grants=GoalApprovalGrants())
+    use_cases = InteractionUseCases(access, approval_grants=HostApprovalGrants())
     # A denial records the person's answer; it grants nothing to a finished task.
     reply = _approval_reply(ApprovalDecision.DENY)
     call = _mutation_context("late-recorded-request")
@@ -942,7 +945,7 @@ async def test_recorded_request_remains_answerable_without_changing_its_run_phas
     assert retry == first
     assert len(_answers(access)) == 1
     assert _answers(access)[0].name == RESOLVE_INTERACTION
-    assert access.state.run(_RUN).phase is run_phase
+    assert run_by_id(access.state, _RUN).phase is run_phase
 
 
 @pytest.mark.parametrize(
@@ -956,7 +959,7 @@ async def test_an_approval_of_a_task_that_is_no_longer_current_conflicts(
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.APPROVE),
@@ -966,12 +969,12 @@ async def test_an_approval_of_a_task_that_is_no_longer_current_conflicts(
     assert isinstance(result, Failure)
     assert isinstance(result.failure(), ConflictBoundaryError)
     assert access.commands == []
-    assert access.state.run(_RUN).phase is run_phase
+    assert run_by_id(access.state, _RUN).phase is run_phase
 
 
 async def test_repeated_submission_keeps_one_committed_response_identity() -> None:
     access = _ContextAccess(_communication_state(with_approval=True))
-    use_cases = InteractionUseCases(access, goal_grants=GoalApprovalGrants())
+    use_cases = InteractionUseCases(access, approval_grants=HostApprovalGrants())
 
     first = await use_cases.respond(
         _CONTEXT,
@@ -1145,7 +1148,7 @@ async def test_a_choice_is_answered_by_a_selection_by_text_or_by_both(
     access = _ContextAccess(_communication_state(with_choices=True))
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _choice_reply(request_message_id, response),
@@ -1330,11 +1333,11 @@ def test_approval_and_confirmation_requests_preserve_canonical_data() -> None:
 
     assert isinstance(authorization.data, ChannelInteractionRequestData)
     assert isinstance(access.data, ChannelInteractionRequestData)
-    assert (authorization.data.context_id, authorization.data.run_id) == (
+    assert (authorization.data.context_id, authorization.data.inference_id) == (
         _CONTEXT,
         _RUN,
     )
-    assert (access.data.context_id, access.data.run_id) == (_CONTEXT, _RUN)
+    assert (access.data.context_id, access.data.inference_id) == (_CONTEXT, _RUN)
     assert authorization.data.request == _APPROVAL
     assert access.data.request == _CONFIRMATION
 
@@ -1376,7 +1379,7 @@ def test_canonical_step_identity_survives_independently_of_interaction_metadata(
     text_view = _view(_communication_state(), _TEXT_MESSAGE_ID)
 
     assert text_view.meta.origin is not None
-    assert text_view.meta.origin.step_id == _RUN_STEP
+    assert text_view.meta.origin.code_run_id == _RUN_STEP
     assert isinstance(text_view.data, ChannelTextMessageData)
 
 
@@ -1414,7 +1417,7 @@ async def test_owning_run_never_comes_from_a_caller_supplied_hint() -> None:
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -1436,7 +1439,7 @@ async def test_missing_interaction_request_is_typed_not_found() -> None:
     access = _ContextAccess(_communication_state(with_approval=True))
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -1460,7 +1463,7 @@ async def test_non_interaction_target_and_intent_mismatch_are_unprocessable() ->
     mismatch_access = _ContextAccess(_communication_state(with_approval=True))
 
     on_text = await InteractionUseCases(
-        text_access, goal_grants=GoalApprovalGrants()
+        text_access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -1474,7 +1477,7 @@ async def test_non_interaction_target_and_intent_mismatch_are_unprocessable() ->
         call_context=_mutation_context("unprocessable-1"),
     )
     mismatched = await InteractionUseCases(
-        mismatch_access, goal_grants=GoalApprovalGrants()
+        mismatch_access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -1504,7 +1507,7 @@ async def test_valid_response_returns_canonical_identity_and_one_continuation() 
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.APPROVE),

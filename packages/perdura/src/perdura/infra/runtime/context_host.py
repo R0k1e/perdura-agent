@@ -18,10 +18,6 @@ from perdura.app.plugin.catalog import PluginInstanceRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.context.change_coverage import (
-    ContextChangeCursor,
-    ContextReadSnapshot,
-)
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
@@ -108,13 +104,11 @@ class ContextHostRuntime:
     async def snapshot(self, context_id: ContextId) -> ContextState:
         return await self.contexts.snapshot(context_id)
 
+    async def load_history(self, context_id: ContextId) -> None:
+        await self.contexts.load_history(context_id)
+
     async def current(self, context_id: ContextId) -> ContextState:
         return await self.contexts.current(context_id)
-
-    async def read_snapshot(
-        self, context_id: ContextId, after: ContextChangeCursor | None
-    ) -> ContextReadSnapshot:
-        return await self.contexts.read_snapshot(context_id, after)
 
     def resident_state(self, context_id: ContextId) -> ContextState:
         return self.contexts.resident_state(context_id)
@@ -172,13 +166,6 @@ class ContextHostRuntime:
         self, context_id: ContextId, position: LogPosition, *, limit: int
     ) -> MessageLogPage:
         return await self.contexts.read_after(context_id, position, limit=limit)
-
-    async def read_run_stream_after(
-        self, context_id: ContextId, position: LogPosition, *, limit: int
-    ) -> MessageLogPage:
-        return await self.contexts.read_run_stream_after(
-            context_id, position, limit=limit
-        )
 
     async def read_by_name(
         self,

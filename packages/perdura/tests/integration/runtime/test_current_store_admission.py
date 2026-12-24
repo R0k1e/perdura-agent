@@ -2,28 +2,20 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
-import sys
 from pathlib import Path
 
-import anyio
 import pytest
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_app import open_test_http_client
+from helpers.http_app import open_test_http_client, read_test_context_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.python_values import encoded_python_value
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
-    execute_python_turn,
     scripted_inference,
 )
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
-from helpers.subprocess_environment import subprocess_environment
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import (
@@ -49,6 +41,7 @@ from perdura.infra.persistence.message_log.generation_materialization import (
     materialize_current_message_log,
 )
 from perdura.infra.persistence.message_log.generation_upgrade import (
+    MESSAGE_LOG_MIGRATION_BASELINE,
     GenerationMigrator,
     build_generation_migrator_chain,
 )
@@ -61,9 +54,6 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lock import InstanceLockHolder
 from perdura.infra.runtime.process_scratch import ProcessScratch
-from perdura.infra.runtime.python_value_repository import (
-    FilesystemPythonValueRepository,
-)
 from perdura.kernel.actor.instance_state_contracts import (
     INSTANCE_PLUGIN_PACKAGE,
     INSTANCE_RESOURCE,
@@ -82,7 +72,6 @@ from perdura.kernel.messaging.definition_registry import MessageDefinitionRegist
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
-from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -135,7 +124,8 @@ async def test_fresh_store_is_already_at_the_release_revision(tmp_path: Path) ->
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "revision", (CURRENT_MESSAGE_LOG_GENERATION - 1, CURRENT_MESSAGE_LOG_GENERATION + 1)
+    "revision",
+    (MESSAGE_LOG_MIGRATION_BASELINE - 1, CURRENT_MESSAGE_LOG_GENERATION + 1),
 )
 async def test_a_revision_other_than_the_release_is_refused_without_a_source_write(
     tmp_path: Path,
@@ -161,10 +151,10 @@ pytestmark = [
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The local provider program only explicitly suspends; the child interpreter decodes values committed by the real current Host and reports JSON. Dynamic inputs are isolated fixture paths and encoded observation data.",
+    reason="The scripted provider only completes an inference; the test reads back what the real current Host committed. Dynamic inputs are isolated fixture paths.",
 )
 @pytest.mark.anyio
-async def test_frozen_current_context_is_admitted_and_its_values_survive_restart(
+async def test_frozen_current_context_is_admitted_and_survives_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -172,15 +162,12 @@ async def test_frozen_current_context_is_admitted_and_its_values_survive_restart
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    turn = execute_python_turn(
-        "Retain this pending Context for restart.", "await suspend()"
-    )
+    turn = "Retain this idle Context for restart."
     async with scripted_inference(root, monkeypatch, (turn,)) as inference:
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Retain the current Context conversation shape",
-                    args={},
+                    instructions="Retain the current Context conversation shape",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("current-store-restart"),
@@ -190,9 +177,10 @@ async def test_frozen_current_context_is_admitted_and_its_values_survive_restart
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(owner),
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the current Host retaining a complete pending Context",
+                predicate=lambda state: any(
+                    note.text == turn for note in state.code_runs.notes
+                ),
+                what="the current Host retaining a completed inference",
             )
         assert inference.request_count == 1
     before = {
@@ -202,8 +190,6 @@ async def test_frozen_current_context_is_admitted_and_its_values_survive_restart
     }
     await inspect_instance_store_generation(root)
     created_context_id = None
-    retained_arguments = None
-    retained_contract = None
     for path in sorted(root.rglob("domain.db")):
         scope = (
             MessageScope.INSTANCE
@@ -228,61 +214,25 @@ async def test_frozen_current_context_is_admitted_and_its_values_survive_restart
             content = ContentAddressedResourceStore(
                 context_resources_root(root, state.record.context_id)
             )
-            if state.record.goal == "Retain the current Context conversation shape":
+            if (
+                state.record.instructions
+                == "Retain the current Context conversation shape"
+            ):
                 created_context_id = state.record.context_id
-                signature = state.record.goal_signature
-                assert signature.arguments is not None
-                assert signature.return_contract is not None
-                values = FilesystemPythonValueRepository(path.parent)
-                retained_arguments = values.read(signature.arguments)
-                retained_contract = values.read(signature.return_contract)
-                assert retained_arguments == encoded_python_value({})
+                assert [note.text for note in state.code_runs.notes] == [turn]
+                assert not state.code_runs.pending
         assert all(content.verify(record) for record in resources)
     assert created_context_id is not None
-    assert retained_arguments is not None
-    assert retained_contract is not None
     assert {path: (root / path).read_bytes() for path in before} == before
 
     async with open_test_http_client(root) as client:
-        result = await client.contexts.result(SDKContextId(created_context_id))
-        assert isinstance(result, Success)
-        assert result.unwrap().status.value == "pending"
-
-    sandbox_home = tmp_path / "retained-values-home"
-    sandbox_home.mkdir()
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        decoded = await anyio.run_process(
-            [
-                sys.executable,
-                "-c",
-                "import json, os\n"
-                "from pydantic import TypeAdapter\n"
-                "from perdura.kernel.execution.python_value import PythonValueGraph\n"
-                "from perdura.infra.runtime.sandbox.python_value import "
-                "materialize_python_arguments, materialize_return_contract\n"
-                f"assert os.getpid() != {os.getpid()}\n"
-                f"arguments = PythonValueGraph(payload={retained_arguments.payload!r})\n"
-                f"contract = PythonValueGraph(payload={retained_contract.payload!r})\n"
-                "args = materialize_python_arguments(arguments)\n"
-                "adapter = materialize_return_contract(contract)\n"
-                "assert isinstance(adapter, TypeAdapter)\n"
-                "expected = {'current': ['retained', 1]}\n"
-                "value = json.loads(adapter.dump_json(adapter.validate_python(expected)))\n"
-                "print(json.dumps({'arguments': args, 'result': value}))\n",
-            ],
-            env=subprocess_environment(HOME=str(sandbox_home)),
-        )
-    assert json.loads(decoded.stdout) == {
-        "arguments": {},
-        "result": {"current": ["retained", 1]},
-    }
-    values = FilesystemPythonValueRepository(
-        context_store_root(root, created_context_id)
+        del client
+        retained = await read_test_context_state(root, created_context_id)
+    assert retained.record.instructions == (
+        "Retain the current Context conversation shape"
     )
-    assert signature.arguments is not None
-    assert signature.return_contract is not None
-    assert values.read(signature.arguments) == retained_arguments
-    assert values.read(signature.return_contract) == retained_contract
+    assert [note.text for note in retained.code_runs.notes] == [turn]
+    assert not retained.code_runs.pending
 
 
 @pytest.mark.anyio
@@ -374,7 +324,7 @@ async def test_readiness_upgrades_both_instance_and_context_stores(
                     context_id=context_id,
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
-                    goal="Fresh store",
+                    instructions="Fresh store",
                 ),
             )
         ),

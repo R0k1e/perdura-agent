@@ -1,17 +1,17 @@
 import type { ActivityItem } from "./activityLine";
 import { finalStops } from "./jobRecord";
 
-export type GoalReturn = Extract<ActivityItem, { kind: "goal_returned" }>;
+export type RunReturn = Extract<ActivityItem, { kind: "inference_returned" }>;
 
 export function isConversationReply(item: ActivityItem): boolean {
-  return item.kind === "goal_returned" && item.trigger === "message" && !item.produced;
+  return item.kind === "inference_returned" && item.trigger === "message" && !item.produced;
 }
 
 function objectKey(item: ActivityItem, stops: ReadonlySet<ActivityItem>): string | null {
   switch (item.kind) {
-    case "goal_returned": return isConversationReply(item) ? null : `run:${item.run_id}`;
-    // A Step the execution went on from is not a failure: only the Step it finally stopped on qualifies.
-    case "step_outcome": return stops.has(item) ? `run:${item.run_id}` : null;
+    case "inference_returned": return isConversationReply(item) ? null : `inference:${item.inference_id}`;
+    // A CodeRun the execution went on from is not a failure: only the CodeRun it finally stopped on qualifies.
+    case "code_run_outcome": return stops.has(item) ? `inference:${item.inference_id}` : null;
     case "result_submission": return `result:${item.result?.series_id ?? item.detail.result_id}`;
     case "interaction_request": return `request:${item.message_id}`;
     case "interaction_response": return `request:${item.request_message_id ?? item.message_id}`;

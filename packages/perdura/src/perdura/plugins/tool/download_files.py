@@ -23,10 +23,11 @@ from perdura.abi.execution.context import (
     FilesystemCreationPort,
     FilesystemDirectoryPort,
     FilesystemEntryPort,
+    FilesystemSourcePort,
     FilesystemTargetPort,
     StepKernelCtx,
 )
-from perdura.abi.execution.verified_route import VerifiedRoute
+from perdura.abi.execution.verified_route import FilesystemAdmission, VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.permission import (
     FilesystemObjectExtent,
@@ -105,6 +106,36 @@ def _same_directory(first: int, second: int) -> bool:
     return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
 
 
+class DownloadDestinationAuthority(Protocol):
+    """Prepare and revalidate the native directory used by a transfer."""
+
+    def prepare_filesystem_target(
+        self,
+        path: str,
+        *,
+        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
+        follow_final_symlink: bool = True,
+    ) -> FilesystemTargetPort: ...
+
+    def prepare_filesystem_creation(self, path: str) -> FilesystemCreationPort: ...
+
+    async def admit_filesystem(
+        self,
+        target: FilesystemSourcePort,
+        *,
+        required_access: FileAccess,
+        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
+    ) -> FilesystemAdmission: ...
+
+    def admit_filesystem_route(
+        self,
+        target: FilesystemSourcePort,
+        *,
+        required_access: FileAccess,
+        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
+    ) -> AbstractAsyncContextManager[VerifiedRoute]: ...
+
+
 @dataclass
 class DownloadDestination:
     """Preparation owns the ticket until an actual download takes its lease."""
@@ -117,7 +148,20 @@ class DownloadDestination:
     transferred: bool = False
 
     @classmethod
-    async def prepare(cls, path: str, ctx: StepKernelCtx) -> "DownloadDestination":
+    async def prepare(
+        cls, path: str, ctx: DownloadDestinationAuthority
+    ) -> "DownloadDestination":
+        try:
+            return await cls._prepare_once(path, ctx)
+        except FileExistsError:
+            # A concurrent download created the missing directory before this
+            # one admitted its creation; it is now reached as an existing target.
+            return await cls._prepare_once(path, ctx)
+
+    @classmethod
+    async def _prepare_once(
+        cls, path: str, ctx: DownloadDestinationAuthority
+    ) -> "DownloadDestination":
         directory = None
         creation = None
         try:
@@ -156,23 +200,43 @@ class DownloadDestination:
         """The aliases the destination was admitted with, for the operator's card."""
         return ((self.requirement, self.aliases),)
 
-    async def readmit(self, ctx: StepKernelCtx) -> FilesystemRefusalAliases:
+    async def readmit(
+        self, ctx: DownloadDestinationAuthority
+    ) -> FilesystemRefusalAliases:
         """Admit the destination again once the approval wait has ended."""
         entry = self.directory if self.directory is not None else self.creation
         if entry is None:
             raise ValueError("Download destination has no acquired source")
         try:
-            admission = await ctx.admit_filesystem(
-                entry,
-                required_access=FileAccess.READ_WRITE,
-                extent=FilesystemObjectExtent.DIRECTORY,
-            )
+            try:
+                admission = await ctx.admit_filesystem(
+                    entry,
+                    required_access=FileAccess.READ_WRITE,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                )
+            except FileExistsError:
+                if self.creation is None or entry is not self.creation:
+                    raise
+                # A concurrent download created the directory since this one
+                # was prepared; it is now reached as an existing target.
+                self.creation.close()
+                self.creation = None
+                self.directory = ctx.prepare_filesystem_target(
+                    self.path,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                    follow_final_symlink=False,
+                )
+                admission = await ctx.admit_filesystem(
+                    self.directory,
+                    required_access=FileAccess.READ_WRITE,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                )
         except BaseException:
             self.close()
             raise
         return ((self.requirement, admission.refusal_aliases),)
 
-    async def acquire(self, ctx: StepKernelCtx) -> "DownloadDirectory":
+    async def acquire(self, ctx: DownloadDestinationAuthority) -> "DownloadDirectory":
         if self.transferred:
             raise PermissionError("Download destination lease was already transferred")
         directory = self.directory
@@ -180,22 +244,32 @@ class DownloadDestination:
             creation = self.creation
             if creation is None:
                 raise ValueError("Download destination has no acquired source")
-            async with ctx.admit_filesystem_route(
-                creation,
-                required_access=FileAccess.READ_WRITE,
-                extent=FilesystemObjectExtent.DIRECTORY,
-            ) as route:
-                with creation.borrow_parent(route) as (parent, name):
-                    os.mkdir(name, 0o700, dir_fd=parent)
-                    descriptor = os.open(
-                        name,
-                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                        dir_fd=parent,
-                    )
-                    try:
-                        directory = creation.finish_creation(route, descriptor)
-                    finally:
-                        os.close(descriptor)
+            try:
+                async with ctx.admit_filesystem_route(
+                    creation,
+                    required_access=FileAccess.READ_WRITE,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                ) as route:
+                    with creation.borrow_parent(route) as (parent, name):
+                        os.mkdir(name, 0o700, dir_fd=parent)
+                        descriptor = os.open(
+                            name,
+                            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=parent,
+                        )
+                        try:
+                            directory = creation.finish_creation(route, descriptor)
+                        finally:
+                            os.close(descriptor)
+            except FileExistsError:
+                # A concurrent download created the directory after this one
+                # was prepared; it is reached as an existing directory, never
+                # through a final symlink, and admitted below.
+                directory = ctx.prepare_filesystem_target(
+                    self.path,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                    follow_final_symlink=False,
+                )
             self.directory = directory
         stack = ExitStack()
         try:

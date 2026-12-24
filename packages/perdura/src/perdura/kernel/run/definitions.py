@@ -5,22 +5,19 @@ from __future__ import annotations
 from functools import partial
 
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.change import CONTEXT_CHANGED
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
+)
 from perdura.kernel.context.scheduling.messages import (
     SCHEDULE_CANCELLED,
     SCHEDULE_REGISTERED,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.messages import (
-    WORK_WAIT_CONDITION_FAILED,
-    WORK_WAIT_REPLY_REFUSED,
-    WORK_WAIT_RESOLVED,
-)
-from perdura.kernel.execution.opening_brief import (
-    RUN_OPENING_BRIEF,
-)
 from perdura.kernel.execution.step_check_receipt import STEP_CHECK_RECEIPT
+from perdura.kernel.legacy.runs import run_position
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
@@ -34,14 +31,8 @@ from perdura.kernel.run.commands import (
     CancelRun,
     FailRun,
     PauseRun,
-    RecordStepExit,
     RecoverInterruptedStep,
     RunCommand,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.inbox_lane import (
-    pending_lane_from,
 )
 from perdura.kernel.run.messages import (
     RUN_CANCEL_REQUESTED,
@@ -56,12 +47,9 @@ from perdura.kernel.run.messages import (
     StepStarted,
 )
 from perdura.kernel.run.reducer import reduce_run_message
-from perdura.primitive.identities import CommandName, SchemaVersion
+from perdura.primitive.identities import CommandName
 from pydantic import BaseModel
 
-START_RUN = CommandName("run.start")
-START_STEP = CommandName("run.start_step")
-RECORD_STEP_EXIT = CommandName("run.record_step_exit")
 CANCEL_RUN = CommandName("run.cancel")
 PAUSE_RUN = CommandName("run.pause")
 FAIL_RUN = CommandName("run.fail")
@@ -73,7 +61,7 @@ def _authorize(data: BaseModel, state: BaseModel) -> bool:
         return False
     return (
         data.context_id == state.record.context_id
-        and state.run_position(data.run_id) is not None
+        and run_position(state, data.run_id) is not None
     )
 
 
@@ -83,7 +71,8 @@ def run_message_definitions() -> tuple[MessageDefinition, ...]:
             name=name,
             scope=MessageScope.CONTEXT,
             payload=payload,
-            schema_version=SchemaVersion(1),
+            schema_version=context_message_version(name),
+            migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(name),
             reducer=reduce_run_message,
         )
         for name, payload in (
@@ -98,7 +87,7 @@ def run_message_definitions() -> tuple[MessageDefinition, ...]:
 
 
 def run_command_definitions(
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
     *,
     message_definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[CommandDefinition, ...]:
@@ -112,38 +101,21 @@ def run_command_definitions(
             decision=partial(
                 decide_run_command,
                 execution_config=execution_config,
-                pending_lane=pending_lane_from(message_definitions),
                 message_definitions=message_definitions,
             ),
             emitted_message_names=(
                 message,
                 STEP_CHECK_RECEIPT,
-                WORK_WAIT_RESOLVED,
-                WORK_WAIT_REPLY_REFUSED,
                 SCHEDULE_CANCELLED,
                 SCHEDULE_REGISTERED,
                 CONTEXT_CHANGED,
             )
-            if model in (RecordStepExit, RecoverInterruptedStep)
-            else (
-                message,
-                WORK_WAIT_RESOLVED,
-                WORK_WAIT_REPLY_REFUSED,
-                WORK_WAIT_CONDITION_FAILED,
-                SCHEDULE_CANCELLED,
-                CONTEXT_CHANGED,
-            )
-            if model is StartStep
+            if model is RecoverInterruptedStep
             else (message, STEP_EXIT_RECORDED)
             if model in (FailRun, CancelRun)
-            else (message, RUN_OPENING_BRIEF)
-            if model is StartRun
             else (message,),
         )
         for name, model, message in (
-            (START_RUN, StartRun, RUN_STARTED),
-            (START_STEP, StartStep, STEP_STARTED),
-            (RECORD_STEP_EXIT, RecordStepExit, STEP_EXIT_RECORDED),
             (CANCEL_RUN, CancelRun, RUN_CANCEL_REQUESTED),
             (PAUSE_RUN, PauseRun, RUN_PAUSE_REQUESTED),
             (FAIL_RUN, FailRun, RUN_FAILED),

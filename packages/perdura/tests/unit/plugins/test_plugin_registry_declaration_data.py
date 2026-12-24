@@ -236,7 +236,7 @@ async def test_ports_share_their_declared_factory_within_one_runtime_owner(
                 ),
                 port_name=name,
                 context_id=None,
-                run_id=None,
+                inference_id=None,
                 request={},
             )
         )

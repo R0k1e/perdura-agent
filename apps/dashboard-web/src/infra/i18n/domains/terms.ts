@@ -15,10 +15,9 @@
 export const terms = {
   job: "A long-running piece of work. It has its own workspace, channels and abilities, and many Tasks run inside it.",
   task: "One execution inside a Job. It behaves like a function call — it takes arguments, returns a value, and ends.",
-  step: "One move a Task makes. Each move records what it changed, so you can read back one line at a time.",
   value: "A live Python object the agent is holding. It is released when the Task ends, though what it handed over stays.",
   handle: "An open resource — a file, a repository, a test runner. It has state, and it gets closed.",
-  function: "A function the agent wrote for itself inside this Task. It stays live and later Steps can call it.",
+  function: "A function the agent wrote for itself inside this Task. It stays live and later code can call it.",
   work_item:
     "One goal in the Task's own plan. It can wait on other goals, and it carries the condition that decides when it counts as done.",
   // The reader-facing word for TaskPhase (perdura-abi/execution/task_phase.py)
@@ -35,5 +34,5 @@ export const terms = {
     "Something you install into the Backend to add capabilities — grouped into surfaces such as tools, skills, or messages — that a Job or Task can use.",
 } as const;
 
-/** Exactly the eleven term keys authored above — nothing else may extend this. */
+/** Exactly the term keys authored above — nothing else may extend this. */
 export type TermKey = keyof typeof terms;

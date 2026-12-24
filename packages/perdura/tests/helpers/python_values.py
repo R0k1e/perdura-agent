@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
+from perdura.abi.plugin.resource import ResourceDigest
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.python_value import (
     PythonValueGraph,
@@ -58,19 +59,9 @@ class InMemoryPythonValueRepository:
             )
         return value
 
-    def prune(
-        self,
-        retained: frozenset[PythonValueRef],
-    ) -> tuple[PythonValueId, ...]:
-        retained_ids = {reference.python_value_id for reference in retained}
-        removed = tuple(
-            python_value_id
-            for python_value_id in self.values
-            if python_value_id not in retained_ids
-        )
-        for python_value_id in removed:
-            del self.values[python_value_id]
-        return removed
+    def discard(self, digests: frozenset[ResourceDigest]) -> tuple[ResourceDigest, ...]:
+        del digests
+        return ()
 
 
 def python_value_ref(owner: str, slot: str = "arguments") -> PythonValueRef:

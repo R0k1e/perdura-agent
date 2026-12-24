@@ -23,6 +23,7 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.settings_use_cases import SettingsUseCases
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import Command
@@ -143,9 +144,7 @@ class ContextAgentSecrets:
                         occurred_at=self._clock(),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=source.run(
-                                caller.run_id
-                            ).responsible_endpoint_id,
+                            endpoint_id=caller_endpoint(source, caller),
                         ),
                     ),
                 ),
@@ -225,7 +224,6 @@ class ContextAgentSecrets:
             receipt = await self._access.read_target_command_receipt(
                 caller, context_id, command_id
             )
-            # Preparation also checks the backend's original value fingerprint on retry.
             prepared = await self._settings.prepare_context_secret_batch(
                 context_id=context_id,
                 command_id=command_id,
@@ -253,12 +251,24 @@ class ContextAgentSecrets:
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(
                                 kind=MessageSourceKind.ENDPOINT,
-                                endpoint_id=source.run(
-                                    caller.run_id
-                                ).responsible_endpoint_id,
+                                endpoint_id=caller_endpoint(source, caller),
                             ),
                         ),
                     ),
                 )
-            await self._settings.finalize_secret_batch(prepared)
+            settled = await self._access.target(
+                caller, context_id, FileAccess.READ_WRITE
+            )
+            await self._settings.finalize_secret_batch(
+                prepared, before=target.record, after=settled.record
+            )
+            if all(
+                item.revision != prepared[0].revision
+                for item in settled.record.declarations.secret_bindings
+            ):
+                # Only a repeated write reaches this: its command committed
+                # another value, or a later write replaced it.
+                raise PermissionError(
+                    "The secret changed after this write; the given value is not stored"
+                )
             return OpaqueSecretRef(name=str(name))

@@ -1,6 +1,5 @@
 """Keep concurrent Context fixture turns on their actual goal scripts."""
 
-import json
 from collections import deque
 from collections.abc import Sequence
 
@@ -8,6 +7,7 @@ from helpers.queued_inference import (
     ProviderRequest,
     QueuedInferenceServer,
     ScriptedTurn,
+    instructed_with,
 )
 
 
@@ -22,8 +22,10 @@ class GoalRoutedInferenceServer(QueuedInferenceServer):
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
-        payload = json.dumps(request.payload)
+        marked = self._marked_answer(request.payload)
+        if marked is not None:
+            return marked
         for goal, turns in self._turns.items():
-            if goal in payload:
+            if instructed_with(request.payload, goal):
                 return turns.popleft() if turns else None
         return None

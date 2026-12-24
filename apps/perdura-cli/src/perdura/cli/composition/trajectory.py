@@ -9,13 +9,16 @@ import json
 import os
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
+import typer
 from anyio import to_thread
-from perdura.abi.context import ContextGoalStatus
+from perdura.abi.context import ContextExecutionStatus
+from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import OperationRecord, StepOperationOrigin
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.channel import (
@@ -29,12 +32,21 @@ from perdura.app.channel_use_cases import (
 from perdura.app.config.host_environment_defaults import (
     discover_host_environment_defaults,
 )
-from perdura.app.context_goal_projection import project_context_goal
+from perdura.cli.composition.trajectory_inferences import (
+    NativeMessages,
+    code_run_rows,
+    context_full_rows,
+    inference_rows,
+    operation_code_runs,
+    read_native_messages,
+    request_deviations,
+    work_item_rows,
+)
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.infra.config.paths import (
     PerduraPaths,
-    current_instance_selection,
     ensure_instance_dir,
+    resolve_perdura_paths,
 )
 from perdura.infra.diagnostics.archive import write_zip_exclusive
 from perdura.infra.persistence.context.layout import (
@@ -89,45 +101,56 @@ from perdura.kernel.communication.queries import (
     context_operator_channel,
     messages_for_channel,
 )
+from perdura.kernel.context.code_run_state import CodeRunRecord
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.goal_status import context_goal_status
-from perdura.kernel.context.python_value_retention import retained_python_value_refs
+from perdura.kernel.context.python_value_retention import text_value_refs
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueUnavailable,
 )
+from perdura.kernel.execution.step_decision import (
+    StepCompletionShape,
+    classify_step_completion,
+)
 from perdura.kernel.execution.usage import (
-    InferenceTotals,
     InferenceUsageRecord,
-    context_inference_totals,
     iter_inference_usage,
+    job_spend,
 )
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.instance.run_manifest import (
     RUN_MANIFEST_RECORDED_NAME,
     RunManifestRecorded,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.operation.file_paths import (
-    step_recorded_file_operations,
-)
-from perdura.kernel.resource.models import ResourceScope
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.recorded_prompt import (
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.step_prompt import (
     RecordedHistoryStep,
     recorded_run_history,
 )
+from perdura.kernel.legacy.steps import StepProjection
+from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.definition_installation import (
+    compose_effective_message_definition_registry,
+)
+from perdura.kernel.operation.file_paths import (
+    recorded_file_operations,
+)
+from perdura.kernel.resource.models import ResourceScope
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.vfs.policy.access_policy import FileOperationDirection
-from perdura.primitive.identities import ContextId, LogPosition, MessageId, OccurredAt
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+)
 from pydantic import BaseModel, ConfigDict
 
-TRAJECTORY_SCHEMA_VERSION = 1
+TRAJECTORY_SCHEMA_VERSION = 3
 _AGENT_PROMPT_SNAPSHOT_KEY = "agent_prompt_snapshot"
 _STEP_PROMPTS_MEMBER = "canonical/step_prompts.jsonl"
 _PROMPT_DEFINITIONS_MEMBER = "canonical/prompt_definitions.jsonl"
@@ -153,6 +176,15 @@ _SNAPSHOT_KEYS_COPIED_FROM_FRONT = (
     "capabilities",
 )
 
+CONTEXT_ID_OPTION = typer.Option(
+    ..., "--context-id", help="Context whose trajectory to export."
+)
+OUTPUT_OPTION = typer.Option(
+    None,
+    "--output",
+    help="Trajectory ZIP output path; defaults to perdura-trajectory.zip.",
+)
+
 
 def _json_line(value: object) -> bytes:
     return (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode(
@@ -160,12 +192,45 @@ def _json_line(value: object) -> bytes:
     )
 
 
-def _usage_payload(totals: InferenceTotals) -> dict[str, object]:
+def _step_deviations(records: Iterable[InferenceUsageRecord]) -> Counter[str]:
+    """Why requests of retired Steps needed another call or another answer."""
+
+    deviations: Counter[str] = Counter()
+    for record in records:
+        deviations.update(
+            attempt.cause or attempt.code.value for attempt in record.prior_attempts
+        )
+        error = record.operation.error
+        if record.completion is not None:
+            shape = classify_step_completion(record.completion, mode=StepMode.NORMAL)
+            if shape is not StepCompletionShape.EXECUTE:
+                deviations[shape.value] += 1
+        elif error is not None:
+            details = error.details if isinstance(error.details, dict) else {}
+            stated = details.get("completion_shape")
+            deviations[stated if isinstance(stated, str) else str(error.code)] += 1
+    return deviations
+
+
+def _usage_payload(
+    state: ContextState,
+    records: Iterable[InferenceUsageRecord],
+    request_deviation_counts: Mapping[str, int],
+) -> dict[str, object]:
+    spend = job_spend(state)
+    deviations = _step_deviations(records)
+    deviations.update(request_deviation_counts)
     return {
-        **totals.usage.model_dump(mode="json"),
-        "request_count": totals.request_count,
-        "step_count": totals.step_count,
-        "deviation_counts": totals.deviation_counts,
+        **spend.usage.model_dump(mode="json"),
+        "request_count": spend.model_calls,
+        "unmeasured_request_count": spend.unmeasured_calls,
+        "failed_requests": spend.failed.model_dump(mode="json"),
+        "step_count": sum(
+            step.terminal is not None for step in legacy_steps.retained_steps(state)
+        ),
+        "inference_count": len({turn.inference_id for turn in state.code_runs.turns}),
+        "code_run_count": len(state.code_runs.records),
+        "deviation_counts": dict(deviations),
     }
 
 
@@ -228,6 +293,10 @@ def _operation_step_id(operation: OperationRecord) -> str | None:
     return None
 
 
+def _code_run_id(record: CodeRunRecord | None) -> str | None:
+    return None if record is None else str(record.code_run_id)
+
+
 def _snapshot_copies(
     turn: Mapping[str, object] | None,
     front: Mapping[str, object],
@@ -286,17 +355,19 @@ def _prompt_members(
     lines: list[dict[str, object]] = []
     fronts: dict[str, object] = {}
     history = (
-        () if not state.steps else recorded_run_history(state.steps[-1].run_id, state)
+        ()
+        if not legacy_steps.retained_steps(state)
+        else recorded_run_history(legacy_steps.retained_steps(state)[-1].run_id, state)
     )
     for entry in history:
         step = entry.step
-        record = state.step_prompts.get(step.step_id)
+        record = legacy_steps.step_prompt(state, step.step_id)
         decision = state.operations.decision_of(step.step_id)
         definition_digest = None if record is None else record.definition_digest
         definition = (
             None
             if definition_digest is None
-            else state.prompt_definitions.get(definition_digest)
+            else legacy_steps.prompt_definition(state, definition_digest)
         )
         front = (
             None
@@ -438,16 +509,26 @@ def _as_float(value: object) -> float:
 
 
 def _chat_sort_key(entry: Mapping[str, object]) -> tuple[float, str]:
-    timestamp = entry.get("requested_at", entry.get("created_at"))
+    timestamp = next(
+        (
+            entry[key]
+            for key in ("requested_at", "created_at", "completed_at")
+            if entry.get(key) is not None
+        ),
+        None,
+    )
     tie = entry.get("operation_id") or entry.get("message_id") or ""
     return (_as_float(timestamp), str(tie))
 
 
-def _operation_record(operation: OperationRecord) -> dict[str, object]:
+def _operation_record(
+    operation: OperationRecord, code_run: CodeRunRecord | None
+) -> dict[str, object]:
     return {
         "operation_id": str(operation.operation_id),
         "context_id": str(operation.context_id),
         "step_id": _operation_step_id(operation),
+        "code_run_id": _code_run_id(code_run),
         "request": _operation_request(operation),
         "requested_at": float(operation.requested_at),
         "terminal_at": operation.terminal_at,
@@ -461,9 +542,11 @@ def _operation_record(operation: OperationRecord) -> dict[str, object]:
 def _merged_chat_entries(
     state: ContextState,
     channel_views: Sequence[ChannelMessageView],
-    operations: Sequence[OperationRecord],
-    completion_records: Sequence[dict[str, object]],
+    operations: Sequence[dict[str, object]],
+    answers: Sequence[dict[str, object]],
 ) -> list[dict[str, object]]:
+    """The conversation, what the model answered and what its code did."""
+
     channel_entries = [
         {
             "source": "channel",
@@ -478,29 +561,18 @@ def _merged_chat_entries(
     ]
     middle: list[dict[str, object]] = [
         *channel_entries,
-        *[_tagged(record, "assistant") for record in completion_records],
-        *[
-            _tagged(_operation_record(operation), "tool_call")
-            for operation in operations
-            if str(operation.request.name) != "model.infer"
-        ],
+        *[_tagged(answer, "assistant") for answer in answers],
+        *[_tagged(operation, "tool_call") for operation in operations],
     ]
     middle.sort(key=_chat_sort_key)
-    result = project_context_goal(state)
     return [
         {
-            "source": "context_goal",
+            "source": "context",
             "context_id": str(state.record.context_id),
-            "goal": state.record.goal,
+            "instructions": state.record.instructions,
             "title": state.record.title,
-            "arguments_excerpt": state.record.goal_signature.arguments_excerpt,
         },
         *middle,
-        *(
-            []
-            if result.status is ContextGoalStatus.PENDING
-            else [{"source": "context_result", **result.model_dump(mode="json")}]
-        ),
     ]
 
 
@@ -508,6 +580,7 @@ def _file_event(
     operation: OperationRecord,
     path: str,
     direction: FileOperationDirection,
+    code_run: CodeRunRecord | None = None,
 ) -> dict[str, object]:
     arguments = operation.request.arguments
     if not isinstance(arguments, dict):
@@ -522,6 +595,7 @@ def _file_event(
         "op": direction.value,
         "path": path,
         "step_id": step_id,
+        "code_run_id": _code_run_id(code_run),
         "context_id": str(operation.context_id),
         "operation_id": operation_id,
         "before_hash": None,
@@ -627,8 +701,8 @@ def _run_manifests_in_effect(
 
     A manifest holds from when its Host recorded it until the next one. The
     Context ran under the one holding at its creation and the one holding
-    when each of its Steps started; a manifest recorded after its last Step
-    configured nothing it did.
+    when each of its Steps and Inferences started; a manifest recorded after
+    the last of them configured nothing it did.
     """
 
     ordered = sorted(recorded, key=lambda item: float(item.recorded_at))
@@ -636,7 +710,12 @@ def _run_manifests_in_effect(
         float(instant)
         for instant in (
             state.record.creation_occurred_at,
-            *(step.started_at for step in state.steps),
+            *(step.started_at for step in legacy_steps.retained_steps(state)),
+            *(
+                turn.requested_at or turn.completed_at
+                for turn in state.code_runs.turns
+                if turn.turn == 0
+            ),
         )
         if instant is not None
     ]
@@ -662,7 +741,7 @@ async def _load_context_current_state(
     package_roots: PluginPackageRootStore,
     builtin_sources: tuple[CanonicalPluginPackage, ...],
     database_path: Path | None = None,
-) -> tuple[ContextState, EffectiveMessageDefinitionRegistry]:
+) -> tuple[ContextState, NativeMessages]:
     instance_definitions, _ = compose_effective_message_definition_registry(
         build_instance_message_definitions()
     )
@@ -731,19 +810,27 @@ async def _load_context_current_state(
                 definitions=current.definitions, presentations=current.presentations
             )
             await log.validate_typed_history()
-            return state, artifacts.message_definitions
+            return state, await read_native_messages(log, state)
         finally:
             await log.close()
 
 
 def _recorded_files(state: ContextState) -> list[dict[str, object]]:
     events: list[dict[str, object]] = []
-    for step in state.steps:
-        for operation, path, direction in step_recorded_file_operations(
-            state, step.step_id
+    for step in legacy_steps.retained_steps(state):
+        for operation, path, direction in recorded_file_operations(
+            state.operations.submitted_by_step(step.step_id)
         ):
             if direction is not None:
                 events.append(_file_event(operation, path, direction))
+    for record in state.code_runs.records:
+        if record.claim_id is None:
+            continue
+        for operation, path, direction in recorded_file_operations(
+            state.operations.of_code_run(record.claim_id)
+        ):
+            if direction is not None:
+                events.append(_file_event(operation, path, direction, record))
     return events
 
 
@@ -784,14 +871,14 @@ def _python_value_bodies_member(
     state: ContextState,
     context_root: Path | None,
 ) -> bytes:
-    """Each retained UTF-8 text body once, including Step output bodies."""
+    """Each long text body the Context indexed, once."""
 
     if context_root is None:
         return b""
     repository = FilesystemPythonValueRepository(context_root)
     rows: list[dict[str, object]] = []
     for reference in sorted(
-        retained_python_value_refs(state),
+        text_value_refs(state),
         key=lambda item: str(item.python_value_id),
     ):
         try:
@@ -821,17 +908,33 @@ def _compaction_marker(step: StepProjection) -> dict[str, object] | None:
     }
 
 
+def _is_complete(state: ContextState) -> bool:
+    """Whether nothing this Context started still runs, waits or is paused."""
+
+    return (
+        all(run.phase in SETTLED_RUN_PHASES for run in legacy_runs.retained_runs(state))
+        and not state.code_runs.pending
+        and context_execution_status(state)
+        in {ContextExecutionStatus.IDLE, ContextExecutionStatus.FAILED}
+    )
+
+
 def build_trajectory_files(
     *,
     state: ContextState,
     context_id: str,
     context_root: Path | None = None,
     run_manifests: Sequence[RecordedRunManifest] = (),
+    native: NativeMessages | None = None,
 ) -> tuple[dict[str, bytes], dict[str, object]]:
-    """Build canonical trajectory members from one recovered Context snapshot."""
+    """Build canonical trajectory members from one recovered Context snapshot.
+
+    `native` holds the bodies of the model requests and CodeRuns the snapshot
+    names; a Context without either needs none.
+    """
     if state.record.context_id != context_id:
         raise ValueError("Trajectory Context identity differs from the recovered store")
-    steps = state.steps
+    steps = legacy_steps.retained_steps(state)
     operations = list(state.operations.operations)
     operations.sort(
         key=lambda operation: (
@@ -865,6 +968,17 @@ def build_trajectory_files(
         for event in recorded_file_events
         if event["step_id"] is not None
     }
+    native = native or NativeMessages()
+    inferences = inference_rows(state, native)
+    code_runs = code_run_rows(
+        state,
+        native,
+        {
+            str(event["code_run_id"])
+            for event in recorded_file_events
+            if event["code_run_id"] is not None and event["op"] != "read"
+        },
+    )
     step_records = []
     for step in sorted(steps, key=lambda item: int(item.seq)):
         execution = step.execution
@@ -906,11 +1020,19 @@ def build_trajectory_files(
                 "compaction": _compaction_marker(step),
             }
         )
-    usage = _usage_payload(context_inference_totals(state, ContextId(context_id)))
-    exported_operations = [_operation_record(operation) for operation in operations]
+    usage = _usage_payload(
+        state,
+        usage_records.values(),
+        request_deviations(state, native),
+    )
+    committed_by: Mapping[OperationId, CodeRunRecord] = operation_code_runs(state)
+    exported_operations = [
+        _operation_record(operation, committed_by.get(operation.operation_id))
+        for operation in operations
+    ]
     context_projection = {
         "context_id": context_id,
-        "goal": state.record.goal,
+        "instructions": state.record.instructions,
         "title": state.record.title,
         "lifecycle": state.record.lifecycle.value,
         "paused": state.record.paused,
@@ -918,32 +1040,47 @@ def build_trajectory_files(
     }
     files: dict[str, bytes] = {
         "canonical/operations.jsonl": _jsonl(exported_operations),
-        "canonical/steps.jsonl": _jsonl(step_records),
-        "canonical/completions.jsonl": _jsonl(completion_records),
+        "canonical/inferences.jsonl": _jsonl(inferences),
+        "canonical/inference_prompts.jsonl": _jsonl(native.prompts),
+        "canonical/context_full.jsonl": _jsonl(context_full_rows(native)),
+        "canonical/code_runs.jsonl": _jsonl(code_runs),
+        "canonical/work_items.jsonl": _jsonl(work_item_rows(state)),
         "canonical/file_events.jsonl": _jsonl(recorded_file_events),
-        "canonical/prompts.jsonl": _jsonl(prompts),
         "canonical/context_budget_crossings.jsonl": _jsonl(
             [
                 crossing.model_dump(mode="json")
-                for crossing in state.conversation.context_budget_crossings
+                for crossing in legacy_steps.conversation_lineage(
+                    state
+                ).context_budget_crossings
             ]
         ),
         "canonical/context.json": _json_line(context_projection),
         "canonical/usage.json": _json_line(usage),
-        "canonical/result.json": _json_line(
-            project_context_goal(state).model_dump(mode="json")
-        ),
         "canonical/chat.jsonl": _jsonl(
             _merged_chat_entries(
                 state,
                 _channel_messages_oldest_first(state),
-                operations,
-                completion_records,
+                [
+                    exported
+                    for operation, exported in zip(
+                        operations, exported_operations, strict=True
+                    )
+                    if str(operation.request.name) != "model.infer"
+                ],
+                [*completion_records, *inferences],
             )
         ),
         _PYTHON_VALUE_BODIES_MEMBER: _python_value_bodies_member(state, context_root),
-        **_prompt_members(state),
     }
+    if steps or infer_operations:
+        # Only work recorded as Steps has these members: a reader that needs
+        # them fails on native work instead of reading it as no work.
+        files |= {
+            "canonical/steps.jsonl": _jsonl(step_records),
+            "canonical/completions.jsonl": _jsonl(completion_records),
+            "canonical/prompts.jsonl": _jsonl(prompts),
+            **_prompt_members(state),
+        }
     now = datetime.now(UTC).isoformat()
     manifest: dict[str, object] = {
         "format": "perdura.context-trajectory",
@@ -956,14 +1093,18 @@ def build_trajectory_files(
         "perdura_revision": os.environ.get("PERDURA_REVISION"),
         "exported_at": now,
         "lifecycle": state.record.lifecycle.value,
-        # Finished: the goal has its status and no execution is still under way.
-        "complete": context_goal_status(state) is not ContextGoalStatus.PENDING
-        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+        "complete": _is_complete(state),
         "redacted": False,
         "run_manifests": _run_manifests_in_effect(state, run_manifests),
         "data_sources": [
             "Context current state",
             "OperationRecord",
+            "Inference model requests (canonical/inferences.jsonl, "
+            "canonical/context_full.jsonl)",
+            "Inference prompts as sent, configured secrets masked "
+            "(canonical/inference_prompts.jsonl)",
+            "CodeRun submissions and settlements (canonical/code_runs.jsonl)",
+            "WorkItems and their result versions (canonical/work_items.jsonl)",
             "StepExecutionRecord",
             "AgentPromptSnapshot (canonical/step_prompts.jsonl, "
             "canonical/prompt_definitions.jsonl)",
@@ -978,6 +1119,22 @@ def build_trajectory_files(
             "provider/model identity is null when absent from persisted OperationRecord data",
             "retry attempt envelopes are not present in the current persisted OperationRecord schema",
             "MIME is unavailable for persisted file operations",
+            *(
+                (
+                    "the section versions of the prompt an Inference rendered "
+                    "were not persisted",
+                )
+                if inferences
+                else ()
+            ),
+            *(
+                (
+                    "the prompt of a model request whose prompt_message_id is null "
+                    "was not persisted",
+                )
+                if any(row["prompt_message_id"] is None for row in inferences)
+                else ()
+            ),
         ],
         "files": [
             {
@@ -1026,7 +1183,7 @@ def _export_current_files(
     lease = materialize_current_message_log(message_log_path, scratch=scratch)
     try:
         with lease.acquire() as current_log_path:
-            state, _definitions = anyio.run(
+            state, native = anyio.run(
                 functools.partial(
                     _load_context_current_state,
                     instance_dir,
@@ -1042,6 +1199,7 @@ def _export_current_files(
                 context_id=context_id,
                 context_root=context_root,
                 run_manifests=run_manifests,
+                native=native,
             )
             return files
     finally:
@@ -1120,19 +1278,14 @@ def run_trajectory_export(
     return 0
 
 
-def trajectory_export_selected(
-    *,
-    context_id: str,
-    output: Path | None,
+def trajectory_command(
+    context_id: str = CONTEXT_ID_OPTION,
+    output: Path | None = OUTPUT_OPTION,
 ) -> int:
-    selection = current_instance_selection()
-    if selection is None:
-        raise RuntimeError("CLI Instance selection is unavailable")
+    """Write one non-overwriting Perdura-native Context trajectory ZIP."""
     return run_trajectory_export(
-        paths=selection.paths,
-        context_id=context_id,
-        output=output,
+        paths=resolve_perdura_paths(), context_id=context_id, output=output
     )
 
 
-__all__ = ["run_trajectory_export", "trajectory_export_selected"]
+__all__ = ["run_trajectory_export", "trajectory_command"]

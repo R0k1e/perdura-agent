@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-inference-authority"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the approved v7 Runtime refactor and retire its old Run execution authority. Freeze each native Inference's input, model, configuration reference and request permission facts at admission; old Runs remain available as historical records during lifecycle conversion."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 code refactor, removing retired execution mechanisms and corresponding tests, and delivering to the temporary test branch, including migration of native Inference authority from Run."
+
+[change.contract]
+version = 1
+approved_base = "aca183400e8d989158a8f4fc947d634b13ff4321" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A native Inference owns its immutable admission authority under its existing inference identity; native execution obtains model, resolved configuration and request flags from that authority."
+acceptance = ["A single atomic Context admission establishes the exact Inference identity, input and continuation origin, model, content-addressed configuration, request flags, responsible endpoint and permission goal epoch before provider dispatch; repeated source admission cannot create a second authority.", "Native inference, CodeRun and operation consumers read the admitted authority; subscription callbacks retain their recorded permission restriction and concurrent CodeRun limits remain effective.", "Earlier Step and Run history remains readable using explicit historical identities. Upgrade of an existing native admission uses only its exact persisted input and inference facts and the frozen configuration reference, with conservative lost-configuration handling and no provider replay.", "Host restart, model or configuration changes, permission changes, concurrent code, Maintenance continuation and source-message identity are validated at the actual native boundary. The final Run lifecycle retirement follows this authority conversion."]
+
+[change.contract.autonomy]
+allowed = ["Add a typed, indexed native Inference admission fact and current-state persistence using existing content-addressed configurations", "Replace native inference and code permission/model/configuration authority reads, preserve legacy history and adjacent migrations", "Update the directly corresponding tests and architecture declaration"]
+requires_confirmation = ["Changing recorded historical facts, unrelated external contracts or permission policy beyond the approved v7 plan", "Reopening an accepted architecture decision outside the approved retirement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Establish the single native admission record and exact identity in the Context admission transaction, use its frozen authority in native consumers, materialize and migrate the typed projection without raw runtime reads, and verify native and historical recovery evidence."

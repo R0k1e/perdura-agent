@@ -64,7 +64,7 @@ class _FrozenMetadataPayload(RootModel[JsonValue]):
 
 _METADATA_BEFORE_TITLE_SOURCE = _FrozenMetadataPayload.model_validate_json(
     '{"context_id":"test-context","parent_context_id":"root","layer":"workspace",'
-    '"title":"Test Context","goal":"Exercise the Context message store format",'
+    '"title":"Test Context","instructions":"Exercise the Context message store format",'
     '"lifecycle":"open","revision":0,"responsible_endpoint_id":null,'
     '"opened_message_id":null,"provisioning_message_id":null}'
 )
@@ -151,7 +151,7 @@ def _initial_context_state() -> ContextState:
             parent_context_id=ContextId("root"),
             layer=AgentRole.WORKSPACE,
             title="Test Context",
-            goal="Exercise the Context message store format",
+            instructions="Exercise the Context message store format",
         ),
     )
 

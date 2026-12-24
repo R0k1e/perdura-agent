@@ -105,7 +105,7 @@ try {
     await workItemNode.click();
     await page.waitForFunction(({ contextId, workItemId }) => {
       const preview = JSON.parse(new URL(window.location.href).searchParams.get("preview") ?? "null");
-      return preview?.target.connectionId === "local" && preview.target.contextId === contextId && preview.target.runId === null && preview.focus.kind === "work_item" && preview.focus.workItemId === workItemId;
+      return preview?.target.connectionId === "local" && preview.target.contextId === contextId && preview.target.inferenceId === null && preview.focus.kind === "work_item" && preview.focus.workItemId === workItemId;
     }, { contextId, workItemId });
     const previewUrl = new URL(page.url());
     previewUrl.searchParams.delete("preview");
@@ -113,8 +113,8 @@ try {
     const dialog = page.getByRole("dialog");
     await dialog.waitFor();
     if (await dialog.locator("pre, details").count() !== 0) throw new Error("Plan review must stay a summary");
-    await dialog.locator(".records-step").first().click();
-    await page.locator(".step-detail .code-block").first().waitFor();
+    await dialog.locator(".records-code-run").first().click();
+    await page.locator(".code-run-detail .code-block").first().waitFor();
     // The removed raw plan inspector no longer owns Message evidence. An
     // incoming Message URL shows the workspace and opens its conversation in
     // the chat column at the exact Channel/Message.

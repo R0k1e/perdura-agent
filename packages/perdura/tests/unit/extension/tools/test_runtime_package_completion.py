@@ -72,7 +72,6 @@ from perdura.infra.runtime.execution.task_environment_registry import (
 from perdura.infra.runtime.sandbox.shell_runtime_ports import ShellRuntimeServices
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.directives import RunActivation
@@ -207,7 +206,6 @@ def _execution_plan(
         return compiler(
             activation=RunActivation(
                 run=run,
-                goal_signature=ContextGoalSignature(),
                 attempt=AttemptOrdinal(1),
                 settings=settings,
                 file_policy=policy,
@@ -401,7 +399,7 @@ async def test_package_submission_keeps_exact_context_run_and_native_completion(
             context_id=context.context_id,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Install one package",
+            instructions="Install one package",
         )
     )
     context.live_permissions = ContextLivePermissions(context.context_id, permissions)
@@ -483,7 +481,7 @@ async def test_package_command_uses_the_exact_run_environment_and_owner_pair(
             context_id=context.context_id,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Read the installed environment",
+            instructions="Read the installed environment",
         )
     )
     context.live_permissions = ContextLivePermissions(context.context_id, permissions)
@@ -609,7 +607,7 @@ async def _completed_command(command, action, tmp_path, process_registry, reques
             context_id=context.context_id,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Install one package",
+            instructions="Install one package",
         )
     )
     context.live_permissions = ContextLivePermissions(context.context_id, permissions)

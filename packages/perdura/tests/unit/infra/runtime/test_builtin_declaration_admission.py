@@ -240,3 +240,52 @@ def test_a_matching_or_absent_shipped_set_logs_nothing(tmp_path: Path) -> None:
             prepare_builtin_plugin_declarations(store, packages, workers=3)
             outcomes.append(_log_levels(packages, store))
     assert outcomes == [[], []]
+
+
+def test_a_core_plugin_takes_only_its_shipped_document_and_is_never_admitted(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "primitives"
+    (source / "dev.perdura").mkdir(parents=True)
+    (source / "dev.perdura" / "plugin.py").write_text(
+        "def register(ctx):\n    return None\n"
+    )
+    (source / "plugin.json").write_text(
+        json.dumps(
+            {
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": "primitives",
+                "version": "1.0.0",
+                "description": "A core declaration fixture",
+                "extensions": {
+                    "dev.perdura": {
+                        "abi": 1,
+                        "entrypoint": "dev.perdura/plugin.py:register",
+                    }
+                },
+            }
+        )
+    )
+    packages = (build_canonical_source_package(source),)
+    admitted: list[PluginContentDigest] = []
+
+    def validate(
+        target: ValidationTarget, *, content_digest: PluginContentDigest
+    ) -> PluginValidationResult:
+        del target
+        admitted.append(content_digest)
+        return _document(content_digest)
+
+    shipped = tmp_path / "shipped"
+    shipped.mkdir()
+    with InstanceCache.open(tmp_path / "cache") as cache:
+        store = _store(cache, validate, shipped=shipped)
+        with pytest.raises(ValueError, match="shipped declaration document"):
+            prepare_builtin_plugin_declarations(store, packages)
+        _ship(shipped, packages)
+        prepare_builtin_plugin_declarations(store, packages)
+        report = store.declarations.report(
+            package.content_digest for package in packages
+        )
+    assert admitted == []
+    assert report.count(DeclarationSource.SHIPPED) == 1

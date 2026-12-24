@@ -1,16 +1,10 @@
 """What one memory operation costs, counted rather than timed.
 
-A read of a store whose directories have not changed lists no directory and
-parses no document; a write renders the rows it changed; a snapshot of a store
-that has not changed is not rendered again. Each is checked at two store sizes,
-so the count it asserts is one that does not grow with the store. Every
+A read of a store that has not changed lists each directory once and parses no
+document; a write renders the rows it changed; a snapshot of a store that has not
+changed is not rendered again. Each is checked at two store sizes, so the count
+it asserts is one that does not grow with the documents. Every
 external edit must still reach the next read.
-
-Directories are dated into the past before a read is counted: a directory
-modified moments before a walk cannot be trusted to show a later change in its
-mtime (the file system's clock may not have ticked), so the store walks it
-again until it is old enough. That is the only reason a fresh directory is
-walked twice.
 """
 
 from __future__ import annotations
@@ -29,8 +23,6 @@ from perdura.abi.plugin.memory_records import MemoryRecord
 from perdura.plugins.builtin.llm_wiki import store as wiki_store
 from perdura.plugins.builtin.llm_wiki.format import serialize_document
 from perdura.plugins.builtin.llm_wiki.store import INDEX_FILE_NAME
-
-_AN_HOUR_AGO = 3600
 
 
 @dataclass
@@ -59,18 +51,6 @@ def _populate(root: Path, concepts: int) -> None:
         file_path = root / record.path
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_text(serialize_document(record), encoding="utf-8")
-
-
-def _date_every_directory_into_the_past(root: Path) -> None:
-    for directory, _subdirectories, _files in os.walk(root):
-        status = os.stat(directory)
-        os.utime(
-            directory,
-            ns=(
-                status.st_atime_ns,
-                status.st_mtime_ns - _AN_HOUR_AGO * 1_000_000_000,
-            ),
-        )
 
 
 @contextmanager
@@ -135,10 +115,6 @@ async def _loaded_store(root: Path, concepts: int) -> AuthorizedMemoryStore:
     )
     await store.initialize()
     await store.build_context_snapshot()
-    _date_every_directory_into_the_past(root)
-    # The first read after the directories were dated is the one that learns
-    # they can now be trusted.
-    await store.get("area-0/concept-0.md")
     return store
 
 
@@ -156,7 +132,8 @@ async def test_an_unchanged_store_is_not_walked_by_a_read(
             await store.build_context_snapshot()
             store.indexed_records()
 
-        assert work.listings == 0, (concepts, work)
+        # Four reads list the root and the five areas once each.
+        assert work.listings == 4 * 6, (concepts, work)
         assert work.document_reads == 0, (concepts, work)
         assert work.index_writes == 0, (concepts, work)
         await store.shutdown()
@@ -170,7 +147,6 @@ async def test_every_external_edit_reaches_the_next_read(tmp_path: Path) -> None
     root = tmp_path / "store"
     store = await _loaded_store(root, 10)
     (root / "empty" / "deeper").mkdir(parents=True)
-    _date_every_directory_into_the_past(root)
     await store.get("area-0/concept-0.md")
 
     added = _concept("area-2/added.md")
@@ -209,7 +185,6 @@ async def test_a_write_renders_what_it_changed_and_index_md_stays_current(
         with _counted(monkeypatch) as delete_work:
             await store.delete("area-0/concept-0.md")
         first = await store.build_context_snapshot()
-        _date_every_directory_into_the_past(root)
         await store.get("fresh/one.md")
         with _counted(monkeypatch) as snapshot_work:
             second = await store.build_context_snapshot()

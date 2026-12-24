@@ -40,7 +40,7 @@ from perdura.plugins.builtin.llm_wiki.memory_driver import (
     WriteMemoryTool,
 )
 from perdura.plugins.builtin.llm_wiki.store import INDEX_FILE_NAME
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 
 
 class _SandboxContextBase:
@@ -75,17 +75,6 @@ class _SandboxContextBase:
         del tool_name
         yield None
 
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: object,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, args, result, duration_ms, error
-
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         self.tool_outcome_reports.append(report)
 
@@ -106,6 +95,7 @@ class _MemoryKernelContext:
     ) -> None:
         self.context_id = context_id
         self.run_id = run_id
+        self.operation_id = OperationId("memory-call")
         # Root first: the writer is its own workspace root here.
         self.context_lineage = (context_id,)
         self.workspace_context_id = None
@@ -240,9 +230,9 @@ async def _write_concept(
     name = path if path.endswith(".md") else f"{path}.md"
     return await _write_tool(context)(
         name,
-        MemoryConceptType.INSIGHT,
-        title,
         content,
+        type=MemoryConceptType.INSIGHT,
+        title=title,
         description=description,
         tags=tags,
     )

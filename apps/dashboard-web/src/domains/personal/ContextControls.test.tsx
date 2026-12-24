@@ -15,7 +15,7 @@ async function observe(check: () => void) {
 
 afterEach(() => vi.unstubAllGlobals());
 
-const target = { connectionId: "remote", contextId: "owner", runId: null };
+const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
 
 it("retries an uncertain pause with the same revision and intent, then resumes the Context", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,7 +30,7 @@ it("retries an uncertain pause with the same revision and intent, then resumes t
       status = url.endsWith(":pause") ? "paused" : "working";
       revision += 1;
     }
-    return Response.json({ context_id: "owner", control_revision: revision, status, goal_status: "pending" });
+    return Response.json({ context_id: "owner", control_revision: revision, status });
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); const root = createRoot(container);
@@ -55,7 +55,7 @@ it("retries an uncertain pause with the same revision and intent, then resumes t
 it("keeps a delayed control bound to its original Context across navigation", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   let settle: ((response: Response) => void) | undefined;
-  const original = { context_id: "owner", control_revision: 4, status: "working", goal_status: "pending" };
+  const original = { context_id: "owner", control_revision: 4, status: "working" };
   const successor = { ...original, context_id: "other" };
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === "POST") return new Promise<Response>((resolve) => { settle = resolve; });
@@ -90,7 +90,7 @@ it("leaves exact execution records read-only", async () => {
   const fetch = vi.fn(); vi.stubGlobal("fetch", createDashboardTestFetch(fetch));
   const client = new QueryClient(); const container = document.createElement("div"); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextControls api={createApiClient("https://remote.example")} target={{ ...target, runId: "recorded" }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextControls api={createApiClient("https://remote.example")} target={{ ...target, inferenceId: "recorded" }} /></QueryClientProvider>));
     expect(container.childElementCount).toBe(0);
     expect(fetch).toHaveBeenCalledTimes(0);
   } finally { await act(async () => root.unmount()); client.clear(); }

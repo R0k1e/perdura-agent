@@ -12,12 +12,8 @@ def test_sandbox_start_profile_exposes_complete_zero_default_snapshot() -> None:
         "bootstrap_entry_ms": 0.0,
         "pre_main_ms": 0.0,
         "module_import_ms": 0.0,
-        "zmq_init_ms": 0.0,
-        "dealer_connect_ms": 0.0,
-        "connected_send_ms": 0.0,
         "spawn_ms": 0.0,
         "connected_wait_ms": 0.0,
-        "ready_send_ms": 0.0,
         "ready_wait_ms": 0.0,
     }
 
@@ -27,12 +23,8 @@ def test_sandbox_start_profile_preserves_observed_timings() -> None:
         bootstrap_entry_ms=1.0,
         pre_main_ms=2.0,
         module_import_ms=3.0,
-        zmq_init_ms=4.0,
-        dealer_connect_ms=5.0,
-        connected_send_ms=6.0,
         spawn_ms=7.0,
         connected_wait_ms=8.0,
-        ready_send_ms=9.0,
         ready_wait_ms=10.0,
     )
 
@@ -40,12 +32,8 @@ def test_sandbox_start_profile_preserves_observed_timings() -> None:
         1.0,
         2.0,
         3.0,
-        4.0,
-        5.0,
-        6.0,
         7.0,
         8.0,
-        9.0,
         10.0,
     )
 

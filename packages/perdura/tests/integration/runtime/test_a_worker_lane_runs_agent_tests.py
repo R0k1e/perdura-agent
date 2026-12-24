@@ -10,19 +10,25 @@ from __future__ import annotations
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import (
     LANE_UNSTREAMED_MODEL_ID,
     LaneHost,
     WorkerHostLane,
 )
-from helpers.queued_inference import SCRIPTED_MODEL_ID, execute_python_turn
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.sdk import (
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     ContextLifecycle,
     IdempotencyKey,
@@ -31,16 +37,18 @@ from returns.result import Success
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
-_RETURN_STREAMED = execute_python_turn("Returning.", "return 'streamed'")
-_RETURN_UNSTREAMED = execute_python_turn("Returning.", "return 'unstreamed'")
-_NEVER_ASKED = execute_python_turn("Never asked for.", "return 'unreached'")
+_RETURN_STREAMED = execute_python_turn("Returning.", return_expression("'streamed'"))
+_RETURN_UNSTREAMED = execute_python_turn(
+    "Returning.", return_expression("'unstreamed'")
+)
+_NEVER_ASKED = execute_python_turn("Never asked for.", return_expression("'unreached'"))
 
 
-async def _run(host: LaneHost, task: str, model_id: str) -> ContextCompletionReport:
+async def _run(host: LaneHost, task: str, model_id: str) -> RunOutcome:
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal=task,
+                instructions=task,
                 spec=ContextCreateSpec(
                     model_id=model_id,
                     mcp_servers=(),
@@ -49,8 +57,8 @@ async def _run(host: LaneHost, task: str, model_id: str) -> ContextCompletionRep
             idempotency_key=IdempotencyKey(f"worker-lane-run:{task}"),
         )
         assert isinstance(created, Success), created
-        result = await wait_for_context_completion(
-            host.sdk, ContextId(created.unwrap().context_id)
+        result = await wait_for_store_completion(
+            host.store_root, ContextId(created.unwrap().context_id)
         )
     assert isinstance(result, Success), result
     return result.unwrap()
@@ -79,10 +87,12 @@ async def test_agent_tests_share_one_lane_host_until_one_leaves_its_turns(
         streamed = await _run(
             first, "a lane test on the default model", SCRIPTED_MODEL_ID
         )
-        assert streamed.status is ContextGoalStatus.RETURNED, streamed.error
+        assert streamed.status is RunOutcomeStatus.RETURNED, streamed.error
         assert streamed.output == "streamed"
-        assert inference.request_count == 1
-        assert [_asked_to_stream(p) for p in inference.received_payloads] == [True]
+        assert inference.request_count == 2
+        assert [_asked_to_stream(p) for p in inference.received_payloads] == [True] * (
+            2
+        )
     finally:
         await lane.finish_test()
 
@@ -92,10 +102,12 @@ async def test_agent_tests_share_one_lane_host_until_one_leaves_its_turns(
         unstreamed = await _run(
             second, "a lane test on the unstreamed model", LANE_UNSTREAMED_MODEL_ID
         )
-        assert unstreamed.status is ContextGoalStatus.RETURNED, unstreamed.error
+        assert unstreamed.status is RunOutcomeStatus.RETURNED, unstreamed.error
         assert unstreamed.output == "unstreamed"
-        assert inference.request_count == 1, "each test counts its own script"
-        assert [_asked_to_stream(p) for p in inference.received_payloads] == [False]
+        assert inference.request_count == 2, "each test counts its own script"
+        assert [_asked_to_stream(p) for p in inference.received_payloads] == [False] * (
+            2
+        )
         # The provider is written before a Host starts, under the exclusive
         # Instance lock; one Host serving both tests is one provider write.
         assert second.app is first.app, "both tests ran on one Host"
@@ -110,7 +122,7 @@ async def test_agent_tests_share_one_lane_host_until_one_leaves_its_turns(
         assert third.app is first.app
         inference.load((_RETURN_STREAMED, _NEVER_ASKED))
         leaving = await _run(third, "a lane test that leaves a turn", SCRIPTED_MODEL_ID)
-        assert leaving.status is ContextGoalStatus.RETURNED, leaving.error
+        assert leaving.status is RunOutcomeStatus.RETURNED, leaving.error
         assert await _lifecycle(third, unstreamed.context_id) is (
             ContextLifecycle.CLOSED
         ), "the second test's Context was closed at its finish"
@@ -128,6 +140,6 @@ async def test_agent_tests_share_one_lane_host_until_one_leaves_its_turns(
         assert inference.unserved_turns == 0, "the next Host starts with no script"
         inference.load((_RETURN_STREAMED,))
         after = await _run(fourth, "a lane test after a retirement", SCRIPTED_MODEL_ID)
-        assert after.status is ContextGoalStatus.RETURNED, after.error
+        assert after.status is RunOutcomeStatus.RETURNED, after.error
     finally:
         await lane.finish_test()

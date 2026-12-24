@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import json
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -12,10 +12,8 @@ from perdura.infra.runtime.execution.long_text_spill import (
 )
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
-    python_value_dir,
 )
 from perdura.kernel.execution.long_text import collect_long_text_refs
-from perdura.kernel.execution.python_value import PythonValueSlot
 from perdura.primitive.identities import OccurredAt
 from perdura.primitive.text import (
     MAILBOX_ITEM_TEXT_CHAR_LIMIT,
@@ -137,7 +135,8 @@ def test_resolve_states_an_unavailable_body(tmp_path: Path) -> None:
     spilled = spill_json_value(text, repository=repository, created_at=OccurredAt(1.0))
     marker = parse_long_text_marker(spilled)
     assert marker is not None
-    repository.prune(frozenset())
+    assert marker.long_text.ref.digest is not None
+    repository.discard(frozenset({marker.long_text.ref.digest}))
 
     resolved = resolve_json_value(spilled, repository=repository)
 
@@ -151,17 +150,16 @@ def test_resolve_states_an_unavailable_body(tmp_path: Path) -> None:
     assert "PythonValueUnavailable" in reason
 
 
-def test_a_content_hash_identity_uses_the_long_text_slot(tmp_path: Path) -> None:
+def test_a_long_text_body_is_named_by_its_content(tmp_path: Path) -> None:
     repository = _repository(tmp_path)
     text = "s" * (OBSERVATION_TEXT_CHAR_LIMIT + 1)
-    spilled = spill_json_value(text, repository=repository, created_at=OccurredAt(1.0))
-    marker = parse_long_text_marker(spilled)
-    assert marker is not None
-    manifest = json.loads(
-        (python_value_dir(tmp_path, marker.long_text.ref) / "manifest.json").read_text(
-            encoding="utf-8"
-        )
+    first = parse_long_text_marker(
+        spill_json_value(text, repository=repository, created_at=OccurredAt(1.0))
     )
+    second = parse_long_text_marker(
+        spill_json_value(text, repository=repository, created_at=OccurredAt(2.0))
+    )
+    assert first is not None and second is not None
 
-    assert manifest["slot"] == PythonValueSlot.LONG_TEXT.value
-    assert manifest["producer"]["kind"] == "text_content"
+    assert first.long_text.ref == second.long_text.ref
+    assert first.long_text.ref.digest == sha256(text.encode("utf-8")).hexdigest()

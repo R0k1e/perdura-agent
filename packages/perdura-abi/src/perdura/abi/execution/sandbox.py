@@ -1,12 +1,11 @@
 """Sandbox-boundary Protocol contracts (the sandbox ABI).
 
-Defines the structural Protocols for the sandbox boundary: subprocess surface,
-ZMQ hub, and execution context. These are cross-boundary contracts: the kernel
+Defines the structural Protocols for the sandbox boundary: subprocess surface
+and execution context. These are cross-boundary contracts: the kernel
 depends on them, and the concrete sandbox adapter under
 ``perdura.infra.runtime.sandbox`` implements them.
 
 Interfaces:
-  IZmqHub          -- ZMQ communication hub surface injected into SandboxProcess
   ISandboxCtx      -- sandbox execution context injected into Tool.setup()
 """
 
@@ -20,10 +19,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
-from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
+from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.execution.syscall import SandboxSyscallReply, SandboxSyscallRequest
 from perdura.abi.plugin.capability import (
     AccessScope,
@@ -40,7 +39,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 if TYPE_CHECKING:
     from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-    from perdura.abi.tool.handle import BaseHandle
 
 
 class OnSyscallCallback(Protocol):
@@ -55,7 +53,7 @@ class OnSyscallCallback(Protocol):
         self,
         *,
         step_id: StepId,
-        deadline_at: OccurredAt,
+        deadline_at: OccurredAt | None,
         writes: tuple[CapturedFileWrite, ...],
     ) -> None:
         """Land already-resolved write-capture entries carried on this message.
@@ -74,6 +72,11 @@ class OnSyscallCallback(Protocol):
         opts out of the early-carry optimization and loses nothing: every such
         write still lands with the Step's `exec_result`.
         """
+
+    async def record_source_reads(
+        self, *, step_id: StepId, captured: CapturedSourceReads
+    ) -> None:
+        """Record the versions of the files a CodeRun read."""
 
 
 class SyscallHandlerStepAbort(Exception):
@@ -644,76 +647,9 @@ class SandboxStartProfile(BaseModel, frozen=True):
     bootstrap_entry_ms: float = 0.0
     pre_main_ms: float = 0.0
     module_import_ms: float = 0.0
-    zmq_init_ms: float = 0.0
-    dealer_connect_ms: float = 0.0
-    connected_send_ms: float = 0.0
     spawn_ms: float = 0.0
     connected_wait_ms: float = 0.0
-    ready_send_ms: float = 0.0
     ready_wait_ms: float = 0.0
-
-
-class IZmqEndpoint(Protocol):
-    """Narrow ZMQ surface injected into Agent/TaskIO.
-
-    Exposes only send/await operations — NOT register/unregister.
-    Agents should not be able to unregister other Agents' ZMQ handlers.
-
-    Process-boundary invariant: ZMQHub is shared across parent and child Agents.
-    Sharing the full IZmqHub would let any Agent call unregister(other_task_id),
-    breaking another Agent's ZMQ channel.  IZmqEndpoint exposes only the subset
-    an Agent legitimately needs.  SandboxProcess still receives the full IZmqHub
-    because it must register/unregister on sandbox start/stop.
-    Rejected: per-Agent ZMQHub instance — prohibitively expensive; ZMQ sockets
-    must be multiplexed at the hub level.
-    """
-
-    cmd_addr: str
-    evt_addr: str
-
-    async def ensure_started(self) -> None: ...
-
-    async def await_connected(self, task_id: str, timeout: float) -> dict[str, Any]: ...
-
-    async def await_ready(self, task_id: str, timeout: float) -> dict[str, Any]: ...
-
-    async def send_to(
-        self,
-        task_id: str,
-        msg: dict[str, Any],
-        *,
-        deadline: LocalDeadline,
-    ) -> None: ...
-
-
-class SandboxPeerCapability(BaseModel):
-    """Private transport identity for exactly one live sandbox registration."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
-
-    token: str = Field(
-        repr=False, min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]{43}$"
-    )
-
-
-class IZmqHub(IZmqEndpoint, Protocol):
-    """Full ZMQ communication hub surface injected into SandboxProcess.
-
-    Extends IZmqEndpoint with lifecycle (stop) and handler registration
-    methods needed by SandboxProcess to own its own ZMQ channel lifetime.
-    """
-
-    async def stop(self) -> None: ...
-
-    def register(
-        self, task_id: str, handler: Callable[[dict[str, Any]], None]
-    ) -> SandboxPeerCapability: ...
-
-    def unregister(self, task_id: str) -> None: ...
-
-    def probe_peer_addressable(self, task_id: str) -> None:
-        """Raise unless the channel can still route to this task's peer."""
-        ...
 
 
 class ISandboxCtx(Protocol):
@@ -757,22 +693,10 @@ class ISandboxCtx(Protocol):
         """The configured user timezone for the owning agent scope."""
         ...
 
-    @property
-    def execution_mode(self) -> str:
-        """Whether this context is an Agent Step or a managed Code program."""
-        ...
-
     async def sys_call(
         self, op: str, args: dict[str, Any] | None = None
     ) -> SandboxBoundaryValue:
         """The one kernel-crossing verb — a named one-shot kernel op."""
-        ...
-
-    def export_python_value(
-        self,
-        value: object,
-    ) -> PythonValueTransfer:
-        """Export one runtime value graph for Host admission before a syscall."""
         ...
 
     def value_excerpt(self, value: object) -> str:
@@ -791,27 +715,6 @@ class ISandboxCtx(Protocol):
         """Materialize one Host-projected runtime value graph."""
         ...
 
-    def restore_local_handle(self, reference: HandleResultRef) -> BaseHandle:
-        """Bind a Host-returned local identity to the sandbox's declared Handle."""
-        ...
-
-    def record_suspend_request(self, *, timeout_seconds: float | None = None) -> None:
-        """Record that this step asked to park, before the signal is raised.
-
-        SuspendSignal is a BaseException travelling through the Agent's own
-        frames, and Agent code may legally catch it. The verdict is therefore
-        recorded here, where nothing the Agent writes can reach it.
-        """
-        ...
-
-    def mark_work_item_started(self, item_id: str) -> None:
-        """Record a successful ``work.start`` for this live Step."""
-        ...
-
-    def mark_work_item_terminal(self, item_id: str) -> None:
-        """Record a successful terminal WorkItem transition for this Step."""
-        ...
-
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         """Seed this-Task create grounding for a Host kernel write.
 
@@ -819,16 +722,6 @@ class ISandboxCtx(Protocol):
         saw a create. After a successful ``memory.write_entry``, the tool
         registers the after-content hash so a same-Task ``Path.write_text``
         on that absolute path is grounded.
-        """
-        ...
-
-    def visible_message(self, message_id: str) -> object | None:
-        """The object this Step binds for one committed Message id.
-
-        A Mailbox item under ``me.mailbox``, or ``me.task`` for the Task's own
-        ``task.created`` record; None outside an Agent Step or when no bound
-        view holds the id. It reads what the Step already binds and performs
-        no syscall.
         """
         ...
 

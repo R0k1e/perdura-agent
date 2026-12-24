@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 from helpers.context_completion import wait_for_context_completion
 from helpers.conversation_runs import converse, run_steps
+from helpers.execution_path import native_execution
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     execute_python_turn,
+    return_expression,
     scripted_inference,
     written_report_return,
 )
@@ -23,6 +25,11 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = pytest.mark.contract_family("runtime.files")
 
@@ -67,6 +74,10 @@ for name, original in [("crlf", b"one\\r\\ntwo\\r\\n"), ("binary", b"\\xff\\xfe\
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The queued probe writes and reads fixed binary fixtures, checks an outside byte version change, and writes a JSON observation; it launches no process or dependency acquisition.",
+)
 async def test_python_read_then_edit_keeps_known_versions_and_refuses_unknown_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -101,7 +112,8 @@ for name, original in [("crlf", b"before\\r\\n"), ("binary", b"\\xff\\x00")]:
     posix.close(descriptor)
     observed = path.read_bytes()
 (Path(me.workspace) / "created.bin").write_bytes(b"created without a read")
-return True""",
+"""
+    + return_expression("True"),
 )
 
 _LATER_EXECUTION = execute_python_turn(
@@ -119,6 +131,10 @@ for name in ("crlf", "binary", "created"):
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The queued probes read and overwrite fixed fixture files across recovered residency and report the resulting bytes; they launch no process or dependency acquisition.",
+)
 async def test_python_read_grounds_a_later_execution_after_residency_is_restored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -136,14 +152,17 @@ async def test_python_read_grounds_a_later_execution_after_residency_is_restored
             host, first.context_id, "Continue by editing the observed files."
         )
         resumed_steps = await run_steps(host, first.context_id, resumed_run)
-        assert [step["status"] for step in resumed_steps] == ["completed"]
+        assert [step.status for step in resumed_steps] == ["succeeded"]
         completed = await wait_for_context_completion(
             host.sdk, SDKContextId(first.context_id)
         )
         assert isinstance(completed, Success), completed
-        assert completed.unwrap().execution_error is None
+        assert completed.unwrap().error is None
         report = await read_written_json_object(
-            store_root, context_id, context="restored byte version report", step_index=1
+            store_root,
+            context_id,
+            context="restored byte version report",
+            step_index=None if native_execution() else 1,
         )
     assert report["crlf"] == b"after restore\r\n".hex()
     assert report["binary"] == b"after restore\r\n".hex()
@@ -189,6 +208,10 @@ report = {"refusal": refusal, "unobserved": unobserved.read_bytes().hex(), "obse
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The queued probes create fixed files and a symlink, call show, retarget the symlink, and report the write refusal; they launch no process or dependency acquisition.",
+)
 async def test_show_alias_retarget_does_not_transfer_a_canonical_byte_observation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -207,7 +230,6 @@ async def test_show_alias_retarget_does_not_transfer_a_canonical_byte_observatio
             store_root,
             ContextId(completed.context_id),
             context="show alias byte identity",
-            step_index=1,
         )
     assert report["refusal"] == "PermissionError"
     assert report["unobserved"] == b"identical bytes".hex()

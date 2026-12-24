@@ -6,8 +6,9 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
-from helpers.grounded_work_prelude import grounded_programs
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import (
     wait_for_context_state,
 )
@@ -16,15 +17,14 @@ from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.search_configuration import configure_search
 from perdura.abi.execution.interaction_mode import RunInteractionMode
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -47,7 +47,7 @@ _REPORT = "model-permission-observation: "
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The search probe imports json and reports the fixed permission attempt; its dynamic ending is only a literal suspend or return, and its interpolated report prefix is string data rather than a dependency acquisition request.",
+    reason="The search probe imports json and reports the fixed permission attempt; its dynamic ending is only a literal final value, and its interpolated report prefix is string data rather than a dependency acquisition request.",
 )
 @pytest.mark.anyio
 @pytest.mark.parametrize(
@@ -64,10 +64,10 @@ async def test_configured_model_search_uses_no_object_approval_card(
     probe = execute_python_turn(
         "Search with the configured provider and report its public result.",
         "import json\n"
-        'handle = await web.search("permission disclosure probe", timeout=10)\n'
-        "result = await handle.get()\n"
+        'handle = web.search("permission disclosure probe", timeout=10)\n'
+        "result = await handle\n"
         f"await me.dashboard.send({_REPORT!r} + json.dumps(result))\n"
-        "return True",
+        + return_expression("True"),
     )
     store = tmp_path / "instance"
     async with scripted_inference(
@@ -95,7 +95,7 @@ async def test_configured_model_search_uses_no_object_approval_card(
             ) as client:
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Observe the model permission boundary",
+                        instructions="Observe the model permission boundary",
                         spec=ContextCreateSpec(
                             model_id=selected.model_id,
                             mcp_servers=[],
@@ -109,12 +109,10 @@ async def test_configured_model_search_uses_no_object_approval_card(
                 await wait_for_context_state(
                     state,
                     context_id=str(owner),
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and all(
-                        run.phase in {*SETTLED_RUN_PHASES, RunPhase.WAITING}
-                        for run in snapshot.runs
-                    ),
-                    what="the real Agent reporting its model permission failure",
+                    predicate=lambda snapshot: bool(snapshot.code_runs.admissions)
+                    and snapshot.code_runs.active_inference() is None
+                    and not snapshot.code_runs.pending,
+                    what="the real Agent reporting its model search result",
                 )
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),
@@ -162,27 +160,22 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    retry = execute_python_turn(
-        "Start the configured search and wait for its actual result.",
-        'search_handle = await web.search("approved private failure", timeout=30)\n'
-        "await scenario_work.wait(search_handle)\nawait suspend()",
-    )
-    collect = execute_python_turn(
-        "Read the actual failed Handle and report its public failure.",
+    search = execute_python_turn(
+        "Run the configured search and report its public failure.",
         "import json\n"
-        "try:\n    await search_handle.get()\n"
+        'try:\n    await web.search("approved private failure", timeout=30)\n'
         "except OperationFailed as error:\n"
         '    report = {"wire": error.error.model_dump(mode="json"), '
         '"text": str(error), "representation": repr(error)}\n'
         f"    await me.dashboard.send({_REPORT!r} + json.dumps(report))\n"
         'else:\n    raise RuntimeError("The refused provider answered successfully")\n'
-        "await scenario_work.cancel()\nreturn report",
+        + return_expression("True"),
     )
     store = tmp_path / "instance"
     async with scripted_inference(
         store,
         monkeypatch,
-        grounded_programs(retry, collect),
+        (search,),
         provider="responses",
         api_key_env="GLOBAL_API_KEY",  # pragma: allowlist secret
         model_name="gpt-5.4",
@@ -260,7 +253,7 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
             ) as client:
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Observe an approved model search failure",
+                        instructions="Observe an approved model search failure",
                         spec=ContextCreateSpec(
                             model_id=selected.model_id,
                             mcp_servers=[],
@@ -279,8 +272,8 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
                     history_path = (
                         f"/ui-api/v1/contexts/{owner}/channels/{channel}/messages"
                     )
-                    completion = await wait_for_context_completion(
-                        client, SdkContextId(created.unwrap().context_id)
+                    completion = await wait_for_store_completion(
+                        store, SdkContextId(created.unwrap().context_id)
                     )
                     assert isinstance(completion, Success), completion
                     history = await http.get(history_path)

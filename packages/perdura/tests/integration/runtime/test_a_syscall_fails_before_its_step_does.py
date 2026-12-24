@@ -1,16 +1,12 @@
-"""A web.request start returns inside INLINE; get() parks on a stalled origin.
+"""A web.request start returns at once while its origin stalls.
 
-SYSCALL-GUARD-002/003/005 used `web.fetch` as the production EXTERNAL HTTP
-stall. After `web.request` became a Handle, start is INLINE and HTTP runs in
-the background. These runs prove that Handle contract through one real Run
-against the public host.
+SYSCALL-GUARD-002/003 used `web.fetch` as the production EXTERNAL HTTP stall.
+After `web.request` became a Handle, the call submits and HTTP runs in the
+background. This Run proves that Handle contract against the public host.
 
 The one test double is the LLM provider endpoint and the origin the Web tool
 reaches: both are true external edges. The origin never answers, which is what
-The one test double is the LLM provider endpoint and the origin the Web tool
-reaches: both are true external edges. The origin never answers, which is what
-a stalled request is. One Host serves two Runs against that origin: one Step
-starts two requests and goes on, and one reads a request before it is ready.
+a stalled request is. One Step starts two requests and goes on.
 """
 
 from __future__ import annotations
@@ -26,12 +22,12 @@ import pytest
 import yaml
 from helpers.http_app import (
     open_test_http_client,
-    read_test_context_step_context,
     read_test_context_steps,
 )
 from helpers.queued_inference import (
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -65,9 +61,6 @@ _STEP_DEADLINE_SECONDS = 25
 
 _ORIGIN_HOST = "0.0.0.0"
 
-# The deleted EXTERNAL stall sentence. Start must not emit it; uncaught get()
-# fails its own Step after the five-second settle.
-_STOPPED_SENTENCE = "stopped after 20 s"
 _OPEN_BUILTIN_PLUGIN_PACKAGE_SNAPSHOT = (
     application_host.open_builtin_plugin_package_snapshot
 )
@@ -124,31 +117,6 @@ class _StallingOrigin:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit a fixed GET against the fixture stalling origin using its integer port and await its handle; the generated program contains no shell or installer operation.",
-)
-def _uncaught_stall_program(port: int) -> ExecutePythonTurn:
-    """Let uncaught get() end its own Step after the five-second settle."""
-
-    return execute_python_turn(
-        "Starting a stalled request and reading it before it is ready.",
-        f"""handle = await web.request(
-    "GET",
-    "http://{_ORIGIN_HOST}:{port}/stall",
-    timeout=30,
-)
-await handle.get()""",
-    )
-
-
-_RETURN_CONSTANT_PROGRAM = execute_python_turn(
-    "Returning after the Step that failed.",
-    """await handle.cancel()
-return {"observed": True}""",
-)
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
     reason="Emit two fixed fixture GET requests using the integer origin port, read skill.list, and write a JSON observation report; no process launch or package installation is generated.",
 )
 def _too_late_program(port: int) -> ExecutePythonTurn:
@@ -156,20 +124,20 @@ def _too_late_program(port: int) -> ExecutePythonTurn:
 
     return execute_python_turn(
         "Starting two stalled requests, then reading state.",
-        f"""first = await web.request(
+        f"""first = web.request(
     "GET",
     "http://{_ORIGIN_HOST}:{port}/stall",
     timeout=30,
 )
-second = await web.request(
+second = web.request(
     "GET",
     "http://{_ORIGIN_HOST}:{port}/stall",
     timeout=30,
 )
 later = await skill.list()
 report = {{
-    "first": type(first).__name__,
-    "second": type(second).__name__,
+    "first": type(await first.handle()).__name__,
+    "second": type(await second.handle()).__name__,
     "later_ran": later is not None,
 }}
 from pathlib import Path
@@ -179,7 +147,8 @@ import json
 )
 await first.cancel()
 await second.cancel()
-return True""",
+"""
+        + return_expression("True"),
     )
 
 
@@ -193,9 +162,7 @@ def _set_step_deadline(store_root: Path, seconds: int) -> None:
         else None
     ) or {}
     runtime = overlay.setdefault("runtime", {})
-    runtime.setdefault("step_execution", {})["runtime_operation_timeout_seconds"] = (
-        seconds
-    )
+    runtime.setdefault("execution", {})["runtime_operation_timeout_seconds"] = seconds
     config_path.write_text(yaml.safe_dump(overlay, sort_keys=True), encoding="utf-8")
 
 
@@ -233,43 +200,10 @@ async def _two_runs(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
                     ),
                     context="two-start run output",
                 )
-
-        store_root = root / "uncaught" / "instance"
-        store_root.mkdir(parents=True, exist_ok=True)
-        async with scripted_inference(
-            store_root,
-            monkeypatch,
-            (_uncaught_stall_program(origin.port), _RETURN_CONSTANT_PROGRAM),
-        ):
-            _set_step_deadline(store_root, _STEP_DEADLINE_SECONDS)
-            async with open_test_http_client(store_root) as client:
-                uncaught = await execute_agent_program(
-                    client,
-                    "let a stalled read end its own Step",
-                )
-                uncaught_steps = await read_test_context_steps(
-                    store_root, uncaught.context_id
-                )
-                assert uncaught_steps, "the uncaught get() Step must have been recorded"
-                uncaught_context = await read_test_context_step_context(
-                    store_root,
-                    uncaught.context_id,
-                    uncaught_steps[0].step_id,
-                )
-                assert uncaught_context.mailbox_items is not None
     return {
         "two_starts": {
             "report": report,
             "step_errors": two_start_errors,
-        },
-        "uncaught": {
-            "output": uncaught.output,
-            "error": None if uncaught.error is None else repr(uncaught.error),
-            "first_step_error": uncaught_steps[0].error,
-            "first_step_mailbox": "\n".join(
-                item.message.model_dump_json()
-                for item in uncaught_context.mailbox_items
-            ),
         },
     }
 
@@ -322,22 +256,3 @@ async def test_a_call_made_too_late_is_refused_before_it_starts(
     assert report["first"] == "WebRequestHandle", report
     assert report["second"] == "WebRequestHandle", report
     assert report["later_ran"] is True, report
-
-
-@pytest.mark.anyio
-async def test_an_uncaught_stop_states_one_sentence_on_the_step_report(
-    module_temp_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """SYSCALL-GUARD-005: uncaught get() fails its own Step after the settle."""
-
-    run = await _run(module_temp_root, monkeypatch, "uncaught")
-
-    assert run["output"] == {"observed": True}, run["error"]
-    first_step_error = run["first_step_error"]
-    assert first_step_error is not None, run
-    assert isinstance(first_step_error, str)
-    assert _STOPPED_SENTENCE not in first_step_error
-    stated = run["first_step_mailbox"]
-    assert isinstance(stated, str)
-    assert _STOPPED_SENTENCE not in stated, stated

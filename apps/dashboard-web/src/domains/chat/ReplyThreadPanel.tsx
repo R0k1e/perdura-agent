@@ -1,6 +1,6 @@
 import { Cluster, Grid } from "@/primitives/StyleUtilities";
 import type { InteractionContext } from "./InteractionCards";
-import type { DashboardStepRefOutput } from "@/generated/ui/schemas";
+import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import { useState, type FormEvent } from "react";
 import { ArrowClockwise, ArrowUp } from "@phosphor-icons/react";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
@@ -28,8 +28,8 @@ export function ReplyThreadPanel({
   state,
   interactionContext,
   canReply,
-  onJumpToOriginatingStep,
-  onJumpToReceivingStep,
+  onJumpToOriginatingCodeRun,
+  onOpenReceivingInference,
   onJumpToWorkItem,
   onJumpToSenderFile,
   onJumpToSenderContext,
@@ -40,10 +40,10 @@ export function ReplyThreadPanel({
   state: ReplyThreadPanelState;
   interactionContext?: InteractionContext;
   canReply: boolean;
-  onJumpToOriginatingStep?: (step: DashboardStepRefOutput) => void;
-  onJumpToReceivingStep?: (step: DashboardStepRefOutput) => void;
+  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
+  onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardStepRefOutput, workdirPath: string) => void;
+  onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;
   onOpenReplyThread?: (messageId: string) => void;
   onReplyMessage?: (event: ChannelChatEventViewModel) => void;
@@ -124,8 +124,8 @@ export function ReplyThreadPanel({
                 canReply={canReply}
                 events={[root]}
                 interactionContext={interactionContext}
-                onJumpToOriginatingStep={onJumpToOriginatingStep}
-                onJumpToReceivingStep={onJumpToReceivingStep}
+                onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
+                onOpenReceivingInference={onOpenReceivingInference}
                 onJumpToWorkItem={onJumpToWorkItem}
                 onJumpToSenderFile={onJumpToSenderFile}
                 onJumpToSenderContext={onJumpToSenderContext}
@@ -144,8 +144,8 @@ export function ReplyThreadPanel({
                   canReply={canReply}
                   events={replies}
                   interactionContext={interactionContext}
-                  onJumpToOriginatingStep={onJumpToOriginatingStep}
-                  onJumpToReceivingStep={onJumpToReceivingStep}
+                  onJumpToOriginatingCodeRun={onJumpToOriginatingCodeRun}
+                  onOpenReceivingInference={onOpenReceivingInference}
                   onJumpToWorkItem={onJumpToWorkItem}
                   onJumpToSenderFile={onJumpToSenderFile}
                   onJumpToSenderContext={onJumpToSenderContext}

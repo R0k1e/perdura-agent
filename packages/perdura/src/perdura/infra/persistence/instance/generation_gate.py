@@ -26,6 +26,7 @@ from perdura.infra.persistence.instance.store_layout import (
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
     instance_cache_root,
     instance_message_log_path,
+    instance_plugin_python_root,
     instance_superseded_root,
     instance_task_environments_root,
 )
@@ -44,18 +45,23 @@ from perdura.infra.persistence.message_log.schema import (
     readonly_uri,
     validate_store_at_generation,
 )
-from perdura.infra.telemetry.trace_store import TRACE_DATABASE_NAME
+from perdura.infra.telemetry.runtime_diagnostics import (
+    LEGACY_RUNTIME_DIAGNOSTIC_DATABASE_NAME,
+    LEGACY_TRACE_DATABASE_NAME,
+)
 from perdura.kernel.actor.instance_state_contracts import INSTANCE_PARTITION_CONTRACTS
 from perdura.kernel.context.current_state import (
-    CONTEXT_HISTORY_PARTITIONS,
-    assemble_current_context_state,
+    admit_context_metadata,
+    metadata_only_partitions,
 )
 from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from pydantic import BaseModel, ConfigDict
 
 _INSTANCE_LOG_RELATIVE_PATH = instance_message_log_path(Path())
-_OBSERVATION_DATABASE_NAMES = frozenset({TRACE_DATABASE_NAME})
+_OBSERVATION_DATABASE_NAMES = frozenset(
+    {LEGACY_RUNTIME_DIAGNOSTIC_DATABASE_NAME, LEGACY_TRACE_DATABASE_NAME}
+)
 _LEGACY_FILE_NAMES = frozenset(
     {
         ".view_state.json",
@@ -325,12 +331,14 @@ def _inspect_instance_store_generation(
             database_path=database_path,
             violations=violations,
             superseded=superseded,
+            damaged=diagnostics,
         )
     if violations or superseded:
         raise_store_refusal(instance_root, violations, superseded)
     if diagnostics:
         logger.warning(
-            "inspect_instance_store_generation: retained archive diagnostics; "
+            "inspect_instance_store_generation: damaged Context stores; only "
+            "these Contexts are unavailable; "
             "instance_root={!r} diagnostics={!r}",
             str(instance_root),
             tuple(
@@ -346,7 +354,13 @@ def _inspect_instance_store_generation(
         instance_root=instance_root,
         instance_log_path=instance_log_path,
         instance_log_exists=instance_log_path.is_file(),
-        context_roots=tuple(sorted(context_roots, key=str)),
+        context_roots=tuple(
+            sorted(
+                context_roots
+                - {(instance_root / item.relative_path).parent for item in diagnostics},
+                key=str,
+            )
+        ),
         diagnostics=tuple(diagnostics),
     )
 
@@ -467,6 +481,7 @@ def _runtime_content_roots(instance_root: Path, directory: Path) -> tuple[Path, 
             instance_superseded_root(instance_root),
             instance_task_environments_root(instance_root),
             instance_cache_root(instance_root),
+            instance_plugin_python_root(instance_root),
         )
     if is_context_store_directory(instance_root, directory):
         return context_runtime_content_roots(directory)
@@ -585,7 +600,15 @@ def _validate_domain_database(
     database_path: Path,
     violations: list[InstanceStoreViolation],
     superseded: list[SupersededStore],
+    damaged: list[InstanceStoreViolation],
 ) -> None:
+    """Check one store: another format refuses the Instance, damage does not.
+
+    A Context store of this release's format whose content does not read makes
+    only its own Context unavailable, so it is reported and left as it is.
+    """
+
+    is_context = _direct_context_root(instance_root, relative_path) is not None
     metadata = database_path.stat(follow_symlinks=False)
     if database_path.is_symlink() or not stat.S_ISREG(metadata.st_mode):
         violations.append(
@@ -595,6 +618,9 @@ def _validate_domain_database(
                 reason="domain database must be a regular non-symlink file",
             )
         )
+        return
+    if is_context and metadata.st_size == 0:
+        damaged.append(_invalid_message_log(relative_path, "the store is empty"))
         return
     try:
         generation_plan = plan_message_log_generation(database_path)
@@ -610,13 +636,13 @@ def _validate_domain_database(
                 if relative_path == _INSTANCE_LOG_RELATIVE_PATH
                 else MessageScope.CONTEXT
             )
-            # A Context store is admitted by its current state; its history is
-            # checked when an owner loads it.
+            # A Context store is admitted by its sealed root and its metadata;
+            # its other partitions are decoded when its owner opens.
             materialization = read_current_state_on(
                 connection,
                 path=database_path,
                 scope=scope,
-                omitted_partitions=CONTEXT_HISTORY_PARTITIONS
+                omitted_partitions=metadata_only_partitions()
                 if scope is MessageScope.CONTEXT
                 else (),
             )
@@ -628,7 +654,7 @@ def _validate_domain_database(
                 for record in materialization.records:
                     declarations[record.partition].decode_record(record)
             else:
-                assemble_current_context_state(materialization)
+                admit_context_metadata(materialization)
     except MessageLogGenerationMaterializationRejected as error:
         store = superseded_store(
             instance_root=instance_root,
@@ -645,14 +671,23 @@ def _validate_domain_database(
                 reason=str(error),
             )
         )
-    except (ActorStateUpgradeFailed, LegacyRuntimeStateDetected, ValueError) as error:
-        violations.append(
-            InstanceStoreViolation(
-                relative_path=relative_path,
-                kind=InstanceStoreViolationKind.INVALID_MESSAGE_LOG,
-                reason=str(error),
-            )
+    except LegacyRuntimeStateDetected as error:
+        unreadable = isinstance(error.__cause__, sqlite3.DatabaseError)
+        (damaged if is_context and unreadable else violations).append(
+            _invalid_message_log(relative_path, str(error))
         )
+    except (ActorStateUpgradeFailed, ValueError, sqlite3.DatabaseError) as error:
+        (damaged if is_context else violations).append(
+            _invalid_message_log(relative_path, str(error))
+        )
+
+
+def _invalid_message_log(relative_path: Path, reason: str) -> InstanceStoreViolation:
+    return InstanceStoreViolation(
+        relative_path=relative_path,
+        kind=InstanceStoreViolationKind.INVALID_MESSAGE_LOG,
+        reason=reason,
+    )
 
 
 def _relative_error_path(instance_root: Path, error: OSError) -> Path:

@@ -21,8 +21,8 @@ from perdura.kernel.instance.context_provisioning_definitions import (
     ProvisionContext,
 )
 from perdura.kernel.instance.definition_core import core_command_definitions
-from perdura.kernel.instance.definitions import instance_message_definitions
 from perdura.kernel.instance.settings_models import InstanceSettingsState
+from perdura.kernel.instance.transitions import apply_instance_fact
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -45,7 +45,7 @@ def _root_intent(
         layer=AgentRole.PERSONAL,
         operation_id=operation_id or OperationId("root-op"),
         title="Personal",
-        goal=goal,
+        instructions=goal,
         initial_responsible=responsible_descriptor(context_id),
         initial_declarations=ContextDeclarations(),
         parent_endpoint=None,
@@ -74,8 +74,7 @@ def test_provisioning_commits_one_context_intent_before_store_readiness() -> Non
     assert fact.meta.name == CONTEXT_PROVISIONING
     assert fact.meta.at == command.occurred_at
     assert fact.data == intent
-    messages = {str(item.name): item for item in instance_message_definitions()}
-    provisioned = messages[str(CONTEXT_PROVISIONING)].reducer(state, fact)
+    provisioned = apply_instance_fact(state, fact)
     assert provisioned.contexts.personal_context_id == intent.context_id
     entry = provisioned.contexts.entries[0]
     assert entry.intent == intent
@@ -90,9 +89,11 @@ def test_context_goal_is_required_but_may_be_empty() -> None:
         ContextDirectory(), intent, MessageId("empty-goal-intent")
     )
 
-    assert directory.entries[0].intent.goal == ""
+    assert directory.entries[0].intent.instructions == ""
     with pytest.raises(ValidationError):
-        ContextProvisioningIntent.model_validate(intent.model_dump(exclude={"goal"}))
+        ContextProvisioningIntent.model_validate(
+            intent.model_dump(exclude={"instructions"})
+        )
 
 
 @given(st.lists(st.integers(min_value=0, max_value=5), max_size=12))
@@ -137,7 +138,7 @@ def test_a_context_identity_cannot_be_reused_by_another_operation() -> None:
         layer=AgentRole.WORKSPACE,
         operation_id=OperationId("child-op"),
         title="Child",
-        goal="Research",
+        instructions="Research",
         initial_responsible=responsible_descriptor(child_id),
         initial_declarations=ContextDeclarations(),
         parent_endpoint=responsible_descriptor(root.context_id),
@@ -153,7 +154,7 @@ def test_a_context_identity_cannot_be_reused_by_another_operation() -> None:
 
 def test_provisioning_refuses_a_whitespace_goal() -> None:
     intent = _root_intent(goal=" ")
-    with pytest.raises(ValueError, match="goal"):
+    with pytest.raises(ValueError, match="instructions"):
         _definitions()[str(PROVISION_CONTEXT)].decision(
             ProvisionContext(
                 intent=intent,

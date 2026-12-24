@@ -37,11 +37,11 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.contracts.dashboard.activity import (
+    DashboardWorkActivityCodeRun,
     DashboardWorkActivityCreationEvidence,
     DashboardWorkActivityFilter,
     DashboardWorkActivityKind,
     DashboardWorkActivityResultSubmission,
-    DashboardWorkActivityStep,
 )
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
@@ -57,10 +57,8 @@ from perdura.kernel.context.work.messages import WORK_COMPLETED
 from perdura.kernel.context.work.models import (
     WorkCompleted,
     WorkResultVersion,
-    WorkWaitResolved,
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkState
-from perdura.kernel.context.work.wait import WorkWaitWakeReason
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     StepOutput,
@@ -74,14 +72,12 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.run.admission_wait_facts import admission_wait_id
 from perdura.kernel.run.commands import RunReturn
 from perdura.kernel.run.messages import (
     STEP_EXIT_RECORDED,
     STEP_STARTED,
     StepExitRecorded,
     StepStarted,
-    WaitResolutionAtAdmission,
 )
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.projections import StepProjection
@@ -232,7 +228,7 @@ class IndexedFacts:
                 parent_context_id=None,
                 layer=self.layer,
                 title="Work",
-                goal="Goal",
+                instructions="Goal",
                 opened_message_id=self.opened,
             ),
             log_position=self.high_water,
@@ -275,7 +271,6 @@ class IndexedFacts:
         before: tuple[OccurredAt, LogPosition] | None,
         not_before: OccurredAt | None,
         limit: int,
-        only_admission_wait_anchors: bool = False,
     ) -> tuple[PositionedMessage, ...]:
         self.page_sizes.append(limit)
         if self.bad_page is not None:
@@ -284,13 +279,6 @@ class IndexedFacts:
             row
             for row in self.rows
             if row[2].meta.name == name
-            and (
-                not only_admission_wait_anchors
-                or (
-                    isinstance(row[2].data, StepStarted)
-                    and row[2].data.wait_resolutions
-                )
-            )
             and row[0] <= high_water
             and (before is None or (row[2].meta.at, row[0]) < before)
             and (not_before is None or row[2].meta.at >= not_before)
@@ -317,43 +305,6 @@ async def pages(
         if cursor is None:
             return identities
     pytest.fail("Bounded activity pagination did not terminate")
-
-
-@pytest.mark.anyio
-async def test_activity_pages_resume_between_the_step_and_its_wait_slots() -> None:
-    anchor = MessageId("m2")
-    step = StepProjection(
-        context_id=OWNER,
-        run_id=RunId("run"),
-        step_id=StepId("step"),
-        seq=StepSeq(0),
-        attempt=AttemptOrdinal(1),
-        started_message_id=anchor,
-        started_at=OccurredAt(2),
-        inbox_message_ids=(),
-    )
-    slots = tuple(
-        WaitResolutionAtAdmission(
-            caused_by=MessageId("fire"),
-            data=WorkWaitResolved(
-                work_item_id=WorkItemId(f"work-{index}"),
-                registration_id=MessageId(f"registration-{index}"),
-                resolution_ids=(MessageId("fire"),),
-                wake_reason=WorkWaitWakeReason.MATCHING_MESSAGE,
-            ),
-        )
-        for index in range(2)
-    )
-    port = IndexedFacts(
-        fact(2, 2, STEP_STARTED, StepStarted(step=step, wait_resolutions=slots))
-    )
-    port.steps = (step,)
-    query = ContextActivityQueries(port, candidate_budget=1)
-    wait_ids = [admission_wait_id(anchor, index) for index in (1, 0)]
-    assert await pages(query, limit=1) == [anchor, *wait_ids]
-    assert (
-        await pages(query, filter=DashboardWorkActivityFilter.WORK, limit=1) == wait_ids
-    )
 
 
 @pytest.mark.anyio
@@ -703,7 +654,7 @@ class GlobalFacts:
                         else AgentRole.WORKSPACE,
                         operation_id=OperationId(f"create:{owner}"),
                         title=str(owner),
-                        goal="Review",
+                        instructions="Review",
                         initial_responsible=responsible_descriptor(owner),
                         initial_declarations=ContextDeclarations(
                             settings=ExecutionSettings(user_timezone="UTC")
@@ -740,7 +691,6 @@ class GlobalFacts:
         before: tuple[OccurredAt, LogPosition] | None,
         not_before: OccurredAt | None,
         limit: int,
-        only_admission_wait_anchors: bool = False,
     ) -> tuple[PositionedMessage, ...]:
         return await self.ports[context_id].named_time_page(
             call,
@@ -750,7 +700,6 @@ class GlobalFacts:
             before=before,
             not_before=not_before,
             limit=limit,
-            only_admission_wait_anchors=only_admission_wait_anchors,
         )
 
 
@@ -903,7 +852,7 @@ async def test_step_work_association_excludes_success_committed_after_frozen_hig
     port = StepFacts()
     query = ContextActivityQueries(port)
     first = await query.page(
-        CALL, OWNER, filter=DashboardWorkActivityFilter.STEPS, limit=1
+        CALL, OWNER, filter=DashboardWorkActivityFilter.CODE_RUNS, limit=1
     )
     assert first.next_cursor is not None
     result = SyscallResult(value={"work_item_id": str(work_id)})
@@ -925,17 +874,22 @@ async def test_step_work_association_excludes_success_committed_after_frozen_hig
         }
     )
     frozen = await query.page(
-        CALL, OWNER, filter=DashboardWorkActivityFilter.STEPS, cursor=first.next_cursor
+        CALL,
+        OWNER,
+        filter=DashboardWorkActivityFilter.CODE_RUNS,
+        cursor=first.next_cursor,
     )
     assert frozen.source_high_water == 4
     assert len(frozen.items) == 1
     frozen_step = frozen.items[0]
-    assert isinstance(frozen_step, DashboardWorkActivityStep)
-    assert frozen_step.step_id == steps[0].step_id
+    assert isinstance(frozen_step, DashboardWorkActivityCodeRun)
+    assert frozen_step.code_run_id == steps[0].step_id
     assert frozen_step.work_item_ids == ()
-    current = await query.page(CALL, OWNER, filter=DashboardWorkActivityFilter.STEPS)
+    current = await query.page(
+        CALL, OWNER, filter=DashboardWorkActivityFilter.CODE_RUNS
+    )
     current_step = current.items[1]
-    assert isinstance(current_step, DashboardWorkActivityStep)
+    assert isinstance(current_step, DashboardWorkActivityCodeRun)
     assert current_step.work_item_ids == (work_id,)
 
 
@@ -1149,8 +1103,8 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
     assert [
         (item.kind, item.context_id)
         for item in briefing.items
-        if item.kind is DashboardWorkActivityKind.GOAL_RETURNED
-    ] == [(DashboardWorkActivityKind.GOAL_RETURNED, port.members[0])]
+        if item.kind is DashboardWorkActivityKind.INFERENCE_RETURNED
+    ] == [(DashboardWorkActivityKind.INFERENCE_RETURNED, port.members[0])]
     replies = await query.global_page(
         CALL, filter=DashboardWorkActivityFilter.REPLIES, limit=50
     )
@@ -1161,5 +1115,5 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
     assert {
         item.context_id
         for item in everything.items
-        if item.kind is DashboardWorkActivityKind.GOAL_RETURNED
+        if item.kind is DashboardWorkActivityKind.INFERENCE_RETURNED
     } == {port.personal, port.members[0]}

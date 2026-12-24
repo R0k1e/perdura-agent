@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "host-services-are-passed-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Composition member of the core closure approved 2026-12-25: state the services of one Host once and pass them as one value."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized replacing the parameters that the Host composition forwards by name with one value, without changing what a Host opens, runs or closes."
+
+[change.contract]
+version = 1
+approved_base = "70cc3166f9412c7ff0b0713ddcc45e9e0c73da03" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "What one Host shares is built once as one value, every composition function takes that value, and no function exists only to forward it."
+acceptance = ["The Host opens, serves and closes as before.", "The generated OpenAPI documents and the CLI help are unchanged.", "Product source lines decrease."]
+
+[change.contract.autonomy]
+allowed = ["Choose the members of the shared values and the split of the composition functions", "Delete branches that no caller reaches", "Update tests and documents that name a removed function"]
+requires_confirmation = ["Any change to the order in which a Host opens or closes what it owns"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Introduce the shared values, move the composition functions to them, delete the forwarding, then compare the contracts and run Host startup and shutdown tests."

@@ -27,6 +27,7 @@ from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.syscall import (
     AUTHORIZATION_WAIT_DEFERRED,
+    CodeRunOperationOrigin,
     OperationOrigin,
     OperationOutcome,
     OperationPhase,
@@ -99,14 +100,19 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
 )
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunState,
+)
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.context.work.state import (
     WorkRefusal,
     WorkTransitionError,
-    WorkWaitRefusal,
 )
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.execution.python_value import PythonValueRepository
@@ -161,12 +167,15 @@ class _Access:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Owner",
-                goal="",
+                instructions="",
             ),
         )
     )
     commands: list[Command] = field(default_factory=list)
     emitted_messages: list[object] = field(default_factory=list)
+
+    async def load_history(self, context_id: ContextId) -> None:
+        """This Context always holds its history."""
 
     def resident_state(self, context_id: ContextId) -> ContextState:
         del context_id
@@ -245,6 +254,9 @@ class _Effect:
     calls: list[SyscallRequest] = field(default_factory=list)
     error: RuntimeError | None = None
     outcome: RecordedSyscallOutcome | None = None
+    expected_origin: OperationOrigin = field(
+        default_factory=lambda: StepOperationOrigin(step_id=StepId("step-1"))
+    )
 
     async def execute(
         self,
@@ -258,7 +270,7 @@ class _Effect:
     ) -> RecordedSyscallOutcome:
         del deadline, step_index
         assert operation_id == OperationId("operation-2")
-        assert origin == StepOperationOrigin(step_id=StepId("step-1"))
+        assert origin == self.expected_origin
         assert step_id == StepId("step-1")
         self.calls.append(request)
         if self.error is not None:
@@ -286,7 +298,7 @@ def _context_create_request() -> SandboxSyscallRequest:
         deadline_at=OccurredAt(30.0),
         name=SyscallName(ContextHostOperation.CREATE.value),
         tool_name="create",
-        arguments={"goal": "return a value"},
+        arguments={"instructions": "return a value"},
     )
 
 
@@ -299,37 +311,6 @@ def _tool_outcome_request(report: ToolOutcomeReport) -> SandboxSyscallRequest:
         tool_name="answer",
         arguments={TOOL_OUTCOME_ARGUMENT: report.model_dump(mode="json")},
     )
-
-
-async def test_context_creation_returns_its_receipt_while_the_goal_operation_stays_pending() -> (
-    None
-):
-    access = _Access()
-    effect = _Effect(
-        outcome=RecordedSyscallSuccess(
-            result=SyscallResult(
-                value={
-                    "context_id": "child-context",
-                    "operation_id": "operation-2",
-                }
-            )
-        )
-    )
-    dispatch = _dispatcher(access, effect)
-
-    reply = await dispatch(_context_create_request())
-
-    assert isinstance(reply.outcome, RecordedSyscallSuccess)
-    receipt = ContextCreateReceipt.model_validate(reply.outcome.result.value)
-    assert receipt.context_id == ContextId("child-context")
-    assert receipt.operation_id == OperationId("operation-2")
-    operation = access.state.operations.require(OperationId("operation-2"))
-    assert operation.phase is OperationPhase.EXECUTING
-    assert operation.outcome is None
-    assert [command.name for command in access.commands] == [
-        RECORD_SYSCALL_REQUEST,
-        RECORD_SYSCALL_EXECUTION_STARTED,
-    ]
 
 
 @pytest.mark.anyio
@@ -348,7 +329,7 @@ async def test_an_unknown_outcome_names_its_call_with_masked_arguments() -> None
     assert "plain-secret" not in repr(reply)
 
 
-async def test_pending_context_goal_replays_the_same_creation_receipt(
+async def test_a_settled_creation_replays_the_same_creation_receipt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     access = _Access()
@@ -384,26 +365,31 @@ async def test_pending_context_goal_replays_the_same_creation_receipt(
     assert receipt.operation_id == OperationId("operation-2")
     assert len(effect.calls) == 1
     operation = access.state.operations.require(OperationId("operation-2"))
-    assert operation.phase is OperationPhase.EXECUTING
-    assert operation.outcome is None
+    assert operation.phase is OperationPhase.SETTLED
+    assert operation.outcome is OperationOutcome.SUCCEEDED
     assert [command.name for command in access.commands] == [
         RECORD_SYSCALL_REQUEST,
         RECORD_SYSCALL_EXECUTION_STARTED,
+        RECORD_SYSCALL_SUCCESS,
     ]
+
+
+_TEST_RUN_ID = RunId("task-1")
 
 
 def _dispatcher(
     access: _Access,
     effect: _Effect,
     *,
+    run_id: RunId | None = _TEST_RUN_ID,
     value_repository: PythonValueRepository | None = None,
     secret_parameters: Callable[[str], tuple[str, ...]] = lambda _: (),
     hook_registry: RuntimeHookRegistry | None = None,
 ) -> RecordedSandboxSyscallDispatcher:
     return RecordedSandboxSyscallDispatcher(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         context_id=ContextId("job-1"),
-        run_id=RunId("task-1"),
+        run_id=run_id,
         access=access,
         executor=effect,
         argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
@@ -443,7 +429,7 @@ async def _native_network_refusal(tmp_path, *, approval: ApprovalPolicy):
         namespace=NetworkNamespace.TASK,
         level=PermissionLevel.READ,
     )
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     executor = boundary.executor(
         "network.transport", {}, operation_id=OperationId("operation-2")
     )
@@ -455,7 +441,7 @@ async def _native_network_refusal(tmp_path, *, approval: ApprovalPolicy):
     if approval is ApprovalPolicy.NEVER:
         added = [
             message
-            for message in boundary.state.communication.messages
+            for message in boundary.state.communication.all_messages()
             if message not in before
         ]
         assert len(added) == 1
@@ -567,6 +553,44 @@ async def test_first_syscall_commits_request_effect_and_success_once() -> None:
         RECORD_SYSCALL_EXECUTION_STARTED,
         RECORD_SYSCALL_SUCCESS,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("goal_changed", [False, True])
+async def test_code_run_effect_requires_the_current_claim_authority(
+    goal_changed: bool,
+) -> None:
+    access = _Access()
+    context_id = access.state.record.context_id
+    claim = CodeRunClaim(
+        code_run_id=CodeRunId("code"),
+        context_id=context_id,
+        claim_id=MessageId("step-1"),
+        goal_revision=1,
+    )
+    origin = CodeRunOperationOrigin(claim_message_id=claim.claim_id)
+    access.state = access.state.model_copy(
+        update={
+            "code_runs": CodeRunState(
+                running=(claim,),
+                goal_revision=CodeGoalRevision(value=2 if goal_changed else 1),
+            ),
+        }
+    )
+    effect = _Effect(expected_origin=origin)
+    request = _request().model_copy(update={"code_run_origin": origin})
+    first = await _dispatcher(access, effect, run_id=None)(request)
+    second = await _dispatcher(access, effect, run_id=None)(request)
+    assert first == second
+    record = access.state.operations.require(request.operation_id)
+    assert record.run_id is None
+    assert record.origin == origin
+    if goal_changed:
+        assert not effect.calls
+        assert record.phase is OperationPhase.REQUEST_COMMITTED
+    else:
+        assert len(effect.calls) == 1
+        assert record.outcome is OperationOutcome.SUCCEEDED
 
 
 @pytest.mark.anyio
@@ -1129,11 +1153,11 @@ def test_a_work_refusal_keeps_its_code_and_details_and_states_its_sentence() -> 
     """EXPFAIL-WORK-001: the Work guides read `code` and `details`; only the Agent
     sentence is new."""
     refusal = WorkRefusal(
-        "decide_register_wait: only an ACTIVE WorkItem may register a wait; "
-        "work_item_id='work-1' phase='ready'",
-        agent_sentence='wait() needs a started WorkItem; "ship it" is ready.',
-        phase=WorkPhase.READY,
-        trigger="wait",
+        "decide_complete_work_item: only an ACTIVE WorkItem may complete; "
+        "work_item_id='work-1' phase='completed'",
+        agent_sentence='complete() needs an open WorkItem; "ship it" is completed.',
+        phase=WorkPhase.COMPLETED,
+        trigger="complete",
         allowed_triggers=("start",),
     )
 
@@ -1143,8 +1167,8 @@ def test_a_work_refusal_keeps_its_code_and_details_and_states_its_sentence() -> 
 
     assert normalized.code == SyscallErrorCode("work_transition_invalid")
     assert normalized.details == {
-        "phase": "ready",
-        "trigger": "wait",
+        "phase": "completed",
+        "trigger": "complete",
         "allowed_triggers": ["start"],
     }
     assert normalized.expected is True
@@ -1155,8 +1179,8 @@ def test_used_secret_mask_preserves_the_original_structured_refusal() -> None:
     refusal = WorkRefusal(
         "upstream rejected private credential",
         agent_sentence="The upstream rejected private credential.",
-        phase=WorkPhase.READY,
-        trigger="wait",
+        phase=WorkPhase.COMPLETED,
+        trigger="complete",
         allowed_triggers=("start",),
     )
     masked = SecretMaskedError(refusal, secret_mask(("private credential",)))
@@ -1239,22 +1263,6 @@ def test_a_work_refusal_with_no_phase_still_states_itself() -> None:
     )
 
 
-def test_a_wait_refusal_states_itself_under_its_own_code() -> None:
-    refusal = WorkWaitRefusal(
-        "developer text",
-        agent_sentence='resolve() refused for "ship it": it holds no wait.',
-        phase=WorkPhase.ACTIVE,
-    )
-
-    normalized = normalize_vfs_error(
-        refusal, "TaskExecutionProvider", operation_id=OperationId("operation-6")
-    )
-
-    assert normalized.code == SyscallErrorCode("work_wait_refused")
-    assert normalized.details == {"adapter": "TaskExecutionProvider", "phase": "active"}
-    assert normalized.expected is True
-
-
 def test_a_work_invariant_that_states_no_sentence_stays_unexpected() -> None:
     normalized = normalize_vfs_error(
         WorkTransitionError("reduce_ref_added: ref already exists"),
@@ -1299,7 +1307,7 @@ async def test_a_denied_file_write_states_what_was_refused_and_whether_anyone_de
     assert askable.expected is True
     assert askable.details["requirements"] == [requirement.model_dump(mode="json")]
     _apply_settings(boundary, approval=ApprovalPolicy.NEVER)
-    before = boundary.state.communication.messages
+    before = boundary.state.communication.all_messages()
     async with boundary.coordinator.hold():
         with pytest.raises(PermissionDeniedError) as denied:
             await executor.require_permissions(
@@ -1312,7 +1320,7 @@ async def test_a_denied_file_write_states_what_was_refused_and_whether_anyone_de
     assert isinstance(closed.details, dict)
     assert closed.details["requirements"] == [requirement.model_dump(mode="json")]
     assert "pending_approvals" not in closed.details
-    assert boundary.state.communication.messages == before
+    assert boundary.state.communication.all_messages() == before
 
 
 async def test_a_denied_network_destination_states_the_host_and_port(
@@ -1448,6 +1456,8 @@ def test_only_the_typed_unpublished_source_refusal_is_policy():
     )
     assert typed.category is SyscallErrorCategory.POLICY
     assert typed.code == "file_source_unpublished"
+    assert "No other path or grant reaches it" in typed.agent_sentence
+    assert "me.history" in typed.agent_sentence
     assert "/internal/unpublished.txt" not in typed.model_dump_json()
     assert isinstance(typed.details, dict)
     assert "requestable_permissions" not in typed.details
@@ -1608,9 +1618,10 @@ async def test_overlapping_dispatchers_enter_one_provider() -> None:
         if isinstance(reply, SandboxSyscallReply)
         and isinstance(reply.outcome, RecordedSyscallSuccess)
     ]
-    assert len(successes) == 1
+    assert successes
+    assert len({str(reply.outcome) for reply in successes}) == 1
     operation = access.state.operations.require(request.operation_id)
-    assert operation.phase is OperationPhase.EXECUTING
+    assert operation.phase is OperationPhase.SETTLED
 
 
 @pytest.mark.anyio
@@ -1628,18 +1639,19 @@ async def test_two_dispatchers_cannot_both_enter_one_provider() -> None:
 
     assert isinstance(original.outcome, RecordedSyscallSuccess)
     assert replay.outcome == original.outcome
-    assert isinstance(other.outcome, RecordedSyscallOutcomeUnknown)
+    assert other.outcome == original.outcome
     assert len(effect.calls) == 1
     operation = access.state.operations.require(request.operation_id)
-    assert operation.phase is OperationPhase.EXECUTING
+    assert operation.phase is OperationPhase.SETTLED
     assert [command.name for command in access.commands] == [
         RECORD_SYSCALL_REQUEST,
         RECORD_SYSCALL_EXECUTION_STARTED,
+        RECORD_SYSCALL_SUCCESS,
     ]
 
 
 @pytest.mark.anyio
-async def test_a_child_task_cannot_inherit_an_effect_claim() -> None:
+async def test_a_child_task_reads_the_receipt_without_entering_again() -> None:
     access = _Access()
     _install_creator_step(access)
     effect = _creation_effect()
@@ -1657,7 +1669,7 @@ async def test_a_child_task_cannot_inherit_an_effect_claim() -> None:
 
     assert isinstance(original.outcome, RecordedSyscallSuccess)
     assert child_reply is not None
-    assert isinstance(child_reply.outcome, RecordedSyscallOutcomeUnknown)
+    assert child_reply.outcome == original.outcome
     replay = await dispatch(request)
     assert replay.outcome == original.outcome
     assert len(effect.calls) == 1
@@ -1702,7 +1714,7 @@ async def test_a_creation_cancelled_before_use_has_not_started_and_runs_once_lat
     later = await gated(blocked)
     assert isinstance(later.outcome, RecordedSyscallSuccess)
     other = await plain(blocked)
-    assert isinstance(other.outcome, RecordedSyscallOutcomeUnknown)
+    assert other.outcome == later.outcome
     assert effect.calls == [OperationId("operation-2"), OperationId("operation-3")]
 
 
@@ -1788,11 +1800,12 @@ async def test_a_creation_waiting_for_permission_has_not_started() -> None:
     successes = [
         reply for reply in replies if isinstance(reply.outcome, RecordedSyscallSuccess)
     ]
-    assert len(successes) == 1
+    assert successes
+    assert len({str(reply.outcome) for reply in successes}) == 1
     assert len(replies) == 2
     assert (
         access.state.operations.require(request.operation_id).phase
-        is OperationPhase.EXECUTING
+        is OperationPhase.SETTLED
     )
 
 

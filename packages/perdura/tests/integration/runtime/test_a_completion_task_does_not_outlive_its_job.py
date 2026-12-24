@@ -38,7 +38,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import open_test_http_client
 from helpers.queued_inference import (
     ExecutePythonTurn,
@@ -52,13 +52,7 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from perdura.sdk._generated.models import (
     NetworkNamespace,
@@ -89,9 +83,10 @@ def _two_transfers_code(base_url: str) -> ExecutePythonTurn:
 
     return execute_python_turn(
         "Starting one transfer that settles and one that outlives this Step.",
-        f"""settled = await web.download({base_url + "/" + _SETTLED_NAME!r}, filename={_SETTLED_NAME!r})
-held = await web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
-await settled.get()
+        f"""settled = web.download({base_url + "/" + _SETTLED_NAME!r}, filename={_SETTLED_NAME!r})
+held = web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
+held = await held.handle()
+await settled
 report = {{
     "settled_download_id": settled.download_id,
     "held_download_id": held.download_id,
@@ -225,7 +220,7 @@ def _fixture_endpoint_permissions(port: int) -> PermissionRulesDraft:
 async def _run(client: Client, task: str, port: int) -> object:
     result_created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -266,7 +261,7 @@ async def test_a_departed_job_kills_its_transfer_and_commands_nothing(
                     "start a transfer that outlives its Job",
                     origin.port,
                 )
-                assert completed.status is ContextGoalStatus.RETURNED, completed.error
+                assert completed.status is RunOutcomeStatus.RETURNED, completed.error
                 # The control transfer settles while the Job is still
                 # resident, so its file is on disk before anything departs.
                 (settled_file,) = _downloaded(store_root, _SETTLED_NAME)

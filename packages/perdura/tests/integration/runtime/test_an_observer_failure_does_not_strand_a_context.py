@@ -13,9 +13,11 @@ from typing import Any
 import anyio
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
-from helpers.grounded_work_prelude import grounded_programs
-from helpers.host_context_observation import wait_for_context_state
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
@@ -24,7 +26,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import FileEventSource
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -35,14 +36,8 @@ from perdura.infra.runtime.context_observer_supervisor import ObserverRestartPol
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
@@ -58,20 +53,17 @@ _WAITED = "inbox/*.txt"
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Builds a fixed directory/file-watch subscription and Work wait; replacement supplies only the fixture glob, with no dependency installation.",
+    reason="Builds a fixed directory/file-watch subscription; replacement supplies only the fixture glob, with no dependency installation.",
 )
 def _build_subscribe_and_park() -> ExecutePythonTurn:
     return execute_python_turn(
-        "Watching an inbox and parking on it.",
+        "Watching an inbox.",
         """from pathlib import Path
 
 (Path(me.workspace) / "inbox").mkdir(parents=True, exist_ok=True)
 waited = await events.subscribe(
     source=events.source.file.watch(["__WAITED__"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
-)
-await scenario_work.wait(waited)
-await suspend()""".replace("__WAITED__", _WAITED),
+)""".replace("__WAITED__", _WAITED),
     )
 
 
@@ -83,11 +75,7 @@ _READ_THE_FIRES = execute_python_turn(
     for row in await events.list_subscriptions()
     if row["origin"] == "agent"
 }
-await scenario_work.cancel()""",
-)
-_RETURN_THE_REPORT = execute_python_turn(
-    "Returning the report.",
-    """return report""",
+report""",
 )
 
 
@@ -97,12 +85,6 @@ def _fire_count(snapshot: ContextState) -> int:
         for record in snapshot.events.subscriptions
         if isinstance(record.subscription.source, FileEventSource)
         and record.subscription.source.paths == (_WAITED,)
-    )
-
-
-def _parked(snapshot: ContextState) -> bool:
-    return any(run.phase is RunPhase.WAITING for run in snapshot.runs) and any(
-        item.active_wait is not None for item in snapshot.work.items
     )
 
 
@@ -138,13 +120,13 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
         scripted_inference(
             root,
             monkeypatch,
-            grounded_programs(_SUBSCRIBE_AND_PARK, _READ_THE_FIRES, _RETURN_THE_REPORT),
+            (_SUBSCRIBE_AND_PARK, "Watching.", _READ_THE_FIRES, "Count recorded."),
         ) as inference,
         open_lane_host(root) as host,
     ):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="Watch an inbox through an observer failure",
+                instructions="Watch an inbox through an observer failure",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -155,16 +137,16 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
         assert isinstance(created, Success), created
         context_id = ContextId(created.unwrap().context_id)
         state = host_server_state(host.app)
-        parked = await wait_for_context_state(
+        waiting = await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=_parked,
+            predicate=parked,
             what="the Context to park on its inbox",
         )
 
         failed = anyio.Event()
         failing[context_id] = failed
-        await _advance_the_log(host.http, parked, "an observer fails here")
+        await _advance_the_log(host.http, waiting, "an observer fails here")
         await failed.wait()
 
         inbox = context_workspace_root(root, context_id) / "inbox"
@@ -176,19 +158,31 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
             predicate=lambda snapshot: _fire_count(snapshot) > 0,
             what="the inbox to fire after the observer failure",
         )
-        await wait_for_context_state(
+        woke = await wait_for_context_state(
             state,
             context_id=str(context_id),
             predicate=lambda snapshot: inference.unserved_turns == 0
-            and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
-            what="the wake's Steps to finish",
+            and parked(snapshot),
+            what="the wake's inference to finish",
         )
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(str(context_id))
+        fire_id = next(
+            record.last_fired_message_id
+            for record in woke.events.subscriptions
+            if isinstance(record.subscription.source, FileEventSource)
+            and record.subscription.source.paths == (_WAITED,)
+        )
+        assert fire_id is not None
+        assert any(
+            fire_id
+            in (admission.origin.input_message_id, *admission.additional_input_ids)
+            for admission in woke.code_runs.admissions
+        )
+        completed = await wait_for_store_completion(
+            host.store_root, SDKContextIdentity(str(context_id))
         )
         assert isinstance(completed, Success), completed
         run = completed.unwrap()
-        assert run.status is ContextGoalStatus.RETURNED, run.error
+        assert run.status is RunOutcomeStatus.RETURNED, run.error
         assert run.output == {_WAITED: 1}
 
 

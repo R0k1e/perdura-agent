@@ -1,10 +1,13 @@
 """A file subscription keeps working when its Host is killed and restarted.
 
-The first Host registers three subscriptions, lets one of them fire, parks on
-another and is killed by SIGKILL. The restarted Host receives no message for the
+The first Host registers three subscriptions, lets one of them fire, goes idle
+and is killed by SIGKILL. The restarted Host receives no message for the
 Context: only the binding itself can wake it. The wake then reports how often
 each subscription fired, after further log advances have given the comparison
 more chances to fire something twice.
+
+A restarted Host answers before it watches the files of every Agent. What is
+written in between reaches the subscription that had already fired too.
 """
 
 from __future__ import annotations
@@ -16,31 +19,33 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
-from helpers.grounded_work_prelude import grounded_programs
+from anyio.abc import TaskGroup
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
+from helpers.host_context_observation import parked as inference_parked
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.losing_watcher import LosingNativeNotifications
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.plugin.events import FileEventSource
+from perdura.abi.plugin.events import EventSubscriptionStatus, FileEventSource
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_workspace_root
-from perdura.infra.runtime.event_source_binding import FILE_SETTLE_SECONDS
-from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.wait import MessageWorkWait, awaited_subscription_id
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
+from perdura.infra.runtime.event_source_binding import (
+    FILE_SETTLE_SECONDS,
+    EventSourceBindingRuntime,
 )
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
@@ -56,8 +61,8 @@ _FIRED = "fired/*.txt"
 _LOST_HINTS = frozenset({"lost_hints"})
 
 # The existing file's time is set well before the registration, so it is older
-# than the registration by more than any clock slack however fast this Step runs.
-_SUBSCRIBE_AND_FIRE_ONE = execute_python_turn(
+# than the registration by more than any clock slack however fast this code runs.
+_SUBSCRIBE_AND_FIRE_ONE = code_tool_turn(
     "Watching three directories and firing one of them.",
     """import os
 import time
@@ -73,50 +78,37 @@ os.utime(existing, (long_ago, long_ago))
 
 waited = await events.subscribe(
     source=events.source.file.watch(["__WAITED__"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
 )
 older = await events.subscribe(
     source=events.source.file.watch(["__OLDER__"], changes=["created", "modified"]),
-    action=events.action.msg(text="an older file changed"),
 )
 fired = await events.subscribe(
     source=events.source.file.watch(["__FIRED__"], changes=["created"]),
-    action=events.action.msg(text="the fired directory changed"),
 )
-(workdir / "fired" / "one.txt").write_text("fires before the kill\\n", encoding="utf-8")
-await scenario_work.wait(fired)
-await suspend()""".replace("__WAITED__", _WAITED)
+(workdir / "fired" / "one.txt").write_text("fires before the kill\\n", encoding="utf-8")""".replace(
+        "__WAITED__", _WAITED
+    )
     .replace("__OLDER__", _OLDER)
     .replace("__FIRED__", _FIRED),
 )
-_PARK_ON_THE_INBOX = execute_python_turn(
-    "Parking on the inbox.",
-    """await scenario_work.wait(waited)
-await suspend()""",
+_FIRST_HOST_PROGRAMS = (
+    _SUBSCRIBE_AND_FIRE_ONE,
+    "The watches are registered.",
+    "The first file arrived. I will keep watching.",
 )
-_FIRST_HOST_PROGRAMS = grounded_programs(_SUBSCRIBE_AND_FIRE_ONE, _PARK_ON_THE_INBOX)
 
-_ACKNOWLEDGE_THE_WAKE = execute_python_turn(
-    "Woken by the inbox.",
-    """woken = True""",
-)
-_READ_THE_FIRES = execute_python_turn(
+_READ_THE_FIRES = code_tool_turn(
     "Reading how often each subscription fired.",
     """report = {
     row["source"]["paths"][0]: row["fire_count"]
     for row in await events.list_subscriptions()
     if row["origin"] == "agent"
 }
-await scenario_work.cancel()""",
-)
-_RETURN_THE_REPORT = execute_python_turn(
-    "Returning the report.",
-    """return report""",
+report""",
 )
 _RESTARTED_HOST_PROGRAMS = (
-    _ACKNOWLEDGE_THE_WAKE,
     _READ_THE_FIRES,
-    _RETURN_THE_REPORT,
+    "The counts are recorded.",
 )
 
 
@@ -139,18 +131,17 @@ def _fire_count(snapshot: ContextState, pattern: str) -> int:
     return _file_subscription(snapshot, pattern).fire_count
 
 
+def _latest(snapshot: ContextState) -> InferenceAdmission:
+    return max(snapshot.code_runs.admissions, key=lambda item: float(item.admitted_at))
+
+
 def _parked_on_inbox(snapshot: ContextState) -> bool:
-    if not snapshot.runs or snapshot.runs[-1].phase is not RunPhase.WAITING:
+    if not inference_parked(snapshot) or inference_read_facts(snapshot)[
+        -1
+    ].phase is not (RunPhase.SUCCEEDED):
         return False
-    parked_run_id = snapshot.runs[-1].invocation.run_id
-    subscription_id = _file_subscription(snapshot, _WAITED).subscription.subscription_id
-    return any(
-        (registration := item.active_wait) is not None
-        and registration.run_id == parked_run_id
-        and isinstance(registration.wait, MessageWorkWait)
-        and tuple(map(awaited_subscription_id, registration.wait.matches))
-        == (subscription_id,)
-        for item in snapshot.work.items
+    return (
+        _file_subscription(snapshot, _WAITED).status is EventSubscriptionStatus.ACTIVE
     )
 
 
@@ -167,7 +158,7 @@ def _park_then_hold_for_the_kill(root: Path, connection: Connection, cut: str) -
         ):
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Watch an inbox across a Host restart",
+                    instructions="Watch an inbox across a Host restart",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -177,8 +168,8 @@ def _park_then_hold_for_the_kill(root: Path, connection: Connection, cut: str) -
             )
             assert isinstance(created, Success), created
             context_id = created.unwrap().context_id
-            # Earlier executions remain WAITING while the current Step
-            # registers its inbox wait. Kill only after its suspend commits.
+            # Kill only after registration and the first event's inference
+            # have settled, leaving the live subscription as the sole waker.
             parked = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
@@ -189,6 +180,9 @@ def _park_then_hold_for_the_kill(root: Path, connection: Connection, cut: str) -
             )
             assert _fire_count(parked, _WAITED) == 0
             assert _fire_count(parked, _OLDER) == 0
+            first_fire = _file_subscription(parked, _FIRED).last_fired_message_id
+            assert first_fire is not None
+            assert _latest(parked).origin.input_message_id == first_fire
             hold_host_at_cut(
                 connection,
                 _ParkedContext(context_id=ContextId(context_id))
@@ -282,22 +276,72 @@ async def test_a_waiting_file_subscription_wakes_its_context_after_a_host_restar
                 what="the file written while down to fire",
             )
         # A completion read answers at once while the Context is between
-        # executions, so the wake's own Steps are waited for first.
+        # executions, so the wake's own inference is waited for first.
         finished = await wait_for_context_state(
             state,
             context_id=str(context_id),
             predicate=lambda snapshot: inference.unserved_turns == 0
-            and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
-            what="the wake's Steps to finish",
+            and inference_parked(snapshot),
+            what="the wake's inference to finish",
         )
         inbox_fire = _file_subscription(finished, _WAITED).last_fired_message_id
         assert inbox_fire is not None
-        assert finished.runs[-1].invocation.wake_message_id == inbox_fire
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(str(context_id))
+        assert _latest(finished).origin.input_message_id == inbox_fire
+        completed = await wait_for_store_completion(
+            host.store_root, SDKContextIdentity(str(context_id))
         )
         assert isinstance(completed, Success), completed
         run = completed.unwrap()
-        assert run.status is ContextGoalStatus.RETURNED, run.error
+        assert run.status is RunOutcomeStatus.RETURNED, run.error
         assert run.output == {_WAITED: 1, _OLDER: 0, _FIRED: 1}
         assert inference.unserved_turns == 0
+
+
+async def test_files_written_before_the_answering_host_watches_reach_their_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    context_id = _ParkedContext.model_validate_json(
+        await kill_host_at_cut(_park_then_hold_for_the_kill, root, "before_the_watch")
+    ).context_id
+    fired = context_workspace_root(root, context_id) / "fired"
+    (fired / "while-down.txt").write_text("written while down\n", encoding="utf-8")
+    # Its times are older than the restarted Host, as those of a saved download.
+    aside = tmp_path / "moved.txt"
+    aside.write_text("moved in\n", encoding="utf-8")
+    may_watch = anyio.Event()
+    start = EventSourceBindingRuntime.start
+
+    async def held_start(
+        self: EventSourceBindingRuntime, context: ContextId, group: TaskGroup
+    ) -> None:
+        await may_watch.wait()
+        await start(self, context, group)
+
+    monkeypatch.setattr(EventSourceBindingRuntime, "start", held_start)
+    async with (
+        scripted_inference(
+            root, monkeypatch, ("A file came.", "Another file came.")
+        ) as inference,
+        open_lane_host(root) as host,
+    ):
+        answered = await host.sdk.contexts.list()
+        assert isinstance(answered, Success), answered
+        (fired / "written.txt").write_text("written\n", encoding="utf-8")
+        aside.rename(fired / "moved.txt")
+        may_watch.set()
+
+        def told() -> str:
+            return str([payload["messages"] for payload in inference.received_payloads])
+
+        settled = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=str(context_id),
+            predicate=lambda snapshot: inference_parked(snapshot)
+            and all(
+                name in told() for name in ("fired/written.txt", "fired/moved.txt")
+            ),
+            what="both files to reach the Agent",
+        )
+        assert _fire_count(settled, _FIRED) == 3
+        assert "while-down.txt" not in told()

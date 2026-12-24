@@ -4,8 +4,9 @@ import { t } from "@/infra/i18n/t";
 import type { TranslationKey } from "@/infra/i18n/t";
 import { ApiError, planeSaturationDetail } from "@/infra/platform/apiError";
 import type { ApiFailure, ApiProblemCode } from "@/infra/platform/apiError";
-import { ContextGoalError } from "@/generated/ui/schemas";
-import type { DashboardModelFailureViewOutput, DashboardStepTerminalErrorViewOutput } from "@/generated/ui/schemas";
+import { closedAgentRefusal, type ClosedAgentRefusal } from "@/infra/platform/agentOpenness";
+import { ClosedAgentRecovery } from "@/infra/query/ClosedAgentRecovery";
+import type { DashboardModelFailureViewOutput, DashboardCodeRunErrorViewOutput } from "@/generated/ui/schemas";
 import { CodeBlock } from "@/primitives/CodeBlock";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { formatSpan } from "@/primitives/span";
@@ -68,7 +69,16 @@ export function presentApiFailure(
   };
 }
 
+function closedAgentStatement(refusal: ClosedAgentRefusal): string {
+  if (refusal.reason === "ancestor_not_open") return t(refusal.lifecycle === "closing" ? "failure.parentAgentClosing" : "failure.parentAgentClosed");
+  return t(refusal.lifecycle === "closing" ? "failure.agentClosing" : "failure.agentClosed");
+}
+
 function presentApiError(error: ApiError, aggregate: boolean): BackendFailurePresentation {
+  const closed = closedAgentRefusal(error);
+  if (closed !== null && error.failure.kind === "problem") {
+    return { kind: "problem", statement: closedAgentStatement(closed), originText: error.failure.problem.message, requestId: error.failure.problem.request_id };
+  }
   const saturation = planeSaturationDetail(error);
   if (saturation === null || error.failure.kind !== "problem") {
     return presentApiFailure(error.failure, error.status, aggregate);
@@ -94,8 +104,6 @@ export function failureDiagnosticText(failure: unknown): string {
   if (failure instanceof Error) {
     return failure.message;
   }
-  const goal = ContextGoalError.safeParse(failure);
-  if (goal.success) return goal.data.message;
   return String(failure);
 }
 
@@ -119,8 +127,7 @@ function connectionKindText(failure: ConnectionFailure): string {
 export function failureStatement(failure: unknown, aggregate = false): string {
   if (failure instanceof DashboardContractError) return t("failure.dashboardContractMismatch");
   const presentation = failure instanceof ApiError ? presentApiError(failure, aggregate) : null;
-  const goal = ContextGoalError.safeParse(failure);
-  const unexpected = presentation === null && !goal.success && !(failure instanceof ConnectionError) && typeof failure !== "string" && !(failure instanceof DashboardContractError);
+  const unexpected = presentation === null && !(failure instanceof ConnectionError) && typeof failure !== "string" && !(failure instanceof DashboardContractError);
   return presentation?.statement ?? (failure instanceof ConnectionError ? connectionStatement(failure) : unexpected ? t("failure.unexpected") : failureDiagnosticText(failure));
 }
 
@@ -147,7 +154,6 @@ export function FailureRequestId({ failure }: { failure: unknown }) {
 export function FailureEvidence({ failure }: { failure: unknown }) {
   const presentation = failure instanceof ApiError ? presentApiError(failure, false) : null;
   const requestId = failure instanceof ApiError ? failureRequestId(failure) : null;
-  const goal = ContextGoalError.safeParse(failure);
   if (failure instanceof ApiError) return <>
     {presentation?.kind === "problem" ? <Row as="p" align="baseline" gap="tight" wrap="wrap" className="failure-note__origin"><span>{t("failure.originLabel")}</span><code className="failure-note__origin-text">{presentation.originText}</code></Row> : null}
     {failure.transport !== null ? <>
@@ -159,20 +165,21 @@ export function FailureEvidence({ failure }: { failure: unknown }) {
     {requestId === null ? null : <RequestIdLine requestId={requestId} />}
   </>;
   if (failure instanceof ConnectionError) return <><code className="failure-note__origin-text">{failure.endpoint}</code><Row as="p" align="baseline" gap="tight" wrap="wrap" className="failure-note__origin">{connectionKindText(failure.failure)}</Row></>;
-  return <CodeBlock code={goal.success ? JSON.stringify(goal.data, null, 2) : failureDiagnosticText(failure)} language={goal.success ? "json" : undefined} />;
+  return <CodeBlock code={failureDiagnosticText(failure)} />;
 }
 
 export function FailureNote({ className, context, aggregate = false, failure, children }: { className?: string; context?: string; aggregate?: boolean; failure: unknown; children?: ReactNode }) {
   if (failure === null || failure === undefined) return null;
-  const goal = ContextGoalError.safeParse(failure);
+  const closed = closedAgentRefusal(failure);
   const hasEvidence = failure instanceof ApiError ? failure.failure.kind === "problem" || failure.transport !== null : typeof failure !== "string" && !(failure instanceof DashboardContractError);
   return <Grid columns="implicit" gap="tight" className={className === undefined ? "failure-note" : `failure-note ${className}`} role="alert">
     {context === undefined ? null : <p className="failure-note__context">{context}</p>}
     <p className="failure-note__statement">{failureStatement(failure, aggregate)}</p>
     {failureScope(failure)?.startsWith("context:") ? <p className="failure-note__context">{t(aggregate ? "failure.sourceRecovery" : "failure.contextRecovery")}</p> : null}
     {failure instanceof ConnectionError ? <p className="failure-note__context">{t("failure.connectionRecovery")}</p> : null}
+    {closed === null ? null : <ClosedAgentRecovery refusal={closed} />}
     {children}
-    {hasEvidence ? <DisclosurePanel className="failure-note__details" summary={t(goal.success ? "failure.goalDetails" : failure instanceof ConnectionError ? "failure.connectionDetails" : "failure.diagnosticDetails")}><FailureEvidence failure={failure} /></DisclosurePanel> : null}
+    {hasEvidence ? <DisclosurePanel className="failure-note__details" summary={t(failure instanceof ConnectionError ? "failure.connectionDetails" : "failure.diagnosticDetails")}><FailureEvidence failure={failure} /></DisclosurePanel> : null}
   </Grid>;
 }
 
@@ -225,23 +232,23 @@ export function ModelFailureStatement({ failure }: { failure: DashboardModelFail
   </Stack>;
 }
 
-/** The typed facts a Step's failure is worded from. */
-export type StepFailureFacts = Readonly<{
-  category?: DashboardStepTerminalErrorViewOutput["category"] | null;
+/** The typed facts a diagnostic keeps of a CodeRun's failure. */
+export type CodeRunFailureFacts = Readonly<{
+  category?: DashboardCodeRunErrorViewOutput["category"] | null;
   failure_code?: string | null;
   model_failure?: Pick<DashboardModelFailureViewOutput, "code" | "attempts"> | null;
 }>;
 
-/** A Step's recorded cause, localized independently of its Agent-authored note. */
-export function stepFailureReason(error: StepFailureFacts | DashboardStepTerminalErrorViewOutput | null | undefined): string {
+/** A CodeRun's recorded cause, localized independently of its Agent-authored note. */
+export function codeRunFailureReason(error: CodeRunFailureFacts | DashboardCodeRunErrorViewOutput | null | undefined): string {
   if (error?.model_failure != null) return modelFailureReason(error.model_failure);
-  if (error?.failure_code === "browser_session_crashed") return t("failure.step.browserCrashed");
+  if (error?.failure_code === "browser_session_crashed") return t("failure.codeRun.browserCrashed");
   switch (error?.category) {
-    case "input_validation": return t("failure.step.inputValidation");
-    case "policy_denied": return t("failure.step.policyDenied");
-    case "execution_failed": return t("failure.step.executionFailed");
-    case "sandbox_failed": return t("failure.step.sandboxFailed");
-    case "resource_exhausted": return t("failure.step.resourceExhausted");
-    default: return t("failure.step.unknown");
+    case "input_validation": return t("failure.codeRun.inputValidation");
+    case "policy_denied": return t("failure.codeRun.policyDenied");
+    case "execution_failed": return t("failure.codeRun.executionFailed");
+    case "sandbox_failed": return t("failure.codeRun.sandboxFailed");
+    case "resource_exhausted": return t("failure.codeRun.resourceExhausted");
+    default: return error == null || !("exception_type" in error) || error.exception_type == null ? t("failure.codeRun.unknown") : t("failure.codeRun.raised", { type: error.exception_type });
   }
 }

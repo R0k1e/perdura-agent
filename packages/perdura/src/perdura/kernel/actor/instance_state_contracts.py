@@ -1,6 +1,14 @@
-"""The declared durable contract of every Instance current-state partition."""
+"""The declared durable contract of every Instance current-state partition.
+
+An Instance keeps one partition per object: its directory of Contexts, its
+settings, its plugins, its connections (IM, email and webhooks) and its
+resources. A partition that holds several kinds of record tells them apart by
+the kind each record key starts with.
+"""
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import (
@@ -41,21 +49,30 @@ from perdura.kernel.instance.settings_models import (
     InstanceSecretBinding,
     InstanceSettingField,
     InstanceSettingsState,
+    migrate_persisted_retention_key,
 )
 from perdura.kernel.instance.setup import InstanceSetupState
 from perdura.kernel.instance.webhook_delivery_state import WebhookDeliveryRecord
 from perdura.kernel.instance.webhooks import WebhookEndpointRecord
-from perdura.kernel.messaging.actor_current_state import actor_state_record_key
+from perdura.kernel.messaging.actor_current_state import (
+    ActorCurrentStateMaterialization,
+    ActorStateRecordKey,
+    ActorStateStoredRecord,
+    actor_state_record_key,
+)
 from perdura.kernel.messaging.actor_state_contracts import (
+    ActorStatePartitionContract,
     ActorStatePartitionDeclaration,
+    KindedPartitionDeclaration,
+    PartitionKindDeclaration,
     adapted_partition_contract,
     keyed_partition_contract,
-    singleton_partition_contract,
 )
 from perdura.kernel.messaging.actor_state_partitions import (
     INSTANCE_STATE_PARTITIONS,
     ActorStatePartition,
 )
+from perdura.kernel.messaging.actor_state_planning import PartitionSegment
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
@@ -83,8 +100,8 @@ class InstanceSettingsScalarRecord(BaseModel):
     interaction_popup_enabled: bool
     interaction_sound_enabled: bool
     trace_enabled: bool = _INSTANCE_DEFAULTS.trace_enabled
-    retention_max_traces: int = Field(
-        default=_INSTANCE_DEFAULTS.retention_max_traces, ge=1
+    retention_max_diagnostics: int = Field(
+        default=_INSTANCE_DEFAULTS.retention_max_diagnostics, ge=1
     )
     evaluation_preset: bool = _INSTANCE_DEFAULTS.evaluation_preset
     sandbox: SandboxMode = SandboxMode.WORKSPACE_WRITE
@@ -100,7 +117,7 @@ class InstanceSettingsScalarRecord(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_removed_security_keys(cls, value: object) -> object:
-        return migrate_persisted_security(value)
+        return migrate_persisted_security(migrate_persisted_retention_key(value))
 
 
 class InstanceContextRootRecord(BaseModel):
@@ -108,151 +125,311 @@ class InstanceContextRootRecord(BaseModel):
     personal_context_id: ContextId | None
 
 
-INSTANCE_CONTEXT_ROOT = singleton_partition_contract(
-    ActorStatePartition.INSTANCE_CONTEXT_ROOT,
-    InstanceContextRootRecord,
-)
-INSTANCE_CONTEXT_PROVISIONING = adapted_partition_contract(
-    ActorStatePartition.INSTANCE_CONTEXT_PROVISIONING,
+class InstanceStateKind[PayloadT: BaseModel]:
+    """One kind of record in an Instance partition that holds several.
+
+    Every record key of the kind starts with the kind's name, so the kinds of
+    one partition never share a key; the payload keeps the shape the kind's
+    records have always had.
+    """
+
+    def __init__(
+        self, kind: str, contract: ActorStatePartitionContract[PayloadT]
+    ) -> None:
+        self.kind = kind
+        self.contract = contract
+
+    @property
+    def partition(self) -> ActorStatePartition:
+        return self.contract.partition
+
+    @property
+    def payload_adapter(self) -> TypeAdapter[PayloadT]:
+        return self.contract.payload_adapter
+
+    @property
+    def payload_annotation(self) -> object:
+        return self.contract.payload_annotation
+
+    def current_structure_digest(self) -> str:
+        return self.contract.current_structure_digest()
+
+    def owns_key(self, key: ActorStateRecordKey | str) -> bool:
+        return str(key).startswith(f"{self.kind}\0")
+
+    def records(
+        self, materialization: ActorCurrentStateMaterialization
+    ) -> tuple[ActorStateStoredRecord, ...]:
+        return tuple(
+            record
+            for record in materialization.records_for_partition(self.partition)
+            if self.owns_key(record.record_key)
+        )
+
+    def decode_record(self, record: ActorStateStoredRecord) -> PayloadT:
+        return self.contract.decode_record(record)
+
+    def payloads(
+        self, materialization: ActorCurrentStateMaterialization
+    ) -> tuple[PayloadT, ...]:
+        return tuple(
+            self.contract.decode_record(record)
+            for record in self.records(materialization)
+        )
+
+    def singleton(self, materialization: ActorCurrentStateMaterialization) -> PayloadT:
+        payloads = self.payloads(materialization)
+        if len(payloads) != 1:
+            raise ValueError(
+                "InstanceStateKind.singleton: expected exactly one record; "
+                f"partition={self.partition.value!r} kind={self.kind!r} "
+                f"count={len(payloads)}"
+            )
+        return payloads[0]
+
+    def segment(self, payloads: tuple[PayloadT, ...]) -> PartitionSegment:
+        return self.contract.segment(payloads)
+
+    def singleton_segment[SourceT](
+        self, source: SourceT, payload_of: Callable[[SourceT], PayloadT]
+    ) -> PartitionSegment:
+        key = actor_state_record_key(self.kind, _SINGLETON)
+        return self.contract.derived_segment(
+            (), (source,), payload_of, key_of=lambda _source: key
+        )
+
+
+# An Instance object's partition declares its kinds as a Context object's does.
+InstanceKindDeclaration = PartitionKindDeclaration
+InstanceObjectPartition = KindedPartitionDeclaration
+
+
+_SINGLETON = "singleton"
+
+
+def _kind[ModelT: BaseModel](
+    partition: ActorStatePartition,
+    kind: str,
+    payload_model: type[ModelT],
+    identity: Callable[[ModelT], tuple[str, ...]],
+) -> InstanceStateKind[ModelT]:
+    return InstanceStateKind(
+        kind,
+        keyed_partition_contract(
+            partition,
+            payload_model,
+            lambda payload: actor_state_record_key(kind, *identity(payload)),
+        ),
+    )
+
+
+def _adapted_kind[PayloadT: BaseModel](
+    partition: ActorStatePartition,
+    kind: str,
+    payload_annotation: object,
+    payload_adapter: TypeAdapter[PayloadT],
+    identity: Callable[[PayloadT], tuple[str, ...]],
+) -> InstanceStateKind[PayloadT]:
+    return InstanceStateKind(
+        kind,
+        adapted_partition_contract(
+            partition,
+            payload_annotation,
+            payload_adapter,
+            lambda payload: actor_state_record_key(kind, *identity(payload)),
+        ),
+    )
+
+
+def _singleton_kind[ModelT: BaseModel](
+    partition: ActorStatePartition, kind: str, payload_model: type[ModelT]
+) -> InstanceStateKind[ModelT]:
+    return _kind(partition, kind, payload_model, lambda _payload: (_SINGLETON,))
+
+
+_DIRECTORY = ActorStatePartition.INSTANCE_DIRECTORY
+_SETTINGS = ActorStatePartition.INSTANCE_SETTINGS
+_PLUGIN = ActorStatePartition.INSTANCE_PLUGIN
+_CONNECTION = ActorStatePartition.INSTANCE_CONNECTION
+
+INSTANCE_CONTEXT_PROVISIONING = _adapted_kind(
+    _DIRECTORY,
+    "context",
     ContextDirectoryRecord,
     TypeAdapter[ContextDirectoryEntry | ContextTombstone](ContextDirectoryRecord),
-    lambda record: actor_state_record_key(str(directory_record_context_id(record))),
+    lambda record: (str(directory_record_context_id(record)),),
 )
+INSTANCE_CONTEXT_ROOT = _singleton_kind(_DIRECTORY, "root", InstanceContextRootRecord)
 
-INSTANCE_DASHBOARD_SEEN = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_DASHBOARD_SEEN,
-    DashboardSeenRecord,
-    lambda record: actor_state_record_key(
-        record.kind.value, str(record.context_id), record.subject
-    ),
+INSTANCE_SETUP = _singleton_kind(_SETTINGS, "setup", InstanceSetupState)
+INSTANCE_SETTINGS = _singleton_kind(_SETTINGS, "settings", InstanceSettingsScalarRecord)
+INSTANCE_SETTINGS_MODEL = _kind(
+    _SETTINGS, "model", InstanceModelRecord, lambda model: (model.model_id,)
 )
-
-INSTANCE_SETUP = singleton_partition_contract(
-    ActorStatePartition.INSTANCE_SETUP,
-    InstanceSetupState,
-)
-INSTANCE_SETTINGS = singleton_partition_contract(
-    ActorStatePartition.INSTANCE_SETTINGS,
-    InstanceSettingsScalarRecord,
-)
-INSTANCE_SETTINGS_MODEL = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_SETTINGS_MODEL,
-    InstanceModelRecord,
-    lambda model: actor_state_record_key(model.model_id),
-)
-INSTANCE_SETTINGS_SECRET_BINDING = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_SETTINGS_SECRET_BINDING,
+INSTANCE_SETTINGS_SECRET_BINDING = _kind(
+    _SETTINGS,
+    "secret_binding",
     InstanceSecretBinding,
-    lambda binding: actor_state_record_key(str(binding.name)),
+    lambda binding: (str(binding.name),),
 )
+INSTANCE_DASHBOARD_SEEN = _kind(
+    _SETTINGS,
+    "dashboard_seen",
+    DashboardSeenRecord,
+    lambda record: (record.kind.value, str(record.context_id), record.subject),
+)
+
 # A stored manifest the running build rejects refuses only its package
 # (PLUGIN-PACKAGE-REFUSAL-001), never the Instance store.
-INSTANCE_PLUGIN_PACKAGE = adapted_partition_contract(
-    ActorStatePartition.INSTANCE_PLUGIN_PACKAGE,
+INSTANCE_PLUGIN_PACKAGE = _adapted_kind(
+    _PLUGIN,
+    "package",
     StoredPluginCatalogPackage,
     TypeAdapter[PluginCatalogPackage | RefusedPluginCatalogPackage](
         StoredPluginCatalogPackage
     ),
-    lambda package: actor_state_record_key(str(package.name), str(package.version)),
+    lambda package: (str(package.name), str(package.version)),
 )
-INSTANCE_PLUGIN_BINDING = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_PLUGIN_BINDING,
-    PluginBinding,
-    lambda binding: actor_state_record_key(str(binding.name)),
+INSTANCE_PLUGIN_BINDING = _kind(
+    _PLUGIN, "binding", PluginBinding, lambda binding: (str(binding.name),)
 )
-INSTANCE_PLUGIN_CONFIGURATION = adapted_partition_contract(
-    ActorStatePartition.INSTANCE_PLUGIN_CONFIGURATION,
+INSTANCE_PLUGIN_CONFIGURATION = _adapted_kind(
+    _PLUGIN,
+    "configuration",
     StoredInstancePluginConfiguration,
     TypeAdapter[InstancePluginConfiguration | RefusedInstancePluginConfiguration](
         StoredInstancePluginConfiguration
     ),
-    lambda configuration: actor_state_record_key(str(configuration.name)),
+    lambda configuration: (str(configuration.name),),
 )
-INSTANCE_PLUGIN_SELECTION = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_PLUGIN_SELECTION,
+INSTANCE_PLUGIN_SELECTION = _kind(
+    _PLUGIN,
+    "selection",
     InstancePluginSelection,
-    lambda selection: actor_state_record_key(selection.slot.value),
+    lambda selection: (selection.slot.value,),
 )
-INSTANCE_PLUGIN_ACTIVATION = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_PLUGIN_ACTIVATION,
+INSTANCE_PLUGIN_ACTIVATION = _kind(
+    _PLUGIN,
+    "activation",
     InstancePluginActivation,
-    lambda activation: actor_state_record_key(str(activation.name)),
+    lambda activation: (str(activation.name),),
 )
-INSTANCE_IM_DISCOVERY = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_IM_DISCOVERY,
+
+INSTANCE_IM_DISCOVERY = _kind(
+    _CONNECTION,
+    "im_discovery",
     IMDiscoveryRecord,
-    lambda record: actor_state_record_key(str(record.header.source_key)),
+    lambda record: (str(record.header.source_key),),
 )
-INSTANCE_GATEWAY_PROFILE = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_GATEWAY_PROFILE,
+INSTANCE_GATEWAY_PROFILE = _kind(
+    _CONNECTION,
+    "gateway_profile",
     GatewayProfile,
-    lambda profile: actor_state_record_key(str(profile.profile_id)),
+    lambda profile: (str(profile.profile_id),),
 )
-INSTANCE_GATEWAY_SESSION = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_GATEWAY_SESSION,
+INSTANCE_GATEWAY_SESSION = _kind(
+    _CONNECTION,
+    "gateway_session",
     GatewaySession,
-    lambda session: actor_state_record_key(str(session.session_id)),
+    lambda session: (str(session.session_id),),
 )
-INSTANCE_EMAIL_CONNECTION = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_EMAIL_CONNECTION,
-    EmailConnection,
-    lambda connection: actor_state_record_key(str(connection.connection_id)),
-)
-INSTANCE_EMAIL_BINDING = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_EMAIL_BINDING,
-    EmailBinding,
-    lambda binding: actor_state_record_key(str(binding.binding_id)),
-)
-INSTANCE_GATEWAY_RUNTIME_FAILURE = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_GATEWAY_RUNTIME_FAILURE,
+INSTANCE_GATEWAY_RUNTIME_FAILURE = _kind(
+    _CONNECTION,
+    "gateway_runtime_failure",
     GatewayProfileRuntimeFailure,
-    lambda failure: actor_state_record_key(str(failure.profile_id)),
+    lambda failure: (str(failure.profile_id),),
 )
-INSTANCE_GATEWAY_RUNTIME_READY = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_GATEWAY_RUNTIME_READY,
+INSTANCE_GATEWAY_RUNTIME_READY = _kind(
+    _CONNECTION,
+    "gateway_runtime_ready",
     GatewayProfileRuntimeReady,
-    lambda ready: actor_state_record_key(str(ready.profile_id)),
+    lambda ready: (str(ready.profile_id),),
 )
-INSTANCE_WEBHOOK_ENDPOINT = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_WEBHOOK_ENDPOINT,
+INSTANCE_EMAIL_CONNECTION = _kind(
+    _CONNECTION,
+    "email_connection",
+    EmailConnection,
+    lambda connection: (str(connection.connection_id),),
+)
+INSTANCE_EMAIL_BINDING = _kind(
+    _CONNECTION,
+    "email_binding",
+    EmailBinding,
+    lambda binding: (str(binding.binding_id),),
+)
+INSTANCE_WEBHOOK_ENDPOINT = _kind(
+    _CONNECTION,
+    "webhook_endpoint",
     WebhookEndpointRecord,
-    lambda endpoint: actor_state_record_key(str(endpoint.config.endpoint_id)),
+    lambda endpoint: (str(endpoint.config.endpoint_id),),
 )
-INSTANCE_WEBHOOK_DELIVERY = keyed_partition_contract(
-    ActorStatePartition.INSTANCE_WEBHOOK_DELIVERY,
+INSTANCE_WEBHOOK_DELIVERY = _kind(
+    _CONNECTION,
+    "webhook_delivery",
     WebhookDeliveryRecord,
-    lambda delivery: actor_state_record_key(str(delivery.received_message_id)),
+    lambda delivery: (str(delivery.received_message_id),),
 )
+
+# The one Instance object whose partition holds a single kind keeps its
+# unprefixed record keys.
 INSTANCE_RESOURCE = keyed_partition_contract(
     ActorStatePartition.INSTANCE_RESOURCE,
     ResourceRecord,
     lambda record: actor_state_record_key(str(record.resource_id)),
 )
 
+# Each partition's kinds, in the order the current-state projection reads them;
+# that order is also the order of their records' ordinals.
+INSTANCE_DIRECTORY = InstanceObjectPartition(
+    _DIRECTORY, (INSTANCE_CONTEXT_PROVISIONING, INSTANCE_CONTEXT_ROOT)
+)
+INSTANCE_SETTINGS_PARTITION = InstanceObjectPartition(
+    _SETTINGS,
+    (
+        INSTANCE_SETUP,
+        INSTANCE_SETTINGS,
+        INSTANCE_SETTINGS_MODEL,
+        INSTANCE_SETTINGS_SECRET_BINDING,
+        INSTANCE_DASHBOARD_SEEN,
+    ),
+)
+INSTANCE_PLUGIN = InstanceObjectPartition(
+    _PLUGIN,
+    (
+        INSTANCE_PLUGIN_PACKAGE,
+        INSTANCE_PLUGIN_BINDING,
+        INSTANCE_PLUGIN_CONFIGURATION,
+        INSTANCE_PLUGIN_SELECTION,
+        INSTANCE_PLUGIN_ACTIVATION,
+    ),
+)
+INSTANCE_CONNECTION = InstanceObjectPartition(
+    _CONNECTION,
+    (
+        INSTANCE_IM_DISCOVERY,
+        INSTANCE_GATEWAY_PROFILE,
+        INSTANCE_GATEWAY_SESSION,
+        INSTANCE_GATEWAY_RUNTIME_FAILURE,
+        INSTANCE_GATEWAY_RUNTIME_READY,
+        INSTANCE_EMAIL_CONNECTION,
+        INSTANCE_EMAIL_BINDING,
+        INSTANCE_WEBHOOK_ENDPOINT,
+        INSTANCE_WEBHOOK_DELIVERY,
+    ),
+)
 
-INSTANCE_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = (
-    INSTANCE_CONTEXT_PROVISIONING,
-    INSTANCE_CONTEXT_ROOT,
-    INSTANCE_DASHBOARD_SEEN,
-    INSTANCE_EMAIL_BINDING,
-    INSTANCE_EMAIL_CONNECTION,
-    INSTANCE_GATEWAY_PROFILE,
-    INSTANCE_GATEWAY_RUNTIME_FAILURE,
-    INSTANCE_GATEWAY_RUNTIME_READY,
-    INSTANCE_GATEWAY_SESSION,
-    INSTANCE_IM_DISCOVERY,
-    INSTANCE_PLUGIN_ACTIVATION,
-    INSTANCE_PLUGIN_BINDING,
-    INSTANCE_PLUGIN_CONFIGURATION,
-    INSTANCE_PLUGIN_PACKAGE,
-    INSTANCE_PLUGIN_SELECTION,
-    INSTANCE_RESOURCE,
-    INSTANCE_SETTINGS,
-    INSTANCE_SETTINGS_MODEL,
-    INSTANCE_SETTINGS_SECRET_BINDING,
-    INSTANCE_SETUP,
-    INSTANCE_WEBHOOK_DELIVERY,
-    INSTANCE_WEBHOOK_ENDPOINT,
+INSTANCE_OBJECT_PARTITIONS: tuple[InstanceObjectPartition, ...] = (
+    INSTANCE_CONNECTION,
+    INSTANCE_DIRECTORY,
+    INSTANCE_PLUGIN,
+    INSTANCE_SETTINGS_PARTITION,
+)
+
+INSTANCE_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
+    sorted(
+        (*INSTANCE_OBJECT_PARTITIONS, INSTANCE_RESOURCE),
+        key=lambda declaration: declaration.partition.value,
+    )
 )
 
 _DECLARED = tuple(contract.partition for contract in INSTANCE_PARTITION_CONTRACTS)
@@ -266,9 +443,11 @@ if _DECLARED != INSTANCE_STATE_PARTITIONS:
 
 
 __all__ = [
+    "INSTANCE_CONNECTION",
     "INSTANCE_CONTEXT_PROVISIONING",
     "INSTANCE_CONTEXT_ROOT",
     "INSTANCE_DASHBOARD_SEEN",
+    "INSTANCE_DIRECTORY",
     "INSTANCE_EMAIL_BINDING",
     "INSTANCE_EMAIL_CONNECTION",
     "INSTANCE_GATEWAY_PROFILE",
@@ -276,7 +455,9 @@ __all__ = [
     "INSTANCE_GATEWAY_RUNTIME_READY",
     "INSTANCE_GATEWAY_SESSION",
     "INSTANCE_IM_DISCOVERY",
+    "INSTANCE_OBJECT_PARTITIONS",
     "INSTANCE_PARTITION_CONTRACTS",
+    "INSTANCE_PLUGIN",
     "INSTANCE_PLUGIN_ACTIVATION",
     "INSTANCE_PLUGIN_BINDING",
     "INSTANCE_PLUGIN_CONFIGURATION",
@@ -285,10 +466,14 @@ __all__ = [
     "INSTANCE_RESOURCE",
     "INSTANCE_SETTINGS",
     "INSTANCE_SETTINGS_MODEL",
+    "INSTANCE_SETTINGS_PARTITION",
     "INSTANCE_SETTINGS_SECRET_BINDING",
     "INSTANCE_SETUP",
     "INSTANCE_WEBHOOK_DELIVERY",
     "INSTANCE_WEBHOOK_ENDPOINT",
     "InstanceContextRootRecord",
+    "InstanceKindDeclaration",
+    "InstanceObjectPartition",
     "InstanceSettingsScalarRecord",
+    "InstanceStateKind",
 ]

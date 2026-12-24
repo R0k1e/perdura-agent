@@ -22,15 +22,18 @@ import pytest
 import typer
 from perdura.cli.commands.run import run_command
 from perdura.cli.context import CliDependencies
-from perdura.contracts.public.context_creation import ContextCreateRequest
-from pydantic import BaseModel
+from perdura.contracts.messaging.cursor import MessageLogCursor
+from perdura.contracts.public.context_creation import (
+    ContextCreated,
+    ContextCreateRequest,
+)
+from perdura.primitive.identities import ChannelId, ContextId
 from returns.result import Success
 
 
 def _minimal_spec_data(**overrides: object) -> dict[str, object]:
     defaults: dict[str, object] = {
         "spec": '{"mcp_servers":[]}',
-        "args": None,
         "sandbox": None,
         "approval": None,
         "non_interactive": False,
@@ -40,38 +43,33 @@ def _minimal_spec_data(**overrides: object) -> dict[str, object]:
         "mcp_eager_activation": None,
         "model_id": "fake-model",
         "name": None,
-        "goal": None,
         "user_timezone": None,
     }
     options = {**defaults, **overrides}
     options["plugin"] = options.pop("plugins")
     captured = []
 
-    class Completion(BaseModel):
-        status: str = "returned"
-        execution_error: None = None
-
     class Boundary:
         async def create(self, call, request, **kwargs):
             captured.append(request.spec.model_dump(mode="json"))
-            return Success(SimpleNamespace(context_id="fixture-context"))
-
-        async def observe(self, *args, **kwargs):
-            return Success(Completion())
+            return Success(
+                ContextCreated(
+                    context_id=ContextId("fixture-context"),
+                    channel_id=ChannelId("fixture-channel"),
+                    message_cursor=MessageLogCursor("fixture-cursor"),
+                )
+            )
 
     class Factory:
         @asynccontextmanager
         async def open(self, **kwargs):
             boundary = Boundary()
-            yield SimpleNamespace(
-                context_creation=boundary, context_completion=boundary
-            )
+            yield SimpleNamespace(context_creation=boundary)
 
     with TemporaryDirectory() as directory:
         dependencies = CliDependencies(
             build_provider_dependencies=MagicMock(),
             application_factory=Factory(),
-            compositions=MagicMock(),
             store_root=Path(directory),
             instance_explicit=False,
             remote_client_factory=MagicMock(),
@@ -107,7 +105,7 @@ def test_declared_plugin_source_reaches_the_run_spec_contract_absolute() -> None
     )
 
     request = ContextCreateRequest.model_validate(
-        {"goal": "onboard a vendor", "spec": spec_data}
+        {"instructions": "onboard a vendor", "spec": spec_data}
     )
 
     assert request.spec.plugins == (Path("/srv/skills/vendor-onboarding"),)
@@ -150,7 +148,7 @@ def test_non_interactive_flag_reaches_run_spec_contract() -> None:
     spec_data = _minimal_spec_data(non_interactive=True, mcp_servers="[]")
 
     request = ContextCreateRequest.model_validate(
-        {"goal": "book a room", "spec": spec_data}
+        {"instructions": "book a room", "spec": spec_data}
     )
 
     assert request.spec.interaction_mode.value == "non_interactive"

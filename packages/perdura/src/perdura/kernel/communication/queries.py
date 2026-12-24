@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from enum import StrEnum, unique
+from collections.abc import Callable
 from itertools import islice
 
 from perdura.abi.notice.message import require_closed_frozen_model_instance
@@ -224,15 +224,8 @@ def messages_for_channel(
     before_message_id: MessageId | None = None,
     sender_endpoint_id: EndpointId | None = None,
     content_kind: MessageContentKind | None = None,
-    retained_message_ids: frozenset[MessageId] | None = None,
 ) -> CommunicationMessagePage:
-    """Page newest-first using tuple position selected by canonical MessageId.
-
-    ``retained_message_ids`` of ``None`` applies no identity filter. A set
-    keeps only those canonical identities, in the same committed order. A
-    cursor that exists and is outside the set is refused before a
-    wrong-channel check, and the refusal does not include the message body.
-    """
+    """Page newest-first using tuple position selected by canonical MessageId."""
 
     current = _state(state)
     _require_channel(current, channel_id)
@@ -241,19 +234,10 @@ def messages_for_channel(
             "messages_for_channel: limit must be positive; "
             f"channel_id={channel_id!r} limit={limit}"
         )
-    upper_bound = len(current.messages)
+    upper_bound = len(current.all_messages())
     if before_message_id is not None:
         cursor_index = _message_index(current, before_message_id)
-        cursor_message = current.messages[cursor_index]
-        if (
-            retained_message_ids is not None
-            and before_message_id not in retained_message_ids
-        ):
-            raise CommunicationQueryError(
-                "messages_for_channel: cursor Message is outside the admitted window; "
-                f"channel_id={channel_id!r} "
-                f"cursor_message_id={before_message_id!r}"
-            )
+        cursor_message = current.all_messages()[cursor_index]
         if cursor_message.channel_id != channel_id:
             raise CommunicationQueryError(
                 "messages_for_channel: cursor Message belongs to another Channel; "
@@ -266,7 +250,7 @@ def messages_for_channel(
     # only as far as one past the page: that one says whether more exist.
     positions = communication_index(current).channel_positions(channel_id)
     newest_first = (
-        current.messages[position]
+        current.all_messages()[position]
         for position in reversed(positions[: bisect_left(positions, upper_bound)])
     )
     candidates = tuple(
@@ -279,10 +263,6 @@ def messages_for_channel(
                     or message.sender_endpoint_id == sender_endpoint_id
                 )
                 and (content_kind is None or message.content.kind is content_kind)
-                and (
-                    retained_message_ids is None
-                    or message.message_id in retained_message_ids
-                )
             ),
             limit + 1,
         )
@@ -297,100 +277,6 @@ def messages_for_channel(
     )
 
 
-@unique
-class ChannelHistoryResolution(StrEnum):
-    """Whether a channel history query reaches this Job's persisted messages."""
-
-    RETRIEVED = "retrieved"
-    WITHDRAWN = "withdrawn"
-
-
-def resolve_channel_history(
-    state: CommunicationState,
-    channel_id: ChannelId,
-    *,
-    limit: int,
-    before_message_id: MessageId | None = None,
-    resolution: ChannelHistoryResolution = ChannelHistoryResolution.RETRIEVED,
-    retained_message_ids: frozenset[MessageId] | None = None,
-) -> CommunicationMessagePage:
-    """Answer one channel history read under this run's own resolution.
-
-    The Handle method, its declaration and its capability entry are the same
-    at both resolutions. ``RETRIEVED`` is ``messages_for_channel`` unchanged.
-    ``WITHDRAWN`` keeps the method, validates the channel and the page bound,
-    and returns the messages whose canonical identities are in
-    ``retained_message_ids``, in committed order. No recorded identities means
-    an empty page. Occurrence time is not a membership test.
-    """
-
-    if resolution is ChannelHistoryResolution.RETRIEVED:
-        return messages_for_channel(
-            state,
-            channel_id,
-            limit=limit,
-            before_message_id=before_message_id,
-        )
-    return messages_for_channel(
-        state,
-        channel_id,
-        limit=limit,
-        before_message_id=before_message_id,
-        retained_message_ids=(
-            frozenset() if retained_message_ids is None else retained_message_ids
-        ),
-    )
-
-
-def withheld_channel_history(
-    state: CommunicationState,
-    channel_id: ChannelId,
-    *,
-    limit: int,
-) -> CommunicationMessagePage:
-    """Validate the channel and the page bound, then return an empty page.
-
-    This is the caller's own error for a missing channel or a non-positive
-    limit. It is not the withdrawn resolution: that resolution pages the
-    retained identity set and does not treat an empty retained set as a claim
-    that the channel posted nothing.
-    """
-
-    current = _state(state)
-    _require_channel(current, channel_id)
-    if limit < 1:
-        raise CommunicationQueryError(
-            "withheld_channel_history: limit must be positive; "
-            f"channel_id={channel_id!r} limit={limit}"
-        )
-    return CommunicationMessagePage(
-        messages=(),
-        has_more=False,
-        next_before_message_id=None,
-    )
-
-
-def latest_readable_message(
-    state: CommunicationState,
-    channel_id: ChannelId,
-    reader_endpoint_id: EndpointId,
-) -> PostedCommunicationMessage | None:
-    """Return the latest Channel Message only when the reader is a member."""
-
-    current = _state(state)
-    _require_channel(current, channel_id)
-    if not current.is_member(channel_id, reader_endpoint_id):
-        return None
-    return next(
-        (
-            message
-            for message in reversed(current.messages)
-            if message.channel_id == channel_id
-        ),
-        None,
-    )
-
-
 def channel_summary(
     state: CommunicationState,
     channel_id: ChannelId,
@@ -402,50 +288,15 @@ def channel_summary(
     if channel is None:
         return None
     channel_messages = tuple(
-        message for message in current.messages if message.channel_id == channel_id
+        message
+        for message in current.all_messages()
+        if message.channel_id == channel_id
     )
     latest = channel_messages[-1] if channel_messages else None
     return ChannelCommunicationSummary(
         channel=channel,
         members=members_for_channel(current, channel_id),
         message_count=len(channel_messages),
-        last_message_id=latest.message_id if latest is not None else None,
-        last_occurred_at=latest.occurred_at if latest is not None else None,
-    )
-
-
-def context_communication_summary(
-    state: CommunicationState,
-) -> ContextCommunicationSummary:
-    """Derive all Channel summaries and whole-Job message totals."""
-
-    current = _state(state)
-    summaries_in_creation_order = tuple(
-        _required_channel_summary(current, channel.definition.channel_id)
-        for channel in current.channels
-    )
-    channel_creation_indexes = {
-        channel.definition.channel_id: index
-        for index, channel in enumerate(current.channels)
-    }
-    summaries = tuple(
-        sorted(
-            summaries_in_creation_order,
-            key=lambda summary: (
-                _last_channel_message_index(
-                    current,
-                    summary.channel.definition.channel_id,
-                ),
-                channel_creation_indexes[summary.channel.definition.channel_id],
-            ),
-            reverse=True,
-        )
-    )
-    latest = current.messages[-1] if current.messages else None
-    return ContextCommunicationSummary(
-        channels=summaries,
-        channel_count=len(summaries),
-        message_count=len(current.messages),
         last_message_id=latest.message_id if latest is not None else None,
         last_occurred_at=latest.occurred_at if latest is not None else None,
     )
@@ -478,37 +329,12 @@ def _message_index(state: CommunicationState, message_id: MessageId) -> int:
         return position
     raise CommunicationQueryError(
         "messages_for_channel: cursor Message does not exist; "
-        f"message_id={message_id!r} message_count={len(state.messages)}"
+        f"message_id={message_id!r} message_count={len(state.all_messages())}"
     )
-
-
-def _required_channel_summary(
-    state: CommunicationState,
-    channel_id: ChannelId,
-) -> ChannelCommunicationSummary:
-    summary = channel_summary(state, channel_id)
-    if summary is None:
-        raise CommunicationQueryError(
-            "context_communication_summary: Channel disappeared from one frozen state; "
-            f"channel_id={channel_id!r}"
-        )
-    return summary
-
-
-def _last_channel_message_index(
-    state: CommunicationState,
-    channel_id: ChannelId,
-) -> int:
-    latest_index = -1
-    for index, message in enumerate(state.messages):
-        if message.channel_id == channel_id:
-            latest_index = index
-    return latest_index
 
 
 __all__ = [
     "ChannelCommunicationSummary",
-    "ChannelHistoryResolution",
     "CommunicationMessagePage",
     "CommunicationQueryError",
     "ContextCommunicationSummary",
@@ -517,16 +343,12 @@ __all__ = [
     "channel_summary",
     "channels_with_member",
     "context_channels",
-    "context_communication_summary",
     "context_operator_channel",
     "interaction_response_for",
-    "latest_readable_message",
     "members_for_channel",
     "message_by_id",
     "messages_for_channel",
     "open_channels",
-    "resolve_channel_history",
-    "withheld_channel_history",
 ]
 
 
@@ -539,6 +361,8 @@ def pending_permission_request(
     blocks: tuple[AuthorizationBlock, ...] | None = None,
     waits_for_decision: bool | None = None,
     subscription_id: SubscriptionId | None = None,
+    without_run: bool = False,
+    among: tuple[MessageId, ...] | None = None,
 ) -> PostedCommunicationMessage | None:
     """Find retained pending authority for exactly one object and level.
 
@@ -546,14 +370,19 @@ def pending_permission_request(
     decide this admission. A plain missing-grant card does not cover a later
     review of an explicit revocation, and a remediation card does not wait.
     ``subscription_id`` selects the cards that subscription raised; without
-    it, only the cards a Run raised.
+    it, only the cards a Run or code raised. ``without_run`` leaves out a
+    Run's cards: code may outlive that Run, and nobody can allow one then.
+    ``among`` limits the search to cards one call already waits on. It reads
+    only the cards, which a current view holds for the current goal epoch.
     """
-    for posted in state.messages:
+    for posted in state.interaction_requests():
         content = posted.content
         if (
             isinstance(content, InteractionRequestContent)
             and content.context_id == context_id
             and content.subscription_id == subscription_id
+            and not (without_run and content.run_id is not None)
+            and (among is None or posted.message_id in among)
             and isinstance(content.request, ApprovalRequest)
             and content.request.goal_epoch == goal_epoch
             and any(
@@ -577,15 +406,20 @@ def denied_permission_request(
     context_id: ContextId,
     goal_epoch: int,
     requirement: PermissionRequirement,
+    stands: Callable[[PostedCommunicationMessage], bool],
     subscription_id: SubscriptionId | None = None,
 ) -> PostedCommunicationMessage | None:
-    """An explicit refusal for exactly this object and level in the current goal.
+    """An explicit refusal for exactly this object and level in the current work.
+
+    ``stands`` tells whether a refused card still answers for its work; one
+    that does not leaves the same thing to be asked again.
 
     ``subscription_id`` selects the cards that subscription raised; without
-    it, only the cards a Run raised.
+    it, only the cards a Run raised. It reads only the cards, which a current
+    view holds for the current goal epoch.
     """
 
-    for posted in reversed(state.messages):
+    for posted in reversed(state.interaction_requests()):
         content = posted.content
         if (
             not isinstance(content, InteractionRequestContent)
@@ -606,6 +440,22 @@ def denied_permission_request(
             and isinstance(answer.content, InteractionResponseContent)
             and isinstance(answer.content.response, ApprovalResponse)
             and answer.content.response.decision is ApprovalDecision.DENY
+            and stands(posted)
         ):
             return posted
     return None
+
+
+def approval_answer(
+    state: CommunicationState, request_message_id: MessageId
+) -> ApprovalResponse | None:
+    """What the person answered on one approval card; None while it is open."""
+
+    answer = interaction_response_for(state, request_message_id)
+    if (
+        answer is None
+        or not isinstance(answer.content, InteractionResponseContent)
+        or not isinstance(answer.content.response, ApprovalResponse)
+    ):
+        return None
+    return answer.content.response

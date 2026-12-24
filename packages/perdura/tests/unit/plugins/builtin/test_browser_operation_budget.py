@@ -11,24 +11,28 @@ from perdura.abi.execution.syscall_budget import (
     SyscallBudget,
     SyscallCeiling,
 )
+from perdura.abi.plugin.sandbox_bindings import PluginHandleClassSpec
+from perdura.app.plugin_host.tool_contract_binder import handle_class_spec
+from perdura.plugins.builtin.browser.browser import PageHandle
 from perdura.plugins.builtin.browser.locator_handle import LocatorHandle
 from perdura.plugins.builtin.browser.locator_members import ResultAdapter
 from perdura.plugins.builtin.browser.locator_replay import wait_metadata
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     KEYBOARD_MEMBERS,
     LOCATOR_MEMBERS,
     MOUSE_MEMBERS,
     PAGE_MEMBERS,
-    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     SESSION_MEMBERS,
     TOUCHSCREEN_MEMBERS,
 )
 from perdura.plugins.builtin.browser.operation_budget import (
     IN_STEP_BOUND_MS,
+    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     default_timeout_ms,
     durable_counterpart,
     durable_timeout,
     member_ceiling,
+    native_timeout,
     requested_timeout_ms,
 )
 
@@ -195,3 +199,36 @@ def test_wait_for_returns_a_durable_handle_with_an_optional_timeout() -> None:
 
     assert wait_for.signature.endswith("-> BrowserWaitHandle")
     assert "timeout: float | None = None" in wait_for.signature
+
+
+@pytest.mark.parametrize(
+    ("requested", "setting", "seconds"),
+    [(2000, 10, 2), (None, 3, 3), (None, None, 5)],
+)
+def test_native_wait_uses_the_shared_operation_limit(
+    requested: int | None, setting: float | None, seconds: float
+) -> None:
+    timeout = native_timeout(requested, call=_WAIT_FOR.operation, setting=setting)
+    assert timeout.operation_seconds == seconds
+    assert timeout.playwright_ms == seconds * 1000
+
+
+def test_native_signature_projects_from_the_admitted_browser_binding() -> None:
+    declaration = handle_class_spec(PageHandle)
+    admitted = PluginHandleClassSpec.model_validate_json(declaration.model_dump_json())
+    legacy = admitted.contract
+    native = admitted.native_contract(legacy)
+    previous_methods = {method.name: method for method in legacy.methods}
+    native_methods = {method.name: method for method in native.methods}
+
+    assert previous_methods.keys() == native_methods.keys()
+    assert "timeout:" not in previous_methods["goto"].signature
+    assert "timeout: float | None = None" in native_methods["goto"].signature
+    assert native_methods["goto"].kernel_ops == previous_methods["goto"].kernel_ops
+    assert (
+        native_methods["wait_for_url"].signature
+        == previous_methods["wait_for_url"].signature
+    )
+    assert (
+        native_methods["evaluate"].signature == previous_methods["evaluate"].signature
+    )

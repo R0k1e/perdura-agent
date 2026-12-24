@@ -19,7 +19,16 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
+from helpers.execution_path import native_execution
+from helpers.native_communication_inference import (
+    NativeCommunicationInference,
+    wait_for_communication_code,
+    wait_for_delivery_inputs,
+)
 from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
@@ -35,7 +44,6 @@ from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     ChannelId,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -62,13 +70,20 @@ _ABANDONED = "communication.delivery_abandoned"
 )
 def _configure_program(*, imap_port: int, smtp_port: int):
     setup = setup_program(imap_port=imap_port, smtp_port=smtp_port)
+    if native_execution():
+        return execute_python_turn(
+            "Saving the mailbox profile.",
+            setup.code
+            + "\nconfigured = True\n"
+            + written_report_return("configured", return_value=None),
+        )
     return execute_python_turn("Saving the mailbox profile.", setup.code + "\nreturn")
 
 
 _SEND_PROGRAM = execute_python_turn(
     "Sending the status message and waiting for how it ends.",
-    f"""connecting = await comms.email.connect(name="default")
-account = await connecting.get()
+    f"""connecting = comms.email.connect(name="default")
+account = await connecting
 receipt = await account.send(subject={_SUBJECT!r}, to={_TO!r}, cc={_CC!r}, body="All green.")
 await suspend()""",
 )
@@ -85,6 +100,21 @@ _RECORD_OUTCOME_PROGRAM = execute_python_turn(
 """
     + written_report_return("report", return_value=None),
 )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Emit only the fixed loopback mail send and its queued receipt report.",
+)
+def _native_send_program():
+    return execute_python_turn(
+        "Send one status message and record its queued receipt.",
+        f"""account = await comms.email.connect(name="default")
+receipt = await account.send(subject={_SUBJECT!r}, to={_TO!r}, cc={_CC!r}, body="All green.")
+report = {{"receipt": receipt}}
+"""
+        + written_report_return("report", return_value=None),
+    )
 
 
 def _outcome(report: dict[str, object], name: str) -> dict[str, object]:
@@ -105,40 +135,64 @@ async def _send_and_record(
     smtp: ScriptedSMTPServer,
 ) -> dict[str, object]:
     with ScriptedIMAPServer(idle_silent=True) as imap:
-        inference = QueuedInferenceServer(
-            (
-                _configure_program(imap_port=imap.port, smtp_port=smtp.port),
-                _SEND_PROGRAM,
-                _RECORD_OUTCOME_PROGRAM,
+        task = "send one status message and learn how it ended"
+        send_request = "Send the weekly status."
+        configure = _configure_program(imap_port=imap.port, smtp_port=smtp.port)
+        native = native_execution()
+        inference: QueuedInferenceServer
+        if native:
+            directed_inference = NativeCommunicationInference()
+            directed_inference.answer_when(task, configure)
+            directed_inference.answer_when(send_request, _native_send_program())
+            inference = directed_inference
+        else:
+            inference = QueuedInferenceServer(
+                (configure, _SEND_PROGRAM, _RECORD_OUTCOME_PROGRAM)
             )
-        )
         async with a_started_run(
             tmp_path / "instance",
             monkeypatch,
             inference,
-            task="send one status message and learn how it ended",
+            task=task,
             configure_created=mailbox_permission_setup(
                 imap_port=imap.port, smtp_port=smtp.port, recipients=(_TO, _CC)
             ),
-        ) as (_state, started, _observe, client):
-            configured = await wait_for_context_completion(
-                client, ContextId(started.context_id)
+        ) as (state, started, _observe, client):
+            if native:
+                await wait_for_communication_code(state, started.context_id, 1)
+            configured = await wait_for_store_completion(
+                tmp_path / "instance", ContextId(started.context_id)
             )
             assert isinstance(configured, Success), configured
             directed = await client.channels.send_message(
                 ContextId(started.context_id),
                 ChannelId(started.channel_id),
-                MessageRequest(message="Send the weekly status."),
+                MessageRequest(message=send_request),
                 idempotency_key=IdempotencyKey("send-weekly-status"),
             )
             assert isinstance(directed, Success), directed
+            if isinstance(inference, NativeCommunicationInference):
+                await wait_for_communication_code(state, started.context_id, 2)
+                notices = await wait_for_delivery_inputs(
+                    state, started.context_id, inference
+                )
+                report = await read_written_json_object(
+                    tmp_path / "instance",
+                    RuntimeContextId(started.context_id),
+                    context="send outcome report",
+                )
+                report["items"] = [
+                    {"name": notice["kind"], "gist": notice["body"]}
+                    for notice in notices
+                ]
+                return report
             await inference.await_script_consumed()
-            finished = await wait_for_context_completion(
-                client, ContextId(started.context_id)
+            finished = await wait_for_store_completion(
+                tmp_path / "instance", ContextId(started.context_id)
             )
             assert isinstance(finished, Success), finished
-            assert finished.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-                finished.unwrap().execution_error
+            assert finished.unwrap().status is RunOutcomeStatus.RETURNED, (
+                finished.unwrap().error
             )
             report = await read_written_json_object(
                 tmp_path / "instance",

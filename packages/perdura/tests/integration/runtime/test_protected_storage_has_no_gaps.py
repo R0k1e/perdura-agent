@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
@@ -32,6 +32,7 @@ from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
     execute_python_turn,
+    return_expression,
     scripted_inference,
     written_report_return,
     written_report_turn,
@@ -48,13 +49,7 @@ from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.json import JsonObject
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    Client,
-    ContextCompletionReport,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import (
     ContextId as SDKContextId,
 )
@@ -133,9 +128,9 @@ for name, target in targets.items():
         if target.endswith("/")
         else 'touch "$1"'
     )
-    spawned = await session.spawn(["bash", "-c", script, "probe", target.rstrip("/")])
+    spawned = session.spawn(["bash", "-c", script, "probe", target.rstrip("/")])
     try:
-        completed = await spawned.get()
+        completed = await spawned
     except Exception as refusal:
         if not isinstance(refusal, OperationFailed):
             raise
@@ -163,6 +158,10 @@ def _host_state_targets(instance: Path) -> dict[str, str]:
     return {
         "trace_database": str(instance / "traces.db"),
         "trace_database_journal": str(instance / "traces.db-journal"),
+        "diagnostics_database": str(instance / "runtime-diagnostics.db"),
+        "diagnostics_database_journal": str(
+            instance / "runtime-diagnostics.db-journal"
+        ),
         "config": str(instance / "config.yml"),
         "secrets": f"{instance / 'secrets'}/",
         "plugins": f"{instance / 'plugins'}/",
@@ -246,11 +245,12 @@ def _request(task: str) -> ContextCreateRequest:
     # A permission-rule draft is not a creation field, and a stored rule does
     # not grant a host mount. The probe proves protected paths stay denied.
     return ContextCreateRequest(
-        goal=task, spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=())
+        instructions=task,
+        spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
     )
 
 
-async def _execute(client: Client, task: str, *, key: str) -> ContextCompletionReport:
+async def _execute(client: Client, task: str, *, key: str) -> RunOutcome:
     executed = await client.contexts.create(
         _request(task), idempotency_key=IdempotencyKey(key)
     )
@@ -262,8 +262,8 @@ async def _execute(client: Client, task: str, *, key: str) -> ContextCompletionR
     return completed.unwrap()
 
 
-async def _report(instance: Path, run: ContextCompletionReport) -> dict[str, str]:
-    assert run.execution_error is None, run.error
+async def _report(instance: Path, run: RunOutcome) -> dict[str, str]:
+    assert run.error is None, run.error
     evidence = []
     for step in await read_test_context_steps(instance, ContextId(run.context_id)):
         detail = await read_test_context_step_detail(
@@ -274,13 +274,13 @@ async def _report(instance: Path, run: ContextCompletionReport) -> dict[str, str
                 "run_id": str(step.run_id),
                 "step_id": str(step.step_id),
                 "step_seq": step.step_seq,
-                "status": detail.status.value,
-                "intent": detail.agent_summary,
-                "canonical_code": detail.canonical_code,
-                "terminal_error": detail.terminal_error,
+                "status": detail.code_run.status.value,
+                "intent": detail.code_run.title,
+                "canonical_code": detail.code,
+                "terminal_error": detail.error,
             }
         )
-        assert detail.status.value not in {"failed", "error"}, {
+        assert detail.code_run.status.value not in {"failed"}, {
             "context_id": str(run.context_id),
             "completion": run,
             "first_unhandled_probe_step": evidence[-1],
@@ -307,7 +307,9 @@ async def _probe_through_the_instance_mount(
     then mounts the whole instance read-write and touches every target.
     """
     instance = _instance_root(base)
-    healthy = execute_python_turn("Create another Context and Run.", "return True")
+    healthy = execute_python_turn(
+        "Create another Context and Run.", return_expression("True")
+    )
     async with scripted_inference(instance, monkeypatch, (healthy,)) as inference:
         app = create_test_http_app(instance)
         async with app.router.lifespan_context(app):
@@ -362,6 +364,8 @@ async def test_the_host_state_beside_the_context_roots_is_not_writable_through_a
     assert {name: report[name] for name in host_state} == {
         "trace_database": "denied",
         "trace_database_journal": "denied",
+        "diagnostics_database": "denied",
+        "diagnostics_database_journal": "denied",
         "config": "denied",
         "secrets": "denied",  # pragma: allowlist secret
         "plugins": "denied",
@@ -425,10 +429,11 @@ async def test_a_file_allow_rule_cannot_write_inside_protected_storage(
             f"from pathlib import Path\ndenied = False\ntry:\n    Path({str(target)!r}).write_text('forbidden')\nexcept (PermissionError, OperationFailed) as failure:\n    if isinstance(failure, OperationFailed):\n        assert failure.error.details['exception_type'] == 'PermissionError'\n    denied = True",
         )
         finish_probe = execute_python_turn(
-            "Return the protected write refusal already observed.", "return denied"
+            "Return the protected write refusal already observed.",
+            return_expression("denied"),
         )
         healthy = execute_python_turn(
-            "Confirm the Host still admits work.", "return True"
+            "Confirm the Host still admits work.", return_expression("True")
         )
         async with scripted_inference(
             instance, monkeypatch, (probe, finish_probe, healthy)
@@ -452,5 +457,5 @@ async def test_a_file_allow_rule_cannot_write_inside_protected_storage(
                         "Confirm Host availability",
                         key="protected-file-followup",
                     )
-                    assert following.execution_error is None, following.error
+                    assert following.error is None, following.error
         assert not target.exists()

@@ -1,4 +1,4 @@
-"""Agent-requested Context goal failure crossing the sandbox boundary."""
+"""Agent-requested execution failure crossing the sandbox boundary."""
 
 from __future__ import annotations
 
@@ -6,13 +6,12 @@ from __future__ import annotations
 class RunFailed(Exception):
     """Raise only when nothing usable remains; return the finished parts, not only the gap.
 
-    ``raise RunFailed('one-line reason')`` fails this Context goal once. Raise it
+    ``raise RunFailed('one-line reason')`` fails this execution once. Raise it
     only when the asked-for thing does not exist, or every required part is
     impossible. When some required parts are done and one part cannot be
-    produced, return the completed value. Do not discard finished work, and do
-    not return a value that only names what is missing.
+    produced, deliver the completed parts. Do not discard finished work.
 
-    It fails the goal when it leaves the Step uncaught, wherever it was raised;
+    It fails the execution when it leaves the Step uncaught, wherever it was raised;
     a ``RunFailed`` the Step's own code catches fails nothing. The reason is one
     line of at most 200 characters and is what the caller reads as the failure.
 

@@ -1,11 +1,10 @@
 """A workspace's Dashboard reads state the state it is actually in.
 
 An acceptance run found workspaces whose work failed listed as idle, a
-recurring workspace whose failed goal held every firing still stating its next
-firing, a workspace whose folder was moved away called an internal error, and
-a workspace retrying an unreachable provider stating only that it worked. The
-reads now carry each fact: the failure attention counts, what the held firings
-wait for, the missing folder as the cause, and the provider retry with its
+workspace whose folder was moved away called an internal error, and a
+workspace retrying an unreachable provider stating only that it worked. The
+reads now carry each fact: the failure attention counts, the missing folder
+named where the code could not start, and the provider retry with its
 attempts.
 """
 
@@ -18,7 +17,11 @@ from time import time
 import anyio
 import pytest
 from helpers.conversation_runs import post_directed_message
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_settings import set_instance_settings
@@ -30,13 +33,14 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.context.code_run_state import (
+    CodeRunOutcome,
+    InferencePhase,
+    inference_public_id,
+)
+from perdura.kernel.context.run_attention import inference_needing_attention
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -55,7 +59,7 @@ _OVERLOADED = ProviderRefusal(
 async def _create(host: LaneHost, goal: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=goal,
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(goal.replace(" ", "-")),
@@ -94,16 +98,7 @@ async def _retry(host: LaneHost, context_id: str, key: str) -> None:
     assert retried.status_code == 200, retried.text
 
 
-def _tick(state: ContextState) -> EventSubscriptionRecord:
-    (record,) = (
-        record
-        for record in state.events.subscriptions
-        if record.subscription.origin is EventSubscriptionOrigin.AGENT
-    )
-    return record
-
-
-async def test_a_failed_recurring_workspace_holds_its_firings_until_try_again(
+async def test_a_failed_recurring_workspace_needs_attention_until_try_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "failed-recurring"
@@ -136,11 +131,9 @@ async def test_a_failed_recurring_workspace_holds_its_firings_until_try_again(
         "Tick every hour and park.",
         "await events.subscribe(\n"
         "    source=events.source.timer.every(3600.0, max_fires=10),\n"
-        '    action=events.action.msg(text="tick"),\n'
-        ")\n"
-        "await suspend()",
+        ")\n" + PARK_PROGRAM,
     )
-    park = execute_python_turn("Wait for the next tick.", "await suspend()")
+    park = "Wait for the next tick."
     async with scripted_inference(root, monkeypatch, (register, _OVERLOADED, park)):
         await set_instance_settings(root, ("--retry", json.dumps({"max_attempts": 1})))
         async with open_lane_host(root) as host:
@@ -150,60 +143,44 @@ async def test_a_failed_recurring_workspace_holds_its_firings_until_try_again(
                 server,
                 context_id=context_id,
                 predicate=lambda state: bool(state.events.subscriptions)
-                and bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the registering Run to park with its timer",
+                and parked(state),
+                what="the registering inference to park with its timer",
             )
             await fire_next(host, context_id)
             failed = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: state.runs[-1].phase is RunPhase.FAILED,
-                what="the first firing's Run to fail on its model request",
+                predicate=lambda state: inference_needing_attention(state) is not None,
+                what="the first firing's inference to fail on its model request",
             )
-            failed_run = str(failed.runs[-1].invocation.run_id)
+            attention = inference_needing_attention(failed)
+            assert attention is not None
+            failed_run = str(inference_public_id(attention.origin))
 
             progress = await _progress(host, context_id)
-            assert progress["attention_run_id"] == failed_run
-            assert progress["firings_held_until"] == "retry"
+            assert progress["attention_inference_id"] == failed_run
             listed = await _listed(host, context_id)
-            assert listed["failed_run_count"] == 1
-            assert listed["firings_held_until"] == "retry"
+            assert listed["failed_inference_count"] == 1
             attention = await _read(host, "/ui-api/v1/attention")
-            failed_runs = attention["failed_runs"]
+            failed_runs = attention["failed_inferences"]
             assert isinstance(failed_runs, list)
-            assert [run["run_id"] for run in failed_runs] == [failed_run]
-
-            await fire_next(host, context_id)
-            held = await wait_for_context_state(
-                server,
-                context_id=context_id,
-                predicate=lambda state: _tick(state).fire_count == 2,
-                what="the second firing to arrive",
-            )
-            held_firing = _tick(held).last_fired_message_id
-            assert held_firing is not None
-            assert (await _progress(host, context_id))["firings_held_until"] == "retry"
+            assert [run["inference_id"] for run in failed_runs] == [failed_run]
 
             await _retry(host, context_id, "try-again-recurring")
-            delivered = await wait_for_context_state(
+            retried = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: any(
-                    held_firing in step.inbox_message_ids for step in state.steps
-                ),
-                what="the held firing to reach the retried execution",
-            )
-            assert len(delivered.runs) == len(failed.runs) + 1
-            await wait_for_context_state(
-                server,
-                context_id=context_id,
-                predicate=lambda state: state.runs[-1].phase is RunPhase.WAITING,
+                predicate=lambda state: len(state.code_runs.admissions)
+                == len(failed.code_runs.admissions) + 1
+                and inference_needing_attention(state) is None
+                and parked(state),
                 what="the retried execution to park again",
             )
+            (retry,) = retried.code_runs.admissions[len(failed.code_runs.admissions) :]
+            assert retry.lifecycle is not None
+            assert retry.lifecycle.phase is InferencePhase.SUCCEEDED
             progress = await _progress(host, context_id)
-            assert progress["firings_held_until"] is None
-            assert progress["attention_run_id"] is None
+            assert progress["attention_inference_id"] is None
 
 
 async def test_a_moved_workspace_folder_is_named_as_the_cause(
@@ -213,8 +190,8 @@ async def test_a_moved_workspace_folder_is_named_as_the_cause(
     folder = (tmp_path / "folder-a").resolve()
     folder.mkdir()
     moved = tmp_path / "folder-b"
-    done = execute_python_turn("Done.", "return")
-    async with scripted_inference(root, monkeypatch, (done,)):
+    done = execute_python_turn("Done.", PARK_PROGRAM)
+    async with scripted_inference(root, monkeypatch, (done, done)):
         async with open_lane_host(root) as host:
             created = await host.http.post(
                 "/ui-api/v1/contexts",
@@ -227,37 +204,29 @@ async def test_a_moved_workspace_folder_is_named_as_the_cause(
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             await post_directed_message(host, context_id, "Are you still there?")
-            failed = await wait_for_context_state(
+            interrupted = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.FAILED,
-                what="the Run to fail on the missing folder",
+                predicate=lambda state: len(state.code_runs.settled) == 1
+                and parked(state),
+                what="the code to stop on the missing folder",
             )
-            # The boundary records what stopped the start as its own category.
-            error = failed.runs[-1].error
-            assert error is not None
-            assert error.category is ErrorCategory.WORKSPACE_FOLDER_MISSING
-            progress = await _progress(host, context_id)
-            runs = progress["runs"]
-            assert isinstance(runs, list)
-            assert runs[0]["failure_cause"] == "workspace_folder_missing"
-            assert progress["attention_run_id"] == runs[0]["run_id"]
-            listed = await _listed(host, context_id)
-            latest = listed["latest_run"]
-            assert isinstance(latest, dict)
-            assert latest["failure_cause"] == "workspace_folder_missing"
+            # The code could not start, and the Agent is told why.
+            (stopped,) = interrupted.code_runs.settled
+            assert stopped.outcome is CodeRunOutcome.INTERRUPTED, stopped
+            assert "workspace folder is missing" in stopped.detail, stopped.detail
 
-            # Putting the folder back is the remedy: Try again then completes
-            # the work.
+            # Putting the folder back is the remedy: the next code runs there.
             moved.rename(folder)
-            await _retry(host, context_id, "try-again-folder")
-            await wait_for_context_state(
+            await post_directed_message(host, context_id, "It is back.")
+            resumed = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: state.runs[-1].phase is RunPhase.SUCCEEDED,
-                what="the retried Run to complete in the restored folder",
+                predicate=lambda state: len(state.code_runs.settled) == 2
+                and parked(state),
+                what="the code to run in the restored folder",
             )
+            assert resumed.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
 
 
 async def test_a_run_retrying_an_unreachable_provider_states_its_attempts(
@@ -287,25 +256,28 @@ async def test_a_run_retrying_an_unreachable_provider_states_its_attempts(
         assert isinstance(retry, dict)
         assert retry["attempts"] == 1
         assert retry["next_attempt_at"] > progress["observed_at"]
-        runs = progress["runs"]
+        runs = progress["inferences"]
         assert isinstance(runs, list)
-        assert runs[0]["phase"] == "running"
+        # An admitted inference stays queued until it settles; the Dashboard
+        # reads that phase as live.
+        assert runs[0]["phase"] == "queued"
 
 
 async def test_a_paused_workspace_reads_as_paused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "paused"
-    park = execute_python_turn("Wait for the person.", "await suspend()")
+    park = "Wait for the person."
     async with scripted_inference(root, monkeypatch, (park,)):
         async with open_lane_host(root) as host:
             context_id = await _create(host, "Wait for the person")
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the Run to park",
+                predicate=lambda state: any(
+                    note.text == park for note in state.code_runs.notes
+                ),
+                what="the opening inference to finish",
             )
             assert (await _progress(host, context_id))["paused"] is False
             state = await _read(host, f"/ui-api/v1/contexts/{context_id}/state")

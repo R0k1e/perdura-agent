@@ -20,7 +20,6 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.infra.runtime.sandbox import process_ipc
 from perdura.infra.telemetry.otel import inject_trace_context
-from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.primitive.identities import (
     ContextId,
     OccurredAt,
@@ -37,6 +36,9 @@ class _Process:
         self._context_id = ContextId("context-1")
         self._run_id = RunId("run-1")
         self._pending_operation_ids = set()
+        self._abandoned_waits = {}
+        self._code_run_ends = {}
+        self._code_run_submissions = {}
         self._on_syscall = handler
         self._exec_deadline_at = deadline
 
@@ -89,10 +91,7 @@ async def _invoke_tool_call(
         ) -> None:
             del step_id, deadline_at, writes
 
-    async def capture(
-        _process: object, message: dict[str, object], *, deadline: LocalDeadline
-    ) -> None:
-        del deadline
+    def capture(_process: object, message: dict[str, object]) -> None:
         sent.append(message)
 
     process = _Process(runtime_identity="task-1", handler=_SyscallHandler())

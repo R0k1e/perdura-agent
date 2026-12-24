@@ -1,18 +1,18 @@
-"""Step Timeline bands follow sequential compute across one Context's wakes."""
+"""CodeRun timeline spans follow one another across one Context's wakes."""
 
 from __future__ import annotations
 
 from itertools import pairwise
+from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_app import read_test_context_steps
-from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.contracts.dashboard.steps import DashboardRunStepView
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import code_tool_turn, scripted_inference
+from perdura.kernel.context.code_run_state import CodeRunRecord
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
@@ -24,120 +24,95 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as PublicContextId
 from returns.result import Success
 
-_STEP_ONE = execute_python_turn(
-    "Recording the first observation, then parking.",
-    "value = 'one'\nawait suspend()",
-)
-_STEP_TWO = execute_python_turn(
-    "Recording the second observation, then parking.",
-    "value = 'two'\nawait suspend()",
-)
-_STEP_THREE = execute_python_turn("Returning the Context result.", "return value")
+_STEP_ONE = code_tool_turn("Record the first observation.", "value = 'one'")
+_STEP_TWO = code_tool_turn("Record the second observation.", "value = 'two'")
+_STEP_THREE = code_tool_turn("Read the Context value.", "value")
+_IDLE = "Ready for another request."
 
 _ROUNDING_TOLERANCE_SECONDS = 0.002
 
 
 def _recorded_overlaps(
-    steps: tuple[DashboardRunStepView, ...],
+    records: tuple[CodeRunRecord, ...],
 ) -> tuple[tuple[int, int], ...]:
     return tuple(
-        (earlier.step_seq, later.step_seq)
-        for earlier, later in pairwise(steps)
+        (earlier.seq, later.seq)
+        for earlier, later in pairwise(records)
         if earlier.settled_at is not None
-        and earlier.settled_at > later.admitted_at + _ROUNDING_TOLERANCE_SECONDS
+        and earlier.settled_at > later.submitted_at + _ROUNDING_TOLERANCE_SECONDS
     )
 
 
-def _drawn_interval(step: DashboardRunStepView) -> tuple[float, float] | None:
-    start = step.inference_started_at
-    if start is None:
-        return None
-    inference_seconds = 0.0 if step.inference_ms is None else step.inference_ms / 1000.0
-    exec_seconds = 0.0 if step.exec_ms is None else step.exec_ms / 1000.0
-    return (start, start + inference_seconds + exec_seconds)
-
-
-def _drawn_overlaps(
-    steps: tuple[DashboardRunStepView, ...],
-) -> tuple[tuple[int, int], ...]:
-    overlapping: list[tuple[int, int]] = []
-    for earlier, later in pairwise(steps):
-        earlier_band = _drawn_interval(earlier)
-        later_band = _drawn_interval(later)
-        if earlier_band is None or later_band is None:
-            continue
-        if earlier_band[1] > later_band[0] + _ROUNDING_TOLERANCE_SECONDS:
-            overlapping.append((earlier.step_seq, later.step_seq))
-    return tuple(overlapping)
-
-
-@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.anyio
 async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
-    host: LaneHost,
-    lane_inference: QueuedInferenceServer,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lane_inference.load((_STEP_ONE, _STEP_TWO, _STEP_THREE))
-    state = host_server_state(host.app)
-    result = await host.sdk.contexts.create(
-        ContextCreateRequest(
-            goal="record three sequential Steps",
-            spec=ContextCreateSpec(
-                model_id="fake-model",
-                mcp_servers=[],
-            ),
-        ),
-        idempotency_key=IdempotencyKey("context:step-timeline-band-truth"),
-    )
-    assert isinstance(result, Success), result
-    created = result.unwrap()
-    context_id = ContextId(created.context_id)
-    await host.on_loop(
-        wait_for_context_state,
-        state,
-        context_id=context_id,
-        predicate=lambda current: bool(current.runs)
-        and current.runs[-1].phase is RunPhase.WAITING
-        and len(current.steps) == 1,
-        what="Step 1 to settle and park",
-    )
-    first_wake = await host.sdk.channels.send_message(
-        PublicContextId(str(context_id)),
-        ChannelId(created.channel_id),
-        MessageRequest(message="record the second observation"),
-        idempotency_key=IdempotencyKey("message:timeline-second"),
-    )
-    assert isinstance(first_wake, Success), first_wake
-    await host.on_loop(
-        wait_for_context_state,
-        state,
-        context_id=context_id,
-        predicate=lambda current: current.runs[-1].phase is RunPhase.WAITING
-        and len(current.steps) == 2,
-        what="Step 2 to settle and park",
-    )
-    second_wake = await host.sdk.channels.send_message(
-        PublicContextId(str(context_id)),
-        ChannelId(created.channel_id),
-        MessageRequest(message="return the Context result"),
-        idempotency_key=IdempotencyKey("message:timeline-third"),
-    )
-    assert isinstance(second_wake, Success), second_wake
-    completed = await wait_for_context_completion(
-        host.sdk, PublicContextId(str(context_id))
-    )
-    assert isinstance(completed, Success), completed
-    report = completed.unwrap()
-    assert report.status.value == "returned", report
-    assert report.output == "two"
-    assert report.error is None
+    async with scripted_inference(
+        tmp_path, monkeypatch, (_STEP_ONE, _IDLE, _STEP_TWO, _IDLE, _STEP_THREE, _IDLE)
+    ):
+        async with open_lane_host(tmp_path) as host:
+            state = host_server_state(host.app)
+            result = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="record three sequential CodeRuns",
+                    spec=ContextCreateSpec(
+                        model_id="fake-model",
+                        mcp_servers=[],
+                    ),
+                ),
+                idempotency_key=IdempotencyKey("context:step-timeline-band-truth"),
+            )
+            assert isinstance(result, Success), result
+            created = result.unwrap()
+            context_id = ContextId(created.context_id)
+            await host.on_loop(
+                wait_for_context_state,
+                state,
+                context_id=context_id,
+                predicate=lambda current: bool(inference_read_facts(current))
+                and len(current.code_runs.notes) == 1
+                and len(current.code_runs.settled) == 1,
+                what="first code and inference to settle",
+            )
+            first_wake = await host.sdk.channels.send_message(
+                PublicContextId(str(context_id)),
+                ChannelId(created.channel_id),
+                MessageRequest(message="record the second observation"),
+                idempotency_key=IdempotencyKey("message:timeline-second"),
+            )
+            assert isinstance(first_wake, Success), first_wake
+            await host.on_loop(
+                wait_for_context_state,
+                state,
+                context_id=context_id,
+                predicate=lambda current: len(current.code_runs.notes) == 2
+                and len(current.code_runs.settled) == 2,
+                what="second code and inference to settle",
+            )
+            second_wake = await host.sdk.channels.send_message(
+                PublicContextId(str(context_id)),
+                ChannelId(created.channel_id),
+                MessageRequest(message="return the Context result"),
+                idempotency_key=IdempotencyKey("message:timeline-third"),
+            )
+            assert isinstance(second_wake, Success), second_wake
+            completed = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda current: len(current.code_runs.notes) == 3,
+                what="the third inference to conclude",
+            )
+            report = run_outcome(completed)
+            assert report.status.value == "returned", report
+            assert report.output == "two"
+            assert report.error is None
 
-    steps = tuple(await host.read(read_test_context_steps, context_id))
+            records = completed.code_runs.records
 
-    assert len(steps) == 3
-    assert len({step.run_id for step in steps}) == 3
-    assert all(_drawn_interval(step) is not None for step in steps)
-    assert _recorded_overlaps(steps) == ()
-    assert _drawn_overlaps(steps) == ()
+            assert len(records) == 3
+            assert all(record.settled_at is not None for record in records)
+            assert len({record.inference_id for record in records}) == 3
+            assert _recorded_overlaps(records) == ()
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")

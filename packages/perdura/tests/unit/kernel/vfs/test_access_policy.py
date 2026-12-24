@@ -11,6 +11,7 @@ from perdura.abi.execution.sandbox_policy import (
     ApprovalPolicy,
     EscalationKind,
     GrantExtent,
+    RequestFlags,
 )
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
@@ -90,7 +91,7 @@ def _source(*rules: ObjectPermissionRule) -> _Source:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Workspace",
-                    goal="",
+                    instructions="",
                     declarations=ContextDeclarations(
                         permissions=PermissionConfiguration(rules=rules)
                     ),
@@ -123,7 +124,9 @@ async def test_an_outside_write_follows_approval_and_not_a_read_rule(
     asked = await live.resolve((outside,))
     assert asked.missing == (outside,)
     assert asked.asks[0].kind is EscalationKind.WRITE_OUTSIDE
-    refused = await live.resolve((outside,), approval=ApprovalPolicy.NEVER)
+    refused = await live.resolve(
+        (outside,), flags=RequestFlags(approval=ApprovalPolicy.NEVER)
+    )
     assert refused.denied == (outside,)
     assert refused.asks == ()
     workspace = _HOME / "work"
@@ -131,8 +134,9 @@ async def test_an_outside_write_follows_approval_and_not_a_read_rule(
     admitted = await live.resolve(
         (inside,),
         workspace_root=workspace,
-        sandbox=SandboxMode.READ_ONLY,
-        approval=ApprovalPolicy.NEVER,
+        flags=RequestFlags(
+            sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER
+        ),
     )
     assert admitted.denied == (inside,)
     assert admitted.asks == ()
@@ -205,8 +209,9 @@ async def test_an_all_object_rule_does_not_permit_an_outside_write() -> None:
     assert asked.asks[0].kind is EscalationKind.WRITE_OUTSIDE
     opened = await live.resolve(
         (outside,),
-        sandbox=SandboxMode.FULL_ACCESS,
-        approval=ApprovalPolicy.NEVER,
+        flags=RequestFlags(
+            sandbox=SandboxMode.FULL_ACCESS, approval=ApprovalPolicy.NEVER
+        ),
     )
     assert opened.allowed == (outside,)
 
@@ -222,7 +227,7 @@ async def test_a_parent_none_does_not_deny_a_read_and_always_allow_is_exact(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
     )
     child = source.current.nodes[-1].model_copy(
         update={"parent_context_id": parent.context_id}

@@ -114,7 +114,10 @@ class HostExecutionFileAdmission(ABC):
                 if required_access is FileAccess.READ_WRITE
                 else PermissionLevel.READ,
             )
-            decision = policy.resolve((requirement,))
+            # The owner's own roots count here as they do for its grant.
+            decision = policy.resolve(
+                (requirement,), ownership=self.filesystem_ownership
+            )
             if decision.denied:
                 raise PermissionDeniedError(
                     decision.denied,
@@ -125,14 +128,6 @@ class HostExecutionFileAdmission(ABC):
             # and positive results are discarded; held evidence is resolved later.
 
         return veto
-
-    async def publication_storage(self) -> SandboxProfile:
-        """The storage boundary that decides what this owner may publish."""
-        resolve = self.publication_profile_resolver
-        if resolve is None:
-            raise PermissionError("Publication requires its storage boundary")
-        async with self.file_policy_resolver() as policy:
-            return resolve(policy)
 
     async def prepare_file_service_target(
         self,

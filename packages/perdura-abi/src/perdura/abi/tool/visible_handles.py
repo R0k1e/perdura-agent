@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from types import MappingProxyType
 from typing import ClassVar, Literal, NotRequired, TypedDict
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
@@ -27,7 +28,6 @@ from perdura.abi.plugin.security import (
     OpaqueSecretRef,
 )
 from perdura.abi.tool.async_result import (
-    HandleNotReady,
     InteractionDeliveryFailed,
     InteractionHandleError,
 )
@@ -279,7 +279,6 @@ class InteractionChooseOneResult(BaseModel):
     message_id: str | None = None
     value: str | None = None
     other_text: str | None = None
-    comment: str | None = None
 
 
 class InteractionChooseManyResult(BaseModel):
@@ -295,13 +294,12 @@ class InteractionChooseManyResult(BaseModel):
     message_id: str | None = None
     values: list[str] | None = None
     other_text: str | None = None
-    comment: str | None = None
 
 
 _APPROVAL_RESULT_SHAPE = shape_doc_from_model(
     InteractionDecisionResult,
     name="ApprovalResultDict",
-    summary="Terminal answer to request_approval, returned by the ApprovalRequestHandle.get method.",
+    summary="Terminal answer to request_approval, returned by awaiting the ApprovalRequestHandle.",
     descriptions={
         "status": "Terminal interaction status.",
         "message_id": "The answering Message's identifier, once answered.",
@@ -318,7 +316,7 @@ _APPROVAL_RESULT_SHAPE = shape_doc_from_model(
 _CONFIRMATION_RESULT_SHAPE = shape_doc_from_model(
     InteractionConfirmationResult,
     name="ConfirmationResultDict",
-    summary="Terminal answer to request_confirmation, returned by the ConfirmationRequestHandle.get method.",
+    summary="Terminal answer to request_confirmation, returned by awaiting the ConfirmationRequestHandle.",
     descriptions={
         "status": "'answered' when the responder said yes; 'declined' when they said no.",
         "message_id": "The answering Message's identifier, once answered.",
@@ -335,7 +333,7 @@ _CONFIRMATION_RESULT_SHAPE = shape_doc_from_model(
 _INPUT_RESULT_SHAPE = shape_doc_from_model(
     InteractionInputResult,
     name="InputResultDict",
-    summary="Terminal answer to request_input, returned by the InputRequestHandle.get method.",
+    summary="Terminal answer to request_input, returned by awaiting the InputRequestHandle.",
     descriptions={
         "status": "'answered' when the responder submitted the form; 'declined' when they declined it.",
         "message_id": "The answering Message's identifier, once answered.",
@@ -352,7 +350,7 @@ _INPUT_RESULT_SHAPE = shape_doc_from_model(
 _SECRET_RESULT_SHAPE = shape_doc_from_model(
     InteractionSecretResult,
     name="SecretResultDict",
-    summary="Terminal answer to request_secret, returned by the SecretRequestHandle.get method.",
+    summary="Terminal answer to request_secret, returned by awaiting the SecretRequestHandle.",
     descriptions={
         "status": "'answered' when the responder submitted the secrets; 'declined' when they declined.",
         "message_id": "The answering Message's identifier, once answered.",
@@ -371,39 +369,35 @@ _SECRET_RESULT_SHAPE = shape_doc_from_model(
 _CHOOSE_ONE_RESULT_SHAPE = shape_doc_from_model(
     InteractionChooseOneResult,
     name="ChooseOneResultDict",
-    summary="Terminal answer to request_choice, returned by the ChooseOneRequestHandle.get method.",
+    summary="Terminal answer to request_choice, returned by awaiting the ChooseOneRequestHandle.",
     descriptions={
         "status": "Terminal interaction status.",
         "message_id": "The answering Message's identifier, once answered.",
         "value": "The chosen option's value, or None when the responder typed an answer instead of choosing.",
         "other_text": "What the responder typed, instead of or beside an option; empty when nothing was typed.",
-        "comment": "Optional free-text comment the responder attached.",
     },
     type_text={
         "status": "str",
         "message_id": "str | None",
         "value": "str | None",
         "other_text": "str | None",
-        "comment": "str | None",
     },
 )
 _CHOOSE_MANY_RESULT_SHAPE = shape_doc_from_model(
     InteractionChooseManyResult,
     name="ChooseManyResultDict",
-    summary="Terminal answer to request_choices, returned by the ChooseManyRequestHandle.get method.",
+    summary="Terminal answer to request_choices, returned by awaiting the ChooseManyRequestHandle.",
     descriptions={
         "status": "Terminal interaction status.",
         "message_id": "The answering Message's identifier, once answered.",
         "values": "The chosen options' values; empty when the responder typed an answer instead of choosing.",
         "other_text": "What the responder typed, instead of or beside the options; empty when nothing was typed.",
-        "comment": "Optional free-text comment the responder attached.",
     },
     type_text={
         "status": "str",
         "message_id": "str | None",
         "values": "list[str] | None",
         "other_text": "str | None",
-        "comment": "str | None",
     },
 )
 
@@ -411,7 +405,7 @@ _CHOOSE_MANY_RESULT_SHAPE = shape_doc_from_model(
 def interaction_result_shape_docs() -> tuple[ShapeDoc, ...]:
     """The six named terminal-answer Shapes, one per interaction intent.
 
-    Each per-intent request Handle's ``get()`` names exactly one of them.
+    Awaiting a per-intent request Handle yields exactly one of them.
     """
 
     return (
@@ -462,8 +456,8 @@ def interaction_request_state_shape_doc() -> ShapeDoc:
     )
 
 
-def _require_channel_handle(handle: BaseHandle) -> ChannelHandle | ChannelReplyHandle:
-    if not isinstance(handle, (ChannelHandle, ChannelReplyHandle)):
+def _require_channel_handle(handle: BaseHandle) -> ChannelHandle:
+    if not isinstance(handle, ChannelHandle):
         raise RuntimeError(
             "channel handle tool bound to an unsupported communication Handle; "
             f"handle_type={type(handle).__qualname__!r}"
@@ -471,13 +465,30 @@ def _require_channel_handle(handle: BaseHandle) -> ChannelHandle | ChannelReplyH
     return handle
 
 
-def _require_mailbox_reply_handle(handle: BaseHandle) -> ChannelReplyHandle:
-    if not isinstance(handle, ChannelReplyHandle):
-        raise RuntimeError(
-            "mailbox reply tool bound to a non-mailbox reply Handle; "
-            f"handle_type={type(handle).__qualname__!r}"
+def _require_reply_anchor(handle: BaseHandle) -> ChannelHandle:
+    """The Handle, when it carries the received message a reply answers."""
+
+    channel = _require_channel_handle(handle)
+    if not channel.reply_to_message_id:
+        raise PermissionError(
+            "ChannelHandle.reply needs a received message to answer; this Handle "
+            "carries no reply_to_message_id. Use send() for a new message, or the "
+            "Handle of the message you answer (me.get(message_id))."
         )
-    return handle
+    return channel
+
+
+def _require_person_present(handle: BaseHandle, method_name: str) -> ChannelHandle:
+    """The Handle, when a person is present on its channel to answer a card."""
+
+    channel = _require_channel_handle(handle)
+    if not channel.person_present:
+        raise PermissionError(
+            f"ChannelHandle.{method_name} needs a person on this channel; this "
+            "Handle's person_present is False. Ask on me.dashboard or on the "
+            "Handle of a message a person sent."
+        )
+    return channel
 
 
 def _require_interaction_request_handle(
@@ -594,7 +605,9 @@ async def _create_interaction_request[RequestHandleT: _InteractionRequestHandle]
     return handle_class(message_id=request_message_id)
 
 
-def _encode_input_field(field: InteractionInputField) -> JsonValue:
+def _encode_input_field(field: InteractionInputField | str) -> JsonValue:
+    if isinstance(field, str):
+        return {"key": field, "label": field}
     encoded: dict[str, JsonValue] = {}
     for key in ("key", "label", "description", "required", "multiline", "default"):
         value = field.get(key)
@@ -614,7 +627,9 @@ def _encode_secret_field(field: InteractionSecretField | str) -> JsonValue:
     return encoded
 
 
-def _encode_choice_option(option: InteractionChoiceOption) -> JsonValue:
+def _encode_choice_option(option: InteractionChoiceOption | str) -> JsonValue:
+    if isinstance(option, str):
+        return {"value": option, "label": option}
     encoded: dict[str, JsonValue] = {"value": option["value"], "label": option["label"]}
     description = option.get("description")
     if description is not None:
@@ -625,16 +640,6 @@ def _encode_choice_option(option: InteractionChoiceOption) -> JsonValue:
 _REQUESTED_PERMISSIONS = TypeAdapter(tuple[PermissionRequest, ...])
 
 
-class _InteractionProjectionOwnerBase:
-    _interaction_fields: ClassVar[tuple[str, ...]] = (
-        "message_id",
-        "interaction_intent",
-        "error",
-        "error_type",
-    )
-    _interaction_method_name: ClassVar[str] = ""
-
-
 class _ChannelSendProjectionOwnerBase:
     """Shared notice-classification owner for channel `send` tool methods.
 
@@ -642,18 +647,6 @@ class _ChannelSendProjectionOwnerBase:
     channel handle and IM session override) shares one authoritative reduce /
     guide policy without re-subclassing a metaclass-descriptor nested class.
     """
-
-
-class _ChannelMessagesProjectionOwnerBase:
-    """Shared notice-classification owner for channel `messages` tool methods."""
-
-
-class _ChannelThreadProjectionOwnerBase(_ChannelMessagesProjectionOwnerBase):
-    """Shared notice projection owner for bounded reply-thread reads."""
-
-
-class _MailboxReplyProjectionOwnerBase(_ChannelSendProjectionOwnerBase):
-    """Shared notice owner for anchored mailbox replies."""
 
 
 _MESSAGE_TEXT_CHARS = 120
@@ -707,7 +700,7 @@ def _thread_page_digest(page: JsonObject) -> object:
     return digest
 
 
-class _ChannelMessagesTool(_ChannelMessagesProjectionOwnerBase, HandleTool):
+class _ChannelMessagesTool(HandleTool):
     async def __call__(
         self,
         *,
@@ -722,7 +715,7 @@ class _ChannelMessagesTool(_ChannelMessagesProjectionOwnerBase, HandleTool):
         )
 
 
-class _ChannelThreadTool(_ChannelThreadProjectionOwnerBase, HandleTool):
+class _ChannelThreadTool(HandleTool):
     async def __call__(
         self,
         *,
@@ -753,14 +746,14 @@ class _ChannelThreadTool(_ChannelThreadProjectionOwnerBase, HandleTool):
         )
 
 
-class _MailboxReplyTool(_MailboxReplyProjectionOwnerBase, HandleTool):
+class _ChannelReplyTool(_ChannelSendProjectionOwnerBase, HandleTool):
     async def __call__(
         self,
         text: str | OpaqueSecretRef,
         *,
         files: list[str] | None = None,
     ) -> CommunicationMessageHandle:
-        handle = _require_mailbox_reply_handle(self._handle)
+        handle = _require_reply_anchor(self._handle)
         channel_id = await handle._addressed_channel_id(method_name="reply")
         return await send_to_channel(
             channel_id,
@@ -770,34 +763,13 @@ class _MailboxReplyTool(_MailboxReplyProjectionOwnerBase, HandleTool):
         )
 
 
-class _MailboxReplyThreadTool(_ChannelThreadProjectionOwnerBase, HandleTool):
-    async def __call__(
-        self,
-        *,
-        limit: int = 50,
-        cursor: str | None = None,
-    ) -> ToolCallOutcome[JsonObject]:
-        handle = _require_mailbox_reply_handle(self._handle)
-        channel_id = await handle._addressed_channel_id(method_name="thread")
-        return digest_outcome(
-            await read_channel_reply_thread(
-                channel_id,
-                reply_to_message_id=handle.reply_to_message_id,
-                limit=limit,
-                cursor=cursor,
-            ),
-            _thread_page_digest,
-        )
-
-
 # HandleTool resolves its declaration by the concrete nested method name. These
-# shared implementations are assigned to `messages`, `thread`, and `reply`
-# slots on several Handle classes, so their runtime names must remain those
+# shared implementations are assigned to the `messages`, `thread` and `reply`
+# slots of the channel Handles, so their runtime names must remain those
 # public method names rather than their private implementation class names.
 _ChannelMessagesTool.__name__ = "messages"
 _ChannelThreadTool.__name__ = "thread"
-_MailboxReplyTool.__name__ = "reply"
-_MailboxReplyThreadTool.__name__ = "thread"
+_ChannelReplyTool.__name__ = "reply"
 
 
 def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ...]:
@@ -806,7 +778,7 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
     ``receiver`` no longer appears in a rendered signature (CAP-008: a Handle
     method is a method declaration inside its Handle's class block, carrying
     no receiver); it is kept as the caller's identity for the one description
-    branch below that differs for the user-facing channel.
+    branch below that differs for a channel a person reads.
     """
 
     if not receiver.isidentifier():
@@ -814,8 +786,8 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
             "channel_handle_method_contracts: receiver must be an identifier; "
             f"receiver={receiver!r}"
         )
-    is_user_channel = receiver in {"user_channel", "handle"}
-    # Only the user channel says this. Every other receiver carries text to an IM
+    is_user_channel = receiver in {"channel", "handle"}
+    # Only a channel a person reads says this. An IM session carries text to a
     # transport that displays Markdown as the characters it is made of, where the
     # same advice would make a message harder to read rather than easier.
     send_rendering = (
@@ -825,9 +797,7 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
         else ""
     )
     send_alert = (
-        "Use alert=True for news needing attention without an answer "
-        "(a met condition, problem or conclusion): it notifies the user and stays "
-        "on Home until seen; progress needs no alert, and decisions use interaction requests."
+        "alert=True notifies the person and stays on Home until seen. "
         if is_user_channel
         else ""
     )
@@ -836,7 +806,7 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
         handle_method_contract(
             "send",
             description=(
-                "Send one message to this conversation. Attach files with files=. For a Work delivery, pass the completed result's attachments list to files=. "
+                "Send one message to this conversation; files= attaches files. "
                 f"{_EXTERNAL_SEND_OUTCOME}{send_rendering}{send_alert}"
             ),
             signature=(
@@ -856,14 +826,7 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
         ),
         handle_method_contract(
             "messages",
-            description=(
-                "Return recent persisted messages for this communication channel"
-                + (
-                    "; a reply you have not read yet still counts: check here before concluding the person has not answered."
-                    if is_user_channel
-                    else "."
-                )
-            ),
+            description=("Return recent messages of this channel."),
             signature=(
                 "async def messages(*, limit: int = 50, "
                 "cursor: str | None = None) -> MessagesPageDict"
@@ -879,8 +842,8 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
             description=(
                 "Read one rooted reply thread of this channel: reply_to names a "
                 "message of that thread, as a send's returned Handle or a "
-                "mailbox item, and is required on a Handle that carries no "
-                "inbound message."
+                "message id, and defaults to the received message this "
+                "Handle answers; it is required on a Handle without one."
             ),
             signature=(
                 "async def thread(*, reply_to: object | None = None, "
@@ -895,88 +858,44 @@ def channel_handle_method_contracts(receiver: str) -> tuple[HandleMethodSpec, ..
     )
 
 
-def mailbox_reply_handle_method_contracts(
-    receiver: str,
-) -> tuple[HandleMethodSpec, ...]:
-    """Build the anchored, reply-only mailbox Handle's method declarations.
+def channel_reply_method_contract() -> HandleMethodSpec:
+    """The ``reply`` declaration a channel Handle carrying a received message admits."""
 
-    ``receiver`` is retained only for the identifier validation every caller
-    already relies on; CAP-008 removes it from the rendered signature.
-    """
-
-    if not receiver.isidentifier():
-        raise ValueError(
-            "mailbox_reply_handle_method_contracts: receiver must be an identifier; "
-            f"receiver={receiver!r}"
-        )
-    return (
-        handle_method_contract(
-            "reply",
-            description=(
-                "Reply to the exact inbound communication Message that produced "
-                "this Handle: the destination and reply anchor are fixed, and a "
-                "new communication needs an explicit destination Handle. "
-                "Attach files with files=. For a Work delivery, pass the completed result's attachments list to files=. "
-                f"{_EXTERNAL_SEND_OUTCOME}"
-                "A Dashboard reader can follow file links as "
-                "UserChannelHandle.send describes."
-            ),
-            signature=(
-                "async def reply(text: str | OpaqueSecretRef, *, "
-                "files: list[str] | None = None) "
-                f"-> {COMMUNICATION_MESSAGE_HANDLE_TYPE}"
-            ),
-            executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-            return_kind=ToolReturnKind.HANDLE,
-            gist=ToolGist.VALUE,
-            return_handle_type=COMMUNICATION_MESSAGE_HANDLE_TYPE,
-            kernel_ops=frozenset({ChannelOperation.SEND.value}),
-            result_authority=MessageAuthority.RUNTIME,
+    return handle_method_contract(
+        "reply",
+        description=(
+            "Reply to the received message this Handle carries "
+            "(reply_to_message_id): the destination and reply anchor are fixed. "
+            "Refuses on a Handle without a received message; use send() for a "
+            "new message. Attach files with files=. For a Work delivery, pass the "
+            "completed result's attachments list to files=. "
+            f"{_EXTERNAL_SEND_OUTCOME}"
+            "A Dashboard reader can follow file links as send describes."
         ),
-        handle_method_contract(
-            "messages",
-            description=(
-                "Return recent persisted messages from the originating communication "
-                "channel."
-            ),
-            signature=(
-                "async def messages(*, limit: int = 50, "
-                "cursor: str | None = None) -> MessagesPageDict"
-            ),
-            executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-            return_kind=ToolReturnKind.VALUE,
-            gist=ToolGist.DIGEST,
-            kernel_ops=frozenset({ChannelOperation.MESSAGES.value}),
-            result_authority=MessageAuthority.EXTERNAL,
+        signature=(
+            "async def reply(text: str | OpaqueSecretRef, *, "
+            "files: list[str] | None = None) "
+            f"-> {COMMUNICATION_MESSAGE_HANDLE_TYPE}"
         ),
-        handle_method_contract(
-            "thread",
-            description=(
-                "Read the rooted reply thread for the exact inbound communication "
-                "Message that produced this Handle."
-            ),
-            signature=(
-                "async def thread(*, limit: int = 50, cursor: str | None = None) "
-                "-> ThreadPageDict"
-            ),
-            executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-            return_kind=ToolReturnKind.VALUE,
-            gist=ToolGist.DIGEST,
-            kernel_ops=frozenset({ChannelOperation.THREAD.value}),
-            result_authority=MessageAuthority.EXTERNAL,
-        ),
+        executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
+        return_kind=ToolReturnKind.HANDLE,
+        gist=ToolGist.VALUE,
+        return_handle_type=COMMUNICATION_MESSAGE_HANDLE_TYPE,
+        kernel_ops=frozenset({ChannelOperation.SEND.value}),
+        result_authority=MessageAuthority.RUNTIME,
     )
 
 
 # Which channel a reference addresses is not the whole of what it addresses.
-# Restore rebuilds a Handle from its declared identity alone, so an endpoint
-# and a reply anchor left out of it come back empty and a threaded reply
-# silently becomes a bare channel post. All three are set once at construction
-# and never reassigned, which is what lets them be identity.
+# Restore rebuilds a Handle from its declared identity alone, so an endpoint, a
+# reply anchor or a capability flag left out of it comes back empty and a
+# threaded reply silently becomes a bare channel post. All four are set once at
+# construction and never reassigned, which is what lets them be identity.
 _CHANNEL_ENDPOINT_IDENTITY_FIELDS: tuple[str, ...] = (
     "channel_id",
     "owner_context_id",
     "reply_to_message_id",
+    "person_present",
 )
 
 
@@ -1001,37 +920,52 @@ def channel_endpoint_protocol(
     )
 
 
+_SIGNED_USER_REQUEST_METHODS = ("request_confirmation", *sorted(PERSON_PRESENT_METHODS))
+
+
 @builtin_handle
 class ChannelHandle(BaseHandle):
-    """Endpoint capability — "I, an endpoint, send/receive on ONE channel".
+    """One channel this Context belongs to; its flags say what else it admits.
 
-    Domain model: an Endpoint (with its own id) joins
-    Channels through ChannelMember(channel_id, endpoint_id), a many-to-many
-    relation. One ChannelHandle is bound to exactly ONE channel: an endpoint
-    attached to multiple channels holds multiple ChannelHandles, one per channel.
-    send() always targets this handle's bound channel — there is intentionally no
-    channel argument.
+    Domain model: an Endpoint joins Channels through ChannelMember(channel_id,
+    endpoint_id), a many-to-many relation. One ChannelHandle is bound to
+    exactly ONE channel; send() always targets it, so there is no channel
+    argument. Two capability flags, both identity, decide the rest:
 
-    This class is a composable capability base: any handle subclassing it IS an
-    endpoint and therefore carries its own endpoint identity (owner_context_id).
-    Context Handles compose this capability for an explicitly admitted Channel,
-    reusing send()/messages() rather than reimplementing them.
+    - ``reply_to_message_id`` names the received message the Handle answers;
+      ``reply`` is admitted only when it is set, and ``thread`` defaults to it.
+    - ``person_present`` says a person reads the channel; ``alert`` and the
+      ``request_*`` cards are admitted only then.
+
+    A method the flags do not admit raises PermissionError naming the flag.
+    The request methods accept nested fragments such as input fields or choice
+    options; the Agent-facing signatures expand them inline.
     """
 
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="ChannelHandle",
         tier=HandleDisclosureTier.RESIDENT,
-        catalog_signed_methods=("send",),
-        description="Send and inspect persisted messages on one channel.",
+        catalog_signed_methods=("send", "reply", *_SIGNED_USER_REQUEST_METHODS),
+        description=(
+            "Send and read messages on one channel. reply answers the received "
+            "message the Handle carries (reply_to_message_id); alert and the "
+            "request_* cards need a person on the channel (person_present). A "
+            "method the Handle's flags do not admit raises PermissionError."
+        ),
         visible_prefix="channel",
         resource_type="communication",
         identity_fields=_CHANNEL_ENDPOINT_IDENTITY_FIELDS,
-        protocols=(channel_endpoint_protocol("channel_handle"),),
+        custom_methods=(channel_reply_method_contract(),),
+        protocols=(
+            channel_endpoint_protocol("channel"),
+            InteractionEndpointProtocol(receiver="channel"),
+        ),
     )
 
     channel_id: str = Field(frozen=True)
     owner_context_id: ContextId = Field(frozen=True)
     reply_to_message_id: str = Field(default="", frozen=True)
+    person_present: bool = Field(default=False, frozen=True)
 
     async def _addressed_channel_id(self, *, method_name: str) -> str:
         """Return the channel every method of this handle addresses.
@@ -1051,118 +985,13 @@ class ChannelHandle(BaseHandle):
             *,
             reply_to: object = None,
             files: list[str] | None = None,
-        ) -> CommunicationMessageHandle:
-            handle = _require_channel_handle(self._handle)
-            channel_id = await handle._addressed_channel_id(method_name="send")
-            return await send_to_channel(
-                channel_id,
-                text,
-                reply_to=reply_to,
-                implicit_reply_to_message_id=handle.reply_to_message_id,
-                files=files,
-            )
-
-    messages: ClassVar[type[HandleTool]] = _ChannelMessagesTool
-    thread: ClassVar[type[HandleTool]] = _ChannelThreadTool
-
-
-@builtin_handle
-class ChannelReplyHandle(BaseHandle):
-    """Reply-only capability reconstructed from one inbound mailbox Message."""
-
-    contract: ClassVar[HandleSpec] = HandleSpec(
-        handle_type="ChannelReplyHandle",
-        tier=HandleDisclosureTier.RESIDENT,
-        catalog_signed_methods=("reply",),
-        description=(
-            "Reply to and inspect the exact communication Message that produced "
-            "this mailbox Handle."
-        ),
-        visible_prefix="channel_reply",
-        resource_type="communication_reply",
-        identity_fields=_CHANNEL_ENDPOINT_IDENTITY_FIELDS,
-        custom_methods=mailbox_reply_handle_method_contracts("channel_reply"),
-        contract_shared_with="ChannelHandle",
-    )
-
-    channel_id: str = Field(frozen=True)
-    owner_context_id: ContextId = Field(frozen=True)
-    reply_to_message_id: str = Field(frozen=True)
-
-    async def _addressed_channel_id(self, *, method_name: str) -> str:
-        del method_name
-        return self.channel_id
-
-    reply: ClassVar[type[HandleTool]] = _MailboxReplyTool
-    messages: ClassVar[type[HandleTool]] = _ChannelMessagesTool
-    thread: ClassVar[type[HandleTool]] = _MailboxReplyThreadTool
-
-
-class _RequestApprovalProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_approval"
-
-
-class _RequestConfirmationProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_confirmation"
-
-
-class _RequestInputProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_input"
-
-
-class _RequestSecretProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_secret"
-
-
-class _RequestChoiceProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_choice"
-
-
-class _RequestChoicesProjectionOwnerBase(_InteractionProjectionOwnerBase):
-    _interaction_method_name: ClassVar[str] = "request_choices"
-
-
-_SIGNED_USER_REQUEST_METHODS = ("request_confirmation", *sorted(PERSON_PRESENT_METHODS))
-
-
-@builtin_handle
-class UserChannelHandle(ChannelHandle):
-    """Concrete user-reply channel with explicit human-interaction methods.
-
-    These methods accept nested request fragments such as text-input fields,
-    secret-field entries, or choice options. Agent-facing public signatures for
-    this family expand those fragments inline instead of requiring a prior
-    lookup of local helper names such as ``InteractionInputField`` or
-    ``InteractionChoiceOption``.
-    """
-
-    contract: ClassVar[HandleSpec] = HandleSpec(
-        handle_type="UserChannelHandle",
-        tier=HandleDisclosureTier.RESIDENT,
-        catalog_signed_methods=("send", *_SIGNED_USER_REQUEST_METHODS),
-        description=(
-            "Send messages and request typed human interaction on one user channel."
-        ),
-        visible_prefix="user_channel",
-        resource_type="communication",
-        identity_fields=_CHANNEL_ENDPOINT_IDENTITY_FIELDS,
-        contract_shared_with="ChannelHandle",
-        protocols=(
-            channel_endpoint_protocol("handle"),
-            InteractionEndpointProtocol(receiver="handle"),
-        ),
-    )
-
-    class send(_ChannelSendProjectionOwnerBase, HandleTool):
-        async def __call__(
-            self,
-            text: str | OpaqueSecretRef,
-            *,
-            reply_to: object = None,
-            files: list[str] | None = None,
             alert: bool = False,
         ) -> CommunicationMessageHandle:
-            handle = _require_channel_handle(self._handle)
+            handle = (
+                _require_person_present(self._handle, "send(alert=True)")
+                if alert
+                else _require_channel_handle(self._handle)
+            )
             channel_id = await handle._addressed_channel_id(method_name="send")
             return await send_to_channel(
                 channel_id,
@@ -1173,12 +1002,16 @@ class UserChannelHandle(ChannelHandle):
                 alert=alert,
             )
 
-    class request_approval(_RequestApprovalProjectionOwnerBase, HandleTool):
+    reply: ClassVar[type[HandleTool]] = _ChannelReplyTool
+    messages: ClassVar[type[HandleTool]] = _ChannelMessagesTool
+    thread: ClassVar[type[HandleTool]] = _ChannelThreadTool
+
+    class request_approval(HandleTool):
         async def __call__(
             self,
             permissions: list[dict[str, object]],
         ) -> ApprovalRequestHandle:
-            handle = _require_channel_handle(self._handle)
+            handle = _require_person_present(self._handle, "request_approval")
             requested = _REQUESTED_PERMISSIONS.validate_python(permissions)
             channel_id = await handle._addressed_channel_id(
                 method_name="request_approval"
@@ -1194,15 +1027,15 @@ class UserChannelHandle(ChannelHandle):
                 handle_class=ApprovalRequestHandle,
             )
 
-    class request_confirmation(_RequestConfirmationProjectionOwnerBase, HandleTool):
+    class request_confirmation(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
+            question: str,
             *,
+            body: str = "",
             comment_placeholder: str = "",
         ) -> ConfirmationRequestHandle:
-            handle = _require_channel_handle(self._handle)
+            handle = _require_person_present(self._handle, "request_confirmation")
             channel_id = await handle._addressed_channel_id(
                 method_name="request_confirmation"
             )
@@ -1210,21 +1043,22 @@ class UserChannelHandle(ChannelHandle):
                 channel_id=channel_id,
                 op_name="communication.request_confirmation",
                 data={
-                    "title": title,
+                    "title": question,
                     "body": body,
                     "comment_placeholder": comment_placeholder,
                 },
                 handle_class=ConfirmationRequestHandle,
             )
 
-    class request_input(_RequestInputProjectionOwnerBase, HandleTool):
+    class request_input(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
-            fields: list[InteractionInputField],
+            question: str,
+            fields: list[InteractionInputField | str],
+            *,
+            body: str = "",
         ) -> InputRequestHandle:
-            handle = _require_channel_handle(self._handle)
+            handle = _require_person_present(self._handle, "request_input")
             channel_id = await handle._addressed_channel_id(method_name="request_input")
             encoded_fields: list[JsonValue] = [
                 _encode_input_field(field) for field in fields
@@ -1232,20 +1066,19 @@ class UserChannelHandle(ChannelHandle):
             return await _create_interaction_request(
                 channel_id=channel_id,
                 op_name=InteractionOperation.COLLECT_INPUT.value,
-                data={"title": title, "body": body, "fields": encoded_fields},
+                data={"title": question, "body": body, "fields": encoded_fields},
                 handle_class=InputRequestHandle,
             )
 
-    class request_secret(_RequestSecretProjectionOwnerBase, HandleTool):
+    class request_secret(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
+            question: str,
             fields: list[InteractionSecretField | str],
             *,
-            scope: str,
+            body: str = "",
         ) -> SecretRequestHandle:
-            handle = _require_channel_handle(self._handle)
+            handle = _require_person_present(self._handle, "request_secret")
             channel_id = await handle._addressed_channel_id(
                 method_name="request_secret"
             )
@@ -1256,23 +1089,24 @@ class UserChannelHandle(ChannelHandle):
                 channel_id=channel_id,
                 op_name=InteractionOperation.COLLECT_SECRET.value,
                 data={
-                    "title": title,
+                    "title": question,
                     "body": body,
                     "fields": encoded_fields,
-                    "scope": scope,
+                    # A secret the Agent asks for is always its own Context's.
+                    "scope": "context",
                 },
                 handle_class=SecretRequestHandle,
             )
 
-    class request_choice(_RequestChoiceProjectionOwnerBase, HandleTool):
+    class request_choice(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
             question: str,
-            options: list[InteractionChoiceOption],
+            options: list[InteractionChoiceOption | str],
+            *,
+            body: str = "",
         ) -> ChooseOneRequestHandle:
-            handle = _require_channel_handle(self._handle)
+            handle = _require_person_present(self._handle, "request_choice")
             channel_id = await handle._addressed_channel_id(
                 method_name="request_choice"
             )
@@ -1283,7 +1117,7 @@ class UserChannelHandle(ChannelHandle):
                 channel_id=channel_id,
                 op_name=InteractionOperation.CHOOSE_ONE.value,
                 data={
-                    "title": title,
+                    "title": question,
                     "body": body,
                     "question": question,
                     "options": encoded_options,
@@ -1291,15 +1125,15 @@ class UserChannelHandle(ChannelHandle):
                 handle_class=ChooseOneRequestHandle,
             )
 
-    class request_choices(_RequestChoicesProjectionOwnerBase, HandleTool):
+    class request_choices(HandleTool):
         async def __call__(
             self,
-            title: str,
-            body: str,
             question: str,
-            options: list[InteractionChoiceOption],
+            options: list[InteractionChoiceOption | str],
+            *,
+            body: str = "",
         ) -> ChooseManyRequestHandle:
-            handle = _require_channel_handle(self._handle)
+            handle = _require_person_present(self._handle, "request_choices")
             channel_id = await handle._addressed_channel_id(
                 method_name="request_choices"
             )
@@ -1310,7 +1144,7 @@ class UserChannelHandle(ChannelHandle):
                 channel_id=channel_id,
                 op_name=InteractionOperation.CHOOSE_MANY.value,
                 data={
-                    "title": title,
+                    "title": question,
                     "body": body,
                     "question": question,
                     "options": encoded_options,
@@ -1319,87 +1153,67 @@ class UserChannelHandle(ChannelHandle):
             )
 
 
-@builtin_handle
-class UserChannelReplyHandle(ChannelReplyHandle):
-    """Reply-only user capability with the existing typed interactions."""
+RETIRED_CHANNEL_HANDLE_TYPES: Mapping[str, Mapping[str, JsonValue]] = MappingProxyType(
+    {
+        "ChannelReplyHandle": MappingProxyType({}),
+        "UserChannelHandle": MappingProxyType({"person_present": True}),
+        "UserChannelReplyHandle": MappingProxyType({"person_present": True}),
+    }
+)
+"""Earlier channel Handle type names stored data may still carry.
 
-    contract: ClassVar[HandleSpec] = HandleSpec(
-        handle_type="UserChannelReplyHandle",
-        tier=HandleDisclosureTier.RESIDENT,
-        catalog_signed_methods=("reply", *_SIGNED_USER_REQUEST_METHODS),
-        description=(
-            "Reply to one inbound user communication and request typed interaction "
-            "on its originating channel."
-        ),
-        visible_prefix="user_channel_reply",
-        resource_type="communication_reply",
-        identity_fields=_CHANNEL_ENDPOINT_IDENTITY_FIELDS,
-        protocols=(InteractionEndpointProtocol(receiver="user_channel_reply"),),
-        custom_methods=(*mailbox_reply_handle_method_contracts("user_channel_reply"),),
-        # The catalog lists this Handle inside UserChannelHandle's entry,
-        # naming only the methods it lacks and adds.
-        contract_shared_with="UserChannelHandle",
-    )
-
-    request_approval: ClassVar[type[HandleTool]] = UserChannelHandle.request_approval
-    request_confirmation: ClassVar[type[HandleTool]] = (
-        UserChannelHandle.request_confirmation
-    )
-    request_input: ClassVar[type[HandleTool]] = UserChannelHandle.request_input
-    request_secret: ClassVar[type[HandleTool]] = UserChannelHandle.request_secret
-    request_choice: ClassVar[type[HandleTool]] = UserChannelHandle.request_choice
-    request_choices: ClassVar[type[HandleTool]] = UserChannelHandle.request_choices
+Each decodes as a ``ChannelHandle`` with the capability flags its old type
+stood for; the reply anchor was already part of the stored identity.
+"""
 
 
 class _InteractionRequestHandle(ResultCapability, BaseHandle):
     """Recoverable capability for one canonical interaction request Message.
 
     Not itself a Handle type: each interaction intent registers its own
-    subclass, so the type an Agent holds says which answer ``get`` returns.
-    ``get`` reads that typed answer, which is the result capability whether or
-    not the answer travels as an operation result.
+    subclass, so the type an Agent holds says which answer ``await`` returns.
+    Awaiting it waits for that typed answer, which is the result capability
+    whether or not the answer travels as an operation result. The wait is its
+    own read: cancelling the waiter leaves the request open.
     """
 
     interaction_intent: ClassVar[InteractionIntent]
 
     message_id: str = Field(frozen=True)
 
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = _require_interaction_request_handle(self._handle)
-            result = await get_sandbox_ctx().sys_call(
-                "communication.interaction_get",
-                {
-                    "request_message_id": handle.message_id,
-                    "interaction_intent": handle.interaction_intent.value,
-                },
-            )
-            if isinstance(result, dict):
-                state = result.get("state")
-                if state in {"delivery_pending", "awaiting_response"}:
-                    raise HandleNotReady(
-                        "interaction request is not answered; "
-                        f"request_message_id={handle.message_id!r} "
-                        f"state={state!r}"
-                    )
-                if state == "policy_refused":
-                    raise InteractionHandleError(
-                        "host policy refused this request before an operator "
-                        f"decision; request_message_id={handle.message_id!r}"
-                    )
-                if state == "delivery_failed":
-                    raise InteractionDeliveryFailed(
-                        "interaction provider delivery failed; "
-                        f"request_message_id={handle.message_id!r} "
-                        f"delivery_id={result.get('delivery_id')!r} "
-                        f"error={result.get('error')!r}"
-                    )
-            terminal = _interaction_terminal_result(
-                result,
-                intent=handle.interaction_intent,
-            )
-            mark_result(handle, ResultState.COMPLETED)
-            return terminal
+    def __await__(self) -> Generator[object, None, dict[str, object]]:
+        return self._await_answer().__await__()
+
+    async def _await_answer(self) -> dict[str, object]:
+        handle = _require_interaction_request_handle(self)
+        result = await get_sandbox_ctx().sys_call(
+            "communication.interaction_get",
+            {
+                "request_message_id": handle.message_id,
+                "interaction_intent": handle.interaction_intent.value,
+                "settle_seconds": None,
+            },
+        )
+        if isinstance(result, dict):
+            state = result.get("state")
+            if state == "policy_refused":
+                raise InteractionHandleError(
+                    "host policy refused this request before an operator "
+                    f"decision; request_message_id={handle.message_id!r}"
+                )
+            if state == "delivery_failed":
+                raise InteractionDeliveryFailed(
+                    "interaction provider delivery failed; "
+                    f"request_message_id={handle.message_id!r} "
+                    f"delivery_id={result.get('delivery_id')!r} "
+                    f"error={result.get('error')!r}"
+                )
+        terminal = _interaction_terminal_result(
+            result,
+            intent=handle.interaction_intent,
+        )
+        mark_result(handle, ResultState.COMPLETED)
+        return terminal
 
     class state(HandleTool):
         async def __call__(self) -> dict[str, object]:
@@ -1427,31 +1241,22 @@ def _interaction_request_contract(
     visible_prefix: str,
     result_shape: ShapeDoc,
 ) -> HandleSpec:
-    """One intent's request Handle: its get() names only that intent's answer."""
+    """One intent's request Handle: awaiting it yields only that intent's answer."""
 
     return HandleSpec(
         handle_type=INTERACTION_REQUEST_HANDLE_TYPES[intent],
         tier=HandleDisclosureTier.CHAIN,
-        description="Await and inspect one typed human interaction response.",
+        description=(
+            "Await and inspect one typed human interaction response. "
+            f"await handle returns {result_shape.name} once answered and raises "
+            "InteractionDeliveryFailed after terminal delivery failure."
+        ),
         visible_prefix=visible_prefix,
         resource_type="interaction",
         identity_fields=("message_id",),
         protocols=(ReplyAnchorProtocol(),),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         custom_methods=(
-            handle_method_contract(
-                "get",
-                description=(
-                    "Return this interaction's typed answer; raises HandleNotReady "
-                    "while delivery or response is pending and "
-                    "InteractionDeliveryFailed after terminal delivery failure."
-                ),
-                signature=f"async def get() -> {result_shape.name}",
-                executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                return_kind=ToolReturnKind.VALUE,
-                gist=ToolGist.VALUE,
-                result_authority=MessageAuthority.RUNTIME,
-            ),
             handle_method_contract(
                 "state",
                 description=(
@@ -1555,22 +1360,20 @@ def interaction_request_handle_classes() -> tuple[type[_InteractionRequestHandle
 
 
 __all__ = [
+    "RETIRED_CHANNEL_HANDLE_TYPES",
     "ApprovalRequestHandle",
     "ChannelHandle",
-    "ChannelReplyHandle",
     "ChooseManyRequestHandle",
     "ChooseOneRequestHandle",
     "ConfirmationRequestHandle",
     "InputRequestHandle",
     "InteractionRequestState",
     "SecretRequestHandle",
-    "UserChannelHandle",
-    "UserChannelReplyHandle",
     "channel_endpoint_protocol",
     "channel_handle_method_contracts",
     "channel_message_shape_docs",
+    "channel_reply_method_contract",
     "interaction_request_handle_classes",
     "interaction_request_state_shape_doc",
     "interaction_result_shape_docs",
-    "mailbox_reply_handle_method_contracts",
 ]

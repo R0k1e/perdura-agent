@@ -60,7 +60,6 @@ class LocalContextActivityReads:
         before: tuple[OccurredAt, LogPosition] | None,
         not_before: OccurredAt | None,
         limit: int,
-        only_admission_wait_anchors: bool = False,
     ) -> tuple[PositionedMessage, ...]:
         LocalOperatorContextReads.authorize_operator_call(call)
         time_key = (
@@ -77,7 +76,6 @@ class LocalContextActivityReads:
                     before=time_key,
                     limit=limit,
                     not_before=not_before,
-                    only_admission_wait_anchors=only_admission_wait_anchors,
                 )
             except MessageLogCapabilityUnavailable as error:
                 raise ContextRuntimeUnavailableError(context_id) from error

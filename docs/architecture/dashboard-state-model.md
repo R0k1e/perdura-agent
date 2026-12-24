@@ -49,9 +49,10 @@ package opens Plugins at that package, a parent failure opens the parent, and an
 owner failure keeps the surface's own retry. It owns no route or durable state.
 
 `app/contextTarget.ts` declares the exact owner tuple:
-`ContextTarget { connectionId, contextId, runId }`. A null execution selects the live
-Context; a non-null execution selects that Context's frozen execution. Identifiers
-are opaque. Step indices are display values and never become Step identifiers.
+`ContextTarget { connectionId, contextId, executionId }`. A null execution selects the live
+Context; a non-null one selects that Context's Inference or CodeRun. Identifiers
+are the short prefixed ids that storage, the Public API, the prompt and logs
+also use; the frontend never constructs one from a display position.
 
 `WorkspaceUrlSnapshot` in `app/workspaceUrlState.ts` carries the whole shareable
 selection. Its URL vocabulary is:
@@ -59,7 +60,7 @@ selection. Its URL vocabulary is:
 | Parameter | Selection |
 | --- | --- |
 | `center` | Home, Work, global Receipts, global Apps, one app page (`app`, with its workspace and `application` item), global History, Settings, or Setup; Home is omitted |
-| `connection`, `context`, `run` | Exact Context target; connection and Context are required together |
+| `connection`, `context`, `execution` | Exact Context target; connection and Context are required together |
 | `page` | Context page; Progress is omitted |
 | `item` | JSON-encoded discriminated `ContextFocus` |
 | `preview` | JSON-encoded exact `{target, focus}` for a modal evidence or application preview, independently of the body owner |
@@ -68,16 +69,16 @@ selection. Its URL vocabulary is:
 | `plugin` | Instance catalog package |
 | `step` | Explicit nondefault Setup step |
 
-Search overlays the selected center without clearing its exact owner, page or focus. Opening Search pushes once; submitted queries replace the entry and dismissal returns through history. A direct modal link closes by replacing its overlay selection. Result selections open the owning workspace Overview with the exact submission in a preview. Run selections open their exact-owner previews above Search. Other result kinds commit their body destination. A Message opens the chat column on its conversation.
+Search overlays the selected center without clearing its exact owner, page or focus. Opening Search pushes once; submitted queries replace the entry and dismissal returns through history. A direct modal link closes by replacing its overlay selection. Result selections open the owning workspace Overview with the exact submission in a preview. Inference and CodeRun selections open their exact-owner previews above Search. Other result kinds commit their body destination. A Message opens the chat column on its conversation.
 
-UI evidence and application previews retain the selected center and its mounted page, including local filters and reading position. Their owner comes from `preview.target`, never the active workspace. `readContextPreview` validates the owner tuple and reuses `readContextFocus`; body-only selections cannot become previews. A run-owned Step uses the existing Step inspector in the root dialog; Step focus without its Run is refused. Receipt and submission selections open the workspace Overview when it is not already shown, with the exact owning Context kept in the preview. The root layer lazily reuses the existing Step inspector and reuses the Context detail and application renderers after the body detail layer, behind mandatory Setup. Its `previewOverlayEntry` history marker identifies a returnable entry. Dismissal uses the root Window's Navigation API when available, so an iframe's own fragment or router history does not become a product navigation step. Direct links and unavailable or rejected traversal clear the preview through the existing writer by replacement, retaining the mounted origin. Replacement does not retain the same Forward entry as successful traversal. Concurrent dismissal joins the current attempt; a late rejection cannot clear another selection.
+UI evidence and application previews retain the selected center and its mounted page, including local filters and reading position. Their owner comes from `preview.target`, never the active workspace. `readContextPreview` validates the owner tuple and reuses `readContextFocus`; body-only selections cannot become previews. A CodeRun uses the existing CodeRun detail in the root dialog. Receipt and submission selections open the workspace Overview when it is not already shown, with the exact owning Context kept in the preview. The root layer lazily reuses the existing CodeRun detail and reuses the Context detail and application renderers after the body detail layer, behind mandatory Setup. Its `previewOverlayEntry` history marker identifies a returnable entry. Dismissal uses the root Window's Navigation API when available, so an iframe's own fragment or router history does not become a product navigation step. Direct links and unavailable or rejected traversal clear the preview through the existing writer by replacement, retaining the mounted origin. Replacement does not retain the same Forward entry as successful traversal. Concurrent dismissal joins the current attempt; a late rejection cannot clear another selection.
 
 Workspace tabs are Overview, Applications, Triggers, Files and Settings.
 Activity opens on its own page from receipt records or the Overview footer.
 The legacy workspace `page=records` location opens workspace-scoped Activity.
 Overview lists Work items with receipts, pending decisions and submitted files.
-The global Receipts center reads the same Work items across workspaces. Direct execution and Step body links render under the Work, below
-its location path and without the tab strip. UI Run, Step and WorkItem evidence clicks open a preview above their mounted origin. A Run preview links to its full page. The workspace crumb on that page returns to the preview through the history entry that opened it. On a directly addressed Run page the crumb opens the workspace Activity. A Records focus
+The global Receipts center reads the same Work items across workspaces. Direct Inference and CodeRun body links render under the Work, below
+its location path and without the tab strip. UI Inference, CodeRun and WorkItem evidence clicks open a preview above their mounted origin. An execution preview links to its full page. The workspace crumb on that page returns to the preview through the history entry that opened it. On a directly addressed execution page the crumb opens the workspace Activity. A Records focus
 carries its type filter, recorded-time range and optional WorkItem or event
 scope. Receipt entry links also carry the recorded identity to highlight.
 Widening the scope retains the originating receipt in the path and the scope in
@@ -88,16 +89,16 @@ page sequence starts.
 chat column on the exact Channel or Message focus. A workspace's intent also
 shows that workspace's Progress unless the body already shows that workspace;
 the Personal Agent's leaves the body unchanged. A restored `page=conversation`
-URL normalizes the body to Progress and hands its focus to the column. Focus variants name exact Steps,
+URL normalizes the body to Progress and hands its focus to the column. Focus variants name exact CodeRuns,
 Handles, Variables, submissions, resources, WorkItems, applications, events,
 Channels, messages, reply threads, files, directories, or Memory concepts.
 Files retain the declared root, optional mount name, and path. Conversation
 focus retains ChannelId separately from MessageId. Handle and Variable focus
-also retains the exact recorded StepId.
+also retains the exact CodeRun settlement whose namespace snapshot it reads.
 
 `readContextFocus` validates the discriminated value. Memory index and concept focus require a
 live Context. The index has its own typed focus; an empty concept path is not
-an index identity. Step, Handle, and Variable focus require an execution. A malformed focus
+an index identity. CodeRun, Handle, and Variable focus require an execution. A malformed focus
 normalizes to no focus, without inferring an owner from an identifier.
 `normalizeWorkspaceSnapshot` removes selections outside their center: a Work
 target does not remain active in Instance Settings or the Plugin catalog.
@@ -108,7 +109,7 @@ the workspace selection in one store update and calls `writeWorkspaceUrl`.
 A conversation destination instead submits its typed `{target, focus}` request
 to the existing `workspaceShellStore`. Conversation navigation to the Personal Agent, or to the workspace already
 shown, preserves the body selection and URL; if a source detail is modal, the
-same commit replaces only that modal focus to uncover the column. Step and file
+same commit replaces only that modal focus to uncover the column. CodeRun and file
 body focus remain selected. Hydration and correction normalize incoming
 Conversation selections to Progress while passing their exact conversation
 intent to the column. Callers do not prewrite a subset of their destination.
@@ -121,7 +122,7 @@ page and focus together.
 Reader navigation pushes. Hydration and correction replace. `AppShell` reads
 `popstate` and restores the whole snapshot through the same commit path.
 Browser history therefore restores the owner, page, and evidence focus as one
-selection. The small history-state values `hadPriorFocus`, `searchOverlayEntry`, `previewOverlayEntry` and `runPageFromPreview` identify entries whose UI can return through browser history.
+selection. The small history-state values `hadPriorFocus`, `searchOverlayEntry`, `previewOverlayEntry` and `executionPageFromPreview` identify entries whose UI can return through browser history.
 
 Setup remains gated by actual server status. Its default is represented by
 absence. Unknown or failed status does not authorize exposing product content;
@@ -133,7 +134,7 @@ product route composition.
 `useConnectionApi` resolves the target's named connection. An unavailable named
 connection never borrows the active connection. `infra/query/keys.ts` is the
 cache-key authority: Context reads include connection and Context, and frozen
-execution or Step reads include their exact additional identities. Generated
+Inference or CodeRun reads include their exact additional identities. Generated
 Dashboard clients own GUI requests; Public and Bridge clients do not stand in
 for missing Dashboard contracts.
 
@@ -153,7 +154,7 @@ device changes, and Instance settings, Instance secret and setup configuration
 writes, from which the backend section derives the default model's account
 usage. A default model switch therefore reaches every open usage view without
 navigation. The section's `diagnostics.sandbox` states how the Host's in-force
-process boundary runs Tasks (`available`, `unsandboxed` or `degraded`) and the
+process boundary runs Agent code (`available`, `unsandboxed` or `degraded`) and the
 preparation command when preparation enables the sandbox; the sidebar's Host
 card shows a quiet notice with that sentence and command whenever the state is
 not `available`. One refresh round is in flight per connection,
@@ -169,9 +170,9 @@ application-layer table derives them from the recorded Message names, and a name
 does not list names every Context family. The Dashboard holds one table from family
 to the kinds of Context-owned read it can change (`infra/query/eventFamilies.ts`)
 and invalidates only those reads inside the named Context and the aggregate reads
-that list Contexts, so a Step burst does not refetch files, settings or the
-conversation; a Step exit that continues the Run is named apart from one that
-returns, fails or waits, which also settle results, attention and the conversation. A read kind no family lists, a change that names no Context and an
+that list Contexts, so a burst of CodeRun settlements does not refetch files,
+settings or the conversation; a WorkItem settlement or a failed Inference also
+settles results, attention and the conversation. A read kind no family lists, a change that names no Context and an
 event whose families the table does not classify refresh every read in scope; that
 fallback is logged at debug level so a gap in the table is visible. Changes
 arriving inside one 100 ms window merge into one refresh round, so a burst
@@ -252,10 +253,19 @@ browser-local; workspace archive and restore use the canonical lifecycle
 commands. The archived directory is a presentation of those recorded states.
 A failed source does not lend its last label to another connection.
 
+`infra/platform/agentOpenness.ts` states once whether the Host takes a message,
+name or instructions for an Agent, from the detail read's `layer`, `lifecycle`
+and `reopens_on_message`. The composer, the work menu, the metadata editor and
+failure notes read it there. The menu offers archive, restore and delete only
+when the detail's `layer` is `workspace`. A refusal by a closed or closing Agent is presented
+from its typed reason and lifecycle, and makes that Agent's detail and settings
+read again. A settings control without a draft shows the stored value, and its
+failed change stays visible until a later change is saved.
+
 Work chrome reads the selected Context title through the same exact Context
 query cache as its route. It owns the one title and visible lifecycle controls;
 directory actions reuse the same mutation authority. Metadata editing is inline
-at the title and goal. A live edit carries the observed Context revision and mutation intent; a conflict retains its draft until explicit reload or cancellation. Recorded title provenance distinguishes manual, automatic and unknown historical sources. The body starts at its page navigation. Progress reads the recorded goal from the same exact
+at the title and instructions. A live edit carries the observed Context revision and mutation intent; a conflict retains its draft until explicit reload or cancellation. Recorded title provenance distinguishes manual, automatic and unknown historical sources. The body starts at its page navigation. Progress reads the recorded instructions from the same exact
 Context detail query rather than duplicating Context state.
 
 Completed damaged-workspace deletion receipts belong to the existing shell
@@ -354,26 +364,25 @@ receiver's cursor is unchanged. Removed or unavailable owners release their
 cached rows; cancelled or failed construction publishes no partial row. Failed
 Execution summaries and current result heads belong to that same row projection.
 Result attachment metadata comes from the authorized immutable ResourceRecord;
-content reads verify the bytes on a worker thread. Progress constructs Step,
+content reads verify the bytes on a worker thread. Progress constructs CodeRun,
 result and recorded Work-mutation associations once for its snapshot and projects each
 WorkItem from those indexes.
 
 Receipt reads derive a directory from the authorized current Context and its
-indexed Work and goal facts. A directed person-authored Message cited by the
-item, or an opening goal with verified ownership, anchors a receipt. An
-unanchored plan item contributes to a receipt when its creation Step identifies
-one receipt owner. Per-item accounting assigns each exclusive Step, gap and
-charge once. The remainder holds unassigned and shared evidence. A proven
-single-purpose opening uses the workspace summary and result heads. An item
-detail looks up its own Message identities and uses indexed Step intervals
+indexed Work facts. The delegation anchor, a directed person-authored
+Message, anchors a delegated WorkItem's receipt. A WorkItem from `work.create`
+contributes to a receipt when the CodeRun that created it identifies one
+receipt owner. Per-item accounting assigns each exclusive Inference, CodeRun
+and charge once. The remainder holds unassigned and shared evidence. An item
+detail looks up its own Message identities and uses indexed CodeRun intervals
 between the recorded facts. Opening a paper does not page the workspace
 Activity feed.
 
 The conversation reader observes the receiver Context's canonical progress and
-exact execution stream. A nonterminal Channel flag does not establish an
-executing phase or a Channel-specific execution. Execution/wait/settlement presentation
-retains that owner. UI Step references open the exact recorded Step in a preview;
-direct Step body links remain valid Records destinations.
+its channel's event stream. A nonterminal Channel flag does not establish an
+executing phase or a Channel-specific execution. Execution/waiting/settlement presentation
+retains that owner. UI CodeRun references open the exact recorded CodeRun in a preview;
+direct CodeRun body links remain valid Records destinations.
 
 Conversation sends retain one frozen snapshot and mutation intent for an uncertain-outcome retry, including already uploaded attachment references. A send dispatches immediately; there is no undo window, and only canonical Channel Messages display message content. Sending and receipt-confirmation are non-message status until the exact returned MessageId appears in the existing stream/page projection. Equal-text new sends remain distinct intents. Pending attention requires the request’s canonical awaiting-response lifecycle and excludes exact replies already observed.
 

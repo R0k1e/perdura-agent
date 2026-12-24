@@ -58,12 +58,6 @@ class DependenceSelection(BaseModel):
 
     dynamic_loaders: tuple[DynamicLoader, ...] = ()
     import_roots: tuple[str, ...] = ()
-    # Roots read by discovery or generation as well as executed: a change
-    # there reaches every unit test, whatever an execution map observed.
-    impact_whole_shard_paths: tuple[str, ...] = ()
-    # Where the sandbox Task interpreter starts; what these import can run
-    # there, where no recording observes it.
-    sandbox_entries: tuple[str, ...] = ()
 
 
 class DependenceResult(BaseModel):
@@ -396,39 +390,6 @@ def _build_graph(
         project=project,
         parse_failures=tuple(sorted(parse_failures)),
     )
-
-
-def import_closure(
-    repository: Path,
-    entries: tuple[str, ...],
-    source_roots: tuple[str, ...],
-    test_roots: tuple[str, ...],
-    selection: DependenceSelection,
-) -> frozenset[str]:
-    """Committed Python files the entries import, at every depth.
-
-    An entry is a Python file or a directory of them. The edges are those the
-    selection follows: imports, ancestor packages, dotted module literals,
-    literal dynamic imports and the declared dynamic loaders.
-    """
-    graph = _build_graph(repository, set(), source_roots, test_roots, selection)
-    reached = {
-        path for path in graph.sources if any(_within(path, entry) for entry in entries)
-    }
-    missing = [
-        entry
-        for entry in entries
-        if not any(_within(path, entry) for path in graph.sources)
-    ]
-    if missing:
-        raise ValueError(f"unknown import closure entries: {missing}")
-    queue = deque(reached)
-    while queue:
-        for dependency in graph.edges.get(queue.popleft(), ()):
-            if dependency not in reached:
-                reached.add(dependency)
-                queue.append(dependency)
-    return frozenset(reached)
 
 
 def _select(

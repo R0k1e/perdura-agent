@@ -27,7 +27,7 @@ _OPEN_RUN = execute_python_turn(
 async def _open_context(host: LaneHost) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Open a Context for disablement recovery.",
+            instructions="Open a Context for disablement recovery.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("scope-disablement-context-run"),

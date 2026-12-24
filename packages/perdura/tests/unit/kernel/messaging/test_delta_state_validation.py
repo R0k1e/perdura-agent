@@ -15,7 +15,6 @@ from helpers.conversation_state import (
 )
 from helpers.long_context_history import long_context
 from helpers.runtime_context import runtime_context
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     OperationPhase,
@@ -25,13 +24,9 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.message import (
     MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
     revalidate_closed_frozen_model,
     revalidate_replaced_nodes,
 )
-from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.kernel.context.resolution import ResolvedPlugin
 from perdura.kernel.context.state import ContextState
@@ -41,11 +36,6 @@ from perdura.kernel.operation.records import (
 )
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
-)
-from perdura.kernel.run.inbox_models import (
-    RunInboxDelivery,
-    RunInboxFrame,
-    RunInboxState,
 )
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
@@ -58,8 +48,6 @@ from perdura.primitive.identities import (
     PluginName,
     PluginVersion,
     RunId,
-    RuntimeComponentId,
-    SchemaVersion,
     StepId,
     StepSeq,
 )
@@ -74,7 +62,7 @@ def _operation(index: int, *, state: ContextState) -> OperationRecord:
         run_id=step.run_id,
         origin=StepOperationOrigin(step_id=step.step_id),
         request=SyscallRequest(
-            name=SyscallName("entropy.bytes"),
+            name=SyscallName("shell.execute"),
             result_authority=MessageAuthority.RUNTIME,
             arguments={"count": index},
         ),
@@ -244,44 +232,8 @@ def test_a_fault_in_an_untouched_node_is_the_recovery_boundary_s_to_find() -> No
     assert "count" in oracle
 
 
-def _ownership_state(*, reserved: bool = False) -> ContextState:
-    state = long_context(runs=2, steps_per_run=1, messages_per_run=0).state
-    if not reserved:
-        return state
-    step = state.steps[0]
-    message_id = MessageId("ownership-reserved-input")
-    frame = RunInboxFrame(
-        message_id=message_id,
-        schema_version=SchemaVersion(1),
-        meta=MessageMeta(
-            id=message_id,
-            name=parse_message_name("test.ownership_input"),
-            at=OccurredAt(1),
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:ownership"),
-            ),
-        ),
-        payload={},
-    )
-    return validated_conversation_state(
-        state,
-        {
-            "inbox": RunInboxState(
-                frames=(frame,),
-                deliveries=(
-                    RunInboxDelivery(
-                        run_id=step.run_id,
-                        message_id=message_id,
-                        position=LogPosition(1),
-                        phase=RunInboxDeliveryPhase.RESERVED,
-                        reserved_by_step_id=step.step_id,
-                    ),
-                ),
-            ),
-        },
-    )
+def _ownership_state() -> ContextState:
+    return long_context(runs=2, steps_per_run=1, messages_per_run=0).state
 
 
 def _ownership_candidate(previous: ContextState, case: str) -> ContextState:
@@ -332,18 +284,6 @@ def _ownership_candidate(previous: ContextState, case: str) -> ContextState:
         steps = (settled_step, active_step.model_copy(update={"seq": StepSeq(0)}))
     elif case == "removed-operation-parent":
         runs, steps = (active,), (active_step,)
-    elif case == "removed-reserved-step":
-        runs = (first.model_copy(update={"step_ids": ()}), active)
-        steps = (active_step,)
-    elif case == "foreign-reserved-step":
-        delivery = previous.inbox.deliveries[0].model_copy(
-            update={"run_id": active.invocation.run_id}
-        )
-        return previous.model_copy(
-            update={
-                "inbox": previous.inbox.model_copy(update={"deliveries": (delivery,)})
-            }
-        )
     elif case == "terminal-clock":
         steps = (settled_step.model_copy(update={"terminal_at": None}), active_step)
     elif case == "execution-origin":
@@ -449,14 +389,6 @@ def _ownership_candidate(previous: ContextState, case: str) -> ContextState:
             "removed-operation-parent",
             "Operation belongs to another Context or absent Run",
         ),
-        (
-            "removed-reserved-step",
-            "Reserved inbox delivery must name its actual Run Step",
-        ),
-        (
-            "foreign-reserved-step",
-            "Reserved inbox delivery must name its actual Run Step",
-        ),
         # Replaced Step nodes still pass their own evidence validators.
         (
             "terminal-clock",
@@ -486,9 +418,7 @@ def test_changed_ownership_graph_is_refused_like_the_full_oracle(
     case: str,
     refusal: str,
 ) -> None:
-    previous = _ownership_state(
-        reserved=case in {"removed-reserved-step", "foreign-reserved-step"}
-    )
+    previous = _ownership_state()
     candidate = _ownership_candidate(previous, case)
 
     # Establish that the complete existing authority refuses this exact input

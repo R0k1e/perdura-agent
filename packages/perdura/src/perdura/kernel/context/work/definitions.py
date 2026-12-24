@@ -5,14 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
+from perdura.abi.plugin.events import WorkItemEventPhase, WorkItemEventValue
 from perdura.kernel.context.change import CONTEXT_CHANGED
-from perdura.kernel.context.scheduling.messages import (
-    SCHEDULE_CANCELLED,
-    SCHEDULE_FIRED,
-    SCHEDULE_REGISTERED,
+from perdura.kernel.context.events.commands import work_item_event_fires
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.message_migrations import (
+    CONTEXT_MESSAGE_MIGRATIONS,
+    context_message_version,
 )
 from perdura.kernel.context.scheduling.models import ScheduleState
 from perdura.kernel.context.state import ContextState
@@ -20,13 +21,8 @@ from perdura.kernel.context.work.commands import (
     CANCEL_WORK,
     COMPLETE_WORK,
     CREATE_WORK,
-    FIRE_WORK_DEADLINE,
-    RECORD_REPLY_REFUSAL,
-    REGISTER_WORK_WAIT,
-    RESOLVE_WORK_WAIT,
     START_WORK,
     UPDATE_WORK,
-    WITHDRAW_WORK_WAIT,
     decide_cancel,
     decide_complete,
     decide_create,
@@ -37,57 +33,28 @@ from perdura.kernel.context.work.messages import (
     WORK_CANCELLED,
     WORK_COMPLETED,
     WORK_CREATED,
-    WORK_MESSAGE_DEFINITION_HISTORY,
+    WORK_MESSAGE_PAYLOADS,
     WORK_STARTED,
     WORK_UPDATED,
-    WORK_WAIT_DEADLINE_NOTICED,
-    WORK_WAIT_REGISTERED,
-    WORK_WAIT_REPLY_REFUSED,
-    WORK_WAIT_RESOLVED,
-    WORK_WAIT_WITHDRAWN,
 )
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
     CompleteWorkItem,
     CreateWorkItem,
-    FireWorkDeadline,
-    RegisterWorkWait,
-    ResolveWorkWait,
     StartWorkItem,
     UpdateWorkItem,
-    WithdrawWorkWait,
     WorkState,
 )
 from perdura.kernel.context.work.publication_commands import version_facts
 from perdura.kernel.context.work.publications import RESULT_VERSION_PUBLISHED
-from perdura.kernel.context.work.reply_refusal import RecordInboundReplyRefusal
 from perdura.kernel.context.work.results import publish_files
-from perdura.kernel.context.work.wait_commands import (
-    decide_fire_work_deadline,
-    decide_record_inbound_reply_refusal,
-    decide_register_work_wait,
-    decide_resolve_work_wait,
-    decide_withdraw_work_wait,
-)
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
-    FingerprintProjector,
     default_fingerprint_projector,
 )
-from perdura.kernel.messaging.definition_installation import (
-    EffectiveMessageDefinitionRegistry,
-)
 from perdura.kernel.operation.records import NativeOperationState
-from perdura.kernel.run.wait_message_view import ContextWaitMessageViews
-from perdura.primitive.identities import (
-    LogPosition,
-    MessageId,
-    OccurredAt,
-    SchemaVersion,
-    WorkItemId,
-)
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 _VISIBLE_NAMES = frozenset(
     {
@@ -95,7 +62,6 @@ _VISIBLE_NAMES = frozenset(
         WORK_STARTED,
         WORK_COMPLETED,
         WORK_CANCELLED,
-        WORK_WAIT_RESOLVED,
     }
 )
 
@@ -114,45 +80,6 @@ class WorkMessageReducer(Protocol):
 @dataclass(frozen=True)
 class WorkCommandDependencies:
     state_selector: WorkStateSelector
-    # A wait resolution re-checks each claimed pairing, and a `cel_condition`
-    # is read over the Agent-visible message, which only this registry can
-    # produce (WAIT-VIEW-001). It is the same registry Step admission's
-    # planner matches through, so the two cannot disagree.
-    message_definitions: EffectiveMessageDefinitionRegistry
-
-
-class ResolveWorkWaitFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    work_item_id: WorkItemId
-    registration_id: MessageId
-    resolution_ids: tuple[MessageId, ...]
-    registration_position: LogPosition
-    resolution_positions: tuple[LogPosition, ...]
-    message_id: MessageId
-    occurred_at: OccurredAt
-    deadline_cancel_message_id: MessageId | None
-
-
-@dataclass(frozen=True)
-class _ResolveFingerprintProjection:
-    def __call__(self, data: BaseModel) -> BaseModel:
-        command = require_closed_frozen_model_instance(
-            data,
-            model_type=ResolveWorkWait,
-            location="work.definitions.resolve_fingerprint",
-        )
-        return ResolveWorkWaitFingerprint(
-            work_item_id=command.work_item_id,
-            registration_id=command.registration_id,
-            resolution_ids=command.resolution_ids,
-            registration_position=command.registration_position,
-            resolution_positions=tuple(
-                entry.resolution_position for entry in command.resolutions
-            ),
-            message_id=command.message_id,
-            occurred_at=command.occurred_at,
-            deadline_cancel_message_id=command.deadline_cancel_message_id,
-        )
 
 
 @dataclass(frozen=True)
@@ -166,11 +93,6 @@ class _Authorizer:
         )
         if isinstance(data, CreateWorkItem):
             return data.context_id == context.record.context_id
-        if isinstance(data, RegisterWorkWait):
-            return any(
-                run.invocation.run_id == data.run_id and run.phase is RunPhase.RUNNING
-                for run in context.runs
-            )
         return True
 
 
@@ -220,40 +142,36 @@ class _Decision:
             completed = decide_complete(
                 command, work, schedules, operations=operations, publication=publication
             )
-            return (*version_facts(versions), *completed)
-        if isinstance(command, CancelWorkItem):
-            return decide_cancel(command, work, schedules, operations=operations)
-        if isinstance(command, RegisterWorkWait):
-            return decide_register_work_wait(
-                command, work, schedules, operations=operations
-            )
-        if isinstance(command, ResolveWorkWait):
-            return decide_resolve_work_wait(
-                command,
-                work,
-                schedules,
-                operations=operations,
-                views=ContextWaitMessageViews(
-                    require_closed_frozen_model_instance(
-                        state,
-                        model_type=ContextState,
-                        location="work.definitions.resolve_wait.current_state",
-                    ),
-                    self.dependencies.message_definitions,
+            fired = work_item_event_fires(
+                context.events,
+                WorkItemEventValue(
+                    work_item_id=command.work_item_id,
+                    terminal_message_id=command.message_id,
+                    phase=WorkItemEventPhase.COMPLETED,
+                    attachments=tuple(
+                        f"result:{ref.version_id}" for ref in publication.refs
+                    )
+                    if publication is not None
+                    else (),
+                    occurred_at=command.occurred_at,
                 ),
             )
-        if isinstance(command, WithdrawWorkWait):
-            return decide_withdraw_work_wait(
-                command, work, schedules, operations=operations
+            return (*version_facts(versions), *completed, *fired)
+        if isinstance(command, CancelWorkItem):
+            context = require_closed_frozen_model_instance(
+                state, model_type=ContextState, location="work.cancel.events"
             )
-        if isinstance(command, FireWorkDeadline):
-            return decide_fire_work_deadline(
-                command, work, schedules, operations=operations
+            cancelled = decide_cancel(command, work, schedules, operations=operations)
+            fired = work_item_event_fires(
+                context.events,
+                WorkItemEventValue(
+                    work_item_id=command.work_item_id,
+                    terminal_message_id=command.message_id,
+                    phase=WorkItemEventPhase.CANCELLED,
+                    occurred_at=command.occurred_at,
+                ),
             )
-        if isinstance(command, RecordInboundReplyRefusal):
-            return decide_record_inbound_reply_refusal(
-                command, work, schedules, operations=operations
-            )
+            return (*cancelled, *fired)
         raise ValueError(
             "work.definitions.decision: unregistered command model; "
             f"model={type(command).__qualname__}"
@@ -268,10 +186,11 @@ def work_message_definitions(
             name=name,
             scope=MessageScope.CONTEXT,
             payload=payload,
-            schema_version=SchemaVersion(version),
+            schema_version=context_message_version(name),
+            migration_chain=CONTEXT_MESSAGE_MIGRATIONS.get(name),
             reducer=reducer,
         )
-        for name, version, payload in WORK_MESSAGE_DEFINITION_HISTORY
+        for name, payload in WORK_MESSAGE_PAYLOADS
     )
 
 
@@ -285,49 +204,12 @@ def work_command_definitions(
         (
             COMPLETE_WORK,
             CompleteWorkItem,
-            (RESULT_VERSION_PUBLISHED, WORK_COMPLETED),
+            (RESULT_VERSION_PUBLISHED, WORK_COMPLETED, EVENT_FIRED),
         ),
         (
             CANCEL_WORK,
             CancelWorkItem,
-            (WORK_CANCELLED, SCHEDULE_CANCELLED, CONTEXT_CHANGED),
-        ),
-        (
-            REGISTER_WORK_WAIT,
-            RegisterWorkWait,
-            (
-                WORK_WAIT_WITHDRAWN,
-                SCHEDULE_CANCELLED,
-                WORK_WAIT_REGISTERED,
-                WORK_WAIT_RESOLVED,
-                SCHEDULE_REGISTERED,
-                CONTEXT_CHANGED,
-            ),
-        ),
-        (
-            RESOLVE_WORK_WAIT,
-            ResolveWorkWait,
-            (WORK_WAIT_RESOLVED, SCHEDULE_CANCELLED, CONTEXT_CHANGED),
-        ),
-        (
-            WITHDRAW_WORK_WAIT,
-            WithdrawWorkWait,
-            (WORK_WAIT_WITHDRAWN, SCHEDULE_CANCELLED),
-        ),
-        (
-            FIRE_WORK_DEADLINE,
-            FireWorkDeadline,
-            (
-                SCHEDULE_FIRED,
-                WORK_WAIT_RESOLVED,
-                WORK_WAIT_DEADLINE_NOTICED,
-                CONTEXT_CHANGED,
-            ),
-        ),
-        (
-            RECORD_REPLY_REFUSAL,
-            RecordInboundReplyRefusal,
-            (WORK_WAIT_REPLY_REFUSED,),
+            (WORK_CANCELLED, CONTEXT_CHANGED, EVENT_FIRED),
         ),
     )
     return tuple(
@@ -335,15 +217,7 @@ def work_command_definitions(
             name=name,
             actor_scope=ActorScope.CONTEXT,
             input_model=input_model,
-            fingerprint_projector=(
-                FingerprintProjector(
-                    projection_model=ResolveWorkWaitFingerprint,
-                    covered_input_fields=tuple(input_model.model_fields),
-                    project=_ResolveFingerprintProjection(),
-                )
-                if input_model is ResolveWorkWait
-                else default_fingerprint_projector(input_model)
-            ),
+            fingerprint_projector=default_fingerprint_projector(input_model),
             authorizer=_Authorizer(dependencies.state_selector),
             decision=_Decision(input_model, dependencies),
             emitted_message_names=emitted,

@@ -61,6 +61,60 @@ class ResourceNetworkAdmissionPort(Protocol):
 
 
 @runtime_checkable
+class OngoingOperationAdmissionPort(Protocol):
+    """An admission a call can hand to the ongoing Operation it started."""
+
+    def for_operation(self, operation_id: str) -> NetworkPermissionAdmission:
+        """The same authority, asking through *operation_id*'s own card."""
+        ...
+
+
+@runtime_checkable
+class OngoingOperationEgressPort(Protocol):
+    """An egress route a call can hand to the ongoing Operation it started.
+
+    A command a call spawned outlives the call; while the Operation that
+    runs it and the code that started it are live, its traffic asks through
+    that Operation.
+    """
+
+    def for_operation(self, operation_id: str) -> NetworkEgressPort: ...
+
+
+type HeldEndpoints = Callable[[], frozenset[tuple[str, int]]]
+"""The ``(host, port)`` endpoints a resource holds now."""
+
+
+@runtime_checkable
+class HeldEndpointAdmissionPort(Protocol):
+    """An admission that admits what a resource holds as the call that opened it."""
+
+    def holding(self, held: HeldEndpoints) -> NetworkPermissionAdmission: ...
+
+    def allowed_once(self) -> frozenset[tuple[str, int]]:
+        """The endpoints a person allowed once on this call's own cards."""
+        ...
+
+
+@runtime_checkable
+class HeldEndpointEgressPort(Protocol):
+    """An egress route for a resource that holds endpoints.
+
+    A browser page a person allowed once to reach a host holds that host until
+    it goes to another or closes; its traffic there asks nobody again.
+    """
+
+    def holding(self, held: HeldEndpoints) -> NetworkEgressPort: ...
+
+    def allowed_once(self) -> frozenset[tuple[str, int]]:
+        """The endpoints a person allowed once on this call's own cards.
+
+        Only these can a resource go on holding after the call.
+        """
+        ...
+
+
+@runtime_checkable
 class ResourceNetworkEgressPort(Protocol):
     """An egress route that carries a long-lived resource's own activity."""
 

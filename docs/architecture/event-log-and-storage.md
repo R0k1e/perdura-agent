@@ -16,8 +16,25 @@ Instance and Context actors use the same SQLite adapter:
 <instance>/contexts/<sha256(context_id)>/domain.db
 ```
 
-Physical Context placement is independent of logical ancestry. execution content
+Physical Context placement is independent of logical ancestry. Execution content
 lives beneath its owning Context, not in a separate domain store.
+
+Raw records are queryable; the runtime reads snapshots. The ContextActor is the
+one writer: each commit appends the raw records and updates the snapshot of
+every affected object (Context, Inference, CodeRun, Operation, WorkItem,
+Subscription and the Inbox partition) in the same transaction. Restart, wake,
+routing, prompt rendering, parent views and the Dashboard read only those
+snapshots, never scanning or replaying raw records, and they share one stored
+snapshot rather than keeping writable copies. A snapshot holds current state,
+not history: a Channel's snapshot keeps its cursor, unread count and latest
+few Messages, and message bodies are read from raw records on demand. A
+snapshot missing a field is a defect of its write, never repaired by reading
+records. Raw records are indexed by object id, kind, time and source; every
+query pages and none truncates silently. Runtime hot paths do not import the
+raw-record query interface. A prompt is stored as a revision of section
+references, never as a whole copy. Object ids are a one-letter class prefix
+and 12 base32 characters of the intent digest that already makes their
+creation idempotent, so a retry yields the same id; older long ids remain valid.
 Each Message payload is stored as a tagged BLOB containing UTF-8 JSON.
 The writer uses an independent zlib frame when it is smaller than the raw
 bytes. Indexed envelope columns and command receipts are directly readable.
@@ -32,6 +49,15 @@ content pinned by the operation history or by Resource registration.
 Typed reads hydrate the result and raw history returns its reference.
 SQLite upgrade snapshots use the original Context Resource root when
 restored. Trajectory export hydrates from that root.
+
+`inference.prompt_recorded` keeps each request of a native inference, and each
+naming request, as the Provider adapter received it. Its row holds no long
+text: a text is cut into sections at its own lines, the row names them by
+digest, and the Context store's `prompt_section` table keeps each section once.
+Row and sections commit in one transaction, upgrade snapshots carry the table
+with the store, and nothing rebuilds it. A typed read restores the sections and
+checks each digest; raw history returns the digests. The request's `revision`
+is the digest of its whole content.
 
 Each accepted Command computes its frozen resulting state before persistence.
 One SQLite transaction:
@@ -88,21 +114,12 @@ source, causality and recorded time, with SQLite `secure_delete` on, and the WAL
 is truncated with `TRUNCATE` after the commit. No other Message is rewritten and
 there is no general update operation.
 
-The Instance store also declares an optional auxiliary `run_projection` table
-under the same root revision. Writable opening installs it; read-only admission
-accepts its absence and validates its exact schema when present. Its separately
-identified payload format contains only disposable measured execution rows and exact
-canonical dependency manifests. Observation reads write it on the existing
-serialized connection, outside the Actor commit. Finite entry and payload-byte
-limits bound it. Replacement and eviction use secure deletion. Context
-provisioning tombstones delete matching entries in the same secure-delete
-transaction and WAL truncation, and conditional writes refuse a tombstoned
-provisioning identity. This table contributes nothing to Message history,
-receipts, sealed state, raw-history exports or Actor readiness. Payload damage
-invalidates a projection; it never repairs canonical state.
+Writable opening of an Instance store drops the disposable `run_projection`
+table an earlier version kept there. Read-only admission accepts the table and
+validates its schema when it is present. Nothing reads or writes its rows.
 
 A Context store keeps disposable Work receipt metadata and sparse UTC
-quarter-hour totals for settled Steps. Each bucket groups counts, measured
+quarter-hour totals for settled Inferences and CodeRuns. Each bucket groups counts, measured
 spans and pricing inputs by recorded Work scope, including unowned and
 shared work. Each bucket also keeps exact running totals through itself for
 the Context, for unowned work and for every Work item present in it. A range
@@ -111,8 +128,8 @@ does not grow with the range or the history. A partial first or last bucket
 uses its exact timestamps and clipped spans, so civil dates use the viewer's
 time zone even when an offset or a clock change moves the boundary. Settlement
 normally changes only the latest buckets; evidence dated before later buckets
-rewrites their running totals. The live Step and its inference Operation
-still come from current state.
+rewrites their running totals. A running Inference or CodeRun still comes
+from current state.
 
 The owning writer upserts changed buckets and Work metadata in the same
 transaction as the log append and the state-root advance. Home and receipt
@@ -120,18 +137,16 @@ lists use those totals and kept Context and Work dates. Opening one receipt can 
 full activity record. Stored pricing inputs retain billed usage and the
 measurements needed to price unbilled usage against current settings.
 Missing or incompatible receipt data is rebuilt on writable opening from
-recorded Work Messages and materialized Step and Operation records. Rebuild
+recorded Work Messages and materialized Inference, CodeRun and Operation records. Rebuild
 does not reconstruct Actor state or change the canonical revision or upgrade
 interface.
 
 A definition is resolved by its exact stored `(name, schema_version)` through
 the current definition registry. Raw history and structural receipts do not
-need that semantic decode. A Step exit carries first-reachable Handle types,
-the report, the write receipt, idle evidence and atomic file captures alongside
-its execution record. The `context.step` partition retains the materialized
-Step. Work lifecycle facts and admitted wait resolutions carry their
-Context-change notices. A same-owner Handle terminal carries its matching
-readiness when both commit together. Typed reads resolve these items from
+need that semantic decode. A CodeRun settlement carries its value summary,
+output tails, traceback, Operations with their terminal states, the variable
+observation and atomic file captures alongside its record. Work lifecycle
+facts carry their Context-change notices. Typed reads resolve these items from
 scoped anchor IDs and validate the requested kind and ordinal. The views use
 the anchor's position, with idle at the command tail. Raw history exposes the
 compound payload and physical position. Command receipts remain physical.
@@ -167,24 +182,54 @@ unread and states them as omitted; their descriptors stay in the root, so the
 root digest and every partition count are still checked. The complete read
 reads them all.
 
+The native Inference admission and lifecycle are materialized in the
+Inference admission partition. Its immutable authority includes the exact
+input, model and configuration reference; its terminal projection states the
+phase, terminal Message and settlement time. A CodeRun's submission and
+settlement belong to its keyed record. Each unsettled Operation stays in
+current state.
+
+Retained Step history has a separate read projection. Old snapshots may keep
+a Step's execution record, including the code, output, whole namespace
+observation and originated Operations, for a previously executing Run. The
+execution and settled Operations of ended Steps remain available from the
+history partitions on demand, by key.
+
+Host start admits a Context store from its sealed root and its metadata
+record alone, together with the schema, revision and root-digest checks; the
+other partitions are decoded when the Context's owner opens, and an owner whose
+records fail that check is unavailable by itself. Instance state is decoded
+whole at start.
+
 Missing partitions, duplicate identities or ordinals, digest mismatches,
-unknown versions, and root/high-water divergence are readiness failures. There
-is no whole-Actor snapshot fallback.
+and root/high-water divergence in the Instance store are readiness failures; in
+a Context store they make only that Context unavailable. An unknown version in
+any store is a readiness failure. There is no whole-Actor snapshot fallback.
 
 The Instance directory records Context provisioning and opening acknowledgments.
-Each Context stores its metadata, declarations, execution and Step records, inbox,
-WorkItems, communication, results and resources in the closed
+Each Context stores its metadata, declarations, Inference and CodeRun records, Inbox,
+WorkItems, subscriptions, communication, results and resources in the closed
 `CONTEXT_STATE_PARTITIONS` catalog. Disabled declarations have their own keyed
 records; inheritance does not introduce another store or copy ancestor state
 into live child declarations. An execution retains the configuration admitted for
-that execution. The owning Context stores each canonical configuration body once
-in the keyed `context.run_configuration` partition. Admission, lifecycle
-history, and the execution partition refer to it by SHA-256 and UTF-8 byte
-length. Body and reference commit together. Typed history resolves exact
-references by key in the same owner, checks the content and the referring
-command's committed range, and restores the admitted configuration. Raw history
-returns the stored reference. A start Message carries the Run identity and
-uses its envelope time to transition the admitted queued execution.
+that execution. Admission, lifecycle history, and the execution partition refer
+to the canonical body of a configuration by SHA-256 and UTF-8 byte length. The native Inference's keyed record stores its immutable admission and
+its lifecycle projection. The admission Message carries the configuration
+reference, and a transaction records the body in the same content-addressed
+configuration store. An input claim names the Inference's own identity;
+CodeRuns keep their separate claims and terminals. No new native execution
+emits a Run admission or Run terminal Message. The
+owning Context stores each configuration once under that digest in the keyed
+`context.run_configuration` partition: the revisions of its lineage, its short
+fields, and the content digest of each longer field. Each such field is kept
+once in `context.run_configuration_part`, so a settings change adds one small
+record and the fields it changed. A body an earlier release stored whole stays
+as it is and is read as it is. Configuration, parts and reference commit
+together. A Context opens without the configurations of its ended Inferences and Runs; see
+[Current state and recovery](current-state-and-recovery.md). Typed history resolves exact references by key in the same owner,
+puts the parts back, checks the content and the referring command's committed
+range, and restores the admitted configuration. Raw history returns the stored
+reference.
 
 ## Immutable raw history
 
@@ -250,6 +295,10 @@ layout recognition uses physical digest directories, not logical tree depth.
 Agent workspaces, execution content and extracted packages are pruned from that
 store walk. Unknown databases, incompatible format identities, misplaced
 stores and revisions outside the registered chain are refused unchanged.
+An upgrade step that fails on one Context store leaves that store in its
+format, because the step works on a copy; the other stores are upgraded and the
+Host starts. Its Context is unavailable with the store failure as its cause,
+and the store is upgraded at a later start once it reads.
 
 The persistence format declares one optional physical index, `idx_message_log_name_time_seq`, on
 `message_log(name, occurred_at DESC, seq DESC)`. Writable opening validates the
@@ -267,18 +316,93 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the first release
-format: the current revision and upgrade baseline are both 1, and the adjacent-step
-registry is empty. Revisions 2 to 4 existed only in development, no build shipped
-them and no step reads them, so a store carrying any other revision is refused
-without rewriting its source bytes. A fresh
-store has the current Context goal/outcome, continuation, conversation and
-internal execution shape. A matching revision number does not admit an
+format and the upgrade baseline. Revision 6 is the current one, reached by five
+adjacent steps. The first (`settled_input_upgrade`, revision 2) does two things
+to a Context store. It
+releases the pending deliveries an ended execution carried and never read,
+keeping each unread Message's original delivery, by the rule the running
+Context applies when an execution settles. It also replaces each Step prompt
+record's full copy with a reference to the log position of the request Message
+that carries the same body (`prompt_reference`); readers resolve the reference
+to the exact recorded bytes and refuse a body whose digest differs. The log is
+never rewritten. The second (`packed_history_upgrade`, revision 3) stores each
+record payload of 512 bytes or more as a tagged zlib frame when that is
+clearly smaller, drops the execution of every current Step whose Run is not
+executing together with the current Operations of those Steps, and rebuilds the
+file so the pages earlier records left free are returned. A packed payload keeps
+the digest of its unpacked canonical text, and a reader unpacks it before the
+digest check, so every record reads back byte-identical; the log is again
+untouched. The writer packs a payload as it stores it. The third
+(`retired_waits_and_actions_upgrade`, revision 4) drops the admission-wait log
+index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
+timeouts and wait-boundary refusals lose those fields; work and suspend
+deadline schedules and Operations started by an event `spawn` action are
+removed. The `msg` action of an Agent's subscription becomes a function that
+raises `NeedsDecision` with the text, and the Runtime's own watches lose
+theirs. A live subscription with a `spawn` or `code` action is cancelled with
+its pending timer; its action becomes a function that prints the original, from
+which the Context tells its Agent once. An Inbox
+frame takes the current shape of its Message; a frame about a removed wait goes
+with its deliveries, and the settlement of an event `spawn` command is no longer
+a conversation input. The step reads each payload unpacked and writes it back
+packed, and the log is again untouched. The fourth
+(`grounded_write_upgrade`, revision 5) derives each Context's known canonical
+file path and byte digest versions from successful Operation records, with the
+measured size needed for the write capture bound. It materializes the version
+projection as part of store admission and reseals the current-state root without
+rewriting the log. The fifth (`revision6`, revision 6) is a directory of
+transforms, one module each, that run on the unpublished copy in one fixed
+order and leave the log as it was; the order also names transforms that change
+nothing yet. It first
+(`pending_event_firings`) materializes outstanding eligible callback
+occurrences from committed fire
+facts, excluding those already admitted as CodeRuns under either retained ID
+form, and those of a subscription registered under other instructions than the
+current ones, which earlier releases never ran. Held occurrences remain
+available for resume. The migration writes the
+keyed current-state projection and reseals the root on the unpublished copy;
+the fire facts keep their original bytes. Dispatch reads the current projection.
+It then (`work_terminal_index`) indexes every retained
+WorkItem terminal fact by its actual owner-local log position and terminal
+Message identity. It also records the actual request position of retained
+native WorkItem waits. New Context commits write the terminal projection in
+the same transaction as the fact, with immutable result publication references
+and the exact returned value or cancellation. The owner checks the required
+table and index at admission, and checks each returned record's identity and
+payload digest. A reader selects the first terminal after its owner-local
+cursor through the Context snapshot's position or reads one known terminal ID.
+Opening the Context does not assemble the historical terminals, and native
+waits and delegation settlement do not page the raw log to locate them.
+The migration preserves the source Message bytes and materializes the index
+on the unpublished copy.
+Next (`inference_admissions`), it
+materializes keyed authority for historical native requests whose original
+Run admission and first non-naming provider request prove their identity,
+configuration reference and explicit request flags. The current lifecycle is
+materialized only from the matching stored execution and its actual terminal
+Message. The original log is unchanged. Incomplete source histories retain
+their original read contract. Then (`message_index`) it packs each long Message
+record and rebuilds the `message_index` table from the Message records.
+Earlier development revisions were
+never shipped and no step
+reads them, so a store carrying any other revision is refused without
+rewriting its source bytes. A fresh
+store has the current Context instructions, context sections, Inbox and
+execution shape. A matching revision number does not admit an
 incompatible shape: exact schema/current-state validation refuses it unchanged.
 Each Host-produced asynchronous Handle retains its exact Host invoking operation.
 Agent requests explicitly have no such source fact; public
 operation projections exclude it. File subscriptions retain their canonical filesystem
 source, and permission rules retain canonical objects and levels.
-There is no old-shape reader, backfill or release migration. The one value
+The log keeps its rows, so the adjacent revision steps and the migration chain of
+each `MessageDefinition` are the only readers of an old shape. A Message whose
+first version could state a removed mechanism has schema version 2, and its chain
+(`kernel/context/message_migrations.py`) reads a version 1 payload as version 2.
+A fact about a removed mechanism and nothing else, such as a registered WorkItem
+wait, has no current form: typed readers pass over it and fill their page with
+the rows after it, and the raw-history contract still returns it. The payload
+tags of Steps that settled a WorkItem wait and the base64 Operation result codec
+are also read and never written. The one value
 judged per record is a Catalog package's stored manifest, which is portable
 Agent Plugins JSON: a manifest the running build's model rejects refuses only
 that package, and the store opens (see [Plugin system](plugin-system.md)).
@@ -317,11 +441,14 @@ page owns when a snapshot is taken, restored and removed.
 Message history is immutable evidence. A Context owner first assembles current
 state, installs definitions for its current live bindings and nonterminal executions,
 then validates history before publishing its Actor. Rows with an installed
-definition receive typed validation; a Plugin row whose package is no longer
+definition receive typed validation in their own schema version; a Plugin row whose package is no longer
 installed receives envelope and JSON validation through the raw-history
-contract. That check does not reduce history into state. `StepExecutionRecord`, including
-`canonical_code`, belongs to `context.step`. Current-state partitions are
-validated as one sealed root.
+contract. That check does not reduce history into state. A CodeRun record,
+including its canonical code, belongs to its CodeRun partition. Current-state
+partitions are validated as one sealed root. Historical Step and Run records
+remain readable raw records. Prior native histories with an exact provider
+request can retain their Inference admission and configuration authority from
+upgrade evidence; a retained Run is not a new execution authority.
 
 Every generation stores Work restricted-Python expressions unchanged. Message and
 Webhook CEL conditions remain independently typed values and no persistence
@@ -331,17 +458,17 @@ Plugin artifact location is determined by Builtin-root or Instance-Catalog
 membership. Closed persisted payloads reject fields outside their declared
 schema; no alias or path-shape inference supplies artifact provenance.
 
-Namespace generations, Python-value documents and secret-operation documents
-carry revisions declared by their respective format owners. Each reader admits
+Namespace generations, retired Python-value manifests and secret-operation
+documents carry revisions declared by their respective format owners. Each reader admits
 its declared supported revision chain and leaves unsupported source bytes
 unchanged. A lane that fails the observation contract is unavailable.
 
-Namespace metadata, Handle bindings, observations and Python-value manifests
-are non-executable structured documents validated by the Host. Python graph
+Namespace metadata, Handle bindings, observations and retired Python-value
+manifests are non-executable structured documents validated by the Host. Python graph
 lanes and their buffers are opaque bytes: integrity validation, publication,
 copying, retained-reference checks and later-execution preparation never unpickle
 them on the Host. Only a receiving execution subprocess reconstructs these
-objects, including Context arguments, return contracts, Event inputs and returned
+objects, including delegation inputs, `returns` shapes, Event inputs and CodeRun
 values. A checksum establishes byte integrity and does not grant execution
 authority. Namespace transport uses the same split between metadata and graph
 segments as durable storage; executable envelopes have no Host decoding path.

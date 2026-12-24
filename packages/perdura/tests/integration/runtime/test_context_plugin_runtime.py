@@ -205,7 +205,7 @@ async def test_runtime_refuses_invalid_pinned_bytes_before_registration(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Refuse invalid package",
-        goal="Refuse",
+        instructions="Refuse",
         declarations=ContextDeclarations(
             plugin_bindings=(
                 PluginBinding(
@@ -243,7 +243,6 @@ async def test_runtime_refuses_invalid_pinned_bytes_before_registration(
         secret_resolvers=lambda resolved: ConfiguredContextSecretResolvers(
             resolved,
             SecretOperationBackend(
-                tmp_path / "operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -337,7 +336,6 @@ def register(ctx):
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
             configuration,
             SecretOperationBackend(
-                tmp_path / "secret-operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -352,7 +350,7 @@ def register(ctx):
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=name,
-                goal="Count",
+                instructions="Count",
                 declarations=ContextDeclarations(
                     plugin_bindings=(
                         PluginBinding(
@@ -482,7 +480,7 @@ def register(ctx):
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title=version,
-            goal="Inspect",
+            instructions="Inspect",
             declarations=ContextDeclarations(
                 plugin_bindings=(
                     PluginBinding(
@@ -520,7 +518,6 @@ def register(ctx):
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
             configuration,
             SecretOperationBackend(
-                tmp_path / "secret-operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -759,7 +756,6 @@ def register(ctx):
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
             configuration,
             SecretOperationBackend(
-                tmp_path / "secret-operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -778,7 +774,7 @@ def register(ctx):
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Research",
-        goal="Read",
+        instructions="Read",
         declarations=ContextDeclarations(
             plugin_bindings=(binding,),
             plugin_configurations=(
@@ -906,13 +902,12 @@ def register(ctx):
             is not original_view.driver_registry
         )
         backend = SecretOperationBackend(
-            tmp_path / "secret-operations.json",
             LocalSecretBackend(tmp_path / "secrets.json"),
         )
         secret_views = []
         for ordinal in range(2):
             command_id = CommandId(f"rotate-view-secret-{ordinal}")
-            receipt = backend.set(
+            revision = backend.set(
                 command_id,
                 SecretBindingKey(
                     owner_kind=SecretBindingOwnerKind.CONTEXT,
@@ -921,8 +916,6 @@ def register(ctx):
                 ),
                 f"fixture-value-{ordinal}",
             )
-            backend.mark_committed(command_id)
-            assert receipt.revision is not None
             secret_record = root.model_copy(
                 update={
                     "declarations": root.declarations.model_copy(
@@ -936,7 +929,7 @@ def register(ctx):
                                         SecretName("private"),
                                     ),
                                     name=SecretName("private"),
-                                    revision=receipt.revision,
+                                    revision=revision,
                                 ),
                             ),
                         }
@@ -971,7 +964,7 @@ def register(ctx):
             parent_context_id=root.context_id,
             layer=AgentRole.WORKSPACE,
             title="Child",
-            goal="Read",
+            instructions="Read",
             declarations=ContextDeclarations(
                 plugin_configurations=(
                     ContextPluginConfiguration(
@@ -1044,7 +1037,6 @@ def register(ctx):
         secret_resolvers=lambda configuration: ConfiguredContextSecretResolvers(
             configuration,
             SecretOperationBackend(
-                tmp_path / "secret-operations.json",
                 LocalSecretBackend(tmp_path / "secrets.json"),
             ),
         ),
@@ -1130,7 +1122,7 @@ async def test_a_closed_context_releases_the_package_roots_only_it_held(
                         parent_context_id=None,
                         layer=AgentRole.PERSONAL,
                         title=owner,
-                        goal="Hold",
+                        instructions="Hold",
                         declarations=ContextDeclarations(
                             plugin_bindings=tuple(
                                 PluginBinding(
@@ -1156,7 +1148,6 @@ async def test_a_closed_context_releases_the_package_roots_only_it_held(
             secret_resolvers=lambda resolved: ConfiguredContextSecretResolvers(
                 resolved,
                 SecretOperationBackend(
-                    tmp_path / "secret-operations.json",
                     LocalSecretBackend(tmp_path / "secrets.json"),
                 ),
             ),

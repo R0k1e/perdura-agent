@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers.builtin_plugins import load_builtin_plugin
 from helpers.shell_runtime import default_shell_runtime_services
-from perdura.abi.context import ReferenceMode
 from perdura.abi.context_capabilities import ContextCapabilitiesView
 from perdura.abi.execution.context_operations import (
     ContextHistoryRequest,
     ContextHostOperation,
+    context_caller,
 )
 from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.plugin.host_ports import PreparedEffect
@@ -27,12 +27,9 @@ from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.plugins.builtin.work.tools.work_item_state import work_item_state
 from perdura.primitive.identities import (
     ContextId,
-    MessageId,
     OperationId,
-    ResourceId,
     RunId,
 )
-from pydantic import TypeAdapter
 
 
 def test_builtin_package_registers_native_context_tools_and_handles() -> None:
@@ -67,10 +64,7 @@ def test_builtin_package_registers_native_context_tools_and_handles() -> None:
     assert tuple(field.name for field in capabilities.fields) == tuple(
         ContextCapabilitiesView.model_fields
     )
-    reference = snapshot.shape_docs["ContextReferenceDict"]
-    execution_identity_fields = {"run_id", "origin_run_id", "owner_run_id"}
-    exposed_reference_fields = {field.name for field in reference.fields}
-    assert exposed_reference_fields & execution_identity_fields == set()
+    assert "ContextReferenceDict" not in snapshot.shape_docs
     assert {tool.qualified_name for tool in snapshot.tool_specs} == {
         "agents.create",
         "workspace.list",
@@ -93,33 +87,9 @@ def test_builtin_package_registers_native_context_tools_and_handles() -> None:
 
 
 @pytest.mark.asyncio
-async def test_attach_reference_keeps_generic_handle_state_and_exact_source(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_create_sends_its_instructions_and_uses_committed_identity() -> None:
     ctx = MagicMock()
     ctx.context_id = ContextId("parent")
-    ctx.sys_call = AsyncMock(return_value={"accepted": True})
-    monkeypatch.setattr("perdura.abi.tool.agent_handle.get_sandbox_ctx", lambda: ctx)
-    receiver = AgentHandle(context_id=ContextId("research"))
-    before = receiver.reference
-    receipt = await receiver.attach_reference(
-        AgentHandle(context_id=ContextId("library")),
-        resource=ResourceId("paper"),
-        mode=ReferenceMode.PINNED,
-        version=MessageId("published-version"),
-    )
-    assert receipt == {"accepted": True}
-    assert receiver.reference is before
-
-
-@pytest.mark.asyncio
-async def test_create_exports_typed_values_and_uses_committed_identity() -> None:
-    ctx = MagicMock()
-    ctx.context_id = ContextId("parent")
-    ctx.export_python_value.return_value = PythonValueTransfer(
-        shared_memory_uid="value"
-    )
-    ctx.value_excerpt.return_value = "{'topic': 'actors'}"
     ctx.sys_call = AsyncMock(
         return_value={
             "context_id": "research",
@@ -128,17 +98,13 @@ async def test_create_exports_typed_values_and_uses_committed_identity() -> None
     )
     tool = AgentCreateTool()
     tool.setup(ctx)
-    handle = await tool(
-        "Compare sources",
-        args={"topic": "actors"},
-        returns=list[str],
-    )
+    handle = await tool("Compare sources")
     assert handle.context_id == ContextId("research")
     assert handle.operation_id == "op-next"
     operation, payload = ctx.sys_call.call_args.args
     assert operation == "agents.create"
-    assert payload["arguments_excerpt"] == "{'topic': 'actors'}"
-    assert payload["return_contract_transfer"] == {"shared_memory_uid": "value"}
+    assert payload["instructions"] == "Compare sources"
+    assert handle.instructions == "Compare sources"
 
 
 @pytest.mark.asyncio
@@ -154,31 +120,6 @@ async def test_invalid_creation_does_not_dispatch() -> None:
     with pytest.raises(ValueError):
         await tool(" ")
     ctx.sys_call.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_create_without_arguments_does_not_render_an_arguments_excerpt() -> None:
-    ctx = MagicMock()
-    ctx.context_id = ContextId("parent")
-    ctx.export_python_value.return_value = PythonValueTransfer(
-        shared_memory_uid="value"
-    )
-    ctx.sys_call = AsyncMock(
-        return_value={
-            "context_id": "research",
-            "operation_id": "op-no-args",
-        }
-    )
-    tool = AgentCreateTool()
-    tool.setup(ctx)
-
-    await tool(
-        "Use no caller arguments.",
-    )
-
-    operation, payload = ctx.sys_call.call_args.args
-    assert operation == "agents.create"
-    assert payload["arguments_excerpt"] is None
 
 
 @pytest.mark.asyncio
@@ -254,9 +195,9 @@ async def test_registered_provider_preserves_native_caller_and_explicit_target()
     async def read_history(request: ContextHistoryRequest, context: object):
         return {"context_id": request.context_id}
 
-    async def prepare(operation, request, *, caller, ctx):
+    async def prepare(operation, request, *, ctx):
         if (
-            caller.context_id != ContextId("caller-context")
+            context_caller(ctx).context_id != ContextId("caller-context")
             or operation is not ContextHostOperation.HISTORY
         ):
             raise PermissionError("Unexpected native caller")
@@ -276,49 +217,6 @@ async def test_registered_provider_preserves_native_caller_and_explicit_target()
     prepared = await registration.prepare({"context_id": "target"}, ctx)
     result = await prepared.invoke(ctx)
     assert result == {"context_id": "target"}
-
-
-def _creation_return_contract_context() -> MagicMock:
-    context = MagicMock()
-    context.context_id = ContextId("parent")
-    context.export_python_value.return_value = PythonValueTransfer(
-        shared_memory_uid="shm-1"
-    )
-    context.value_excerpt.return_value = "{}"
-    context.sys_call = AsyncMock(
-        return_value={
-            "context_id": "child-context",
-            "operation_id": "operation-2",
-        }
-    )
-    return context
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "returns", [list[str], dict[str, int], tuple[str, ...], str | None]
-)
-async def test_context_creation_admits_parameterized_returns(returns: object) -> None:
-    context = _creation_return_contract_context()
-    tool = AgentCreateTool()
-    tool.setup(context)
-    handle = await tool("Return typed paths.", returns=returns)
-    assert handle.context_id == "child-context"
-    assert handle.operation_id == "operation-2"
-    exported = [call.args[0] for call in context.export_python_value.call_args_list]
-    assert any(isinstance(item, TypeAdapter) for item in exported)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("returns", [object(), "list[str]", ["a"]])
-async def test_context_creation_refuses_a_non_annotation_returns(
-    returns: object,
-) -> None:
-    context = _creation_return_contract_context()
-    tool = AgentCreateTool()
-    tool.setup(context)
-    with pytest.raises(TypeError):
-        await tool("Return typed paths.", returns=returns)
 
 
 def _open_tool() -> tuple[WorkspaceOpenTool, MagicMock]:

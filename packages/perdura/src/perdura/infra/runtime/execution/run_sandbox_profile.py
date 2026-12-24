@@ -37,7 +37,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    writable_artifact_roots,
+    writable_media_inputs_root,
 )
 from perdura.infra.persistence.instance.protected_storage import private_storage_roots
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
@@ -70,7 +70,7 @@ def _granted_write_roots(
 ) -> tuple[Path, ...]:
     """The paths outside the writable roots a grant lets a scheduled command write.
 
-    Each is a path an Always-allow entry, a task grant or the subscription's
+    Each is a path an Always-allow entry, a workspace grant or the subscription's
     own Allow once names, that exists as itself and lies outside protected
     storage, and that the current policy admits a write of. A path that does
     not exist yet is written through a granted folder that holds it.
@@ -281,38 +281,6 @@ class ContextRunSandboxProfileResolver:
             publication_only=False,
             constructs_process_home=constructs_process_home,
         )
-
-    def publication_profile(
-        self,
-        *,
-        activation: RunActivation,
-        projection: ContextFilesystemProjection,
-        runtime_root: Path,
-        environment_root: Path,
-        media_inputs_root: Path,
-    ) -> SandboxProfile:
-        """This Run's profile for the Host storage publication guard only.
-
-        Hard private storage, Host storage scoping and protected-write roots
-        remain unpublished. Native protected-read exclusions do not block
-        preparation of a Host source; current File authorization, including
-        read-protected approval, still precedes every actual read. The exact
-        operator-token source clips scoping without authorizing its content.
-        """
-        self._require_run_projection(activation, projection)
-        return self.compile_for_owner(
-            policy=activation.file_policy,
-            configuration=activation.run.configuration,
-            projection=projection,
-            runtime_root=runtime_root,
-            environment_root=environment_root,
-            media_inputs_root=media_inputs_root,
-            constructor_private_tmp=False,
-            runtime_ipc_root=None,
-            isolation_released=False,
-            publication_only=True,
-            constructs_process_home=True,
-        ).profile
 
     @staticmethod
     def _require_run_projection(
@@ -729,10 +697,8 @@ class ContextRunSandboxProfileResolver:
             capability_roots=roots_with_memory,
             host_read_roots=not publication_only,
         )
-        artifact_roots = writable_artifact_roots(
-            runtime_root / "artifacts",
-            media_inputs_root,
-            is_symlink=facts.is_symlink,
+        media_inputs = writable_media_inputs_root(
+            media_inputs_root, is_symlink=facts.is_symlink
         )
         compiled_profile = profile.model_copy(
             update={
@@ -800,7 +766,7 @@ class ContextRunSandboxProfileResolver:
                                 if runtime_ipc_root is not None
                                 else ()
                             ),
-                            *(str(canonical(root)) for root in artifact_roots),
+                            str(canonical(media_inputs)),
                         )
                     )
                 ),

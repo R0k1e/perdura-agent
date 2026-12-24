@@ -4,8 +4,8 @@ Each declaration states a setting's name, its type, one line of description,
 the scopes that may state it, and whether an Agent may write it. Everything
 that lists settings projects this tuple: `workspace.settings.schema()`, the
 fields `workspace.settings.read()` returns, the members of the Agent's settings
-patch, the supported scopes of the Dashboard settings document and the
-generated documentation table. A default value is not declared here; the
+patch, the operator's settings patch, the Dashboard settings document, the
+options of `perdura settings set` and the generated documentation table. A default value is not declared here; the
 Instance settings state is the authority for one.
 """
 
@@ -21,6 +21,40 @@ from pydantic import BaseModel, ConfigDict, JsonValue, model_validator
 
 _INSTANCE = (OwnerScopeKind.INSTANCE,)
 _ALL = (OwnerScopeKind.INSTANCE, OwnerScopeKind.CONTEXT)
+
+_SCALAR_CONTROLS = {"bool": "boolean", "int": "number", "float": "number"}
+
+
+@dataclass(frozen=True)
+class SettingsGroup:
+    """Settings the operator reads together, and the patch section they share."""
+
+    id: str
+    section: str
+
+
+_DEFAULT_MODEL = SettingsGroup("default-model", "models")
+_MODEL_REGISTRY = SettingsGroup("model-registry", "models")
+_INFERENCE = SettingsGroup("inference", "execution")
+_CONTEXT = SettingsGroup("context", "execution")
+_POLICY = SettingsGroup("policy", "execution")
+_PROFILE = SettingsGroup("profile", "profile")
+_NOTIFICATIONS = SettingsGroup("notification-preferences", "notifications")
+_SUBAGENTS = SettingsGroup("subagents", "execution")
+_DIAGNOSTICS = SettingsGroup("diagnostics-capture", "diagnostics")
+
+_GROUPS = (
+    _DEFAULT_MODEL,
+    _MODEL_REGISTRY,
+    _INFERENCE,
+    _CONTEXT,
+    _POLICY,
+    _PROFILE,
+    _NOTIFICATIONS,
+    _SUBAGENTS,
+    _DIAGNOSTICS,
+)
+"""The order in which an operator surface lists the groups."""
 
 
 @dataclass(frozen=True)
@@ -38,6 +72,10 @@ class SettingsField:
     `person_only` says only the person writes the field at Instance scope, never
     Personal: it decides what a later permission resolves to, or it carries a
     credential.
+    `group` places the field on the operator's surfaces: the Dashboard document,
+    the settings patch and the command line. A field without one is on none.
+    `control` names the Dashboard control of a field whose type does not decide
+    it. `help` is the command line's text where it is not the description.
     """
 
     name: str
@@ -49,6 +87,13 @@ class SettingsField:
     restart_required: bool = False
     depends_on: str | None = None
     person_only: bool = False
+    group: SettingsGroup | None = None
+    control: str = ""
+    help: str = ""
+
+    @property
+    def control_kind(self) -> str:
+        return self.control or _SCALAR_CONTROLS[self.type]
 
     @property
     def agent_write(self) -> Mapping[OwnerScopeKind, ScopeWriter]:
@@ -80,14 +125,18 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         "Whether the Host captures local traces.",
         _INSTANCE,
         restart_required=True,
+        group=_DIAGNOSTICS,
+        help="Capture local traces after the next Host start.",
     ),
     SettingsField(
-        "retention_max_traces",
+        "retention_max_diagnostics",
         "int",
-        "Maximum whole traces retained by the Host.",
+        "Retention budget for the Host's recorded runtime diagnostics, twenty records per unit.",
         _INSTANCE,
         restart_required=True,
         depends_on="trace_enabled",
+        group=_DIAGNOSTICS,
+        help="Retention budget for recorded runtime diagnostics after the next Host start.",
     ),
     SettingsField(
         "evaluation_preset",
@@ -96,6 +145,8 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         _INSTANCE,
         restart_required=True,
         depends_on="trace_enabled",
+        group=_DIAGNOSTICS,
+        help="Opt in to redacted completion capture after the next Host start.",
     ),
     SettingsField(
         "default_model_id",
@@ -103,12 +154,31 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         "The model this execution's inference uses.",
         _ALL,
         agent_writable=True,
+        group=_DEFAULT_MODEL,
+        control="model_id",
+        help="The model inference uses when no Job or Task states one.",
     ),
     SettingsField(
         "user_timezone",
         "str",
         "The user's IANA time zone for rendered times.",
         _ALL,
+        agent_writable=True,
+        group=_PROFILE,
+        control="timezone",
+    ),
+    SettingsField(
+        "operation_timeout",
+        "float",
+        "Seconds one external operation may run when its call states no timeout=.",
+        (OwnerScopeKind.CONTEXT,),
+        agent_writable=True,
+    ),
+    SettingsField(
+        "progress_reminder",
+        "float",
+        "Seconds before the first reminder that a CodeRun still runs, when its code call states none; 0 turns it off.",
+        (OwnerScopeKind.CONTEXT,),
         agent_writable=True,
     ),
     SettingsField(
@@ -117,6 +187,9 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         "The filesystem boundary of a run: read-only, workspace-write, or full-access.",
         _INSTANCE,
         person_only=True,
+        group=_POLICY,
+        control="sandbox",
+        help="Instance sandbox: read-only, workspace-write, or full-access.",
     ),
     SettingsField(
         "approval",
@@ -124,6 +197,9 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         "Whether leaving the sandbox asks the person or is refused.",
         _INSTANCE,
         person_only=True,
+        group=_POLICY,
+        control="approval",
+        help="Instance approval policy: on-request or never.",
     ),
     SettingsField(
         "network",
@@ -131,6 +207,9 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         "Whether network is inside the sandbox. Off makes network a leaving.",
         _INSTANCE,
         person_only=True,
+        group=_POLICY,
+        control="network",
+        help="Whether Tasks on this instance may use the network.",
     ),
     SettingsField(
         "interaction_mode",
@@ -151,62 +230,122 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         "The ids of the models that can be selected.",
         _INSTANCE,
         person_only=True,
+        group=_MODEL_REGISTRY,
+        control="model_registry",
+        help="The model registry, as a JSON list of model declarations; replaces the list.",
     ),
-    SettingsField("temperature", "float", "Sampling temperature.", _INSTANCE),
-    SettingsField("seed", "int", "Sampling seed.", _INSTANCE),
+    SettingsField(
+        "temperature",
+        "float",
+        "Sampling temperature.",
+        _INSTANCE,
+        group=_INFERENCE,
+    ),
+    SettingsField(
+        "seed",
+        "int",
+        "Sampling seed.",
+        _INSTANCE,
+        group=_INFERENCE,
+    ),
     SettingsField(
         "context_budget_measured_factor",
         "float",
         "Share of the context window used when token counts are measured.",
         _INSTANCE,
+        group=_CONTEXT,
+        help="Measured-token budget as a fraction of the model context window.",
     ),
     SettingsField(
         "context_budget_estimated_factor",
         "float",
         "Share of the context window used when token counts are estimated.",
         _INSTANCE,
+        group=_CONTEXT,
+        help="Estimated-token budget as a fraction of the model context window.",
     ),
     SettingsField(
         "code_context_keep_steps",
         "int",
         "Steps of Code History kept verbatim.",
         _INSTANCE,
+        group=_CONTEXT,
     ),
     SettingsField(
-        "observation_window", "int", "Retained turns in the window.", _INSTANCE
+        "observation_window",
+        "int",
+        "Retained turns in the window.",
+        _INSTANCE,
+        group=_CONTEXT,
+        help="Retained-turn window lower bound, in Steps.",
     ),
     SettingsField(
         "observation_window_ceiling",
         "int",
         "The most retained turns before a jump.",
         _INSTANCE,
+        group=_CONTEXT,
+        help="Retained-turn window ceiling, in Steps.",
     ),
-    SettingsField("retry", "dict", "Inference retry policy.", _INSTANCE),
+    SettingsField(
+        "retry",
+        "dict",
+        "Inference retry policy.",
+        _INSTANCE,
+        group=_CONTEXT,
+        control="retry",
+        help="The inference retry policy, as a JSON object; replaces the policy.",
+    ),
     SettingsField(
         "interaction_popup_enabled",
         "bool",
         "Whether the Dashboard pops up a pending interaction or an unread alert.",
         _INSTANCE,
+        group=_NOTIFICATIONS,
+        help="Whether the Dashboard pops up a pending interaction.",
     ),
     SettingsField(
         "interaction_sound_enabled",
         "bool",
         "Whether the Dashboard plays a sound for one.",
         _INSTANCE,
+        group=_NOTIFICATIONS,
+        help="Whether the Dashboard plays a sound for a pending interaction.",
     ),
     SettingsField(
         "subagents_enabled",
         "bool",
         "Whether workers see the agents.create entrance and its creation teaching.",
         _ALL,
+        group=_SUBAGENTS,
+        help="Whether workers see the agents.create entrance and its creation teaching. Applies at the next admission.",
     ),
 )
 
-SETTINGS_FIELD_BY_NAME: Mapping[str, SettingsField] = {
+ALWAYS_ALLOW_FIELD = SettingsField(
+    "always_allow",
+    "list[AlwaysAllowEntry]",
+    "Stored always-allow entries, as a JSON list of kind and target; replaces the list.",
+    _INSTANCE,
+    person_only=True,
+    group=_POLICY,
+    control="always_allow",
+)
+"""Recorded answers the operator edits beside the settings; no Agent reads them."""
+
+OPERATOR_FIELDS: tuple[SettingsField, ...] = tuple(
+    field
+    for group in _GROUPS
+    for field in (*SETTINGS_FIELDS, ALWAYS_ALLOW_FIELD)
+    if field.group is group
+)
+"""Every field an operator surface presents, in the order it lists them."""
+
+_SETTINGS_FIELD_BY_NAME: Mapping[str, SettingsField] = {
     field.name: field for field in SETTINGS_FIELDS
 }
 
-if len(SETTINGS_FIELD_BY_NAME) != len(SETTINGS_FIELDS):
+if len(_SETTINGS_FIELD_BY_NAME) != len(SETTINGS_FIELDS):
     raise ValueError("settings_fields.py: SETTINGS_FIELDS names must be unique")
 
 
@@ -214,7 +353,7 @@ def _require_declared_dependencies() -> None:
     for field in SETTINGS_FIELDS:
         if field.depends_on is None:
             continue
-        prerequisite = SETTINGS_FIELD_BY_NAME.get(field.depends_on)
+        prerequisite = _SETTINGS_FIELD_BY_NAME.get(field.depends_on)
         if (
             prerequisite is None
             or prerequisite.type != "bool"
@@ -305,11 +444,13 @@ def settings_field_table() -> str:
 
 
 __all__ = [
+    "ALWAYS_ALLOW_FIELD",
     "MODEL_CHOICE_FIELD",
+    "OPERATOR_FIELDS",
     "SETTINGS_FIELDS",
-    "SETTINGS_FIELD_BY_NAME",
     "SettingReading",
     "SettingsField",
+    "SettingsGroup",
     "settings_field_table",
     "settings_schema_fields",
 ]

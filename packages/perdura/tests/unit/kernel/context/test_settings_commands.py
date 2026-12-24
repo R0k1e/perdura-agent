@@ -31,7 +31,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_agent_settings import agent_settings_patch
 from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import (
     context_message_definitions,
@@ -72,7 +72,7 @@ def state():
             parent_context_id=ContextId("root"),
             layer=AgentRole.WORKSPACE,
             title="Child",
-            goal="Work",
+            instructions="Work",
             opened_message_id=MessageId("opened"),
             declarations=ContextDeclarations(
                 settings=ExecutionSettings(user_timezone="Europe/Paris")
@@ -101,7 +101,7 @@ def test_reset_removes_local_declaration_and_resolves_current_parent():
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == "context.change_settings"
     )
@@ -121,7 +121,7 @@ def test_reset_removes_local_declaration_and_resolves_current_parent():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             settings=ExecutionSettings(user_timezone="Asia/Tokyo")
         ),
@@ -151,7 +151,7 @@ def test_partial_settings_intent_releases_only_named_field():
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == "context.change_settings"
     )
@@ -169,7 +169,7 @@ def _record(owner, settings, *, parent=None):
         parent_context_id=parent,
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title=owner,
-        goal="Work",
+        instructions="Work",
         opened_message_id=MessageId(f"opened-{owner}"),
         declarations=ContextDeclarations(settings=settings),
     )
@@ -199,7 +199,7 @@ def _edit(original, settings, *, fields=None):
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == "context.change_settings"
     )
@@ -455,6 +455,8 @@ def test_explicit_host_mode_reaches_a_context_that_states_nothing() -> None:
 _EVERY_FIELD_INHERITED = ExecutionSettings(
     default_model_id="host-model",
     user_timezone="UTC",
+    operation_timeout=12.0,
+    progress_reminder=300.0,
     # access_level and sandbox_mode collapsed into sandbox.
     sandbox=SandboxMode.READ_ONLY,
     approval=ApprovalPolicy.ON_REQUEST,

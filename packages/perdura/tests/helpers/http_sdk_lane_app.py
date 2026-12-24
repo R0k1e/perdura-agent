@@ -29,6 +29,7 @@ from anyio.from_thread import BlockingPortal
 from fastapi import FastAPI
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import SERVER_STATE_KEY, HostServerState
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -44,10 +45,16 @@ from perdura.contracts.dashboard.contexts import (
 from perdura.contracts.public.workspace_lifecycle import PublicWorkspaceLifecycleView
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.execution.task_environment_cache import remove_tree
-from perdura.primitive.identities import RequestId
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.run.models import MUTATING_RUN_PHASES
+from perdura.primitive.identities import ContextId, RequestId
 from perdura.sdk import Client
 
-from helpers.http_app import create_test_http_app, test_operator_http
+from helpers.http_app import (
+    create_test_http_app,
+    known_test_client,
+    test_operator_http,
+)
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -209,15 +216,17 @@ async def open_lane_host(
                 ) as raw,
                 Client.connect(BASE_URL, transport=transport, token=token) as sdk,
             ):
+                known = known_test_client(sdk, store_root)
                 marker = test_operator_http.set(raw)
                 try:
-                    yield LaneHost(
-                        app=app,
-                        http=raw,
-                        sdk=sdk,
-                        store_root=store_root,
-                        liveness=liveness,
-                    )
+                    with known:
+                        yield LaneHost(
+                            app=app,
+                            http=raw,
+                            sdk=sdk,
+                            store_root=store_root,
+                            liveness=liveness,
+                        )
                 finally:
                     test_operator_http.reset(marker)
     except BaseException as error:
@@ -241,14 +250,15 @@ async def open_served_lane_host(store_root: Path) -> AsyncIterator[LaneHost]:
                     async with Client.connect(base_url, token=token) as sdk:
                         marker = test_operator_http.set(raw)
                         try:
-                            yield LaneHost(
-                                app=app,
-                                http=raw,
-                                sdk=sdk,
-                                store_root=store_root,
-                                base_url=base_url,
-                                liveness=liveness,
-                            )
+                            with known_test_client(sdk, store_root):
+                                yield LaneHost(
+                                    app=app,
+                                    http=raw,
+                                    sdk=sdk,
+                                    store_root=store_root,
+                                    base_url=base_url,
+                                    liveness=liveness,
+                                )
                         finally:
                             test_operator_http.reset(marker)
     except BaseException as error:
@@ -372,6 +382,7 @@ class WorkerHostLane:
             sdk = await clients.enter_async_context(
                 Client.connect(hosted.base_url, token=token)
             )
+            clients.enter_context(known_test_client(sdk, hosted.store_root))
         except BaseException:
             await clients.aclose()
             raise
@@ -424,6 +435,11 @@ class WorkerHostLane:
             with anyio.fail_after(_WORKER_LANE_CLEANUP_TIMEOUT_SECONDS):
                 self._require_alive(host)
                 await self._settle_new_contexts(host)
+                if await self._personal_has_active_work(host):
+                    self._require_script_served()
+                    await self._retire()
+                    self._baseline_context_ids = frozenset()
+                    return
                 self._require_alive(host)
                 await self._check_health(host)
                 self._require_script_served()
@@ -593,6 +609,16 @@ class WorkerHostLane:
                     raise RuntimeError(
                         "Workspace archive did not confirm the released owner"
                     )
+                state = await application_services(host).runtime.snapshot(
+                    ContextId(str(summary.context_id))
+                )
+                if (
+                    state.code_runs.active_inference() is not None
+                    or state.code_runs.pending
+                ):
+                    raise RuntimeError(
+                        f"Archived test Context still owns active native work: {summary.context_id}"
+                    )
             except BaseException:
                 try:
                     diagnostics = await host.http.get(
@@ -611,6 +637,22 @@ class WorkerHostLane:
                         type(error).__name__,
                     )
                 raise
+
+    async def _personal_has_active_work(self, host: LaneHost) -> bool:
+        """Whether Personal still owns live work from the test."""
+        runtime = application_services(host).runtime
+        owner = runtime.state.contexts.personal_context_id
+        if owner is None:
+            return False
+        state = await runtime.snapshot(ContextId(str(owner)))
+        return (
+            state.code_runs.active_inference() is not None
+            or bool(state.code_runs.pending)
+            or any(
+                fact.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+                for fact in inference_read_facts(state)
+            )
+        )
 
     async def _check_health(self, host: LaneHost) -> None:
         response = await host.http.get(

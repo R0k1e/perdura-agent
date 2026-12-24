@@ -4,11 +4,11 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from helpers.communication_state import complete_communication
 from helpers.context_execution import bind_responsible, responsible_descriptor
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.long_context_history import long_context, personal_run_naming_history
 from helpers.namespace_snapshots import namespace_observation, namespace_snapshot
-from helpers.python_values import python_value_ref
 from helpers.step_prompts import recorded_step_prompt
 from helpers.work_result_facts import recorded_result
 from helpers.workspace_folders import workspace_folder_policy
@@ -31,7 +31,6 @@ from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     FileEventSource,
     FireOrdinal,
-    MsgActionSpec,
     SubscriptionId,
     TimerAtSource,
     WebhookEventSource,
@@ -56,6 +55,7 @@ from perdura.app.application_boundary import (
     BoundarySourcePlane,
     BoundaryTraceContext,
 )
+from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.context_actor_access import (
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
@@ -68,20 +68,19 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
 from perdura.app.context_use_cases import ContextUseCases
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunRef
 from perdura.contracts.dashboard.contexts import (
     DashboardContextApplicationView,
     DashboardContextRequestView,
     DashboardContextResultView,
 )
-from perdura.contracts.dashboard.runs import DashboardRunFailureCause
+from perdura.contracts.dashboard.inferences import DashboardInferenceFailureCause
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -131,6 +130,7 @@ from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     DashboardDescriptorId,
+    InferenceAddress,
     InstanceId,
     LogPosition,
     MessageId,
@@ -182,7 +182,7 @@ class ReadPort:
                         layer=AgentRole.PERSONAL,
                         operation_id=OperationId("create"),
                         title="Original",
-                        goal="Original goal",
+                        instructions="Original goal",
                         initial_responsible=responsible_descriptor(self.owner),
                         initial_declarations=ContextDeclarations(
                             settings=ExecutionSettings(user_timezone="UTC")
@@ -210,7 +210,7 @@ class ReadPort:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=self.title,
-                goal="Current goal",
+                instructions="Current goal",
             ),
         )
 
@@ -282,12 +282,12 @@ async def test_creation_time_comes_from_the_exact_opened_fact():
     directory = await queries.directory(call())
     assert detail.created_at == OccurredAt(4)
     assert directory.items[0].created_at == detail.created_at
-    assert directory.items[0].latest_step_activity_at is None
-    assert detail.created_from_step is None
+    assert directory.items[0].latest_activity_at is None
+    assert detail.created_from is None
 
 
 @pytest.mark.anyio
-async def test_directory_projects_latest_step_activity_from_canonical_facts():
+async def test_directory_projects_the_latest_activity_from_canonical_facts():
     class StepReads(ReadPort):
         def __init__(self):
             super().__init__()
@@ -338,11 +338,11 @@ async def test_directory_projects_latest_step_activity_from_canonical_facts():
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
     directory = await queries.directory(call())
-    assert directory.items[0].latest_step_activity_at == OccurredAt(4)
+    assert directory.items[0].latest_activity_at == OccurredAt(4)
     port.include_active = False
     port.position = LogPosition(2)
     settled_only = await queries.directory(call())
-    assert settled_only.items[0].latest_step_activity_at == OccurredAt(3)
+    assert settled_only.items[0].latest_activity_at == OccurredAt(3)
 
 
 @pytest.mark.anyio
@@ -368,7 +368,7 @@ async def test_directory_uses_current_metadata_and_reports_unavailable_without_o
     current = await queries.directory(call())
     assert current.items[0].title == "Current title"
     assert current.items[0].pending_request_count == 0
-    assert current.items[0].failed_run_count == 0
+    assert current.items[0].failed_inference_count == 0
     assert current.items[0].active_work_item_count == 0
     assert current.items[0].result_head_count == 0
     assert current.items[0].contextual_preview is None
@@ -377,7 +377,7 @@ async def test_directory_uses_current_metadata_and_reports_unavailable_without_o
     assert unavailable.items[0].availability.value == "unavailable"
     assert unavailable.items[0].title is None
     assert unavailable.items[0].pending_request_count is None
-    assert unavailable.items[0].failed_run_count is None
+    assert unavailable.items[0].failed_inference_count is None
     assert unavailable.items[0].active_work_item_count is None
     assert unavailable.items[0].result_head_count is None
     assert unavailable.items[0].contextual_preview is None
@@ -619,7 +619,7 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
             )
             return state.model_copy(
                 update={
-                    "communication": CommunicationState(messages=requests),
+                    "communication": complete_communication(messages=requests),
                     "work": WorkState(
                         items=(
                             *self.result_work.items,
@@ -641,7 +641,7 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
             return self.messages[message_id]
 
         async def pending_requests(self, call, state):
-            return state.communication.messages
+            return state.communication.all_messages()
 
     port = PublicationPort()
     queries = ContextDashboardQueries(
@@ -683,7 +683,7 @@ async def test_personal_is_discovered_and_foreign_or_absent_execution_is_refused
     )
     assert (await queries.personal(call())).context_id == port.owner
     with pytest.raises(LookupError):
-        await queries.run(call(), port.owner, RunId("absent"))
+        await queries.inference(call(), port.owner, RunId("absent"))
     port.foreign = True
     with pytest.raises(ValueError, match="another Context"):
         await queries.detail(call(), port.owner)
@@ -694,7 +694,7 @@ async def test_personal_is_discovered_and_foreign_or_absent_execution_is_refused
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("observation_at_latest", [False, True])
-async def test_run_reads_its_frozen_configuration_and_exact_recorded_step_refs(
+async def test_run_reads_its_frozen_configuration_and_the_namespace_its_code_left(
     observation_at_latest: bool,
 ):
     class RunPort(ReadPort):
@@ -803,24 +803,25 @@ async def test_run_reads_its_frozen_configuration_and_exact_recorded_step_refs(
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
-    detail = await queries.run(call(), port.owner, RunId("execution"))
+    detail = await queries.inference(call(), port.owner, RunId("execution"))
     assert detail.configuration.settings.user_timezone == "UTC"
     assert detail.configuration.lineage[0].revision == 0
-    assert detail.steps[0].context_id == port.owner
-    assert detail.steps[0].run_id == RunId("execution")
-    assert detail.steps[0].step_id == StepId("opaque-step")
-    assert detail.observed_namespace_step is None
+    assert detail.code_run_count == 1
+    code_runs = CodeRunQueries(port, clock=lambda: OccurredAt(10))
+    unobserved = (await code_runs.namespace(call(), port.owner)).unwrap()
+    assert unobserved.left_by is None
     port.namespace = True
-    observed = await queries.run(call(), port.owner, RunId("execution"))
-    assert observed.steps[-1].step_id == StepId("latest-without-observation")
-    assert (
-        observed.observed_namespace_step
-        == observed.steps[-1 if observation_at_latest else 0]
+    observed = (await code_runs.namespace(call(), port.owner)).unwrap()
+    assert observed.left_by == DashboardCodeRunRef(
+        context_id=port.owner,
+        inference_id=InferenceAddress("execution"),
+        code_run_id="latest-without-observation"
+        if observation_at_latest
+        else "opaque-step",
     )
     port.empty = True
-    empty = await queries.run(call(), port.owner, RunId("execution"))
-    assert empty.steps == ()
-    assert empty.observed_namespace_step is None
+    empty = await queries.inference(call(), port.owner, RunId("execution"))
+    assert empty.code_run_count == 0
 
 
 @pytest.mark.anyio
@@ -838,7 +839,7 @@ async def test_application_list_keeps_owner_and_refuses_an_unknown_run_before_lo
                     context_id=ContextId("foreign")
                     if self.foreign_application
                     else state.record.context_id,
-                    run_id=run_id,
+                    inference_id=run_id,
                     id=DashboardDescriptorId("reading-desk"),
                     title="Reading desk",
                     src="/bridge/v1/contexts/grant/personal/plugins/desk/dashboard/index.html",
@@ -877,7 +878,7 @@ async def test_an_application_is_unseen_until_its_revision_is_viewed():
             return (
                 DashboardContextApplicationView(
                     context_id=state.record.context_id,
-                    run_id=run_id,
+                    inference_id=run_id,
                     id=DashboardDescriptorId("reading-desk"),
                     title="Reading desk",
                     src="/bridge/v1/contexts/grant/personal/plugins/desk/index.html",
@@ -972,7 +973,7 @@ async def test_progress_reads_recorded_work_dependencies_without_inventing_a_pla
     detail = await queries.work_item(call(), port.owner, WorkItemId("compare"))
     assert detail.evidence[0].message_id == MessageId("source-fact")
     assert detail.evidence[0].preview is None
-    assert detail.activity_steps == ()
+    assert detail.code_runs == ()
     with pytest.raises(LookupError):
         await queries.work_item(call(), port.owner, WorkItemId("missing"))
 
@@ -993,7 +994,7 @@ async def test_attention_reports_unavailable_source_without_treating_it_as_empty
     assert unavailable.sources[0].availability.value == "unavailable"
     assert unavailable.sources[0].unavailable_reason
     assert unavailable.sources[0].pending_request_count is None
-    assert unavailable.sources[0].failed_run_count is None
+    assert unavailable.sources[0].failed_inference_count is None
     port.denied = True
     with pytest.raises(PermissionError):
         await queries.attention(call())
@@ -1024,7 +1025,6 @@ def _recorded_run(state: ContextState, run_id: str, *, phase: RunPhase) -> RunRe
 async def test_attention_keeps_only_the_latest_outstanding_failed_run():
     class FailedRunsPort(ReadPort):
         latest_phase = RunPhase.FAILED
-        settled_goal = False
 
         async def current(self, call, context_id):
             return (await self.snapshot(call, context_id)).current_view()
@@ -1035,20 +1035,7 @@ async def test_attention_keeps_only_the_latest_outstanding_failed_run():
                 _recorded_run(state, "earlier", phase=RunPhase.FAILED),
                 _recorded_run(state, "latest", phase=self.latest_phase),
             )
-            record = state.record
-            if self.settled_goal:
-                record = record.model_copy(
-                    update={
-                        "goal_outcome": ContextGoalReturned(
-                            message_id=MessageId("returned"),
-                            occurred_at=OccurredAt(3),
-                            execution_id=RunId("latest"),
-                            step_id=StepId("returned-step"),
-                            value=python_value_ref("done"),
-                        )
-                    }
-                )
-            return state.model_copy(update={"record": record, "runs": runs})
+            return state.model_copy(update={"runs": runs})
 
     port = FailedRunsPort()
     queries = ContextDashboardQueries(
@@ -1057,19 +1044,15 @@ async def test_attention_keeps_only_the_latest_outstanding_failed_run():
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
     outstanding = await queries.attention(call())
-    assert [run.run_id for run in outstanding.failed_runs] == [RunId("latest")]
-    assert outstanding.sources[0].failed_run_count == 1
+    assert [run.inference_id for run in outstanding.failed_inferences] == [
+        RunId("latest")
+    ]
+    assert outstanding.sources[0].failed_inference_count == 1
     port.latest_phase = RunPhase.SUCCEEDED
     port.position = LogPosition(2)
     recovered = await queries.attention(call())
-    assert recovered.failed_runs == ()
-    assert recovered.sources[0].failed_run_count == 0
-    port.latest_phase = RunPhase.FAILED
-    port.settled_goal = True
-    port.position = LogPosition(3)
-    settled = await queries.attention(call())
-    assert settled.failed_runs == ()
-    assert settled.sources[0].failed_run_count == 0
+    assert recovered.failed_inferences == ()
+    assert recovered.sources[0].failed_inference_count == 0
 
 
 @pytest.mark.anyio
@@ -1101,10 +1084,10 @@ async def test_attention_states_why_a_failed_run_stopped():
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
     outstanding = await queries.attention(call())
-    assert [run.failure for run in outstanding.failed_runs] == [
+    assert [run.failure for run in outstanding.failed_inferences] == [
         "The model provider rejected the credentials."
     ]
-    assert [run.failure_cause for run in outstanding.failed_runs] == [None]
+    assert [run.failure_cause for run in outstanding.failed_inferences] == [None]
 
 
 @pytest.mark.parametrize(
@@ -1114,31 +1097,31 @@ async def test_attention_states_why_a_failed_run_stopped():
             RunFailureClaimOrigin.AGENT_CLAIMED,
             ErrorCategory.EXECUTION_FAILED,
             None,
-            DashboardRunFailureCause.AGENT_REPORTED,
+            DashboardInferenceFailureCause.AGENT_REPORTED,
         ),
         (
             RunFailureClaimOrigin.SYSTEM_LIMIT,
             ErrorCategory.SANDBOX_FAILED,
             None,
-            DashboardRunFailureCause.LIMIT_REACHED,
+            DashboardInferenceFailureCause.LIMIT_REACHED,
         ),
         (
             RunFailureClaimOrigin.SYSTEM_TERMINAL,
             ErrorCategory.EXECUTION_FAILED,
             ModelRequestFailure(code=ProviderErrorCode.AUTHENTICATION_FAILED),
-            DashboardRunFailureCause.MODEL_REQUEST_FAILED,
+            DashboardInferenceFailureCause.MODEL_REQUEST_FAILED,
         ),
         (
             RunFailureClaimOrigin.SYSTEM_TERMINAL,
             ErrorCategory.SANDBOX_FAILED,
             None,
-            DashboardRunFailureCause.ENVIRONMENT_FAILED,
+            DashboardInferenceFailureCause.ENVIRONMENT_FAILED,
         ),
         (
             RunFailureClaimOrigin.SYSTEM_TERMINAL,
             ErrorCategory.RESOURCE_EXHAUSTED,
             None,
-            DashboardRunFailureCause.RUNTIME_FAULT,
+            DashboardInferenceFailureCause.RUNTIME_FAULT,
         ),
         (None, ErrorCategory.SANDBOX_FAILED, None, None),
     ],
@@ -1148,7 +1131,7 @@ async def test_a_failed_run_cause_follows_its_recorded_origin_and_category(
     origin: RunFailureClaimOrigin | None,
     category: ErrorCategory,
     model_failure: ModelRequestFailure | None,
-    cause: DashboardRunFailureCause | None,
+    cause: DashboardInferenceFailureCause | None,
 ) -> None:
     state = await ReadPort().snapshot(call(), ContextId("owner"))
     run = _recorded_run(state, "failed", phase=RunPhase.FAILED).model_copy(
@@ -1199,13 +1182,13 @@ async def test_row_reuse_rechecks_pending_dependencies_outside_its_own_cursor():
                 origin=None,
             )
             return state.model_copy(
-                update={"communication": CommunicationState(messages=(request,))}
+                update={"communication": complete_communication(messages=(request,))}
             )
 
         async def pending_requests(self, call, state):
             if not self.dependency_available:
                 raise ContextRuntimeUnavailableError(ContextId("external-owner"))
-            return state.communication.messages if self.answerable else ()
+            return state.communication.all_messages() if self.answerable else ()
 
     port = DependentPort()
     queries = ContextDashboardQueries(
@@ -1248,7 +1231,6 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     subscription_id=SubscriptionId("watch"),
                     owner_context_id=context_id,
                     source=TimerAtSource(fire_at=50),
-                    action=MsgActionSpec(text="Review sources"),
                 ),
                 registered_message_id=MessageId("watch-registered"),
             )
@@ -1259,7 +1241,6 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     subscription_id=SubscriptionId("spent"),
                     owner_context_id=context_id,
                     source=TimerAtSource(fire_at=20),
-                    action=MsgActionSpec(text="Old review"),
                 ),
                 registered_message_id=MessageId("spent-registered"),
                 fire_count=1,
@@ -1271,7 +1252,6 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     subscription_id=SubscriptionId("webhook"),
                     owner_context_id=context_id,
                     source=WebhookEventSource(endpoint_id="incoming"),
-                    action=MsgActionSpec(text="Handle webhook"),
                 ),
                 registered_message_id=MessageId("webhook-registered"),
                 fire_count=2,
@@ -1284,7 +1264,6 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     filesystem_source=proof,
                     owner_context_id=context_id,
                     source=FileEventSource(paths=("watched",)),
-                    action=MsgActionSpec(text="Handle file"),
                 ),
                 registered_message_id=MessageId("files-registered"),
             )
@@ -1295,7 +1274,6 @@ async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
                     subscription_id=SubscriptionId("cancelled"),
                     owner_context_id=context_id,
                     source=TimerAtSource(fire_at=60),
-                    action=MsgActionSpec(text="Cancelled"),
                 ),
                 registered_message_id=MessageId("cancelled-registered"),
                 cancelled=True,
@@ -1416,11 +1394,11 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
                 origin=None,
             )
             return state.model_copy(
-                update={"communication": CommunicationState(messages=(request,))}
+                update={"communication": complete_communication(messages=(request,))}
             )
 
         async def pending_requests(self, call, state):
-            return state.communication.messages
+            return state.communication.all_messages()
 
     port = AttentionPort()
     service = ContextUseCases(
@@ -1433,7 +1411,7 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    view = (await service.attention(call())).unwrap()
+    view = (await service.read(call(), service.queries.attention)).unwrap()
     assert [source.context_id for source in view.sources] == [
         port.owner,
         ContextId("quarantined"),
@@ -1451,7 +1429,7 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
     assert request.description == "Review the canonical result"
     unauthenticated = call().model_copy(update={"principal_id": None})
     assert (
-        await service.attention(unauthenticated)
+        await service.read(unauthenticated, service.queries.attention)
     ).failure().kind.value == "unauthenticated"
 
 
@@ -1477,7 +1455,7 @@ async def test_unknown_context_is_a_not_found_application_result():
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    result = await service.detail(call(), ContextId("missing"))
+    result = await service.read(call(), service.queries.detail, ContextId("missing"))
     assert result.failure().kind.value == "not_found"
 
 
@@ -1516,7 +1494,7 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
     assert row.context_id == port.owner
     assert row.availability.value == "unavailable"
     assert row.title is None
-    assert row.goal is None
+    assert row.instructions is None
     assert row.revision is None
 
 
@@ -1581,11 +1559,11 @@ async def test_attention_describes_an_approval_with_the_reasons_it_gives():
                 origin=None,
             )
             return state.model_copy(
-                update={"communication": CommunicationState(messages=(request,))}
+                update={"communication": complete_communication(messages=(request,))}
             )
 
         async def pending_requests(self, call, state):
-            return state.communication.messages
+            return state.communication.all_messages()
 
     port = AttentionPort()
     service = ContextUseCases(
@@ -1598,7 +1576,11 @@ async def test_attention_describes_an_approval_with_the_reasons_it_gives():
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    (request,) = (await service.attention(call())).unwrap().pending_requests
+    (request,) = (
+        (await service.read(call(), service.queries.attention))
+        .unwrap()
+        .pending_requests
+    )
     assert request.description == "Read the export\nArchive the export"
 
 
@@ -1655,11 +1637,11 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
                 for message_id, at in asked[context_id]
             )
             return state.model_copy(
-                update={"communication": CommunicationState(messages=requests)}
+                update={"communication": complete_communication(messages=requests)}
             )
 
         async def pending_requests(self, call, state):
-            return state.communication.messages
+            return state.communication.all_messages()
 
     port = AttentionPort()
     service = ContextUseCases(
@@ -1673,7 +1655,7 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
 
-    attention = (await service.attention(call())).unwrap()
+    attention = (await service.read(call(), service.queries.attention)).unwrap()
 
     assert [
         (request.context_id, request.message_id, request.asked_at)
@@ -1716,25 +1698,24 @@ async def test_progress_keeps_status_evidence_and_run_history_keeps_every_run() 
     )
     owner = state.record.context_id
     progress = await queries.progress(call(), owner)
-    history = await queries.runs(call(), owner)
-    historical = await queries.run(call(), owner, original.runs[0].invocation.run_id)
+    history = await queries.inferences(call(), owner)
+    historical = await queries.inference(
+        call(), owner, original.runs[0].invocation.run_id
+    )
 
-    assert progress.runs[0].run_id == runs[-1].invocation.run_id
-    assert {row.run_id for row in progress.runs} == {
+    assert progress.inferences[0].inference_id == runs[-1].invocation.run_id
+    assert {row.inference_id for row in progress.inferences} == {
         run.invocation.run_id
         for run in (runs[-1], old_wait, last_to_finish, newest_by_clock)
     }
-    assert progress.work_items[0].steps[0].step_id == runs[0].step_ids[0]
-    assert tuple(row.run_id for row in history.items) == tuple(
+    assert tuple(row.inference_id for row in history.items) == tuple(
         run.invocation.run_id for run in reversed(runs)
     )
-    assert historical.run == history.items[-1]
+    assert historical.inference == history.items[-1]
 
 
 @pytest.mark.anyio
-async def test_run_detail_includes_the_step_count_and_the_two_displayed_references() -> (
-    None
-):
+async def test_run_detail_counts_every_recorded_execution() -> None:
     state = long_context(runs=1, steps_per_run=120, messages_per_run=4).state
 
     class LongRunPort(ReadPort):
@@ -1752,9 +1733,8 @@ async def test_run_detail_includes_the_step_count_and_the_two_displayed_referenc
         port, clock=clock, result_queries=ContextResultQueries(port, clock=clock)
     )
     run = state.runs[0]
-    detail = await queries.run(call(), state.record.context_id, run.invocation.run_id)
+    detail = await queries.inference(
+        call(), state.record.context_id, run.invocation.run_id
+    )
 
-    assert detail.step_count == len(run.step_ids)
-    assert detail.steps[-1].step_id == run.step_ids[-1]
-    assert detail.observed_namespace_step is not None
-    assert set(detail.steps) == {detail.steps[-1], detail.observed_namespace_step}
+    assert detail.code_run_count == detail.turn_count == len(run.step_ids)

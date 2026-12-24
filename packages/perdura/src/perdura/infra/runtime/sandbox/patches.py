@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import builtins
+import concurrent.futures
+import concurrent.futures.thread
+import contextvars
 import ctypes
 import ctypes.util
 import functools
@@ -11,20 +14,21 @@ import io as _io
 import mimetypes
 import os
 import platform as _platform
-import random
 import shutil
 import signal
 import socket as _socket
 import stat
 import subprocess
 import sys
+import threading
 import types
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
 from typing import (
-    Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     BinaryIO,
     ClassVar,
     Final,
@@ -66,14 +70,21 @@ from perdura.abi.execution.sandbox import (
 from perdura.abi.plugin.capability import AccessScope
 from perdura.infra.persistence.context.layout import (
     runtime_environment_root,
-    writable_artifact_roots,
+    writable_media_inputs_root,
 )
 from perdura.infra.process.parent_death import arm_parent_death_signal
 from perdura.infra.runtime.sandbox import python_file_io
 from perdura.infra.runtime.sandbox.blob_store import shared_blob_journal_directory
-from perdura.infra.runtime.sandbox.deadline_stop import FrameOwner, nearest_frame_owner
-from perdura.infra.runtime.sandbox.entropy_bridge import take_entropy_bytes
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
+from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
+from perdura.infra.runtime.sandbox.deadline_stop import (
+    AGENT_CODE_FILENAME,
+    FrameOwner,
+    nearest_frame_owner,
+)
+from perdura.infra.runtime.sandbox.process_state import (
+    CURRENT_SUBMISSION_SCOPE,
+    SandboxProcessContext,
+)
 from perdura.primitive.identities import ContextId, RunId
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -100,6 +111,12 @@ def _reject_python_process_creation(event: str, _args: tuple[object, ...]) -> No
     _reject_native_process_creation()
 
 
+PROCESS_CREATION_REFUSAL = (
+    "Agent Python process creation denied. Run a command with "
+    "`await shell.spawn([...])`, the argv as a list."
+)
+
+
 def _install_python_process_creation_guard(process_mode: ProcessMode) -> None:
     if process_mode is ProcessMode.ALLOW:
         return
@@ -116,9 +133,7 @@ def _install_python_process_creation_guard(process_mode: ProcessMode) -> None:
 
 
 def _reject_native_process_creation(*_args: object, **_kwargs: object) -> Never:
-    raise PermissionError(
-        "Agent Python process creation denied; use ShellSessionHandle.spawn"
-    )
+    raise PermissionError(PROCESS_CREATION_REFUSAL)
 
 
 # The status `os.system` returns when no shell ran the command: libc `system`
@@ -355,11 +370,13 @@ def _sys_path_read_roots() -> list[str]:
     return roots
 
 
+# What ``build_patch_config`` sends to this process.
+type _PatchConfig = dict[str, Any]
+
+
 def _init_patch_runtime(
-    cfg: dict[str, Any], ctx: SandboxProcessContext
-) -> tuple[
-    str, list[str], list[str], list[str], list[str], list[str], list[str], str, str, str
-]:
+    cfg: _PatchConfig, ctx: SandboxProcessContext
+) -> tuple[str, list[str]]:
     mimetypes.init()
     ctx.patch.update(cfg)
     ctx.workdir = cfg.get("workdir", ".")
@@ -395,41 +412,25 @@ def _init_patch_runtime(
         raise ValueError("Sandbox bootstrap RunId must be non-empty or None")
     ctx.context_id = ContextId(context_id)
     ctx.run_id = None if run_id is None else RunId(run_id)
-    raw_timeout = cfg["step_timeout"]
-    ctx.step_timeout = (
-        float(raw_timeout) if raw_timeout and float(raw_timeout) > 0 else None
-    )
     workdir_path = os.path.realpath(ctx.workdir)
     # Runtime-owned exceptions kept out of the profile: sys.path entries are
     # read-only importable, and the private tmp is read/write scratch. Writes
     # under the Task-private home stay in that scratch too; an uncovered read
     # is decided later from the shipped process home.
     sys_path_roots: list[str] = _sys_path_read_roots()
-    tmp_roots: list[str] = [SANDBOX_TEMPORARY_DIRECTORY]
-    profile_read_roots: list[str] = [
-        os.path.realpath(str(root)) for root in cfg.get("file_read_roots", [])
-    ]
-    profile_write_roots: list[str] = [
-        os.path.realpath(str(root)) for root in cfg.get("file_write_roots", [])
-    ]
-    profile_runtime_roots: list[str] = [
-        os.path.realpath(str(root)) for root in cfg["runtime_ro_paths"]
-    ]
-    profile_excluded_roots: list[str] = [
-        os.path.realpath(str(root)) for root in cfg.get("file_excluded_roots", [])
-    ]
-    return (
-        workdir_path,
-        sys_path_roots,
-        tmp_roots,
-        profile_read_roots,
-        profile_write_roots,
-        profile_runtime_roots,
-        profile_excluded_roots,
-        ctx.runtime_artifacts_root,
-        environment_root,
-        ctx.media_inputs_root,
+    ctx.runtime_code_roots = tuple(
+        root
+        for root in (
+            *sys_path_roots,
+            os.path.realpath(sys.base_prefix),
+            environment_root,
+            ctx.runtime_artifacts_root,
+        )
+        if not _path_in_any_root(workdir_path, [root])
+        and not _path_in_any_root(ctx.private_root, [root])
     )
+    tmp_roots: list[str] = [SANDBOX_TEMPORARY_DIRECTORY]
+    return workdir_path, tmp_roots
 
 
 def _configured_process_home(
@@ -464,7 +465,6 @@ def _build_workdir_confinement_checker(
     profile_write_roots: list[str],
     profile_runtime_roots: list[str],
     profile_excluded_roots: list[str],
-    runtime_artifacts_root: str,
     environment_directory: str,
     media_inputs_root: str,
     *,
@@ -491,10 +491,8 @@ def _build_workdir_confinement_checker(
             str(root.resolve())
             for root in (
                 environment_root,
-                *writable_artifact_roots(
-                    Path(runtime_artifacts_root),
-                    Path(media_inputs_root),
-                    is_symlink=Path.is_symlink,
+                writable_media_inputs_root(
+                    Path(media_inputs_root), is_symlink=Path.is_symlink
                 ),
             )
         )
@@ -543,9 +541,16 @@ def _build_workdir_confinement_checker(
             path=resolved,
             op="write" if is_write else "read",
         ):
-            raise PermissionError(f"Path is private to the Host: {path!r}")
+            raise PermissionError(
+                f"Path is private to the Host: {path!r}. No path or grant reaches "
+                "it, so do not request access or retry. Read your own earlier "
+                "records with me.history."
+            )
         if is_write and sandbox_profile_write_veto(confinement_profile, resolved):
-            raise PermissionError(f"Path is protected Host storage: {path!r}")
+            raise PermissionError(
+                f"Path is protected Host storage: {path!r}. No path or grant makes "
+                "it writable. Write in your workspace or temporary directory."
+            )
         if not is_write and _path_in_any_root(resolved, sys_path_roots):
             return
         if is_write and (
@@ -573,6 +578,158 @@ def _build_workdir_confinement_checker(
     return _check
 
 
+def _configured_checker(cfg: _PatchConfig, tmp_roots: list[str]) -> _ConfinementChecker:
+    """The check one boundary configuration asks for."""
+
+    def roots(key: str) -> list[str]:
+        return [os.path.realpath(str(root)) for root in cfg.get(key, [])]
+
+    return _build_workdir_confinement_checker(
+        os.path.realpath(cfg.get("workdir", ".")),
+        _sys_path_read_roots(),
+        tmp_roots,
+        roots("file_read_roots"),
+        roots("file_write_roots"),
+        roots("runtime_ro_paths"),
+        roots("file_excluded_roots"),
+        os.path.realpath(cfg["environment_root"]),
+        os.path.realpath(cfg["media_inputs_root"]),
+        profile_scoped_roots=tuple(roots("file_scoped_roots")),
+        profile_scoped_grants=tuple(roots("file_scoped_grants")),
+        journal_directory=shared_blob_journal_directory(cfg),
+        profile_file_grants=tuple(
+            SandboxFileGrant.model_validate(item) for item in cfg["file_grants"]
+        ),
+        profile_file_refusals=tuple(
+            SandboxFileBoundary.model_validate(item) for item in cfg["file_refusals"]
+        ),
+        protected_write_roots=tuple(
+            str(item) for item in cfg.get("file_protected_write_roots", ())
+        ),
+        process_home=_configured_process_home(cfg),
+    )
+
+
+def code_run_file_check(boot: _PatchConfig, limit: _PatchConfig) -> _ConfinementChecker:
+    """Hold one CodeRun's file functions below what its process may do.
+
+    It decides for Python's file functions only. The process's OS sandbox
+    stays the wider one, so it is no boundary against native code.
+    """
+
+    # Only a process with a private temporary directory may write there freely.
+    private_tmp = boot.get("process_home") is not None
+    check = _configured_checker(
+        {**boot, **limit, "process_home": boot.get("process_home")},
+        [SANDBOX_TEMPORARY_DIRECTORY] if private_tmp else [],
+    )
+
+    def limited(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes], *, is_write: bool
+    ) -> None:
+        if os.fspath(path) in (os.devnull, os.fsencode(os.devnull)):
+            return
+        try:
+            check(path, is_write=is_write)
+        except PermissionError as error:
+            raise PermissionError(f"{error}. {limit['reason']}") from None
+
+    return limited
+
+
+# The native mutations no capture wrapper covers, with the path each writes.
+_UNCAPTURED_MUTATIONS = (
+    ("mkdir", 0, "path"),
+    ("symlink", 1, "dst"),
+    ("link", 1, "dst"),
+    ("chmod", 0, "path"),
+    ("utime", 0, "path"),
+)
+
+
+def _limit_uncaptured_mutations() -> None:
+    """Apply a CodeRun's own file limit to the calls nothing else checks."""
+
+    def limited(function: str, position: int, name: str) -> Callable[..., object]:
+        native = os.__dict__[function]
+
+        @functools.wraps(native)
+        def call(*args: object, **kwargs: object) -> object:
+            check = _running_file_limit()
+            if check is not None:
+                path = args[position] if len(args) > position else kwargs[name]
+                given = path.__fspath__() if isinstance(path, os.PathLike) else path
+                if not isinstance(given, str | bytes) or any(
+                    kwargs.get(key) is not None for key in ("dir_fd", "dst_dir_fd")
+                ):
+                    raise PermissionError(
+                        f"os.{function} needs a path while this code's file "
+                        "permissions are narrower than its process's"
+                    )
+                check(given, is_write=True)
+            return native(*args, **kwargs)
+
+        return call
+
+    for function, position, name in _UNCAPTURED_MUTATIONS:
+        os.__dict__[function] = limited(function, position, name)
+
+
+class _SubmissionThread(threading.Thread):
+    """A thread that runs in the context of the code that started it."""
+
+    def start(self) -> None:
+        if CURRENT_SUBMISSION_SCOPE.get() is not None:
+            self._submission = contextvars.copy_context()
+        super().start()
+
+    def run(self) -> None:
+        context = getattr(self, "_submission", None)
+        if context is None:
+            super().run()
+        else:
+            context.run(super().run)
+
+
+class _SubmissionThreadPoolExecutor(ThreadPoolExecutor):
+    """A pool whose calls run in the context of the code that submits them."""
+
+    def submit[**P, T](
+        self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[T]:
+        if CURRENT_SUBMISSION_SCOPE.get() is None:
+            return super().submit(fn, *args, **kwargs)
+        context = contextvars.copy_context()
+        return super().submit(functools.partial(context.run, fn, *args, **kwargs))
+
+
+def _carry_the_submission_into_threads() -> None:
+    """Run a thread or pooled call that code starts in that code's context.
+
+    A plain thread or an executor does not copy the caller's context, so a
+    file it writes would name no CodeRun and escape that CodeRun's file limit.
+    Outside a submission nothing changes.
+    """
+
+    threading.__dict__["Thread"] = _SubmissionThread
+    for module in (concurrent.futures, concurrent.futures.thread):
+        module.__dict__["ThreadPoolExecutor"] = _SubmissionThreadPoolExecutor
+
+
+def _running_file_limit() -> _ConfinementChecker | None:
+    """The limit of the CodeRun whose code calls, None for the runtime's own."""
+
+    scope = CURRENT_SUBMISSION_SCOPE.get()
+    if scope is None or scope.file_limit is None:
+        return None
+    owner = nearest_frame_owner(
+        sys._getframe(2),
+        ignored_filenames=(__file__, python_file_io.__file__),
+        agent_filename_prefix=CODE_RUN_FILENAME_PREFIX,
+    )
+    return None if owner is FrameOwner.RUNTIME else scope.file_limit
+
+
 def _permissive_confinement_checker() -> _ConfinementChecker:
     """A confinement checker that allows every path.
 
@@ -592,6 +749,19 @@ def _permissive_confinement_checker() -> _ConfinementChecker:
         return None
 
     return _check
+
+
+def _captures_agent_read(ctx: SandboxProcessContext) -> bool:
+    """A runtime-owned file access is not evidence of an Agent observing bytes."""
+    return (
+        ctx.read_capture_active()
+        and nearest_frame_owner(
+            sys._getframe(2),
+            ignored_filenames=(__file__, python_file_io.__file__),
+            agent_filename_prefix=(AGENT_CODE_FILENAME, CODE_RUN_FILENAME_PREFIX),
+        )
+        is not FrameOwner.RUNTIME
+    )
 
 
 def _build_patch_open(
@@ -657,7 +827,7 @@ def _build_patch_open(
                 before_text=before_text,
                 before_sha256=before_sha256,
             )
-        elif not is_write and ctx.read_capture_active():
+        elif not is_write and _captures_agent_read(ctx):
             # Read-operation capture (the write-capture design applied to
             # the read direction):
             # the whole record is known the moment the read happens -- there
@@ -741,7 +911,7 @@ def _build_patch_fileio(
                 before_text=before_text,
                 before_sha256=before_sha256,
             )
-        elif not is_write and ctx.read_capture_active():
+        elif not is_write and _captures_agent_read(ctx):
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
                 content_hash, byte_size = captured
@@ -773,7 +943,7 @@ def _build_patch_open_code(
         path_str = str(path)
         resolved = os.path.realpath(os.path.join(workdir_path, path_str))
         check_workdir_confinement(path_str, is_write=False)
-        if ctx.read_capture_active():
+        if _captures_agent_read(ctx):
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
                 content_hash, byte_size = captured
@@ -1022,7 +1192,7 @@ def _build_patch_os_open(
                 before_text=before_text,
                 before_sha256=before_sha256,
             )
-        elif ctx.read_capture_active() and not is_write:
+        elif not is_write and _captures_agent_read(ctx):
             # Read-operation capture: mirrors the `_sandboxed_open` branch
             # above for the `os.open` entry point (OPEN-POLICY-001/
             # CANDIDATE-A: no path-based secret handling).
@@ -1562,56 +1732,9 @@ def _install_interception_patches(
     shutil.__dict__["rmtree"] = sandboxed_rmtree
 
 
-def _install_entropy_patches(ctx: SandboxProcessContext) -> None:
-    """Route agent-code Python entropy reads through the recorded per-step pool.
-
-    ``os.urandom`` is always patched directly (module-attribute assignment, not
-    rebinding the name in this module) so every caller that holds a reference
-    to the ``os`` module — including stdlib ``uuid.uuid4()``, which calls
-    ``os.urandom(16)`` — observes the guarded function. ``os.getrandom`` is
-    patched only when the current interpreter already exposes that attribute;
-    interpreters that natively lack ``os.getrandom`` keep that missing surface.
-
-    ``random`` is different: ``random.py`` captures its entropy source at
-    import time (``from os import urandom as _urandom``), so patching
-    ``os.urandom`` alone does not reach it. ``random._urandom`` is patched
-    directly too.
-
-    The guard is the boundary: when ``ctx.in_agent_exec`` is false, sandbox
-    infrastructure and extension modules use the original real entropy
-    functions. Only agent-authored Python code executes with the flag set and
-    consumes the recorded pool.
-    """
-    os_module_dict = os.__dict__
-    real_urandom = os_module_dict["urandom"]
-    real_getrandom = os_module_dict.get("getrandom")
-    real_random_urandom = random.__dict__["_urandom"]
-
-    def _pool_urandom(n: int) -> bytes:
-        if not ctx.in_agent_exec:
-            return real_urandom(n)
-        return take_entropy_bytes(ctx, n)
-
-    def _pool_random_urandom(n: int) -> bytes:
-        if not ctx.in_agent_exec:
-            return real_random_urandom(n)
-        return take_entropy_bytes(ctx, n)
-
-    os_module_dict["urandom"] = _pool_urandom
-    if real_getrandom is not None:
-
-        def _pool_getrandom(n: int, flags: int = 0) -> bytes:
-            if not ctx.in_agent_exec:
-                return real_getrandom(n, flags)
-            return take_entropy_bytes(ctx, n)
-
-        os_module_dict["getrandom"] = _pool_getrandom
-    random.__dict__["_urandom"] = _pool_random_urandom
-
-
 def install_patches(
-    cfg: dict[str, Any], ctx: SandboxProcessContext
-) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    cfg: _PatchConfig, ctx: SandboxProcessContext
+) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     """Apply sandbox runtime patches to the sandbox subprocess.
 
     The write interception layer -- path confinement, write/read capture, and
@@ -1626,56 +1749,15 @@ def install_patches(
     redundant under any boundary -- an OS namespace enforces a path but hands
     this layer no content and knows nothing about what the Agent has
     observed -- so both configure and run unconditionally, and the grant
-    projection already configured on every Task boot
-    (``configure_grounded_write_grants``) is finally consulted by the writes
+    projection seeded on every Code run
+    (``extend_grounded_write_grants``) is finally consulted by the writes
     it was projected for. A write through a subprocess or a native extension
     does not cross this Python grounding check.
     """
-    (
-        workdir_path,
-        sys_path_roots,
-        tmp_roots,
-        profile_read_roots,
-        profile_write_roots,
-        profile_runtime_roots,
-        profile_excluded_roots,
-        runtime_artifacts_root,
-        environment_directory,
-        media_inputs_root,
-    ) = _init_patch_runtime(cfg, ctx)
+    workdir_path, tmp_roots = _init_patch_runtime(cfg, ctx)
     isolation_released = cfg.get("isolation_released", False)
     if not isolation_released:
-        check_workdir_confinement = _build_workdir_confinement_checker(
-            workdir_path,
-            sys_path_roots,
-            tmp_roots,
-            profile_read_roots,
-            profile_write_roots,
-            profile_runtime_roots,
-            profile_excluded_roots,
-            runtime_artifacts_root,
-            environment_directory,
-            media_inputs_root,
-            profile_scoped_roots=tuple(
-                os.path.realpath(str(root)) for root in cfg.get("file_scoped_roots", [])
-            ),
-            profile_scoped_grants=tuple(
-                os.path.realpath(str(root))
-                for root in cfg.get("file_scoped_grants", [])
-            ),
-            journal_directory=shared_blob_journal_directory(cfg),
-            profile_file_grants=tuple(
-                SandboxFileGrant.model_validate(item) for item in cfg["file_grants"]
-            ),
-            profile_file_refusals=tuple(
-                SandboxFileBoundary.model_validate(item)
-                for item in cfg["file_refusals"]
-            ),
-            protected_write_roots=tuple(
-                str(item) for item in cfg.get("file_protected_write_roots", ())
-            ),
-            process_home=_configured_process_home(cfg),
-        )
+        check_workdir_confinement = _configured_checker(cfg, tmp_roots)
     else:
         check_workdir_confinement = _permissive_confinement_checker()
     raw_threshold = cfg.get(
@@ -1693,6 +1775,8 @@ def install_patches(
         )
         if owner is not FrameOwner.RUNTIME:
             check_workdir_confinement(path, is_write=is_write)
+        if (file_limit := _running_file_limit()) is not None:
+            file_limit(path, is_write=is_write)
 
     _install_interception_patches(
         ctx,
@@ -1700,8 +1784,9 @@ def install_patches(
         check_workdir_confinement=capture_confinement,
         write_capture_threshold_bytes=int(raw_threshold),
     )
+    _limit_uncaptured_mutations()
+    _carry_the_submission_into_threads()
     python_file_io.install_python_file_io(ctx, check_workdir_confinement)
-    _install_entropy_patches(ctx)
 
 
 def install_pdeathsig() -> None:
@@ -1715,8 +1800,8 @@ def install_pdeathsig() -> None:
     sandboxes running indefinitely — they hold file locks, consume memory, and
     may continue making external API calls with no one listening.
 
-    Called at the very start of _async_main(), before ZMQ connections are
-    established, so there is no window during which the parent can die and the
+    Called at the very start of _async_main(), before the channel is
+    opened, so there is no window during which the parent can die and the
     sandbox keeps running uninitialised.
 
     How the kernel is asked belongs to `perdura.infra.process.parent_death`,
@@ -1811,11 +1896,11 @@ def _resource_limit(patch_cfg: dict[str, object], key: str) -> float:
 
 
 def install_rlimits(
-    patch_cfg: dict[str, Any],
-) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    patch_cfg: _PatchConfig,
+) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     """Apply OS-level resource limits to the current process (sandbox subprocess).
 
-    Called before ZMQ connection and install_patches so limits are in place
+    Called before the channel opens and before install_patches so limits are in place
     before any agent code or library initialisation runs.
     Zero values mean no limit is applied for that resource.
     No-op on Windows where the ``resource`` module is unavailable.
@@ -2010,15 +2095,13 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
     "uname",
     "sysinfo",
     "gettimeofday",
-    # C libraries and sandbox infrastructure may need real entropy during
-    # startup/import. Agent-code determinism is enforced at the Python patch
-    # boundary with ctx.in_agent_exec, not by blocking the kernel syscall.
+    # C libraries and sandbox infrastructure need host entropy during
+    # startup/import.
     "getrandom",
     "getrlimit",
     "setrlimit",
     "prlimit64",
-    # Every Step reports its own CPU and peak RSS through
-    # resource_usage_snapshot(), which is getrusage(RUSAGE_SELF).
+    # Code reads its own CPU and peak RSS through getrusage(RUSAGE_SELF).
     "getrusage",
     "timerfd_create",
     "timerfd_settime",

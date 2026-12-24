@@ -55,11 +55,11 @@ class ProcessOutputChannel(StrEnum):
 class ReapSource(StrEnum):
     """Which mechanism produced a ProcessExited outcome.
 
-    `OS_WAIT` is the ordinary path: `asyncio.subprocess.Process.wait()`
-    resolved from the OS's own child-exit notification. `LIVENESS_FALLBACK`
-    names the exceptional path: that call did not resolve within its bounded
-    poll window, and an independent process-identity check confirmed the
-    process was gone anyway (see `perdura.infra.process.process_liveness`).
+    `OS_WAIT` is the ordinary path: the OS's own notice of the child's exit
+    arrived. `LIVENESS_FALLBACK` names the exceptional path: no notice arrived
+    within the bounded poll window, and an independent process-identity check
+    confirmed the process was gone anyway (see
+    `perdura.infra.process.process_liveness`). Its exit status is unknown.
     Diagnostic only -- no consumer branches control flow on this value.
     """
 
@@ -88,11 +88,10 @@ class SpawnProcess(BrokerModel):
     stderr: ProcessStreamMode
     new_session: bool
     inherited_descriptors: tuple[int, ...]
-    bootstrap_view_export_descriptor: int | None = None
     cwd_descriptor: int | None = None
 
     @model_validator(mode="after")
-    def _require_bootstrap_export(self) -> SpawnProcess:
+    def _require_workload_directory(self) -> SpawnProcess:
         if self.cwd_descriptor is not None and (
             self.cwd_descriptor < 0
             or self.cwd_descriptor not in self.inherited_descriptors
@@ -101,17 +100,6 @@ class SpawnProcess(BrokerModel):
         ):
             raise ValueError(
                 "A workload directory requires its explicit inherited descriptor"
-            )
-        descriptor = self.bootstrap_view_export_descriptor
-        if descriptor is not None and (
-            self.process_kind is not ManagedProcessKind.AGENT_BOOTSTRAP
-            or self.stdin is not ProcessStreamMode.DEVNULL
-            or self.stdout is not ProcessStreamMode.DEVNULL
-            or self.stderr is not ProcessStreamMode.PIPE
-            or descriptor not in self.inherited_descriptors
-        ):
-            raise ValueError(
-                "A private view export belongs only to the Agent bootstrap"
             )
         return self
 

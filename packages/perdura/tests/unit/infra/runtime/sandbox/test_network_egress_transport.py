@@ -25,6 +25,7 @@ from perdura.abi.execution.network import (
     DEFAULT_NETWORK_STREAM_POLICY,
     NetworkDestinationRequirement,
     NetworkHttpRequestHead,
+    NetworkStreamPolicy,
     TaskEgressUpstreamProxy,
     TaskSessionControlledEgressRoute,
     TaskSessionNetworkRoutes,
@@ -98,7 +99,7 @@ class _CurrentLineage:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Bridge",
-                    goal="",
+                    instructions="",
                     declarations=ContextDeclarations(
                         permissions=PermissionConfiguration(
                             rules=tuple(
@@ -164,12 +165,14 @@ def _authority(
     network: bool = True,
     approval: ApprovalPolicy = ApprovalPolicy.ON_REQUEST,
     isolation_released: bool = False,
+    policy: NetworkStreamPolicy = DEFAULT_NETWORK_STREAM_POLICY,
 ) -> TaskEgressAuthority:
     return TaskEgressAuthority(
         admission=_Admission(grants, network=network, approval=approval),
         instance_id=_INSTANCE,
         upstream_proxy=upstream_proxy,
         isolation_released=isolation_released,
+        policy=policy,
     )
 
 
@@ -1208,6 +1211,11 @@ async def test_no_proxy_destinations_never_open_the_proxy(
             _authority(
                 grants=_grants(destination.host, 9),
                 upstream_proxy=proxy,
+                # Nothing answers the direct connection; how long it is tried
+                # is not what this checks.
+                policy=DEFAULT_NETWORK_STREAM_POLICY.model_copy(
+                    update={"connect_timeout_seconds": 1.0}
+                ),
             ),
         )
         try:

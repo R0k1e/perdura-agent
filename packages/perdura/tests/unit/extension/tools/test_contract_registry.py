@@ -213,12 +213,12 @@ def test_every_future_shaped_call_of_the_live_catalog_declares_async_handle() ->
         "PageHandle.wait_for_event",
         "LocatorHandle.wait_for",
         "LocatorHandle.wait_for_function",
-        "UserChannelHandle.request_approval",
-        "UserChannelHandle.request_confirmation",
-        "UserChannelHandle.request_input",
-        "UserChannelHandle.request_secret",
-        "UserChannelHandle.request_choice",
-        "UserChannelHandle.request_choices",
+        "ChannelHandle.request_approval",
+        "ChannelHandle.request_confirmation",
+        "ChannelHandle.request_input",
+        "ChannelHandle.request_secret",
+        "ChannelHandle.request_choice",
+        "ChannelHandle.request_choices",
     ):
         return_kind, handle_type = producer(name)
         assert return_kind is ToolReturnKind.ASYNC_HANDLE, name

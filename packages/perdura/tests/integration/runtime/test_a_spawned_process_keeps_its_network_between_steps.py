@@ -2,7 +2,7 @@
 
 A real Host runs a scripted Agent that spawns a command polling a local origin
 until the origin tells it to stop, then parks. The command is the session's own
-work: it keeps polling after the Step that spawned it has ended, a later spawn
+work: it keeps polling after the CodeRun that spawned it has ended, a later spawn
 that exits does not cut it, and its exit wakes the Agent once.
 """
 
@@ -12,17 +12,26 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.grounded_work_prelude import grounded_programs
-from helpers.host_context_observation import wait_for_context_state
+from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.grounded_work_prelude import (
+    GROUNDED_WORK_PRELUDE_STEPS,
+    grounded_programs,
+)
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+    wait_for_parked,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.polling_origin import PollingOrigin
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -35,13 +44,15 @@ pytestmark = pytest.mark.contract_family("runtime.work")
 
 _COLLECT = execute_python_turn(
     "Collecting the finished command.",
-    """result = await invocation.get()
+    """result = await invocation
 assert result["exit_code"] == 0, result
 await session.close()
 await scenario_work.complete()
 code = result["exit_code"]""",
 )
-_RETURN = execute_python_turn("Returning its exit code.", "return code")
+_RETURN = execute_python_turn("Returning its exit code.", return_expression("code"))
+# The prelude, the spawn, the collection and the return.
+_CODE_RUNS = GROUNDED_WORK_PRELUDE_STEPS + 3
 
 
 def _poll_until_stop(port: int) -> str:
@@ -58,50 +69,43 @@ def _poll_until_stop(port: int) -> str:
 )
 def _spawn_and_park(port: int, *, then_a_short_spawn: bool):
     short = (
-        "short = await session.spawn(['true'], timeout=30)\n"
-        "await scenario_work.wait(short)\n"
-        if then_a_short_spawn
-        else ""
+        "short = session.spawn(['true'], timeout=30)\n" if then_a_short_spawn else ""
     )
     return execute_python_turn(
         "Spawning the poller, then waiting.",
         "session = await shell.new_session()\n"
-        f"invocation = await session.spawn(['sh', '-c', {_poll_until_stop(port)!r}], "
+        f"invocation = session.spawn(['sh', '-c', {_poll_until_stop(port)!r}], "
         "timeout=120)\n"
         f"{short}"
-        "await scenario_work.wait(invocation)\nawait suspend()",
+        f"{PARK_PROGRAM}",
     )
 
 
 async def _create(host: LaneHost, key: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Poll until told to stop.",
+            instructions="Poll until told to stop.",
             spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
         ),
         idempotency_key=IdempotencyKey(key),
     )
     assert isinstance(created, Success), created
     context_id = str(created.unwrap().context_id)
-    await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=context_id,
-        predicate=lambda state: bool(state.runs)
-        and state.runs[0].phase is RunPhase.WAITING,
-        what="the Agent to park with its command running",
-    )
+    await wait_for_parked(host_server_state(host.app), context_id=context_id)
     return context_id
 
 
 async def _completion(host: LaneHost, context_id: str) -> dict:
-    response = await host.http.get(
-        f"/api/v1/contexts/{context_id}/completion",
-        params={"wait_for_result": True},
+    ended = await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda state: len(state.code_runs.settled) >= _CODE_RUNS
+        and parked(state)
+        and run_outcome(state).status is not RunOutcomeStatus.PENDING,
+        what="the Agent's woken inference to end",
     )
-    assert response.status_code == 200, response.text
-    report = response.json()
-    assert isinstance(report, dict)
-    return report
+    outcome = run_outcome(ended)
+    return {"status": outcome.status.value, "output": outcome.output}
 
 
 async def _polls_while_parked(

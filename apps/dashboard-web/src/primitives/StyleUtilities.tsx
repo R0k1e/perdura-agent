@@ -34,7 +34,6 @@ function layout(defaultClass: string) {
 export const Stack = layout("wa-stack");
 export const Cluster = layout("wa-cluster");
 export const Split = layout("wa-split");
-export const Flank = layout("wa-flank");
 export const Row = layout("layout-row");
 export const Inline = layout("layout-inline");
 export function Grid<Tag extends ElementType = "div">({

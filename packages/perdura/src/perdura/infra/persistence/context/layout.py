@@ -69,14 +69,6 @@ def context_app_data_dir(instance_root: Path, context_id: ContextId, name: str) 
     return path
 
 
-def context_runtime_state_root(instance_root: Path, context_id: ContextId) -> Path:
-    """Runtime bookkeeping of the Context, outside every Agent-visible directory.
-
-    Plugin artifact materialization markers live here, never below `me.agentdir`.
-    """
-    return context_store_root(instance_root, context_id) / "runtime-state"
-
-
 def context_memory_root(instance_root: Path, context_id: ContextId) -> Path:
     return context_workspace_root(instance_root, context_id) / "memory"
 
@@ -213,38 +205,16 @@ class ContextDirectories:
         )
 
 
-def folded_stdout_relative(step_seq: int) -> PurePosixPath:
-    """The path beneath `me.agentdir` holding one Step's folded stdout."""
-    return PurePosixPath("stdout") / f"{int(step_seq)}.txt"
-
-
-def folded_stdout_path(agentdir: Path, step_seq: int) -> Path:
-    return agentdir / folded_stdout_relative(step_seq)
-
-
-def step_output_root(runtime_artifacts_root: Path) -> Path:
-    """Private transport spool under the Context's runtime artifacts root."""
-    return runtime_artifacts_root / "step-output"
-
-
-def writable_artifact_roots(
-    runtime_artifacts_root: Path,
-    media_inputs_root: Path,
-    *,
-    is_symlink: Callable[[Path], bool],
-) -> tuple[Path, ...]:
-    """Runtime output staging and media inputs that the sandbox itself produces."""
-    roots = (
-        step_output_root(runtime_artifacts_root),
-        media_inputs_root,
-    )
-    for root in roots:
-        if is_symlink(root):
-            raise ValueError(
-                "Sandbox writable artifact root cannot be a symbolic link; "
-                f"path={str(root)!r}"
-            )
-    return roots
+def writable_media_inputs_root(
+    media_inputs_root: Path, *, is_symlink: Callable[[Path], bool]
+) -> Path:
+    """The media inputs directory, which the sandbox itself writes."""
+    if is_symlink(media_inputs_root):
+        raise ValueError(
+            "Sandbox writable artifact root cannot be a symbolic link; "
+            f"path={str(media_inputs_root)!r}"
+        )
+    return media_inputs_root
 
 
 def core_dump_root(runtime_artifacts_root: Path, runtime_identity: str) -> Path:

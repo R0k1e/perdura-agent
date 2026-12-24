@@ -1,11 +1,11 @@
+import { RunningDuration } from "@/primitives/RunningDuration";
 import { Cluster, Grid, Inline, Text } from "@/primitives/StyleUtilities";
 import { interactionTitle } from "@/infra/i18n/systemLabels";
-import { RunningDuration } from "@/primitives/RunningDuration";
 import { ResourceAttachment } from "@/domains/files/ResourceAttachment";
-import { stepNumber } from "@/infra/stepNumber";
+import { codeRunNumber } from "@/infra/codeRunNumber";
 import { CodeBlock } from "@/primitives/CodeBlock";
 import { formattedJsonList, submissionFields } from "./submissionFields";
-import type { DashboardContextResultViewOutput, DashboardRunDetailViewOutput, DashboardRunStepView } from "@/generated/ui/schemas";
+import type { DashboardContextResultViewOutput, DashboardInferenceDetailViewOutput, DashboardCodeRunViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import { DetailActionRow, PageHeader, RowList } from "@/primitives/DashboardLayout";
 import { Button } from "@/primitives/Button";
@@ -16,17 +16,11 @@ import { PreviewCopyMenu } from "@/primitives/dialog/PreviewCopyMenu";
 import type { ReactNode } from "react";
 import { ProductSection } from "@/shell/ProductPage";
 import { SectionEmptyNote } from "@/primitives/SectionEmptyNote";
-import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
-import { DownloadSimple, Package } from "@phosphor-icons/react";
+import { DownloadSimple } from "@phosphor-icons/react";
 import { hint } from "@/primitives/tooltip";
 import { formatAbsoluteInstant, formatClockInstant } from "@/primitives/timeFormat";
-import { formatMeasuredWallTime, formatTokenCount, isFailedStepStatus, measuredStepDurationMs } from "@/domains/workbench/format";
+import { formatMeasuredWallTime, formatTokenCount, codeRunDurationMs, codeRunStatusLabel } from "@/domains/workbench/format";
 import { runStatus } from "./pageStatus";
-
-/** A results page with nothing delivered yet: when results will appear, and a recovery where one exists. */
-export function ResultsEmptyState({ title = t("personal.resultsEmptyTitle"), body, action }: { title?: string; body?: string; action?: ReactNode }) {
-  return <SurfaceEmptyState icon={<Package aria-hidden="true" size={24} />} title={title} body={body} action={action} />;
-}
 
 /** A JSON body reads as its named fields; every other body is a document. */
 function SubmissionBody({ text }: { text: string }) {
@@ -111,42 +105,44 @@ export function WorkSubmission({ submission, text, connectionId, onWorkItem, wor
   </Grid>;
 }
 
-/** The Steps a Run recorded, each with the Agent's own summary or the statement that it wrote none. */
-export function RunStepRows({ steps, observedAt, receivedAt, onOpenStep }: { observedAt: number; receivedAt: number; steps: readonly DashboardRunStepView[]; onOpenStep: (stepId: string) => void }) {
-  if (steps.length === 0) return <SectionEmptyNote statement={t("personal.noRunSteps")} />;
-  return <RowList layout="divided">{steps.map((step) => {
-    const duration = measuredStepDurationMs(step);
-    return <DetailActionRow key={step.step_id} onOpen={() => onOpenStep(step.step_id)}
-      title={<>{t("personal.stepNumber", { number: stepNumber(step.step_seq) })}{isFailedStepStatus(step.status) ? <span className="records-step-failed">{t(`personal.stepPhase.${step.status === "error" ? "error" : "failed"}`)}</span> : null}</>}
-      detail={<span className={step.agent_summary == null ? "run-step-unsummarized" : undefined}>{step.agent_summary ?? t("personal.noAgentSummary")}</span>}
-      meta={<>{formatClockInstant(step.admitted_at)}{step.status === "active" ? <> · <RunningDuration startedAt={step.inference_started_at ?? step.admitted_at} observedAt={observedAt} receivedAt={receivedAt} /></> : duration === null ? null : <> · {formatMeasuredWallTime(duration)}</>}</>}
+/** The CodeRuns an Inference submitted, each with the Agent's own summary or the statement that it wrote none. */
+export function RunCodeRunRows({ codeRuns, observedAt, receivedAt, onOpenCodeRun }: { observedAt: number; receivedAt: number; codeRuns: readonly DashboardCodeRunViewOutput[]; onOpenCodeRun: (codeRunId: string) => void }) {
+  if (codeRuns.length === 0) return <SectionEmptyNote statement={t("personal.noRunCodeRuns")} />;
+  return <RowList layout="divided">{codeRuns.map((codeRun) => {
+    const duration = codeRunDurationMs(codeRun);
+    return <DetailActionRow key={codeRun.code_run_id} onOpen={() => onOpenCodeRun(codeRun.code_run_id)}
+      title={<>{t("personal.codeRunNumber", { number: codeRunNumber(codeRun.number) })}{codeRun.status === "succeeded" ? null : <span className={codeRun.status === "failed" ? "records-code-run-failed" : "records-code-run-state"}>{codeRunStatusLabel(codeRun.status)}</span>}</>}
+      detail={<span className={codeRun.title == null ? "run-code-run-unsummarized" : undefined}>{codeRun.title ?? t("personal.noAgentSummary")}</span>}
+      meta={<>{formatClockInstant(codeRun.submitted_at)}{codeRun.status === "running" ? <> · <RunningDuration startedAt={codeRun.started_at ?? codeRun.submitted_at} observedAt={observedAt} receivedAt={receivedAt} /></> : duration === null ? null : <> · {formatMeasuredWallTime(duration)}</>}</>}
     />;
   })}</RowList>;
 }
 
-export function WorkExecution({ detail, receivedAt, steps, stepPaging, namespace, onOpenStep, showTitle = true }: {
-  detail: DashboardRunDetailViewOutput;
+export function WorkExecution({ detail, receivedAt, codeRuns, codeRunPaging, namespace, requests, onOpenCodeRun, showTitle = true }: {
+  detail: DashboardInferenceDetailViewOutput;
   receivedAt: number;
-  steps: readonly DashboardRunStepView[];
-  stepPaging?: ReactNode;
+  codeRuns: readonly DashboardCodeRunViewOutput[];
+  codeRunPaging?: ReactNode;
   namespace: ReactNode;
-  onOpenStep: (stepId: string) => void;
+  requests?: ReactNode;
+  onOpenCodeRun: (codeRunId: string) => void;
   showTitle?: boolean;
 }) {
-  const run = detail.run;
-  const input = steps.reduce((sum, step) => sum + (step.input_tokens ?? 0), 0);
-  const output = steps.reduce((sum, step) => sum + (step.output_tokens ?? 0), 0);
+  const run = detail.inference;
+  const input = codeRuns.reduce((sum, codeRun) => sum + (codeRun.usage?.input_tokens ?? 0), 0);
+  const output = codeRuns.reduce((sum, codeRun) => sum + (codeRun.usage?.output_tokens ?? 0), 0);
   const meta = [
     t("personal.runStartedAt", { at: formatAbsoluteInstant(run.started_at ?? run.admitted_at) }),
-    ...(input === 0 && output === 0 ? [] : [t("personal.runTokensSummed", { input: formatTokenCount(input), output: formatTokenCount(output), count: steps.length })]),
+    ...(input === 0 && output === 0 ? [] : [t("personal.runTokensSummed", { input: formatTokenCount(input), output: formatTokenCount(output), count: codeRuns.length })]),
   ];
   const naming = detail.naming_usage;
   return <Grid as="article" columns="single" gap="page" className="subject-page subject-sections work-run">
-    <PageHeader title={showTitle ? interactionTitle(run.name) : null} status={runStatus(run, Math.max(detail.step_count, steps.length))} metadata={meta} statusInMetadata />
+    <PageHeader title={showTitle ? interactionTitle(run.name) : null} status={runStatus(run, Math.max(detail.code_run_count, codeRuns.length))} metadata={meta} statusInMetadata />
     {run.trigger_excerpt == null || run.trigger_excerpt === run.name ? null : <Text as="p" role="supporting">{t("personal.executionTrigger", { excerpt: run.trigger_excerpt })}</Text>}
-    <ProductSection title={t("personal.executionSteps")}><RunStepRows observedAt={detail.observed_at} receivedAt={receivedAt} steps={steps} onOpenStep={onOpenStep} />{stepPaging}</ProductSection>
+    <ProductSection title={t("personal.executionCodeRuns")}><RunCodeRunRows observedAt={detail.observed_at} receivedAt={receivedAt} codeRuns={codeRuns} onOpenCodeRun={onOpenCodeRun} />{codeRunPaging}</ProductSection>
     <Grid columns="single" gap="normal">
       {namespace}
+      {requests}
       {naming == null ? null : <Text as="p" role="metadata">{t("personal.executionNamingUsage", { model: naming.model_id, input: formatTokenCount(naming.input_tokens ?? 0), output: formatTokenCount(naming.output_tokens ?? 0) })}</Text>}
     </Grid>
   </Grid>;

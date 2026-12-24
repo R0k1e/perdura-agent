@@ -1,4 +1,4 @@
-"""Personal operates a workspace as the person does: title, goal, subscriptions, deletion.
+"""Personal operates a workspace as the person does: title, instructions, subscriptions, deletion.
 
 Each operation reaches a direct child of Personal through Personal's own
 AgentHandle and submits the same Context command the person's surfaces submit.
@@ -14,7 +14,6 @@ from perdura.abi.execution.context_operations import ContextCaller, ContextHostO
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
-from perdura.abi.plugin.events import CANCEL_EVENT_SUBSCRIPTION, CancelEventSubscription
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -29,7 +28,7 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.scheduling.models import SubscriptionId
+from perdura.kernel.context.operation_source import caller_endpoint
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
@@ -65,7 +64,11 @@ def _command_id(kind: str, caller: ContextCaller, context_id: ContextId) -> Comm
 def _title(state: ContextState) -> str:
     record = state.record
     return project_context_title(
-        record.context_id, record.layer, record.title, record.title_source, record.goal
+        record.context_id,
+        record.layer,
+        record.title,
+        record.title_source,
+        record.instructions,
     )
 
 
@@ -73,7 +76,7 @@ def _reading(state: ContextState) -> JsonObject:
     return {
         "context_id": state.record.context_id,
         "title": _title(state),
-        "goal": state.record.goal,
+        "instructions": state.record.instructions,
         "lifecycle": state.record.lifecycle.value,
         "revision": state.record.revision,
     }
@@ -126,9 +129,9 @@ class ContextAgentWorkspaces:
         context_id: ContextId,
         arguments: JsonObject,
         title: str | None = None,
-        goal: str | None = None,
+        instructions: str | None = None,
     ) -> JsonObject:
-        """Rename a workspace or revise its goal, as the person's rename does.
+        """Rename a workspace or revise its instructions, as the person's rename does.
 
         A workspace Perdura reclaimed reopens first, as for a message; one the
         person archived stays closed and the change is refused.
@@ -159,14 +162,12 @@ class ContextAgentWorkspaces:
                             expected_revision=state.record.revision,
                             title=title,
                             title_source=ContextTitleSource.MANUAL,
-                            goal=goal,
+                            instructions=instructions,
                             message_id=derive_message_id(command_id, 0),
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(
                                 kind=MessageSourceKind.ENDPOINT,
-                                endpoint_id=source.run(
-                                    caller.run_id
-                                ).responsible_endpoint_id,
+                                endpoint_id=caller_endpoint(source, caller),
                             ),
                         ),
                     ),
@@ -183,54 +184,6 @@ class ContextAgentWorkspaces:
         return await deliver_to_workspace(
             self._coordinator.hold, self._senders(caller), admit, deliver
         )
-
-    async def cancel_subscription(
-        self, caller: ContextCaller, *, context_id: ContextId, subscription_id: str
-    ) -> JsonObject:
-        """Cancel one of the workspace's own subscriptions, as the person's cancel does."""
-
-        async with self._coordinator.hold():
-            await self._access.validate_call(
-                caller,
-                ContextHostOperation.CANCEL_SUBSCRIPTION,
-                {"context_id": context_id, "subscription_id": subscription_id},
-            )
-            require_personal_workspace(self._directory(), caller, context_id)
-            state = await self._access.target(caller, context_id, FileAccess.READ_ONLY)
-            identity = SubscriptionId(subscription_id)
-            record = state.events.get(identity)
-            if record is None or record.subscription.owner_context_id != context_id:
-                raise ValueError(
-                    f"This workspace has no subscription {subscription_id!r}; "
-                    "its state() lists active_subscriptions"
-                )
-            if not record.cancelled:
-                command_id = _command_id(
-                    f"context.agent.cancel_subscription.{subscription_id}",
-                    caller,
-                    context_id,
-                )
-                if (
-                    await self._access.read_target_command_receipt(
-                        caller, context_id, command_id
-                    )
-                    is None
-                ):
-                    await self._access.submit_target(
-                        caller,
-                        context_id,
-                        Command(
-                            command_id=command_id,
-                            name=CANCEL_EVENT_SUBSCRIPTION,
-                            data=CancelEventSubscription(
-                                subscription_id=identity,
-                                event_message_id=derive_message_id(command_id, 0),
-                                schedule_message_id=derive_message_id(command_id, 1),
-                                occurred_at=self._clock(),
-                            ),
-                        ),
-                    )
-            return {"subscription_id": subscription_id, "status": "cancelled"}
 
     async def deletion_target(
         self, caller: ContextCaller, *, context_id: ContextId

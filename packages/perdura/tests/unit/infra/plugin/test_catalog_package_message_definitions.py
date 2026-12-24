@@ -57,7 +57,6 @@ from perdura.abi.notice.message_transform import (
     MessagePresentationRegistration,
 )
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
     WakeAlways,
 )
@@ -121,7 +120,7 @@ def message_presentations():
             target=MESSAGE_NAME,
             presentation=MessagePresentation(projector=PRESENTER),
             visibility=MessageVisibility(
-                audience=ContextBroadcastAudience(), wake=WakeAlways()
+                inbox=True, wake=WakeAlways()
             ),
         ),
     )

@@ -11,13 +11,13 @@ import re
 from enum import StrEnum
 from typing import Annotated, Literal
 
+from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority, require_record_authority
 from perdura.abi.plugin.interaction_protocol import (
     INTERACTION_REQUEST_HANDLE_TYPES,
     InteractionIntent,
 )
-from perdura.abi.plugin.ownership import OwnerScopeKind, rendered_scope_literal
 from perdura.abi.tool.availability import AVAILABLE, CallableAvailability
 from perdura.abi.tool.bounds import DeclaredBound
 from perdura.abi.tool.effect import ToolEffect
@@ -748,6 +748,7 @@ def _protocol_kernel_method(
     gist: ToolGist | None,
     result_authority: MessageAuthority,
     return_kind: ToolReturnKind = ToolReturnKind.VALUE,
+    effect: ToolEffect = ToolEffect.MUTATE,
 ) -> HandleMethodSpec:
     return HandleMethodSpec(
         name=name,
@@ -758,6 +759,7 @@ def _protocol_kernel_method(
         gist=gist,
         kernel_ops=frozenset((kernel_op,)),
         result_authority=result_authority,
+        effect=effect,
     )
 
 
@@ -788,10 +790,11 @@ class AsyncResultProtocol(BaseModel):
     kind: Literal[HandleProtocolKind.ASYNC_RESULT] = HandleProtocolKind.ASYNC_RESULT
     required_identity_fields: tuple[str, ...] = ("operation_id",)
     method: HandleMethodSpec | None = None
+    """A named reader method; without one the Handle is read by ``await``."""
     gist: ToolGist | None = None
-    """The row form of the default ``get``; a Handle that keeps it states one."""
+    """The row form of the awaited result."""
     result_authority: MessageAuthority
-    """The standing of the result ``get`` reads, as ``ToolSpec.result_authority``."""
+    """The standing of the awaited result, as ``ToolSpec.result_authority``."""
 
     @model_validator(mode="after")
     def _validate_result_authority(self) -> AsyncResultProtocol:
@@ -808,20 +811,21 @@ class AsyncResultProtocol(BaseModel):
         return self
 
     def methods(self) -> tuple[HandleMethodSpec, ...]:
+        return () if self.method is None else (self.method,)
+
+    def reader(self) -> HandleMethodSpec:
+        """How the result is read: the named method, else ``await`` itself."""
+
         if self.method is not None:
-            return (self.method,)
-        return (
-            _protocol_kernel_method(
-                "get",
-                description=(
-                    "Read the terminal result of this asynchronous operation. "
-                    "Each handle declares the shape its own get method returns."
-                ),
-                signature="async def get() -> object",
-                kernel_op="operation.result.read",
-                gist=self.gist,
-                result_authority=self.result_authority,
-            ),
+            return self.method
+        return _protocol_kernel_method(
+            "__await__",
+            description="Wait for the terminal result of this asynchronous operation.",
+            signature="def __await__() -> object",
+            kernel_op="operation.result.read",
+            gist=self.gist,
+            result_authority=self.result_authority,
+            effect=ToolEffect.OBSERVE,
         )
 
 
@@ -988,8 +992,8 @@ _REQUEST_APPROVAL_DESCRIPTION = (
     "Ask the user to grant permissions: one call asks for every permission in "
     "the list and returns one request Handle.\n"
     "\n"
-    "permissions is a list of permission dicts, written as a denial's mailbox "
-    "guide publishes them. Each one is settled by what already decides it. A "
+    "permissions is a list of permission dicts, written as a denial's "
+    "error publishes them. Each one is settled by what already decides it. A "
     "permission the effective policy allows is approved at once and one it "
     "denies is denied at once, with no prompt. A permission an unanswered "
     "request of this Context already asks for is not asked again. The rest go on "
@@ -1003,12 +1007,6 @@ _REQUEST_APPROVAL_DESCRIPTION = (
     "request it names, and any other request this call touched answers "
     "through its own reply. A granted permission applies to newly created "
     "sessions. An Agent that is not a member of this channel is refused."
-)
-
-
-_REQUEST_WRITING_GUIDANCE = (
-    "Use the question as the title. In the body, give only what the person "
-    "needs to decide, in a few lines. Put further detail in a message or result linked from the body."
 )
 
 
@@ -1053,7 +1051,7 @@ class InteractionEndpointProtocol(BaseModel):
                 gist=ToolGist.VALUE,
                 description=(_REQUEST_APPROVAL_DESCRIPTION),
                 signature=(
-                    "async def request_approval("
+                    "def request_approval("
                     f"permissions: list[{_PERMISSION_REQUEST_UNION}]) -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.APPROVAL]}"
                 ),
@@ -1067,12 +1065,11 @@ class InteractionEndpointProtocol(BaseModel):
                 name="request_confirmation",
                 gist=ToolGist.VALUE,
                 description=(
-                    "Ask the person a yes/no question on this channel. The answer changes no "
-                    "permission. "
-                    f"{_REQUEST_WRITING_GUIDANCE} Ask about decisions the instruction leaves open."
+                    "Ask the person a yes/no question on a card; the answer changes no "
+                    "permission. body= adds the few lines they need to decide."
                 ),
                 signature=(
-                    "async def request_confirmation(title: str, body: str, *, "
+                    "def request_confirmation(question: str, *, body: str = '', "
                     f"comment_placeholder: str = '') -> {INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.CONFIRMATION]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1084,14 +1081,10 @@ class InteractionEndpointProtocol(BaseModel):
                 result_authority=MessageAuthority.RUNTIME,
                 name="request_input",
                 gist=ToolGist.VALUE,
-                description=(
-                    "Request plain input fields from the person on this channel. "
-                    f"{_REQUEST_WRITING_GUIDANCE} Ask for fields still missing after reading the "
-                    "instruction and observations. Use request_confirmation for a yes/no question."
-                ),
+                description="Ask the person to fill in plain fields on a card.",
                 signature=(
-                    "async def request_input(title: str, body: str, "
-                    f"fields: list[{input_field_type}]) -> "
+                    "def request_input(question: str, "
+                    f"fields: list[str | {input_field_type}], *, body: str = '') -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.COLLECT_INPUT]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1104,12 +1097,11 @@ class InteractionEndpointProtocol(BaseModel):
                 name="request_secret",
                 gist=ToolGist.VALUE,
                 description=(
-                    "Request secret values on this channel and return opaque secret refs."
+                    "Ask the person for secret values on a card; returns opaque secret refs."
                 ),
                 signature=(
-                    "async def request_secret(title: str, body: str, "
-                    f"fields: list[str | {opaque_ref_field_type}], *, "
-                    f"scope: {rendered_scope_literal(OwnerScopeKind.CONTEXT)}) -> "
+                    "def request_secret(question: str, "
+                    f"fields: list[str | {opaque_ref_field_type}], *, body: str = '') -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.COLLECT_SECRET]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1122,14 +1114,11 @@ class InteractionEndpointProtocol(BaseModel):
                 name="request_choice",
                 gist=ToolGist.VALUE,
                 description=(
-                    "Ask for one option on this channel. "
-                    f"{_REQUEST_WRITING_GUIDANCE} Ask about choices the instruction and "
-                    "observations leave open. The responder may type an answer alongside a "
-                    "selection or on its own."
+                    "Ask the person to pick one option on a card; they may also type an answer."
                 ),
                 signature=(
-                    "async def request_choice(title: str, body: str, "
-                    f"question: str, options: list[{choice_option_type}]) -> "
+                    "def request_choice(question: str, "
+                    f"options: list[str | {choice_option_type}], *, body: str = '') -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.CHOOSE_ONE]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1142,14 +1131,11 @@ class InteractionEndpointProtocol(BaseModel):
                 name="request_choices",
                 gist=ToolGist.VALUE,
                 description=(
-                    "Ask for any of several options on this channel. "
-                    f"{_REQUEST_WRITING_GUIDANCE} Ask about choices the instruction and "
-                    "observations leave open. The responder may type an answer alongside "
-                    "selections or on its own."
+                    "Ask the person to pick any of several options on a card; they may also type an answer."
                 ),
                 signature=(
-                    "async def request_choices(title: str, body: str, "
-                    f"question: str, options: list[{choice_option_type}]) -> "
+                    "def request_choices(question: str, "
+                    f"options: list[str | {choice_option_type}], *, body: str = '') -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.CHOOSE_MANY]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1237,22 +1223,24 @@ class HandleStateResult(BaseModel):
         )
 
 
-def handle_state_contract() -> HandleMethodSpec:
+def handle_state_contract(*, operation_backed: bool = False) -> HandleMethodSpec:
     """Build the universal side-effect-free flat Handle state contract."""
 
     return HandleMethodSpec(
         name="state",
         description=(
-            "Return a flat dict of this Handle's declared state fields, with "
-            "reference and session state when applicable. The fields are the "
-            "ones this Step started with, or later ones this Step's own calls "
-            "produced; the call reads nothing outside this runtime, so it does "
-            "not see an ending that happened after the Step started."
+            "Read this Handle's current state as a dict; returns at once. "
+            "current=False means the fields are the last ones received."
         ),
         signature="async def state() -> dict",
         executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
         return_kind=ToolReturnKind.VALUE,
         gist=ToolGist.VALUE,
+        kernel_ops=(
+            frozenset({OperationOperation.STATE_READ.value})
+            if operation_backed
+            else frozenset()
+        ),
         effect=ToolEffect.OBSERVE,
         result_authority=MessageAuthority.RUNTIME,
     )
@@ -1273,13 +1261,37 @@ HANDLE_STATE_RESULT_SHAPE = ShapeDoc(
             required=False,
             description="Open, closed or crashed, for a session Handle.",
         ),
+        ShapeFieldDoc(
+            name="outcome",
+            type_text="str | None",
+            required=False,
+            description="The recorded Operation outcome, or None while it runs.",
+        ),
+        ShapeFieldDoc(
+            name="elapsed_seconds",
+            type_text="int",
+            required=False,
+            description="Whole seconds from Operation request to observation or settlement.",
+        ),
+        ShapeFieldDoc(
+            name="deadline_seconds",
+            type_text="int | None",
+            required=False,
+            description="The declared Operation deadline in seconds, or None.",
+        ),
+        ShapeFieldDoc(
+            name="read",
+            type_text="bool",
+            required=False,
+            description="Whether the Context read the Operation's terminal result.",
+        ),
     ),
 )
 """Common fields of the flat state result; each Handle declares its own fields."""
 
 
 class HandleDisclosureTier(StrEnum):
-    """Whether a step boundary falls between acquiring a Handle and calling it.
+    """Whether one code block can fall between acquiring a Handle and calling it.
 
     Decides, once per Handle type, whether every one of that type's methods
     carries its signature and description in the resident block (``RESIDENT``)
@@ -1408,16 +1420,23 @@ class HandleSpec(BaseModel):
             )
         if any(method.name == "state" for method in combined):
             return combined
-        return (*combined, handle_state_contract())
+        return (
+            *combined,
+            handle_state_contract(
+                operation_backed=(
+                    self.result_reader() is not None
+                    and "operation_id" in self.identity_fields
+                )
+            ),
+        )
 
     def result_reader(self) -> HandleMethodSpec | None:
-        """The declared asynchronous reader, or a concrete Handle's get method."""
+        """The declared asynchronous reader, none for a Handle without one."""
         protocol = next(
             (item for item in self.protocols if isinstance(item, AsyncResultProtocol)),
             None,
         )
-        name = "get" if protocol is None else protocol.methods()[0].name
-        return next((method for method in self.methods if method.name == name), None)
+        return None if protocol is None else protocol.reader()
 
     def _require_mutations_to_return_their_after_state(self) -> None:
         deferred_here = {
@@ -1484,6 +1503,9 @@ class HandleSpec(BaseModel):
                     f"{protocol.kind.value!r}"
                 )
             protocol_kinds.add(protocol.kind)
+            if isinstance(protocol, AsyncResultProtocol):
+                # The awaited result states its row form as a named reader would.
+                protocol.reader()
             missing = set(protocol.required_identity_fields) - set(self.identity_fields)
             if missing:
                 raise ValueError(

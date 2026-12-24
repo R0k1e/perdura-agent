@@ -24,11 +24,12 @@ from perdura.abi.plugin.events import (
     FileEventValue,
     FireEventTimer,
     FireOrdinal,
+    MessageEventSource,
+    MessageEventValue,
     RecordExternalEventFire,
     RecurringTimerEventSource,
     RegisterEventSubscription,
     ResumeEventSubscription,
-    SpawnActionSpec,
     SubscriptionId,
     TimerAtSource,
     TimerCronSource,
@@ -38,6 +39,8 @@ from perdura.abi.plugin.events import (
     UpdateEventSubscription,
     WebhookEventSource,
     WebhookEventValue,
+    WorkItemEventSource,
+    WorkItemEventValue,
 )
 from perdura.kernel.communication.transform import MESSAGE_PREVIEW_CHARS
 from perdura.kernel.context.events.messages import (
@@ -58,7 +61,6 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionResumed,
     EventSubscriptionUpdated,
     EventTimerMissed,
-    SpawnFireReference,
     timer_fires_once,
 )
 from perdura.kernel.context.scheduling.messages import (
@@ -76,6 +78,7 @@ from perdura.kernel.context.scheduling.models import (
     ScheduleRegistered,
     ScheduleState,
 )
+from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import (
     CommandName,
     MessageId,
@@ -125,7 +128,10 @@ def decide_register_event_subscription(
         command.event_message_id,
         command.occurred_at,
         EventSubscriptionRegistered(
-            subscription=subscription, timer_armed=timer_armed, timer_due_at=cron_due
+            subscription=subscription,
+            code_goal_revision=command.code_goal_revision,
+            timer_armed=timer_armed,
+            timer_due_at=cron_due,
         ),
         content_authority=MessageAuthority.RUNTIME,
     )
@@ -162,10 +168,14 @@ def decide_update_event_subscription(
     schedules: ScheduleState,
 ) -> tuple[Message, ...]:
     record = events.require(command.subscription.subscription_id)
-    if isinstance(record.subscription.action, SpawnActionSpec) or isinstance(
-        command.subscription.action, SpawnActionSpec
+    if isinstance(record.subscription.source, WorkItemEventSource) or isinstance(
+        command.subscription.source, WorkItemEventSource
     ):
-        raise ValueError("Spawn subscriptions use their original registration")
+        raise ValueError("WorkItem subscriptions use their original registration")
+    if isinstance(record.subscription.source, MessageEventSource) or isinstance(
+        command.subscription.source, MessageEventSource
+    ):
+        raise ValueError("Message subscriptions use their original registration")
     if record.cancelled:
         raise ValueError(
             "event_commands.decide_update_event_subscription: subscription "
@@ -327,9 +337,6 @@ def decide_resume_event_subscription(
         )
     if _pending_timer_schedules(schedules, command.subscription_id):
         raise ValueError("a paused subscription holds no pending timer schedule")
-    source = record.subscription.source
-    if not isinstance(source, TimerEventSource):
-        raise ValueError("only a timer subscription pauses")
     resumed = _message(
         EVENT_SUBSCRIPTION_RESUMED,
         command.event_message_id,
@@ -337,12 +344,17 @@ def decide_resume_event_subscription(
         EventSubscriptionResumed(subscription_id=command.subscription_id),
         content_authority=MessageAuthority.RUNTIME,
     )
-    due = resumed_timer_due(
-        source,
-        record.fire_count,
-        schedules,
-        command.subscription_id,
-        command.occurred_at,
+    source = record.subscription.source
+    due = (
+        resumed_timer_due(
+            source,
+            record.fire_count,
+            schedules,
+            command.subscription_id,
+            command.occurred_at,
+        )
+        if isinstance(source, TimerEventSource)
+        else None
     )
     if (due is None) != (command.schedule_message_id is None):
         raise ValueError("resume schedule reservation must match its next time")
@@ -419,7 +431,6 @@ def decide_fire_event_timer(
         if should_rearm and isinstance(source, TimerCronSource)
         else None
     )
-    action = record.subscription.action
     return (
         _message(
             EVENT_FIRED,
@@ -432,14 +443,7 @@ def decide_fire_event_timer(
                     fired_at=command.fired_at,
                     fire_ordinal=schedule.target.fire_ordinal,
                 ),
-                action=(
-                    SpawnFireReference(
-                        registration_id=record.registered_message_id,
-                        selected=record.pending_spawn_fire_id is None,
-                    )
-                    if isinstance(action, SpawnActionSpec)
-                    else action
-                ),
+                action=record.subscription.action,
                 timer_due_at=cron_due,
                 last_firing=not should_rearm,
             ),
@@ -572,20 +576,20 @@ def _missed_occurrences(
 
     if not isinstance(source, RecurringTimerEventSource) or timer_fires_once(source):
         return 1, first_due, None
-    remaining = source.max_fires - fire_count
+    remaining = None if source.max_fires is None else source.max_fires - fire_count
     if isinstance(source, TimerEverySource):
         passed = int((float(observed_at) - float(first_due)) // source.seconds) + 1
         next_due = float(first_due) + passed * source.seconds
         while next_due <= float(observed_at):
             passed += 1
             next_due = float(first_due) + passed * source.seconds
-        count = min(passed, remaining)
+        count = passed if remaining is None else min(passed, remaining)
         last = float(first_due) + (count - 1) * source.seconds
         return count, OccurredAt(last), OccurredAt(next_due)
     count = 1
     last = first_due
     upcoming = next_recurring_due(source, first_due)
-    while upcoming <= observed_at and count < remaining:
+    while upcoming <= observed_at and (remaining is None or count < remaining):
         count += 1
         last = upcoming
         upcoming = next_recurring_due(source, upcoming)
@@ -609,8 +613,6 @@ def decide_record_external_event_fire(
 ) -> tuple[Message, ...]:
     record = events.require(command.subscription_id)
     action = record.subscription.action
-    if isinstance(action, SpawnActionSpec):
-        raise ValueError("Spawn actions require a timer occurrence")
     if record.cancelled:
         raise ValueError(
             "event_commands.decide_record_external_event_fire: subscription "
@@ -620,6 +622,10 @@ def decide_record_external_event_fire(
     if record.subscription.source.kind is not command.source.kind:
         raise ValueError("external fire source kind does not match subscription")
     configured_source = record.subscription.source
+    if isinstance(command.source, WorkItemEventValue):
+        raise ValueError("WorkItem events require a committed local transition")
+    if isinstance(command.source, MessageEventValue):
+        raise ValueError("Message events are claimed from the Inbox")
     if isinstance(command.source, FileEventValue):
         if not isinstance(configured_source, FileEventSource):
             raise ValueError("file ingress requires a file subscription")
@@ -682,6 +688,37 @@ def decide_record_external_event_fire(
                 MessageAuthority.EXTERNAL if webhook_fire else MessageAuthority.RUNTIME
             ),
         ),
+    )
+
+
+def work_item_event_fires(
+    events: EventState, source: WorkItemEventValue
+) -> tuple[Message, ...]:
+    """Bind a just-decided terminal fact to matching one-shot registrations."""
+    return tuple(
+        _message(
+            EVENT_FIRED,
+            MessageId(
+                derive_intent_digest(
+                    "event.work-item-terminal",
+                    str(source.terminal_message_id),
+                    str(record.subscription.subscription_id),
+                )
+            ),
+            source.occurred_at,
+            EventFired(
+                subscription_id=record.subscription.subscription_id,
+                source=source,
+                action=record.subscription.action,
+            ),
+            caused_by=source.terminal_message_id,
+            content_authority=MessageAuthority.RUNTIME,
+        )
+        for record in events.subscriptions
+        if isinstance(record.subscription.source, WorkItemEventSource)
+        and record.subscription.source.work_item_id == source.work_item_id
+        and not record.cancelled
+        and record.fire_count == 0
     )
 
 
@@ -778,7 +815,7 @@ def _next_cron_due(
 def within_max_fires(
     source: RecurringTimerEventSource, next_ordinal: FireOrdinal
 ) -> bool:
-    return int(next_ordinal) <= source.max_fires
+    return source.max_fires is None or int(next_ordinal) <= source.max_fires
 
 
 def _job_log_caused_by(command: RecordExternalEventFire) -> MessageId | None:

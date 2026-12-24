@@ -13,6 +13,7 @@ from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import ExitStack, asynccontextmanager, closing
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 import anyio
 import uvicorn
@@ -52,8 +53,8 @@ from perdura.infra.resource.dashboard_assets import (
     dashboard_bundle_issue,
 )
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.host_restart import HostRestart, record_host_restart
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
@@ -103,8 +104,8 @@ async def open_host_server_state(
     plugin_package_roots: PluginPackageRootStore | None = None,
     shutdown_clock: ShutdownClock | None = None,
     app_shell_invocation: RunAppShellInvocation | None = None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver = (
-        no_run_session_network_routes
+    task_session_network_route_resolver: SessionNetworkRouteResolver = (
+        no_session_network_routes
     ),
 ) -> AsyncGenerator[HostServerState]:
     """Acquire the resident services and remote-access resources atomically."""
@@ -391,14 +392,15 @@ class HostServed:
 class _InstanceOpenCheck:
     """Open every ready Context once before readiness, then stop the server."""
 
-    def __init__(self) -> None:
+    def __init__(self, instance_root: Path) -> None:
+        self._instance_root = instance_root
         self.report: InstanceOpenReport | None = None
         self.finished = anyio.Event()
 
     async def run(self, server_state: HostServerState) -> None:
         try:
             self.report = await open_every_context(
-                server_state.services.plugin_library_runtime
+                server_state.services.plugin_library_runtime, self._instance_root
             )
         finally:
             self.finished.set()
@@ -422,7 +424,7 @@ async def serve_bound_sockets(
         raise ValueError("HTTP serving requires at least one bound listener")
     dashboard_port = sockets[0].getsockname()[1]
     shutdown_clock = ShutdownClock()
-    open_check = _InstanceOpenCheck() if check_and_stop else None
+    open_check = _InstanceOpenCheck(paths.instance_dir) if check_and_stop else None
     app = await run_sync(
         partial(
             create_app,

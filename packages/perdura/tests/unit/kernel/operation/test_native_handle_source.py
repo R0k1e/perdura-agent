@@ -69,5 +69,5 @@ def test_host_handle_source_survives_native_command_message_and_record() -> None
 
 def test_a_host_handle_cannot_name_itself_as_its_invoking_source() -> None:
     operation_id = OperationId("same-operation")
-    with pytest.raises(ValueError, match="distinct invoking Run operation"):
+    with pytest.raises(ValueError, match="distinct invoking execution operation"):
         _request(operation_id, source=operation_id)

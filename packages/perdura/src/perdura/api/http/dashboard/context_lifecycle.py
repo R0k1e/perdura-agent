@@ -10,30 +10,11 @@ from perdura.contracts.dashboard.context_control import (
     DashboardContextControlRequest,
     DashboardContextSchedulingView,
 )
-from perdura.contracts.dashboard.context_goal import DashboardContextGoalResult
 from perdura.primitive.identities import ContextId
 
 router = APIRouter(
     prefix="/ui-api/v1", tags=["contexts"], responses=APPLICATION_PROBLEM_RESPONSES
 )
-
-
-@router.get(
-    "/contexts/{context_id}/result",
-    response_model=DashboardContextGoalResult,
-    operation_id="dashboard.context.result",
-)
-async def goal_result(
-    request: Request, context_id: str, services: ApplicationServicesDep
-) -> DashboardContextGoalResult:
-    reading = await invoke_application(
-        request,
-        services.context_completion.goal_result(
-            request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD),
-            ContextId(context_id),
-        ),
-    )
-    return DashboardContextGoalResult.model_validate(reading, from_attributes=True)
 
 
 @router.get(

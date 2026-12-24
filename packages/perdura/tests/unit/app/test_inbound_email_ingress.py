@@ -62,7 +62,7 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
     DeliveryPhase,
@@ -253,7 +253,7 @@ def _runtime(*, known_correspondent: bool = False, agent_sent: str = "") -> _Run
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Inbound email",
-                    goal="Route watched email into its Context channel",
+                    instructions="Route watched email into its Context channel",
                 ),
                 communication=CommunicationState(
                     endpoints=endpoints, memberships=memberships
@@ -271,7 +271,7 @@ async def _deliver(runtime: _Runtime, event: EmailEvent) -> None:
         occurred_at=OccurredAt(10.0),
     )
     await CommunicationIngressService(
-        runtime, goal_grants=GoalApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants()
     ).ingest_bound(envelope, context_id=_CONTEXT, channel_id=_CHANNEL)
 
 

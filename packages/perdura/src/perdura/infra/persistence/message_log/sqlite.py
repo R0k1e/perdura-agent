@@ -14,6 +14,7 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
+    Sequence,
 )
 from contextlib import asynccontextmanager
 from enum import StrEnum, unique
@@ -59,16 +60,33 @@ from perdura.kernel.context.change_views import (
     context_change_views,
 )
 from perdura.kernel.context.current_state import (
+    CONTEXT_HISTORY_KINDS,
     CONTEXT_HISTORY_PARTITIONS,
     assemble_context_state,
 )
+from perdura.kernel.context.inference_prompt_record import (
+    INFERENCE_PROMPT_RECORDED,
+    InferencePromptRecorded,
+)
+from perdura.kernel.context.message_migrations import (
+    context_message_version,
+    is_retired_fact,
+    may_be_retired_fact,
+)
+from perdura.kernel.context.partitions.legacy_execution import (
+    CONTEXT_STEP,
+    CONTEXT_STEP_PROMPT,
+)
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
     WORK_CREATED,
     WORK_STARTED,
 )
+from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
+from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.messaging.actor_current_state import (
     ActorCurrentStateMaterialization,
     ActorStateCommitPlan,
@@ -78,6 +96,7 @@ from perdura.kernel.messaging.actor_current_state import (
     digest_partition_descriptors,
 )
 from perdura.kernel.messaging.actor_state_partitions import (
+    ActorStatePartition,
     accepts_partition_catalog,
 )
 from perdura.kernel.messaging.command import (
@@ -111,22 +130,17 @@ from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.kernel.messaging.projected_identity import projected_slot
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.resource.errors import ResourceCorrupt
-from perdura.kernel.run.admission_wait_facts import (
-    admission_wait_anchor,
-    admission_wait_message,
-)
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS, step_exit_receipt
 from perdura.kernel.run.idle import run_idle_view
 from perdura.kernel.run.messages import (
     RUN_IDLE,
     STEP_EXIT_RECORDED,
-    STEP_STARTED,
-    StepStarted,
 )
 from perdura.kernel.syscall.messages import (
     SETTLEMENT_OUTCOME_BY_MESSAGE,
     SYSCALL_SUCCEEDED,
     SyscallSucceeded,
+    requested_step_prompt,
 )
 from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import (
@@ -136,8 +150,8 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    RunId,
     SchemaVersion,
+    WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -155,6 +169,7 @@ from .current_state_record import (
     read_current_state_on,
 )
 from .history_check import record_typed_checked_on, typed_checked_through_on
+from .message_index import message_index_row, write_message_index_on
 from .operation import (
     run_on_connection_thread,
     shielded_close_after_failure,
@@ -162,13 +177,8 @@ from .operation import (
     translate_sqlite_errors,
 )
 from .payload_bytes import encode_payload_bytes
-from .projection import (
-    PROJECTION_BYTE_CAPACITY,
-    ProjectionBasis,
-    StoredProjection,
-    read_projection_basis_on,
-    write_projection_on,
-)
+from .prompt_reference import referencing_payload
+from .prompt_sections import hydrate_prompt_sections_on, store_prompt_sections_on
 from .receipt_work import (
     ReceiptBucketUpdate,
     changed_receipt_buckets,
@@ -178,6 +188,7 @@ from .receipt_work import (
     write_receipt_buckets_on,
     write_receipt_work_on,
 )
+from .record_payload import pack_record_payload, unpack_record_payload
 from .result_blobs import (
     RESULT_BODY_PARTITIONS,
     compacted_result_payload,
@@ -185,8 +196,6 @@ from .result_blobs import (
 )
 from .run_configuration import read_run_configuration
 from .schema import (
-    ADMISSION_WAIT_TIME_INDEX,
-    ADMISSION_WAIT_TIME_PREDICATE,
     CURRENT_MESSAGE_LOG_GENERATION,
     NAMED_TIME_INDEX,
     initial_store_plan,
@@ -196,6 +205,12 @@ from .schema import (
     validate_existing_store,
 )
 from .step_observations import RetainedStepCapture, hydrate_step_exit
+from .work_terminal import (
+    first_work_terminal_after_on,
+    latest_work_terminal_on,
+    read_work_terminal_on,
+    write_work_terminal_on,
+)
 
 # `commit_batch` retries only a locked-database condition (`sqlite3.
 # OperationalError`), and only this many total attempts. This bound is a fixed
@@ -297,7 +312,6 @@ _LOGICAL_NAME_ANCHORS = {
         WORK_CREATED,
         WORK_STARTED,
         WORK_COMPLETED,
-        STEP_STARTED,
     ),
 }
 
@@ -307,26 +321,27 @@ def _named_views(
 ) -> MessageLogPage:
     if fact[2].meta.name == name:
         return (fact,)
-    position, version, message = fact
+    position, _, message = fact
     if name == CONTEXT_CHANGED:
         return tuple(
-            (position, version, notice) for notice in context_change_views(message)
+            _positioned_view(position, notice)
+            for notice in context_change_views(message)
         )
     if name == HANDLE_READY:
         ready = terminal_readiness(message)
-        return () if ready is None else ((position, version, ready),)
+        return () if ready is None else (_positioned_view(position, ready),)
     view = _positioned_exit_view(name, row, fact)
     return () if view is None else (view,)
 
 
+def _positioned_view(position: LogPosition, view: Message) -> PositionedMessage:
+    """A view is built in its own current shape, whatever its anchor's version."""
+
+    return position, context_message_version(view.meta.name), view
+
+
 def _stored_projection_exists(row: StoredRow, kind: str, ordinal: int) -> bool:
     data = json.loads(row.data_json)
-    if row.name == STEP_STARTED and kind in {"wait_resolved", "context_change"}:
-        resolutions = data.get("wait_resolutions", ())
-        return ordinal < len(resolutions) and (
-            kind == "wait_resolved"
-            or resolutions[ordinal].get("context_change") is not None
-        )
     if ordinal != 0:
         return False
     if row.name == STEP_EXIT_RECORDED:
@@ -346,10 +361,6 @@ def _in_batch_projection_exists(anchor: Message, target: MessageId) -> bool:
     if slot is None:
         return False
     _, kind, ordinal = slot
-    if kind == "wait_resolved":
-        return isinstance(anchor.data, StepStarted) and ordinal < len(
-            anchor.data.wait_resolutions
-        )
     if kind == "context_change":
         return context_change_slot(anchor, ordinal) is not None
     if ordinal != 0:
@@ -372,7 +383,7 @@ def _may_hold_named_view(row: StoredRow, name: MessageName) -> bool:
     if row.name == name:
         return True
     if name == CONTEXT_CHANGED:
-        field = "wait_resolutions" if row.name == STEP_STARTED else "context_change"
+        field = "context_change"
     elif name == HANDLE_READY:
         field = "handle_ready"
     else:
@@ -387,7 +398,7 @@ def _positioned_idle(
     if idle is None:
         return None
     tail = LogPosition(anchor.seq + anchor.batch_size - anchor.batch_index - 1)
-    return tail, positioned[1], idle
+    return _positioned_view(tail, idle)
 
 
 class SQLiteMessageLog:
@@ -807,78 +818,59 @@ class SQLiteMessageLog:
                 await shielded_close_after_failure(connection, failure)
             raise
 
-    async def read_projection_basis(
-        self, position: LogPosition
-    ) -> ProjectionBasis | None:
-        async with self._operation("SQLiteMessageLog.read_projection_basis"):
-            return await run_on_connection_thread(
-                self._connection, partial(read_projection_basis_on, position=position)
-            )
-
-    async def projection_anchor(self, position: LogPosition) -> MessageId | None:
-        async with self._operation("SQLiteMessageLog.projection_anchor"):
-            cursor = await self._connection.execute(
-                "SELECT message_id FROM message_log WHERE seq = ?", (position,)
-            )
-            row = await cursor.fetchone()
-            await cursor.close()
-            return None if row is None else MessageId(row[0])
-
-    async def read_run_projection(
-        self, context_id: ContextId, run_id: RunId
-    ) -> StoredProjection | None:
-        async with self._operation("SQLiteMessageLog.read_run_projection"):
-            cursor = await self._connection.execute(
-                "SELECT provisioning_message_id, payload_json, payload_sha256 FROM run_projection "
-                "WHERE context_id = ? AND run_id = ? AND length(CAST(payload_json AS BLOB)) <= ?",
-                (context_id, run_id, PROJECTION_BYTE_CAPACITY),
-            )
-            row = await cursor.fetchone()
-            await cursor.close()
-            if row is None:
-                return None
-            try:
-                return StoredProjection.model_validate(
-                    {
-                        "context_id": context_id,
-                        "run_id": run_id,
-                        "provisioning_message_id": row[0],
-                        "payload_json": row[1],
-                        "payload_sha256": row[2],
-                    }
-                )
-            except ValidationError:
-                logger.warning(
-                    "Discarding malformed derived Run projection: {} / {}",
-                    context_id,
-                    run_id,
-                )
-                return None
-
-    async def write_run_projection(
-        self, entry: StoredProjection, run_ids: tuple[RunId, ...]
-    ) -> None:
-        async with self._operation("SQLiteMessageLog.write_run_projection"):
-            await self._connection.execute("PRAGMA secure_delete=ON")
-            await self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                await run_on_connection_thread(
-                    self._connection,
-                    partial(write_projection_on, entry=entry, run_ids=run_ids),
-                )
-                await self._connection.commit()
-            except BaseException as failure:
-                await shielded_rollback_after_failure(self._connection, failure)
-                raise
-            finally:
-                with anyio.CancelScope(shield=True):
-                    await self._connection.execute("PRAGMA secure_delete=OFF")
-
     async def read_receipt_work(
         self, through: LogPosition
     ) -> ReceiptWorkHistory | None:
         async with self._locked("SQLiteMessageLog.read_receipt_work"):
             return self._receipt_work if self._receipt_position <= through else None
+
+    async def first_work_terminal_after(
+        self, work_item_id: WorkItemId, *, after: LogPosition, through: LogPosition
+    ) -> WorkTerminal | None:
+        async with self._operation("SQLiteMessageLog.first_work_terminal_after"):
+            return await run_on_connection_thread(
+                self._connection,
+                partial(
+                    first_work_terminal_after_on,
+                    context_id=ContextId(str(self._owner_id)),
+                    work_item_id=work_item_id,
+                    after=after,
+                    through=through,
+                ),
+            )
+
+    async def read_work_terminal(
+        self,
+        work_item_id: WorkItemId,
+        terminal_message_id: MessageId,
+        *,
+        through: LogPosition,
+    ) -> WorkTerminal | None:
+        async with self._operation("SQLiteMessageLog.read_work_terminal"):
+            return await run_on_connection_thread(
+                self._connection,
+                partial(
+                    read_work_terminal_on,
+                    context_id=ContextId(str(self._owner_id)),
+                    work_item_id=work_item_id,
+                    terminal_message_id=terminal_message_id,
+                    through=through,
+                ),
+            )
+
+    async def latest_work_terminal(
+        self, work_item_id: WorkItemId, *, through: LogPosition
+    ) -> WorkTerminal | None:
+        async with self._operation("SQLiteMessageLog.latest_work_terminal"):
+            return await run_on_connection_thread(
+                self._connection,
+                partial(
+                    latest_work_terminal_on,
+                    context_id=ContextId(str(self._owner_id)),
+                    work_item_id=work_item_id,
+                    through=through,
+                ),
+            )
 
     async def read_receipt_buckets(self, through: LogPosition) -> ReceiptBuckets | None:
         async with self._locked("SQLiteMessageLog.read_receipt_buckets"):
@@ -902,14 +894,25 @@ class SQLiteMessageLog:
                     return high_water, None, ReceiptBuckets()
                 step_position, buckets = read_receipt_buckets_on(connection)
                 count = connection.execute(
-                    "SELECT record_count FROM actor_state_partition WHERE partition = 'context.step'"
+                    "SELECT count(*), max(ordinal) FROM actor_state_record "
+                    "WHERE partition = ? AND record_key >= ? AND record_key < ?",
+                    (
+                        CONTEXT_STEP.partition.value,
+                        f"{CONTEXT_STEP.kind}\0",
+                        f"{CONTEXT_STEP.kind}\x01",
+                    ),
                 ).fetchone()
-                if count is not None and buckets.settled_count != count[0]:
+                if buckets.settled_count != count[0]:
                     live = connection.execute(
-                        "SELECT 1 FROM actor_state_record WHERE partition = 'context.step' "
-                        "AND ordinal = ? AND json_extract(payload_json, '$.terminal_at') IS NULL",
-                        (count[0] - 1,),
+                        "SELECT payload_json FROM actor_state_record "
+                        "WHERE partition = ? AND ordinal = ?",
+                        (CONTEXT_STEP.partition.value, count[1]),
                     ).fetchone()
+                    if live is not None and (
+                        json.loads(unpack_record_payload(live[0])).get("terminal_at")
+                        is not None
+                    ):
+                        live = None
                     if live is None or buckets.settled_count != count[0] - 1:
                         return high_water, None, ReceiptBuckets()
                 return high_water, (max(held[0], step_position), held[1]), buckets
@@ -939,7 +942,6 @@ class SQLiteMessageLog:
                     before=before,
                     not_before=None,
                     limit=256,
-                    only_admission_wait_anchors=name == STEP_STARTED,
                 )
                 facts.extend(
                     fact
@@ -1035,6 +1037,8 @@ class SQLiteMessageLog:
             if raw_row is None:
                 return None
             row = self._stored_row(raw_row)
+            if _holds_retired_fact(row):
+                return None
             positioned = await self._positioned_message(row)
             return _requested_message(message_id, row, positioned)
 
@@ -1062,6 +1066,8 @@ class SQLiteMessageLog:
             configuration_cache: dict[str, tuple[ResolvedContext, int]] = {}
             step_cache: dict[MessageId, RetainedStepCapture] = {}
             for row in rows:
+                if _holds_retired_fact(row):
+                    continue
                 positioned = await self._positioned_message(
                     row, configuration_cache=configuration_cache, step_cache=step_cache
                 )
@@ -1143,60 +1149,11 @@ class SQLiteMessageLog:
     ) -> MessageLogPage:
         _require_page_limit(limit)
         async with self._operation("SQLiteMessageLog.read_after"):
-            cursor = await self._connection.execute(
+            return await self._current_page(
                 "SELECT * FROM message_log WHERE seq > ? ORDER BY seq LIMIT ?",
-                (position, limit),
-            )
-            raw_rows = await cursor.fetchall()
-            await cursor.close()
-            return await self._positioned_messages(raw_rows)
-
-    async def read_run_stream_after(
-        self, position: LogPosition, *, limit: int
-    ) -> MessageLogPage:
-        # Page in physical rows. Each command can include the exit before the
-        # page or the resume cursor, so select exit anchors by the tail's
-        # command identity rather than by the anchor's sequence.
-        _require_page_limit(limit)
-        async with self._operation("SQLiteMessageLog.read_run_stream_after"):
-            cursor = await self._connection.execute(
-                "SELECT * FROM message_log WHERE seq > ? ORDER BY seq LIMIT ?",
-                (position, limit),
-            )
-            raw_rows = await cursor.fetchall()
-            await cursor.close()
-            rows = tuple(self._stored_row(raw) for raw in raw_rows)
-            tails = {
-                row.command_id: row.seq
-                for row in rows
-                if row.batch_index + 1 == row.batch_size
-            }
-            idle_by_tail: dict[int, PositionedMessage] = {}
-            if tails:
-                cursor = await self._connection.execute(
-                    "SELECT * FROM message_log WHERE name = ? AND command_id IN "
-                    "(SELECT value FROM json_each(?))",
-                    (STEP_EXIT_RECORDED, json.dumps(tuple(tails))),
-                )
-                raw_anchors = await cursor.fetchall()
-                await cursor.close()
-                for raw in raw_anchors:
-                    anchor = self._stored_row(raw)
-                    if json.loads(anchor.data_json).get("idle") is not None:
-                        idle = _positioned_idle(
-                            anchor, await self._positioned_message(anchor)
-                        )
-                        if idle is not None:
-                            idle_by_tail[tails[anchor.command_id]] = idle
-            page = await self._positioned_messages(raw_rows)
-            return tuple(
-                observation
-                for fact in page
-                for observation in (
-                    (fact, idle_by_tail[int(fact[0])])
-                    if int(fact[0]) in idle_by_tail
-                    else (fact,)
-                )
+                lambda after, count: (after, count),
+                after=position,
+                limit=limit,
             )
 
     async def read_by_name(
@@ -1213,18 +1170,42 @@ class SQLiteMessageLog:
                 return await self._read_named_views(
                     name, limit=limit, after=after, after_subposition=after_subposition
                 )
-            cursor = await self._connection.execute(
+            return await self._current_page(
                 """
                 SELECT * FROM message_log
                 WHERE name = ? AND seq > ?
                 ORDER BY seq
                 LIMIT ?
                 """,
-                (name, after, limit),
+                lambda position, count: (name, position, count),
+                after=after,
+                limit=limit,
             )
-            raw_rows = await cursor.fetchall()
+
+    async def _current_page(
+        self,
+        sql: str,
+        parameters: Callable[[LogPosition, int], tuple[object, ...]],
+        *,
+        after: LogPosition,
+        limit: int,
+    ) -> MessageLogPage:
+        """Fill one page in log order, passing over retired facts.
+
+        A page shorter than its limit means the log has no more rows, so rows
+        with no current form are replaced by the ones after them.
+        """
+
+        page: list[PositionedMessage] = []
+        while True:
+            wanted = limit - len(page)
+            cursor = await self._connection.execute(sql, parameters(after, wanted))
+            raw_rows = tuple(await cursor.fetchall())
             await cursor.close()
-            return await self._positioned_messages(raw_rows)
+            page.extend(await self._positioned_messages(raw_rows))
+            if len(page) == limit or len(raw_rows) < wanted:
+                return tuple(page)
+            after = LogPosition(self._stored_row(raw_rows[-1]).seq)
 
     async def _read_named_views(
         self,
@@ -1271,7 +1252,7 @@ class SQLiteMessageLog:
         try:
             async for raw in cursor:
                 row = self._stored_row(raw)
-                if not _may_hold_named_view(row, name):
+                if not _may_hold_named_view(row, name) or _holds_retired_fact(row):
                     continue
                 fact = await self._positioned_message(row, step_cache=step_cache)
                 views = _named_views(name, row, fact)
@@ -1307,7 +1288,6 @@ class SQLiteMessageLog:
         before: MessageTimeKey | None,
         limit: int,
         not_before: OccurredAt | None = None,
-        only_admission_wait_anchors: bool = False,
     ) -> MessageLogPage:
         if not_before is not None and (
             isinstance(not_before, bool)
@@ -1343,29 +1323,18 @@ class SQLiteMessageLog:
                 reason="invalid_time_key",
                 context=f"before={before!r}",
             )
-        index = (
-            ADMISSION_WAIT_TIME_INDEX
-            if only_admission_wait_anchors
-            else NAMED_TIME_INDEX
-        )
+        index = NAMED_TIME_INDEX
         # These fragments come from the closed storage schema. All read
         # parameters continue to be bound below.
-        selection = (
-            ("name = ?", ADMISSION_WAIT_TIME_PREDICATE)
-            if only_admission_wait_anchors
-            else ("name = ?",)
-        )
         select = " ".join(
             (
                 "SELECT * FROM message_log INDEXED BY",
                 index,
-                "WHERE",
-                " AND ".join(selection),
-                "AND ",
+                "WHERE name = ? AND ",
             )
         )
         async with self._operation("SQLiteMessageLog.read_named_before_time"):
-            if name in _LOGICAL_NAME_ANCHORS and not only_admission_wait_anchors:
+            if name in _LOGICAL_NAME_ANCHORS:
                 return await self._read_named_views(
                     name,
                     limit=limit,
@@ -1485,6 +1454,18 @@ class SQLiteMessageLog:
 
         return await self._read_state(
             "SQLiteMessageLog.read_complete_state", self._complete_state_on
+        )
+
+    async def read_decision_state(self) -> ActorCurrentStateMaterialization:
+        """Read current state with its history, but only the held Messages.
+
+        A Context owner decides its Commands on this: every partition but the
+        Messages is whole, and of the Messages only those its current view
+        holds are read (`perdura.kernel.context.held_messages`).
+        """
+
+        return await self._read_state(
+            "SQLiteMessageLog.read_decision_state", self._decision_state_on
         )
 
     async def _read_state(
@@ -1777,9 +1758,26 @@ class SQLiteMessageLog:
             command_fingerprint=command_fingerprint,
             messages=messages,
         )
-        self._apply_state_plan_on(connection, state_plan, facts)
+        self._apply_state_plan_on(
+            connection,
+            state_plan,
+            facts,
+            prompt_requests=_prompt_request_positions(messages, positions),
+        )
         receipt_work = None
         if self._scope is MessageScope.CONTEXT:
+            for position, message in zip(positions, messages, strict=True):
+                if isinstance(message.data, WorkCompleted | WorkCancelled):
+                    write_work_terminal_on(
+                        connection,
+                        WorkTerminal.from_fact(
+                            context_id=ContextId(str(self._owner_id)),
+                            position=position,
+                            message_id=message.meta.id,
+                            occurred_at=message.meta.at,
+                            fact=message.data,
+                        ),
+                    )
             work_facts = tuple(
                 fact
                 for position, message in zip(positions, messages, strict=True)
@@ -1806,10 +1804,6 @@ class SQLiteMessageLog:
         tombstones: tuple[MessageTombstone, ...],
     ) -> None:
         for tombstone in tombstones:
-            connection.execute(
-                "DELETE FROM run_projection WHERE provisioning_message_id = ?",
-                (tombstone.message_id,),
-            )
             definition = self._definitions.resolve_current(tombstone.name)
             cursor = connection.execute(
                 "UPDATE message_log SET name = ?, schema_version = ?, data_json = ? "
@@ -1988,6 +1982,8 @@ class SQLiteMessageLog:
         connection: sqlite3.Connection,
         state_plan: ActorStateCommitPlan,
         facts: _StoredCommitFacts,
+        *,
+        prompt_requests: Mapping[str, LogPosition],
     ) -> None:
         root_row = facts.root_row
         if root_row is None:
@@ -2028,11 +2024,29 @@ class SQLiteMessageLog:
         partition_rows: list[tuple[object, ...]] = []
         deleted_keys: list[list[str]] = []
         record_rows: list[tuple[object, ...]] = []
+        moved_rows: list[tuple[object, ...]] = []
+        indexed_messages: list[tuple[object, ...]] = []
+        unindexed_messages: list[str] = []
         for delta in state_plan.partition_deltas:
             partition = delta.partition.value
+            if delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
+                indexed_messages.extend(
+                    message_index_row(
+                        record.ordinal,
+                        str(record.record_key),
+                        str(record.payload_json),
+                    )
+                    for record in delta.upserts
+                )
+                unindexed_messages.extend(str(key) for key in delta.deletes)
             partition_rows.append((partition, delta.record_count, resulting_position))
             deleted_keys.extend(
                 [partition, str(record_key)] for record_key in delta.deletes
+            )
+            if delta.moves and delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
+                raise ValueError("A message record keeps its ordinal")
+            moved_rows.extend(
+                (move.ordinal, partition, str(move.record_key)) for move in delta.moves
             )
             for record in delta.upserts:
                 payload_json = str(record.payload_json)
@@ -2050,18 +2064,37 @@ class SQLiteMessageLog:
                         payload_digest = sha256(
                             payload_json.encode("utf-8")
                         ).hexdigest()
+                request_position = (
+                    prompt_requests.get(str(record.record_key))
+                    if delta.partition is CONTEXT_STEP_PROMPT.partition
+                    else None
+                )
+                if request_position is not None:
+                    referenced = referencing_payload(
+                        connection,
+                        seq=int(request_position),
+                        body=payload_json,
+                        digest=payload_digest,
+                    )
+                    if referenced is not None:
+                        payload_json = referenced
+                        payload_digest = sha256(
+                            payload_json.encode("utf-8")
+                        ).hexdigest()
                 record_rows.append(
                     (
                         partition,
                         str(record.record_key),
                         record.ordinal,
-                        _require_storable_value(
-                            payload_json,
-                            field="actor_state_record.payload_json",
-                            identity=(
-                                f"path={self._path} "
-                                f"partition={partition!r} "
-                                f"record_key={record.record_key!r}"
+                        pack_record_payload(
+                            _require_storable_value(
+                                payload_json,
+                                field="actor_state_record.payload_json",
+                                identity=(
+                                    f"path={self._path} "
+                                    f"partition={partition!r} "
+                                    f"record_key={record.record_key!r}"
+                                ),
                             ),
                         ),
                         payload_digest,
@@ -2073,6 +2106,14 @@ class SQLiteMessageLog:
         if deleted_keys:
             connection.execute(_RECORD_DELETE_SQL, (json.dumps(deleted_keys),))
         _execute_rows_on(connection, _RECORD_UPSERT_SQL, record_rows)
+        if moved_rows:
+            connection.executemany(
+                "UPDATE actor_state_record SET ordinal = ? "
+                "WHERE partition = ? AND record_key = ?",
+                moved_rows,
+            )
+        if indexed_messages or unindexed_messages:
+            write_message_index_on(connection, indexed_messages, unindexed_messages)
 
         # What this delta's own writes did to the partition, not a recount
         # of it: the stored descriptor count, plus the upserted keys that were
@@ -2191,6 +2232,22 @@ class SQLiteMessageLog:
             omitted_partitions=CONTEXT_HISTORY_PARTITIONS
             if self._scope is MessageScope.CONTEXT
             else (),
+            unread_kinds=CONTEXT_HISTORY_KINDS
+            if self._scope is MessageScope.CONTEXT
+            else None,
+            held_messages=True,
+        )
+
+    def _decision_state_on(
+        self,
+        connection: sqlite3.Connection,
+    ) -> ActorCurrentStateMaterialization:
+        return read_current_state_on(
+            connection,
+            path=self._path,
+            scope=self._scope,
+            owner_database=self._owner_database,
+            held_messages=True,
         )
 
     def _complete_state_on(
@@ -2394,6 +2451,8 @@ class SQLiteMessageLog:
                     data,
                 )
                 payload_json = compacted_result_payload(data.model_dump(mode="json"))
+            elif isinstance(data, InferencePromptRecorded):
+                payload_json = store_prompt_sections_on(connection, data)
             else:
                 payload_json = encode_message_payload(message)
             rows.append(
@@ -2412,8 +2471,6 @@ class SQLiteMessageLog:
                     definition.schema_version,
                     _encode_message_payload(
                         payload_json,
-                        admission_waits=isinstance(data, StepStarted)
-                        and bool(data.wait_resolutions),
                         identity=(
                             f"path={self._path} message_id={message.meta.id!r} "
                             f"name={message.meta.name!r} command_id={command_id!r}"
@@ -2467,6 +2524,8 @@ class SQLiteMessageLog:
 
         Retained Messages never change, so a store that was checked under the
         same definitions is checked again only after the position it recorded.
+        The configuration a Run fact names is not read: it is checked by what
+        reads it, so one that an ended Run lost does not keep the log closed.
         """
 
         digest = definitions_digest(self._definitions.snapshot())
@@ -2482,15 +2541,16 @@ class SQLiteMessageLog:
             "FROM message_log WHERE seq > ? ORDER BY seq",
             (int(after),),
         )
-        configuration_cache: dict[str, tuple[ResolvedContext, int]] = {}
         step_cache: dict[MessageId, RetainedStepCapture] = {}
         try:
             async for raw_row in cursor:
                 row = self._stored_row(raw_row)
-                if self._has_current_plugin_definition(row):
+                if self._has_current_plugin_definition(row) and not (
+                    _holds_retired_fact(row)
+                ):
                     await self._decode_message(
                         row,
-                        configuration_cache=configuration_cache,
+                        configuration_cache=None,
                         step_cache=step_cache,
                     )
                     if len(step_cache) > 256:
@@ -2513,7 +2573,7 @@ class SQLiteMessageLog:
                             supported_versions=(),
                             actual_generation=CURRENT_MESSAGE_LOG_GENERATION,
                             expected_generation=CURRENT_MESSAGE_LOG_GENERATION,
-                            reason=f"retained Plugin history envelope is invalid: {error}",
+                            reason=f"retained raw history envelope is invalid: {error}",
                         ) from error
                 through = LogPosition(row.seq)
         finally:
@@ -2544,9 +2604,11 @@ class SQLiteMessageLog:
         row: StoredRow,
         *,
         definitions: MessageDefinitionRegistry | None = None,
-        configuration_cache: dict[str, tuple[ResolvedContext, int]],
+        configuration_cache: dict[str, tuple[ResolvedContext, int]] | None,
         step_cache: dict[MessageId, RetainedStepCapture],
     ) -> Message:
+        """One retained Message; without a cache its configuration stays unread."""
+
         decode = partial(
             decode_stored_message,
             row,
@@ -2568,10 +2630,23 @@ class SQLiteMessageLog:
                     )
                 ),
             )
+        if row.name == INFERENCE_PROMPT_RECORDED:
+            return await run_on_connection_thread(
+                self._connection,
+                lambda connection: decode(
+                    prompt_sections=partial(hydrate_prompt_sections_on, connection)
+                ),
+            )
         if row.name == SYSCALL_SUCCEEDED and '"value_ref":' in row.data_json:
             return await anyio.to_thread.run_sync(decode)
         if row.name not in RUN_CONFIGURATION_MESSAGE_NAMES:
             return decode()
+        if configuration_cache is None:
+            return decode(
+                run_configuration=lambda reference: UnreadRunConfiguration.named(
+                    reference.sha256, reference.size
+                )
+            )
         return await run_on_connection_thread(
             self._connection,
             lambda connection: decode(
@@ -2615,9 +2690,12 @@ class SQLiteMessageLog:
         step_cache: dict[MessageId, RetainedStepCapture] = {}
         page: list[PositionedMessage] = []
         for raw_row in raw_rows:
+            row = self._stored_row(raw_row)
+            if _holds_retired_fact(row):
+                continue
             page.append(
                 await self._positioned_message(
-                    self._stored_row(raw_row),
+                    row,
                     definitions=definitions,
                     configuration_cache=configuration_cache,
                     step_cache=step_cache,
@@ -2783,6 +2861,18 @@ WHERE (partition, record_key) IN (
 """
 
 
+def _prompt_request_positions(
+    messages: tuple[Message, ...], positions: Sequence[LogPosition]
+) -> dict[str, LogPosition]:
+    """Where each Step's decision request, which carries its prompt, was logged."""
+
+    return {
+        str(CONTEXT_STEP_PROMPT.key(str(prompt.step_id))): position
+        for message, position in zip(messages, positions, strict=True)
+        if (prompt := requested_step_prompt(message)) is not None
+    }
+
+
 def _json_text(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError(
@@ -2867,13 +2957,11 @@ def _require_storable_value(encoded: str, *, field: str, identity: str) -> str:
     return encoded
 
 
-def _encode_message_payload(
-    payload: str, *, identity: str, admission_waits: bool = False
-) -> bytes:
+def _encode_message_payload(payload: str, *, identity: str) -> bytes:
     checked = _require_storable_value(
         payload, field="message_log.data_json", identity=identity
     )
-    return encode_payload_bytes(checked, admission_waits=admission_waits)
+    return encode_payload_bytes(checked)
 
 
 async def _shielded_remove_owned_reservation(
@@ -2913,6 +3001,14 @@ def _require_page_limit(limit: int) -> None:
         )
 
 
+def _holds_retired_fact(row: StoredRow) -> bool:
+    """Whether a row states only a retired mechanism, so only raw history reads it."""
+
+    return may_be_retired_fact(row.name) and is_retired_fact(
+        row.name, json.loads(row.data_json)
+    )
+
+
 def _physical_message_id(message_id: MessageId) -> MessageId:
     slot = projected_slot(message_id)
     return slot[0] if slot is not None else message_id
@@ -2921,21 +3017,18 @@ def _physical_message_id(message_id: MessageId) -> MessageId:
 def _requested_message(
     message_id: MessageId, row: StoredRow, fact: PositionedMessage
 ) -> PositionedMessage | None:
-    wait = admission_wait_anchor(message_id)
-    if wait is not None:
-        return _wait_slot(fact, wait[1])
     slot = projected_slot(message_id)
     if slot is None:
         return fact
     _, kind, ordinal = slot
     if kind == "context_change":
         notice = context_change_slot(fact[2], ordinal)
-        return None if notice is None else (fact[0], fact[1], notice)
+        return None if notice is None else _positioned_view(fact[0], notice)
     if ordinal != 0:
         return None
     if kind == "handle_ready":
         readiness = terminal_readiness(fact[2])
-        return None if readiness is None else (fact[0], fact[1], readiness)
+        return None if readiness is None else _positioned_view(fact[0], readiness)
     if kind == "idle":
         return _positioned_idle(row, fact)
     for name, field in EXIT_RECEIPT_FIELDS.items():
@@ -2949,25 +3042,8 @@ def _positioned_exit_view(
 ) -> PositionedMessage | None:
     if name == RUN_IDLE:
         return _positioned_idle(row, fact)
-    position, version, anchor = fact
-    view = step_exit_receipt(anchor, name)
-    return None if view is None else (position, version, view)
-
-
-def _wait_slot(fact: PositionedMessage, index: int) -> PositionedMessage | None:
-    position, version, message = fact
-    payload = message.data
-    if (
-        message.meta.name != STEP_STARTED
-        or not isinstance(payload, StepStarted)
-        or index >= len(payload.wait_resolutions)
-    ):
-        return None
-    return (
-        position,
-        version,
-        admission_wait_message(message, index, payload.wait_resolutions[index]),
-    )
+    view = step_exit_receipt(fact[2], name)
+    return None if view is None else _positioned_view(fact[0], view)
 
 
 __all__ = [

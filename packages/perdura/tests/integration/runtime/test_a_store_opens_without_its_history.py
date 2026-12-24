@@ -8,10 +8,12 @@ from pathlib import Path
 
 import aiosqlite
 import pytest
+from helpers.aging_context import CONTEXT_ID, open_aging_context
 from helpers.context_definitions import context_message_registry
 from helpers.dated_receipt_history import WORKSPACES, dated_workspace
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.long_context_history import long_context
+from helpers.native_aging_context import native_code_wake
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -21,6 +23,9 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.infra.persistence.message_log.current_state_record import (
+    read_current_state_partitions,
+)
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import (
     CONTEXT_HISTORY_PARTITIONS,
@@ -30,12 +35,19 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
 )
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
+from perdura.kernel.context.partitions.metadata import (
+    CONTEXT_CODE_GOAL_REVISION,
+    CONTEXT_METADATA,
+)
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
     ContextState,
     CurrentContextState,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.actor_current_state import (
+    ActorStateOwnerId,
+)
+from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.primitive.identities import (
     CommandId,
@@ -59,6 +71,41 @@ def _aged() -> ContextState:
     # Four settled Runs of 60 Steps each, as the generated instance keeps them.
     fixture = long_context(runs=5, steps_per_run=60, messages_per_run=7)
     return dated_workspace(fixture, WORKSPACES[0], 60)[0]
+
+
+@pytest.mark.anyio
+async def test_native_history_opens_at_its_current_state(tmp_path: Path) -> None:
+    async with open_aging_context(tmp_path) as context:
+        for number in range(12):
+            await native_code_wake(context, f"wake-{number}")
+        live = await context.actor.complete_state()
+        definitions = context.definitions
+        assert len(live.code_runs.records) == 12
+        assert len(live.code_runs.turns) == 24
+        assert not live.steps
+
+    store = await SQLiteMessageLog.open(
+        tmp_path / "domain.db",
+        definitions=definitions,
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(str(CONTEXT_ID)),
+    )
+    try:
+        current_read = await store.read_current_state()
+        current = assemble_current_context_state(current_read)
+        complete = assemble_context_state(await store.read_complete_state())
+    finally:
+        await store.close()
+
+    assert not any(
+        record.partition in CONTEXT_HISTORY_PARTITIONS
+        for record in current_read.records
+    )
+    assert current == complete.current_view()
+    assert complete.code_runs == live.code_runs
+    assert complete.context_sections == live.context_sections
+    assert complete.inbox == live.inbox
+    assert not complete.steps
 
 
 def _fact(state: ContextState, name: str) -> Message:
@@ -141,6 +188,40 @@ def _reassigned(state: ContextState) -> ContextState:
 
 
 @pytest.mark.anyio
+async def test_a_selected_read_omits_every_other_partition(tmp_path: Path) -> None:
+    source = _aged()
+    plan = plan_initial_context_state(
+        ContextState(
+            record=source.record.model_copy(
+                update={"opened_message_id": None, "responsible_endpoint_id": None}
+            )
+        )
+    )
+    path = tmp_path / "older-domain.db"
+    store = await SQLiteMessageLog.create_exclusive(
+        path,
+        definitions=context_message_registry(),
+        scope=MessageScope.CONTEXT,
+        owner_id=plan.owner_id,
+        initial_plan=plan,
+    )
+    await store.close()
+    materialization = read_current_state_partitions(
+        path,
+        scope=MessageScope.CONTEXT,
+        partitions=(CONTEXT_METADATA.partition,),
+    )
+    assert set(materialization.omitted_partitions) == (
+        set(CONTEXT_STATE_PARTITIONS) - {CONTEXT_METADATA.partition}
+    )
+    assert {record.partition for record in materialization.records} == {
+        CONTEXT_METADATA.partition
+    }
+    # A Context whose goal never changed keeps no revision record.
+    assert not CONTEXT_CODE_GOAL_REVISION.holds_records(materialization)
+
+
+@pytest.mark.anyio
 async def test_current_state_is_what_its_history_rebuilds(tmp_path: Path) -> None:
     aged = _aged()
     path = tmp_path / "domain.db"
@@ -152,7 +233,12 @@ async def test_current_state_is_what_its_history_rebuilds(tmp_path: Path) -> Non
     finally:
         await store.close()
 
-    assert current_read.omitted_partitions == CONTEXT_HISTORY_PARTITIONS
+    assert current_read.root is not None
+    assert current_read.omitted_partitions == tuple(
+        descriptor.partition
+        for descriptor in current_read.root.partitions
+        if descriptor.partition in CONTEXT_HISTORY_PARTITIONS
+    )
     assert not any(
         record.partition in CONTEXT_HISTORY_PARTITIONS
         for record in current_read.records
@@ -177,7 +263,19 @@ async def test_current_state_is_what_its_history_rebuilds(tmp_path: Path) -> Non
     with pytest.raises(ContextHistoryNotLoaded):
         _ = current.steps
     with pytest.raises(ContextHistoryNotLoaded):
-        _ = current.operations
+        _ = current.operations.operations
+    # An Operation it holds is answered by id. Whether it lacks another one or
+    # none was requested is history.
+    held = {item.operation_id for item in current.current_operations.operations}
+    lacking = [
+        item for item in aged.operations.operations if item.operation_id not in held
+    ]
+    assert lacking
+    for operation in aged.operations.operations:
+        if operation.operation_id in held:
+            assert current.operations.get(operation.operation_id) is not None
+    with pytest.raises(ContextHistoryNotLoaded):
+        current.operations.get(lacking[0].operation_id)
 
 
 def _crash_writer(root: Path, connection: Connection, cut: str) -> None:

@@ -1,4 +1,4 @@
-"""SandboxProcess — manages the isolated Python subprocess via ZMQ IPC.
+"""SandboxProcess — manages the isolated Python subprocess and its channel.
 
 One instance per AgentPCB (created on __enter__, stopped on __exit__).
 
@@ -10,21 +10,20 @@ on_syscall callback (supplied by _Runner._run_step).
 
 import asyncio
 import contextvars
-import hashlib
 import math
 import selectors
 import socket
 import sys
 import time
-from collections.abc import Awaitable, Callable
-from contextlib import ExitStack
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
 from itertools import count as _count
 from pathlib import Path
 from typing import (
-    Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     TypedDict,
 )
 
@@ -32,7 +31,6 @@ import anyio
 from anyio import to_thread
 from loguru import logger
 from opentelemetry.trace import StatusCode
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_identity import (
     FilesystemIdentity,
     FilesystemNamespace,
@@ -59,7 +57,6 @@ from perdura.abi.execution.python_value import (
     PythonValueTransfer,
 )
 from perdura.abi.execution.sandbox import (
-    IZmqHub,
     OnSyscallCallback,
     SandboxProfile,
     SandboxStartProfile,
@@ -68,7 +65,6 @@ from perdura.abi.execution.sandbox import (
 from perdura.abi.execution.sandbox_submission import (
     SandboxSubmission,
     SandboxSubmissionKind,
-    SubmissionToken,
 )
 from perdura.abi.execution.syscall import (
     OperationResult,
@@ -108,20 +104,19 @@ from perdura.infra.persistence.context.layout import (
     sandbox_boot_path,
     sandbox_patch_config_path,
     sandbox_profile_path,
-    step_output_root,
 )
 from perdura.infra.process.managed_process import (
     ManagedProcess,
     ProcessRegistry,
 )
-from perdura.infra.process.process_liveness import process_identity_still_alive
+from perdura.infra.process.process_broker import ProcessBrokerLost
+from perdura.infra.process.process_liveness import (
+    kill_process_identity,
+    process_identity_is_stopped,
+)
 from perdura.infra.runtime.execution.python_runtime_source import PythonRuntimeSource
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
-)
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
-    SandboxFailedOutcome,
-    SandboxStepOutcome,
 )
 from perdura.infra.runtime.sandbox.blob_store import (
     BlobPurpose,
@@ -130,9 +125,20 @@ from perdura.infra.runtime.sandbox.blob_store import (
 )
 from perdura.infra.runtime.sandbox.bootstrap_view import (
     BootstrapViewObservation,
+    LinuxNamespaceView,
     acknowledge_bootstrap_view,
     bootstrap_view_channel,
     receive_bootstrap_view,
+)
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_CANCEL,
+    CODE_RUN_START,
+    CodeRunExit,
+    CodeRunFileLimit,
+    CodeRunLoopBlock,
+    SandboxCodeRunResult,
+    read_code_run_loop_block,
+    read_code_run_positions,
 )
 from perdura.infra.runtime.sandbox.filesystem_bind_plan import (
     NativeFilesystemBinding,
@@ -147,8 +153,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HeldDirectoryAnchor,
     HeldFileAnchor,
     HeldFilesystemView,
-    NativeExecutionContextBuilder,
-    NativeFilesystemViews,
     pin_constructor_private_tmp,
     walk_anchored,
 )
@@ -168,6 +172,7 @@ from perdura.infra.runtime.sandbox.patches import (
 from perdura.infra.runtime.sandbox.process_env import (
     build_patch_config,
     build_sandbox_env,
+    file_boundary_config,
     without_launch_environment,
     write_patch_config_file,
 )
@@ -189,6 +194,10 @@ from perdura.infra.runtime.sandbox.process_launch import (
     find_venv_python,
     isolated_bootstrap_script,
 )
+from perdura.infra.runtime.sandbox.sandbox_channel import (
+    SandboxChannel,
+    SandboxChannelClosed,
+)
 from perdura.infra.runtime.sandbox.spare_sandbox import (
     BoundSpare,
     SpareLaunch,
@@ -196,25 +205,20 @@ from perdura.infra.runtime.sandbox.spare_sandbox import (
     seatbelt_confines,
 )
 from perdura.infra.runtime.sandbox.task_namespace_entry import NamespaceCredential
-from perdura.infra.runtime.sandbox.task_namespace_launch import (
-    prepare_ordinary_peer_ipc,
-)
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQPeerUnreachable
 from perdura.infra.telemetry.otel import get_tracer, inject_trace_context
 from perdura.kernel.config import SecurityConfig
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunStopPoint
 from perdura.kernel.context.filesystem_sources import FilesystemSourceRegistry
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
-from perdura.kernel.execution.models import StepError
 from perdura.kernel.execution.namespace_generation import (
-    HandleStateAssignment,
     HeldNamespaceBuffer,
     NamespaceGraphBuffer,
     NamespacePayloadChecksum,
     dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
     CodeRuntimePreparation,
-    StepRuntimePreparation,
 )
 from perdura.kernel.execution.namespace_transport import (
     decode_generation,
@@ -228,19 +232,15 @@ from perdura.kernel.execution.python_value import (
 from perdura.kernel.execution.sandbox_errors import (
     SandboxComputeCeilingExceeded,
     SandboxCrashError,
-    SandboxExecDeadlineExceeded,
+    SandboxUnreachable,
     TaskEnvironmentUnavailable,
 )
-from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
-from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     ContextId,
-    OccurredAt,
     OperationId,
     RunId,
     StepId,
-    StepSeq,
 )
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 from returns.result import Failure, Result, Success
@@ -324,116 +324,12 @@ _ADDRESS_SPACE_CEILING_KEY = _ceiling_key("rlimit_as_mb")
 _CPU_CEILING_KEY = _ceiling_key("rlimit_cpu_seconds")
 
 
-def _names_memory_error(summary: str) -> bool:
-    headline = f"{MemoryError.__name__}:"
-    return any(line.startswith(headline) for line in summary.splitlines())
-
-
-def _cpu_ceiling_crash_reason(
-    *,
-    returncode: int | None,
-    ceilings: SandboxComputeCeilings,
-    task_id: str,
-    submission_token: SubmissionToken,
-    step_timeout: float,
-) -> str | None:
-    """Name the CPU ceiling when the OS terminated the sandbox process on it."""
-    if ceilings.rlimit_cpu_seconds == 0:
-        return None
-    if returncode is None:
-        return None
-    if returncode not in CPU_CEILING_TERMINATION_RETURNCODES:
-        return None
-    return (
-        "SandboxProcess.exec_step: the sandbox process exhausted its configured "
-        f"CPU ceiling; ceiling={_CPU_CEILING_KEY} "
-        f"configured_value={ceilings.rlimit_cpu_seconds} unit=seconds "
-        f"observed=SIGXCPU returncode={returncode} "
-        f"step_timeout_seconds={step_timeout} "
-        f"task_id={task_id!r} submission_token={str(submission_token)!r}"
-    )
-
-
 def _release_response_future[T](future: asyncio.Future[T]) -> None:
     """Finish the dispatch caller's ownership without replacing its outcome."""
     if not future.done():
         future.cancel()
     if not future.cancelled():
         future.exception()
-
-
-def _attribute_address_space_ceiling(
-    outcome: SandboxStepOutcome,
-    *,
-    ceilings: SandboxComputeCeilings,
-    task_id: str,
-    submission_token: SubmissionToken,
-) -> SandboxStepOutcome:
-    """Name the address-space ceiling on a Step whose allocation exceeded it."""
-    if ceilings.rlimit_as_mb == 0:
-        return outcome
-    if not isinstance(outcome, SandboxFailedOutcome):
-        return outcome
-    if not _names_memory_error(outcome.step_error.developer.summary):
-        return outcome
-    attribution = (
-        "SandboxProcess.exec_step: the Step allocation exceeded the configured "
-        f"address-space ceiling; ceiling={_ADDRESS_SPACE_CEILING_KEY} "
-        f"configured_value={ceilings.rlimit_as_mb} unit=MiB "
-        f"task_id={task_id!r} submission_token={str(submission_token)!r}"
-    )
-    ceiling = f"The Step exceeded its memory ceiling of {ceilings.rlimit_as_mb} MiB."
-
-    def attributed(error: StepError | RunFailure) -> dict[str, object]:
-        return {
-            "developer": DeveloperDiagnostic(
-                summary=f"{error.developer.summary}\n{attribution}"
-            ),
-            "agent_sentence": f"{error.agent_sentence}\n{ceiling}",
-        }
-
-    return outcome.model_copy(
-        update={
-            "step_error": outcome.step_error.model_copy(
-                update=attributed(outcome.step_error)
-            ),
-            "run_error": outcome.run_error.model_copy(
-                update=attributed(outcome.run_error)
-            ),
-        }
-    )
-
-
-def _log_exec_result(
-    submission_token: SubmissionToken, outcome: SandboxStepOutcome
-) -> None:
-    """State one exec result; a failed one with the cause the Agent is shown."""
-
-    if not isinstance(outcome, SandboxFailedOutcome):
-        logger.debug(
-            "[sandbox.exec_block] submission_token={} result={}",
-            submission_token,
-            type(outcome).__name__,
-        )
-        return
-    error = outcome.step_error
-    logger.bind(
-        sandbox_failure={
-            "category": error.category.value,
-            "location": error.location,
-            "summary": error.developer.summary,
-            "agent_sentence": error.agent_sentence,
-        }
-    ).debug(
-        "[sandbox.exec_block] submission_token={} result={} category={} "
-        "location={} summary={!r} agent_sentence={!r}",
-        submission_token,
-        type(outcome).__name__,
-        error.category.value,
-        error.location,
-        error.developer.summary,
-        error.agent_sentence,
-    )
 
 
 # How long the subprocess gets to die and be reaped once it has been signalled.
@@ -490,7 +386,7 @@ class _UnfinishedBootOwnership:
 
 class SandboxProcessState(StrEnum):
     NEW = "new"
-    HUB_REGISTERED = "hub_registered"
+    PREPARING = "preparing"
     SPAWNED = "spawned"
     AWAITING_CONNECTION = "awaiting_connection"
     CONNECTED = "connected"
@@ -594,13 +490,13 @@ class SandboxProcessLifecycle:
 
     _TRANSITIONS: tuple[_SandboxTransition, ...] = (
         {
-            "event": "register_hub",
+            "event": "prepare",
             "source": SandboxProcessState.NEW,
-            "dest": SandboxProcessState.HUB_REGISTERED,
+            "dest": SandboxProcessState.PREPARING,
         },
         {
             "event": "spawn_child",
-            "source": SandboxProcessState.HUB_REGISTERED,
+            "source": SandboxProcessState.PREPARING,
             "dest": SandboxProcessState.SPAWNED,
         },
         {
@@ -615,7 +511,7 @@ class SandboxProcessLifecycle:
         },
         {
             "event": "fail",
-            "source": SandboxProcessState.HUB_REGISTERED,
+            "source": SandboxProcessState.PREPARING,
             "dest": SandboxProcessState.FAILED,
         },
         {
@@ -645,7 +541,7 @@ class SandboxProcessLifecycle:
         },
         {
             "event": "close",
-            "source": SandboxProcessState.HUB_REGISTERED,
+            "source": SandboxProcessState.PREPARING,
             "dest": SandboxProcessState.CLOSING,
         },
         {
@@ -703,8 +599,8 @@ class SandboxProcessLifecycle:
                 f"event={event!r} state={self.state.value!r}"
             )
 
-    def register_hub(self) -> None:
-        self._trigger("register_hub")
+    def prepare(self) -> None:
+        self._trigger("prepare")
 
     def spawn_child(self) -> None:
         self._trigger("spawn_child")
@@ -896,7 +792,6 @@ class SandboxLaunchConfig:
     private_root: Path
     security_config: SecurityConfig
     runtime_identity: str
-    zmq_hub: IZmqHub
     host_environment: HostExecutionSnapshot
     context_id: ContextId
     run_id: RunId | None
@@ -906,7 +801,6 @@ class SandboxLaunchConfig:
     venv_python: Path | None = None
     python_runtime_source: Callable[[], Awaitable[PythonRuntimeSource]] | None = None
     silence_timeout: float = 30.0
-    high_water_mark: int = 1000
     builtin_module_specs: tuple[BuiltinModuleSpec | dict[str, Any], ...] = field(
         default_factory=tuple
     )  # Type-boundary rationale: builtin tool bootstrap specs cross process boundary as JSON dicts
@@ -930,11 +824,9 @@ class SandboxLaunchConfig:
     task_session_controlled_routes: tuple[TaskSessionControlledEgressRoute, ...] = ()
     process_home_registry: ProcessHomeRegistry | None = None
     filesystem_sources: FilesystemSourceRegistry | None = None
-    filesystem_views: NativeFilesystemViews | None = None
     filesystem_ownership: tuple[PermissionRequirement, ...] = ()
     filesystem_bindings: tuple[PlannedFilesystemBinding, ...] = ()
     runtime_ipc_profile: Callable[[Path], CompiledRunSandboxProfile] | None = None
-    execution_context_builder: NativeExecutionContextBuilder | None = None
     task_egress_upstream_proxy: TaskEgressUpstreamProxy | None = None
     # Pre-booted interpreters a Seatbelt launch may bind instead of starting one.
     spare_processes: SpareSandboxProcesses | None = None
@@ -986,20 +878,22 @@ class SandboxLaunchConfig:
         )
 
 
+# How often a stopped sandbox process is asked whether it runs again.
+_STOPPED_PROCESS_POLL_SECONDS = 0.05
+
+
 class SandboxProcess:
-    """Manages one sandboxed Python subprocess via ZMQ DEALER/ROUTER + PUSH/PULL.
+    """Manages one sandboxed Python subprocess over the socketpair it inherits.
 
-    The subprocess uses a DEALER (identity=runtime_identity) to receive commands
-    from the kernel ZMQHub's ROUTER, and a PUSH to send events to the hub's PULL.
-    The hub owns the two permanent kernel-side sockets; this class owns only
-    the subprocess handle and per-run state.
+    This class owns the subprocess handle, the Host's end of its channel and
+    the per-run state.
 
-    ``runtime_identity`` is which boot this is -- the transport/hub-registration
-    and runtime-artifact-naming identity -- not necessarily the owning Task's
+    ``runtime_identity`` is which boot this is -- the runtime-artifact-naming
+    identity -- not necessarily the owning Task's
     identity. It is `str(task_id)` for an ordinary Task attempt, and a distinct
     synthetic identity (e.g. `code-<operation_id>`) for a nested Code Resource
-    run that must not collide with the Task's own live registration, hub
-    identity, or process-home lease.
+    run that must not collide with the Task's own artifacts or process-home
+    lease.
 
     Lifecycle:
         sandbox = SandboxProcess(
@@ -1013,15 +907,15 @@ class SandboxProcess:
                 context_id=context_id,
                 run_id=run_id,
                 runtime_identity=runtime_identity,
-                zmq_hub=hub,
             )
         )
         await sandbox.start()
         ...
-        result = await sandbox.exec_step(
-            step_id=step_id,
-            step_index=step_index,
+        result = await sandbox.run_code(
+            submission=submission,
             canonical_code=code,
+            code_preparation=preparation,
+            context=context,
         )
         ...
         await sandbox.aclose()
@@ -1048,7 +942,6 @@ class SandboxProcess:
         self._process_home_registry = launch.process_home_registry
         self._process_home_lease: ProcessHomeLease | None = None
         self._filesystem_sources = launch.filesystem_sources
-        self._filesystem_views = launch.filesystem_views
         self._filesystem_ownership = launch.filesystem_ownership
         self._runtime_ipc_profile = launch.runtime_ipc_profile
         self._filesystem_planned_bindings = launch.filesystem_bindings
@@ -1056,7 +949,6 @@ class SandboxProcess:
         self._native_filesystem_bindings: tuple[NativeFilesystemBinding, ...] = ()
         self._filesystem_denial_masks: tuple[NativeFilesystemDenialMask, ...] = ()
         self._filesystem_launch_lease: NativeFilesystemLaunchLease | None = None
-        self._execution_context_builder = launch.execution_context_builder
         self._filesystem_view: HeldFilesystemView | None = None
         self._bootstrap_view: BootstrapViewObservation | None = None
         self._filesystem_anchors: list[HeldDirectoryAnchor | HeldFileAnchor] = []
@@ -1067,14 +959,21 @@ class SandboxProcess:
         self._handle_classes = launch.handle_classes
         self._exec_trace_context: str | None = None
         self._exec_canonical_code: str | None = None
+        self._exec_submission: SandboxSubmission | None = None
+        # CodeRuns running at once, each named by its submission token.
+        self._code_run_submissions: dict[str, SandboxSubmission] = {}
+        self._code_run_futures: dict[str, asyncio.Future[SandboxCodeRunResult]] = {}
+        # The host calls each running CodeRun made, which its end follows.
+        self._code_run_syscalls: dict[str, set[asyncio.Task[None]]] = {}
+        self._code_run_ends: dict[str, anyio.Event] = {}
+        self._code_run_aborts: dict[str, SyscallHandlerStepAbort] = {}
         self._timezone_name: str | None = launch.timezone_name
         self._venv_python: Path | None = launch.venv_python or find_venv_python(
             launch.environment_root
         )
         self._python_runtime_source = launch.python_runtime_source
         self._silence_timeout = launch.silence_timeout
-        self._high_water_mark = launch.high_water_mark
-        self._hub: IZmqHub = launch.zmq_hub
+        self._channel: SandboxChannel | None = None
         self._builtin_module_specs: tuple[BuiltinModuleSpec, ...] = (
             parse_builtin_module_specs(launch.builtin_module_specs)
         )
@@ -1118,7 +1017,6 @@ class SandboxProcess:
             else SharedBlobStore(journal_directory=journal_directory)
         )
         self._allocation_domain_retired = False
-        self._ipc_capability: str | None = None
         runtime_profile = self._sandbox_profile or SandboxProfile(profile_id="default")
         if self._runtime_ipc_profile is not None:
             prepared = self._runtime_ipc_profile(journal_directory)
@@ -1153,12 +1051,6 @@ class SandboxProcess:
         # The script the last launch command names, read when its child exits
         # before exporting its view.
         self._bootstrap_script: Path | None = None
-        self._write_lock: asyncio.Lock = asyncio.Lock()
-        # Pending exec: resolved when exec_result arrives
-        self._pending_exec: (  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-            asyncio.Future[SandboxStepOutcome] | None
-        ) = None
-        # on_syscall is set by _Runner before exec_step
         self._on_syscall: OnSyscallCallback | None = None
         # Pending one-shot responses keyed by a unique seq string.
         self._pending_responses: dict[
@@ -1168,24 +1060,22 @@ class SandboxProcess:
         # In-flight _handle_syscall tasks — cancelled on close to prevent leaks
         self._syscall_tasks: set[asyncio.Task[None]] = set()
         self._execution_sequence_tasks: dict[int, asyncio.Task[None]] = {}
-        # The sandbox peer does not repeat the Step deadline on its terminal
-        # message.  Keep the host-side deadline available to the IPC reader
-        # while it drains causally earlier execution messages.
-        self._exec_deadline_at: float | None = None
         self._closing: bool = False
         self._close_finished: asyncio.Event = asyncio.Event()
         self._patch_config_path: Path | None = None
         self._pending_operation_ids: set[str] = set()
+        # Set when the sandbox code awaiting a wait-only syscall stops waiting.
+        self._abandoned_waits: dict[str, anyio.Event] = {}
         # Lock to prevent concurrent exec_step calls
         self._exec_lock: asyncio.Lock = asyncio.Lock()
         self._stderr_logger_task: asyncio.Task[None] | None = None
         self._exit_watcher_task: asyncio.Task[None] | None = None
-        self._handshake_tasks: tuple[asyncio.Task[Any], ...] = ()
+        self._handshake_exit_task: asyncio.Task[int | None] | None = None
         self._expected_process_exit_reason: str | None = None
         self._startup_profile = SandboxStartProfile()
         self._pending_terminal_logs: list[
             dict[str, Any]
-        ] = []  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+        ] = []  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
         self._stderr_lines: list[str] = []
         self._boot_spawn_status = SandboxSpawnStatus.NOT_STARTED
         self._boot_handshake_status = SandboxHandshakeStatus.NOT_STARTED
@@ -1225,8 +1115,6 @@ class SandboxProcess:
             python_runtime_source=python_runtime_source,
             workdir=self._workdir,
             chdir=self._workdir,
-            cmd_addr=self._hub.cmd_addr,
-            evt_addr=self._hub.evt_addr,
             runtime_identity=self._runtime_identity,
             runtime_artifacts_root=self._runtime_artifacts_root,
             process_boundary=process_boundary,
@@ -1268,7 +1156,6 @@ class SandboxProcess:
             shared_blob_journal_directory=self._namespace_ipc_store.journal_directory,
             security_config=self._config,
             compute_ceilings=self._compute_ceilings,
-            high_water_mark=self._high_water_mark,
             builtin_module_specs=self._builtin_module_specs,
             top_level_tool_specs=self._top_level_tool_specs,
             sandbox_ctx_setter_spec=self._sandbox_ctx_setter_spec,
@@ -1333,20 +1220,10 @@ class SandboxProcess:
                 "process.py:SandboxProcess._make_sandbox_env: process boundary "
                 f"missing for task_id={self._runtime_identity!r}"
             )
-        if self._ipc_capability is None:
-            raise RuntimeError(
-                "Sandbox peer registration must precede environment composition"
-            )
-        patch_config = {
-            **self._make_patch_config(),
-            "ipc_capability": self._ipc_capability,
-        }
-        patch_config_path = self._write_patch_config_file(patch_config)
+        patch_config_path = self._write_patch_config_file(self._make_patch_config())
         return build_sandbox_env(
             host_environment=self._host_environment,
             host_execution=self._config.host_execution,
-            cmd_addr=self._hub.cmd_addr,
-            evt_addr=self._hub.evt_addr,
             patch_config_path=patch_config_path,
             runtime_identity=self._runtime_identity,
             blob_namespace=self._namespace_ipc_store.namespace,
@@ -1509,7 +1386,7 @@ class SandboxProcess:
             task_id=self._runtime_identity,
             backend=boundary.kind.value if boundary is not None else "unknown",
             lifecycle_state=self._lifecycle.state,
-            expected_condition="ROUTER receives one ZMQ CONNECTED before the deadline",
+            expected_condition="the sandbox process connects before the deadline",
             observed_condition=observed_condition,
             connection_deadline_seconds=self._silence_timeout,
             cleanup_deadline_seconds=_SANDBOX_CLEANUP_DEADLINE_S,
@@ -1537,10 +1414,6 @@ class SandboxProcess:
             "sandbox.bootstrap_entry_ms": profile.bootstrap_entry_ms,
             "sandbox.pre_main_ms": profile.pre_main_ms,
             "sandbox.module_import_ms": profile.module_import_ms,
-            "sandbox.zmq_init_ms": profile.zmq_init_ms,
-            "sandbox.dealer_connect_ms": profile.dealer_connect_ms,
-            "sandbox.connected_send_ms": profile.connected_send_ms,
-            "sandbox.ready_send_ms": profile.ready_send_ms,
             "sandbox.ready_wait_ms": profile.ready_wait_ms,
         }
         if self._run_id is not None:
@@ -1640,19 +1513,8 @@ class SandboxProcess:
         self._reset_boot_state()
         spawn_attempted = [False]
 
-        # Lazily ensure the hub is started (binds ROUTER + PULL, starts reader task).
-        await self._hub.ensure_started()
-        logger.debug(
-            f"[sandbox] hub connected, registering handler task_id={self._runtime_identity}"
-        )
-
-        # Register this task_id with the hub before spawning so the reader task
-        # can dispatch CONNECTED and subsequent events to _dispatch_message.
         self._namespace_ipc_store.prepare()
-        self._ipc_capability = self._hub.register(
-            self._runtime_identity, self._dispatch_message
-        ).token
-        self._lifecycle.register_hub()
+        self._lifecycle.prepare()
         ownership = _UnfinishedBootOwnership()
         boot_scope = anyio.CancelScope()
         watch_task: asyncio.Task[None] | None = None
@@ -1725,29 +1587,24 @@ class SandboxProcess:
             name="sandbox-stderr-logger",
             context=contextvars.Context(),
         )
-        connection_task = loop.create_task(
-            self._hub.await_connected(self._runtime_identity, timeout=0),
-            name="sandbox-handshake-connected",
-        )
-        ready_task = loop.create_task(
-            self._hub.await_ready(self._runtime_identity, timeout=0),
-            name="sandbox-handshake-ready",
-        )
+        channel = self._channel
+        if channel is None:
+            raise RuntimeError("A spawned sandbox process requires its channel")
         exit_task = loop.create_task(
             proc.wait(),
             name="sandbox-handshake-exit",
         )
         # Owned by the instance, not by this frame: a close entered from
-        # anywhere cancels them through the one path that cancels every
+        # anywhere cancels it through the one path that cancels every
         # other task this process owns.
-        self._handshake_tasks = (connection_task, ready_task, exit_task)
+        self._handshake_exit_task = exit_task
         self._lifecycle.await_connected()
         self._boot_handshake_status = SandboxHandshakeStatus.AWAITING_CONNECTION
         self._write_boot_state()
         timeout = self._silence_timeout if self._silence_timeout > 0 else None
         if timeout is None:
             logger.warning(
-                "[sandbox] ZMQ handshake timeout is disabled "
+                "[sandbox] handshake timeout is disabled "
                 f"(sandbox_silence_timeout={self._silence_timeout!r}); will wait "
                 f"indefinitely for CONNECTED task_id={self._runtime_identity}"
             )
@@ -1758,10 +1615,10 @@ class SandboxProcess:
         boot_deadline = None if timeout is None else time.monotonic() + timeout
 
         connection_payload, connected_wait_ms = await self._await_boot_connected(
-            connection_task, exit_task, boot_deadline
+            channel.connected, exit_task, boot_deadline
         )
         ready_payload = await self._await_boot_ready(
-            ready_task, exit_task, boot_deadline
+            channel.ready, exit_task, boot_deadline
         )
         if not ownership.claim_completion():
             self._cancel_unfinished_boot(
@@ -1835,9 +1692,9 @@ class SandboxProcess:
 
     async def _wait_boot_or_host_stop[T](
         self,
-        tasks: list[asyncio.Task[T]],
+        tasks: list[asyncio.Future[T]],
         boot_deadline: float | None,
-    ) -> tuple[set[asyncio.Task[T]], set[asyncio.Task[T]], bool]:
+    ) -> tuple[set[asyncio.Future[T]], set[asyncio.Future[T]], bool]:
         """Race the boot tasks against the bound host stop.
 
         The stop wait uses the boot deadline that is already in force. A stop
@@ -1846,7 +1703,7 @@ class SandboxProcess:
         """
 
         stop_task: asyncio.Task[bool] | None = None
-        waiting: list[asyncio.Task[T] | asyncio.Task[bool]] = list(tasks)
+        waiting: list[asyncio.Future[T] | asyncio.Task[bool]] = list(tasks)
         if provider_stop_bound():
             remaining = _remaining_boot_timeout(boot_deadline)
             # A zero window cannot see a later mark. Treating that immediate
@@ -1912,16 +1769,18 @@ class SandboxProcess:
             )
             await self._egress_server.start()
 
+    def publication_view(self) -> tuple[HeldFilesystemView, SandboxProfile]:
+        """Return this process's retained native file view and launch storage policy."""
+        view = self._filesystem_view
+        profile = self._sandbox_profile
+        if view is None or profile is None:
+            raise PermissionError("The managed process has no live publication view")
+        return view, profile
+
     async def _acquire_filesystem_bindings(self) -> None:
         if self._filesystem_launch_lease is not None:
             self._filesystem_launch_lease.require_current()
             return
-        if (
-            self._filesystem_views is not None
-            and self._run_id is not None
-            and self._execution_context_builder is None
-        ):
-            raise RuntimeError("Native view requires its bound execution context")
         process_home_lease = await self._acquire_process_home()
         sources = self._filesystem_sources
         profile = self._sandbox_profile
@@ -2040,8 +1899,6 @@ class SandboxProcess:
             build_sandbox_env(
                 host_environment=self._host_environment,
                 host_execution=self._config.host_execution,
-                cmd_addr=self._hub.cmd_addr,
-                evt_addr=self._hub.evt_addr,
                 patch_config_path=Path("/dev/null"),
                 runtime_identity="",
                 blob_namespace="",
@@ -2059,10 +1916,9 @@ class SandboxProcess:
     ) -> None:
         """Wait for the child's exported view, or for the child to exit first.
 
-        The export end is the child's standard output, so the channel's end of
-        stream follows every process holding that descriptor, not the child.
-        A close that kills the child while this wait is pending ends it through
-        the child's own exit.
+        Until the child runs, its launchers hold the channel too, so its end of
+        stream may come later than the child's exit. A close that kills the
+        child while this wait is pending ends it through the child's own exit.
         """
 
         async with anyio.create_task_group() as group:
@@ -2229,46 +2085,37 @@ class SandboxProcess:
                 )
             )
             try:
-                if self._run_id is not None:
+                if isinstance(observation.platform_view, LinuxNamespaceView):
+                    # A native CodeRun reads its directories through this
+                    # namespace; the source is sealed before ACK and held
+                    # for each CodeRun from its start to its end.
                     await to_thread.run_sync(
                         partial(
-                            view.seal_source_owner,
+                            view.seal_code_run_sources,
                             owner_loop=asyncio.get_running_loop(),
                             context_id=self._context_id,
-                            run_id=self._run_id,
                             namespace_owner=process_home_lease,
                         )
                     )
                 acknowledge_bootstrap_view(receiver, observation)
-                if self._filesystem_views is not None and self._run_id is not None:
-                    try:
-                        self._filesystem_views.publish(
-                            sources.instance_id,
-                            self._context_id,
-                            self._run_id,
-                            view,
-                            self._execution_context_builder,
-                        )
-                    except PermissionError:
-                        if process_identity_still_alive(observation.spawn):
-                            raise
-                        # The spawn ended after its acknowledged export. Its
-                        # view is never published; the handshake's exit watcher
-                        # reports the boot exit like any exit before CONNECTED.
-                        await view.aclose()
-                        return self._bootstrap
+                self._channel = await SandboxChannel.open(
+                    receiver,
+                    on_message=self._dispatch_message,
+                    on_end=self._end_unreachable_process,
+                )
             except BaseException:
                 await view.aclose()
                 raise
             self._filesystem_view = view
         finally:
             sender.close()
-            receiver.close()
+            if self._channel is None:
+                receiver.close()
         return self._bootstrap
 
     async def _await_boot_connected(
         self,
-        connection_task: asyncio.Task[_SandboxBootPayload],
+        connection_task: asyncio.Future[_SandboxBootPayload],
         exit_task: asyncio.Task[int | None],
         boot_deadline: float | None,
     ) -> tuple[_SandboxBootPayload, float]:
@@ -2283,7 +2130,9 @@ class SandboxProcess:
             # The stop won before CONNECTED. This is not a transport timeout,
             # and the owner close reaps the child the boot already spawned.
             self._cancel_unfinished_boot(
-                observed_condition=("shared host stop marked before ROUTER CONNECTED")
+                observed_condition=(
+                    "shared host stop marked before the sandbox connected"
+                )
             )
         if not done:
             stderr_snippet = await self._stop_stderr_logger_and_read()
@@ -2295,7 +2144,7 @@ class SandboxProcess:
                     f"{self._silence_timeout}s"
                 ),
                 observed_condition=(
-                    "transport deadline expired before ROUTER CONNECTED "
+                    "the deadline expired before the sandbox connected "
                     "while child remained alive"
                 ),
                 bounded_stderr=stderr_snippet or None,
@@ -2314,7 +2163,7 @@ class SandboxProcess:
             self._record_boot_error(
                 code=SandboxBootErrorCode.EXITED_BEFORE_CONNECTION,
                 reason=f"Sandbox subprocess exited before CONNECTED with rc={returncode}",
-                observed_condition="child process exited before ROUTER CONNECTED",
+                observed_condition="child process exited before it connected",
                 bounded_stderr=stderr_snippet or None,
                 child_returncode=returncode,
             )
@@ -2324,7 +2173,7 @@ class SandboxProcess:
                     f"stderr: {stderr_snippet or '(empty)'}"
                 )
             raise SandboxCrashError(
-                f"Sandbox subprocess exited before ZMQ handshake (rc={returncode})\n"
+                f"Sandbox subprocess exited before it connected (rc={returncode})\n"
                 f"stderr: {stderr_snippet or '(empty)'}",
                 returncode=returncode,
             )
@@ -2348,7 +2197,7 @@ class SandboxProcess:
 
     async def _await_boot_ready(
         self,
-        ready_task: asyncio.Task[_SandboxBootPayload],
+        ready_task: asyncio.Future[_SandboxBootPayload],
         exit_task: asyncio.Task[int | None],
         boot_deadline: float | None,
     ) -> _SandboxBootPayload:
@@ -2361,7 +2210,7 @@ class SandboxProcess:
         if exit_task not in ready_done and ready_task not in ready_done and stop_won:
             self._cancel_unfinished_boot(
                 observed_condition=(
-                    "shared host stop marked after ROUTER CONNECTED "
+                    "shared host stop marked after the sandbox connected "
                     "and before sandbox_ready"
                 )
             )
@@ -2375,7 +2224,7 @@ class SandboxProcess:
                     f"{self._silence_timeout}s"
                 ),
                 observed_condition=(
-                    "ROUTER CONNECTED was received but sandbox_ready was not "
+                    "the sandbox connected but sandbox_ready was not "
                     "received before the shared boot deadline while child "
                     "remained alive"
                 ),
@@ -2397,7 +2246,7 @@ class SandboxProcess:
                     f"sandbox_ready with rc={returncode}"
                 ),
                 observed_condition=(
-                    "ROUTER CONNECTED was received before child process exit, "
+                    "the sandbox connected before its process exited, "
                     "but sandbox_ready was not received"
                 ),
                 bounded_stderr=stderr_snippet or None,
@@ -2426,7 +2275,7 @@ class SandboxProcess:
         boot_started_at_ns: int,
     ) -> None:
         self._record_landlock_outcome(ready_payload)
-        self._handshake_tasks = ()
+        self._handshake_exit_task = None
         self._boot_handshake_status = SandboxHandshakeStatus.CONNECTED
         self._write_boot_state()
         logger.debug(f"[sandbox] ready task_id={self._runtime_identity} pid={self.pid}")
@@ -2443,10 +2292,6 @@ class SandboxProcess:
             bootstrap_entry_ms=float(connection_payload.get("bootstrap_entry_ms", 0.0)),
             pre_main_ms=float(connection_payload.get("pre_main_ms", 0.0)),
             module_import_ms=float(connection_payload.get("module_import_ms", 0.0)),
-            zmq_init_ms=float(connection_payload.get("zmq_init_ms", 0.0)),
-            dealer_connect_ms=float(connection_payload.get("dealer_connect_ms", 0.0)),
-            connected_send_ms=float(connection_payload.get("connected_send_ms", 0.0)),
-            ready_send_ms=float(ready_payload.get("ready_send_ms", 0.0)),
             spawn_ms=spawn_ms,
             connected_wait_ms=connected_wait_ms,
             ready_wait_ms=self._boot_ready_wait_ms,
@@ -2477,7 +2322,7 @@ class SandboxProcess:
             else:
                 self._boot_handshake_status = SandboxHandshakeStatus.FAILED
                 error_code = SandboxBootErrorCode.RENDER_FAILED
-                observed = "sandbox boot failed before ROUTER CONNECTED"
+                observed = "sandbox boot failed before the sandbox connected"
             self._record_boot_error(
                 code=error_code,
                 reason=str(exc),
@@ -2516,40 +2361,43 @@ class SandboxProcess:
 
         Called from exec_step() on CancelledError to prevent orphan subprocesses
         when asyncio.wait_for() cancels the coroutine while user code is executing.
-        aclose() will later reap the process and release ZMQ sockets.
+        aclose() will later reap the process and release its channel.
         """
         if self._bootstrap is not None and self._bootstrap.is_alive:
             self._expected_process_exit_reason = reason
             self._bootstrap.kill()
 
+    def _end_unreachable_process(self) -> None:
+        """End a process whose channel closed, keeping its own exit status.
+
+        The kernel closes the channel when the process dies, after the death
+        handler wrote its core dump; the signal then changes nothing. A
+        process that closed its end alive can do no more work. Either way the
+        exit watcher reports the loss.
+
+        The signal goes to the sandbox's Python, not to a launcher around it:
+        bubblewrap reports that exit status only after the channel has ended.
+        """
+        view = self._bootstrap_view
+        if view is not None and view.sender != view.spawn:
+            kill_process_identity(view.sender)
+        elif self._bootstrap is not None and self._bootstrap.is_alive:
+            self._bootstrap.kill()
+
     def abandon_step_for_suspended_authorization(self) -> None:
-        """End the in-flight Step without delivering a syscall result.
+        """Stop the process without delivering a syscall result.
 
         Host stop suspended an authorization wait. The operation stays at its
-        recorded phase. A syscall result would finish that call, so the Step
+        recorded phase. A syscall result would finish that call, so the code
         observes a sandbox stop instead and the Host can release it.
         """
 
-        pending = self._pending_exec
-        if pending is not None and not pending.done():
-            pending.set_exception(
-                SandboxCrashError(
-                    "SandboxProcess: host stop suspended an authorization wait; "
-                    f"task_id={self._runtime_identity!r}"
-                )
-            )
         self.kill_process(reason="authorization_wait_suspended")
 
     def abort_current_step(self, error: SyscallHandlerStepAbort) -> None:
-        """End the in-flight Step with `error` and stop the subprocess.
+        """Stop the subprocess because a syscall handler ended its code."""
 
-        The exception is installed before the kill so the subsequent process
-        teardown, which only fails a pending exec that is still undecided,
-        cannot replace `error` with a generic crash.
-        """
-        pending = self._pending_exec
-        if pending is not None and not pending.done():
-            pending.set_exception(error)
+        del error
         self.kill_process(reason="step_aborted_by_syscall_handler")
 
     async def aclose(self) -> None:
@@ -2563,7 +2411,7 @@ class SandboxProcess:
         Shielded from cancellation so that proc.kill() always executes even
         when the caller is cancelled (e.g. asyncio.wait_for timeout). The shield
         is why the scope carries its own deadline: a caller cannot supply one
-        through it, and its immediate caller (PythonRuntimeActor teardown) is
+        through it, and its immediate caller (the resident code host's teardown) is
         shielded too.
         """
         logger.debug(
@@ -2640,21 +2488,8 @@ class SandboxProcess:
             returncode = await self._close_subprocess()
             if self._bootstrap is None or not self._bootstrap.is_alive:
                 if self._filesystem_view is not None:
-                    if (
-                        self._filesystem_views is not None
-                        and self._filesystem_sources is not None
-                        and self._run_id is not None
-                    ):
-                        self._filesystem_views.withdraw(
-                            self._filesystem_sources.instance_id,
-                            self._context_id,
-                            self._run_id,
-                            self._filesystem_view,
-                        )
                     await self._filesystem_view.aclose()
                     self._filesystem_view = None
-                    if self._filesystem_views is not None:
-                        await self._filesystem_views.settle_sources(self._context_id)
                 if self._bootstrap_view is not None:
                     closing_view = self._bootstrap_view
                     disposal = asyncio.get_running_loop().run_in_executor(
@@ -2716,7 +2551,7 @@ class SandboxProcess:
         expired. Unconfirmed child or dependency release remains a failed
         lifecycle; only confirmed release permits a fresh sandbox to start.
         """
-        self._unregister_hub()
+        self._close_channel()
         self._settle_pending_futures(
             returncode=returncode,
             stderr_snippet="",
@@ -2751,13 +2586,13 @@ class SandboxProcess:
             for t in (
                 self._stderr_logger_task,
                 self._exit_watcher_task,
-                *self._handshake_tasks,
+                self._handshake_exit_task,
             )
             if t is not None
         ]
         self._stderr_logger_task = None
         self._exit_watcher_task = None
-        self._handshake_tasks = ()
+        self._handshake_exit_task = None
         for task in bg_tasks:
             task.cancel()
 
@@ -2787,9 +2622,10 @@ class SandboxProcess:
         await asyncio.gather(*syscall_tasks, return_exceptions=True)
         self._syscall_tasks.difference_update(syscall_tasks)
 
-    def _unregister_hub(self) -> None:
-        if self._runtime_identity:
-            self._hub.unregister(self._runtime_identity)
+    def _close_channel(self) -> None:
+        channel, self._channel = self._channel, None
+        if channel is not None:
+            channel.close()
 
     def _cleanup_patch_config_file(self) -> None:
         patch_config_path = self._patch_config_path
@@ -2824,9 +2660,7 @@ class SandboxProcess:
             if not fut.done():
                 fut.set_exception(crash)
         self._pending_responses.clear()
-        if self._pending_exec is not None and not self._pending_exec.done():
-            self._pending_exec.set_exception(crash)
-        self._pending_exec = None
+        self.fail_running_code(crash)
 
     @property
     def pid(self) -> int | None:
@@ -2837,179 +2671,166 @@ class SandboxProcess:
 
     # ── exec_step / exec_block ─────────────────────────────────────────────────
 
-    async def exec_step(
-        self,
-        *,
-        step_id: StepId,
-        step_index: StepSeq,
-        canonical_code: str,
-        first_operation_ordinal: int,
-        deadline_at: OccurredAt,
-        kill_at: OccurredAt,
-    ) -> SandboxStepOutcome:
-        """Run one Agent-authored Step body, and hold it to a Step's own rules.
-
-        A thin wrapper over `exec_block` and deliberately not a rename of it:
-        a Step is not a block with a label, it is the one submission the
-        return-block condition governs, and a caller has to ask for that by calling this
-        operation rather than by setting a flag on the primitive.
-        """
-        return await self.exec_block(
-            submission=SandboxSubmission(
-                kind=SandboxSubmissionKind.AGENT_STEP,
-                token=SubmissionToken(str(step_id)),
-                ordinal=int(step_index),
-            ),
-            canonical_code=canonical_code,
-            first_operation_ordinal=first_operation_ordinal,
-            deadline_at=deadline_at,
-            kill_at=kill_at,
-        )
-
-    async def exec_block(
+    async def run_code(
         self,
         *,
         submission: SandboxSubmission,
         canonical_code: str,
-        first_operation_ordinal: int,
-        deadline_at: OccurredAt,
-        kill_at: OccurredAt,
-    ) -> SandboxStepOutcome:
-        """Run one canonical block: dispatch its syscalls, bound it, report it.
+        code_preparation: CodeRuntimePreparation,
+        context: CodeRunContextBinding,
+        file_limit: CodeRunFileLimit | None = None,
+    ) -> SandboxCodeRunResult:
+        """Start one CodeRun beside any already running and await its end.
 
-        `deadline_at` is when the sandbox stops the block's code by raising
-        into it. `kill_at` is when this process stops waiting for the block's
-        result and kills the subprocess: the bound for code that could not be
-        stopped.
+        `context` travels with the CodeRun's preparation and becomes `me`.
+        `file_limit` holds its file functions below what this process may do.
 
-        The primitive under every sandbox execution. It carries a submission
-        identity and no Step vocabulary, and it applies no structural condition
-        to the block it runs -- a check script and a Code Resource program
-        reach the sandbox through here and are not Step bodies.
+        No deadline bounds it: it ends when its code ends or when
+        `cancel_code` cancels it. A dead process ends it with
+        `SandboxCrashError`.
         """
-        logger.debug(
-            f"[sandbox.exec_block] kind={submission.kind.value} "
-            f"submission_token={submission.token} ordinal={submission.ordinal} "
-            f"code_len={len(canonical_code)}"
-        )
-        async with self._exec_lock:
-            spool_dir = step_output_root(self._runtime_artifacts_root)
-            make_directories(spool_dir)
-            spool_name = hashlib.sha256(
-                str(submission.token).encode("utf-8")
-            ).hexdigest()
-            spool_path = spool_dir / f"{spool_name}.txt"
-            spool_path.write_text("", encoding="utf-8")
-            prepare_ordinary_peer_ipc(spool_path)
-            # The spool is private runtime transport, not Agent workspace data.
-            # The child resolves this relative path against its runtime-artifact
-            # root carried by the bootstrap patch.
-            relative_spool = spool_path.relative_to(self._runtime_artifacts_root)
-            loop = asyncio.get_running_loop()
-            pending_exec: asyncio.Future[SandboxStepOutcome] = loop.create_future()
-            self._pending_exec = pending_exec
-            try:
-                # The block's result is awaited until the kill bound: a block
-                # stopped at its deadline reports after it.
-                self._exec_deadline_at = float(kill_at)
-                self._execution_sequence_tasks.clear()
 
-                # W3C traceparent for the host span dispatching this step, so sandbox
-                # syscalls emitted while executing it can be re-parented under the same
-                # trace on the way back (process_ipc.handle_syscall). It is retained
-                # because the exec_result arrives on the hub reader task, which does not
-                # inherit this step's span context (process_ipc.deserialize_result).
-                self._exec_trace_context = inject_trace_context()
-                # Retained for the same reason as the traceparent above: the
-                # exec_result arrives on the hub reader task, which holds neither
-                # this Step's span context nor the code it dispatched. REJECTION-
-                # CONTRACT-004's reference set is derived from that code where the
-                # failure is turned into a StepError (process_ipc.deserialize_result).
-                self._exec_canonical_code = canonical_code
-                remaining = max(0.0, float(kill_at) - time.time())
-                with anyio.fail_after(remaining):
-                    await self._send(
-                        {
-                            "type": "exec",
-                            # The submission's own identity. `submission_kind`
-                            # is what the sandbox reads to know whether the
-                            # block it is about to parse is a Step body; the
-                            # host knew by virtue of which operation was
-                            # called, and this is what stops that knowledge
-                            # being dropped at the process boundary.
-                            "submission_token": str(submission.token),
-                            "submission_kind": submission.kind.value,
-                            "seq": submission.ordinal,
-                            "code": canonical_code,
-                            "first_operation_ordinal": first_operation_ordinal,
-                            "deadline_at": float(deadline_at),
-                            "kill_at": float(kill_at),
-                            "task_id": self._runtime_identity,
-                            "trace_context": self._exec_trace_context,
-                            "text_output_spool": str(relative_spool),
-                        },
-                        deadline=LocalDeadline(anyio.current_time() + remaining),
-                    )
-                    logger.debug(
-                        f"[sandbox.exec_block] submission_token={submission.token} sent, awaiting result..."
-                    )
-                    result = await pending_exec
-            except TimeoutError as error:
-                self.kill_process(reason="exec_step_deadline_expired")
-                raise SandboxExecDeadlineExceeded(
-                    "SandboxProcess.exec_block: the block's code did not end "
-                    "before its kill bound; "
-                    f"task_id={self._runtime_identity!r} "
-                    f"submission_token={submission.token!r} "
-                    f"deadline_at={deadline_at!r} kill_at={kill_at!r}",
-                    text_output=spool_path.read_text(encoding="utf-8"),
-                ) from error
-            except SandboxCrashError as error:
-                cpu_ceiling_reason = _cpu_ceiling_crash_reason(
-                    returncode=error.returncode,
-                    ceilings=self._compute_ceilings,
-                    task_id=self._runtime_identity,
-                    submission_token=submission.token,
-                    step_timeout=self._config.step_timeout,
-                )
-                crash = (
-                    SandboxCrashError
-                    if cpu_ceiling_reason is None
-                    else SandboxComputeCeilingExceeded
-                )
-                raise crash(
-                    cpu_ceiling_reason
-                    if cpu_ceiling_reason is not None
-                    else str(error),
-                    returncode=error.returncode,
-                    signal=error.signal,
-                    text_output=spool_path.read_text(encoding="utf-8"),
-                ) from error
-            except asyncio.CancelledError:
-                logger.warning(
-                    f"[sandbox.exec_block] submission_token={submission.token} cancelled — killing subprocess task_id={self._runtime_identity}"
-                )
-                self.kill_process(reason="exec_step_cancelled")
-                raise
-            finally:
-                if self._pending_exec is pending_exec:
-                    self._pending_exec = None
-                _release_response_future(pending_exec)
-                spool_path.unlink(missing_ok=True)
-            attributed_result = _attribute_address_space_ceiling(
-                result,
-                ceilings=self._compute_ceilings,
-                task_id=self._runtime_identity,
-                submission_token=submission.token,
+        if submission.kind is not SandboxSubmissionKind.CODE_RESOURCE:
+            raise ValueError("run_code runs Code Resource submissions only")
+        token = str(submission.token)
+        if token in self._code_run_futures:
+            raise ValueError(f"CodeRun is already running: {token!r}")
+        future: asyncio.Future[SandboxCodeRunResult] = (
+            asyncio.get_running_loop().create_future()
+        )
+        preparation_uid = self._namespace_ipc_store.put(
+            dump_namespace({"preparation": code_preparation, "context": context})
+        )
+        self._code_run_submissions[token] = submission
+        self._code_run_futures[token] = future
+        self._code_run_syscalls[token] = set()
+        self._code_run_ends[token] = anyio.Event()
+        try:
+            await self._send(
+                {
+                    "type": CODE_RUN_START,
+                    "submission_token": token,
+                    "code": canonical_code,
+                    "preparation_shm_uid": preparation_uid,
+                    "trace_context": inject_trace_context(),
+                    "file_limit": None
+                    if file_limit is None
+                    else {
+                        **file_boundary_config(file_limit.profile),
+                        "reason": file_limit.reason,
+                    },
+                }
             )
-            _log_exec_result(submission.token, attributed_result)
-            return attributed_result
+            result = await asyncio.shield(future)
+            if result.file_writes and self._on_syscall is not None:
+                await self._on_syscall.record_resolved_writes(
+                    step_id=StepId(token),
+                    deadline_at=None,
+                    writes=result.file_writes,
+                )
+            abort = self._code_run_aborts.get(token)
+            if abort is not None:
+                return replace(result, exit=CodeRunExit.FAILED, detail=str(abort))
+            return self._attribute_address_space_ceiling(result)
+        finally:
+            self._code_run_aborts.pop(token, None)
+            self._code_run_submissions.pop(token, None)
+            self._code_run_futures.pop(token, None)
+            self._code_run_syscalls.pop(token, None)
+            self._code_run_ends.pop(token, None)
+            _release_response_future(future)
+            self._namespace_ipc_store.delete(preparation_uid)
+
+    def _attribute_address_space_ceiling(
+        self, result: SandboxCodeRunResult
+    ) -> SandboxCodeRunResult:
+        """Name the address-space ceiling on code whose allocation exceeded it.
+
+        The ceiling surfaces inside the process as an ordinary `MemoryError`,
+        so the failure says which configured ceiling the allocation met.
+        """
+
+        configured = self._compute_ceilings.rlimit_as_mb
+        if (
+            not configured
+            or result.exit is not CodeRunExit.FAILED
+            or result.exception_type != MemoryError.__name__
+        ):
+            return result
+        attribution = (
+            "The allocation exceeded the address-space ceiling; "
+            f"ceiling={_ADDRESS_SPACE_CEILING_KEY} "
+            f"configured_value={configured} unit=MiB"
+        )
+        detail = f"{result.detail}\n{attribution}" if result.detail else attribution
+        return replace(result, detail=detail)
+
+    def cpu_ceiling_crash(
+        self, returncode: int | None
+    ) -> SandboxComputeCeilingExceeded | None:
+        """Name the CPU ceiling when the kernel ended the process on it.
+
+        The process dies on SIGXCPU only when a CPU ceiling is installed, so
+        that exit status alone attributes the death to the ceiling.
+        """
+
+        configured = self._compute_ceilings.rlimit_cpu_seconds
+        if not configured or returncode not in CPU_CEILING_TERMINATION_RETURNCODES:
+            return None
+        return SandboxComputeCeilingExceeded(
+            "The code used up its CPU ceiling and the sandbox process was "
+            f"stopped; ceiling={_CPU_CEILING_KEY} configured_value={configured} "
+            "unit=seconds",
+            returncode=returncode,
+        )
+
+    async def abort_code(self, token: str, error: SyscallHandlerStepAbort) -> None:
+        """End the CodeRun whose call ended it, as a failure of that code alone."""
+
+        self._code_run_aborts[token] = error
+        await self.cancel_code(token)
+
+    async def cancel_code(self, token: str) -> None:
+        """Raise CancelledError inside one running CodeRun only."""
+
+        if token in self._code_run_futures:
+            await self._send({"type": CODE_RUN_CANCEL, "submission_token": token})
+
+    @contextmanager
+    def code_run_source(self, code_run_id: CodeRunId) -> Iterator[None]:
+        """Hold this process's constructor source for one CodeRun, start to end.
+
+        Only a Linux namespace view has one; elsewhere a retained directory
+        reads its Host pathname and nothing is held.
+        """
+        view = self._filesystem_view
+        sources = None if view is None else view.code_run_sources
+        if sources is None:
+            yield
+            return
+        with sources.held_for(code_run_id):
+            yield
+
+    def code_run_positions(self) -> dict[str, CodeRunStopPoint]:
+        """Where each running CodeRun was at the monitor's last record."""
+
+        return read_code_run_positions(Path(self._runtime_artifacts_root))
+
+    def code_run_loop_block(self) -> CodeRunLoopBlock | None:
+        """The CodeRun the monitor last saw holding the event loop, if any."""
+
+        return read_code_run_loop_block(Path(self._runtime_artifacts_root))
+
+    def fail_running_code(self, crash: BaseException) -> None:
+        for future in tuple(self._code_run_futures.values()):
+            if not future.done():
+                future.set_exception(crash)
 
     async def _send_and_wait(
         self, prefix: str, msg: dict[str, Any], timeout_s: float | None = None
     ) -> dict[
         str, Any
-    ]:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ]:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
         """Send a sequenced command and wait for its reply while the sandbox lives.
 
         Silence is not death. The exit watcher already fails every pending
@@ -3017,14 +2838,13 @@ class SandboxProcess:
         concluded death could only ever have expired on a running subprocess:
         it could not detect a death, only manufacture one. What the sandbox is
         doing during that silence is dispatching this very command inline on
-        its ZMQ reader loop, at a cost that scales with what the Agent
+        its reader loop, at a cost that scales with what the Agent
         accumulated -- a quantity no configured figure bounds.
 
         So the bound is an interval of tolerated silence, and reaching it asks
-        rather than concludes: an exited child is dead, a child whose peer
-        libzmq no longer routes to is unreachable, and a child that is running
-        and addressable is working. Only the caller's own budget ends the wait
-        for the third.
+        rather than concludes: an exited child is dead, a child the operating
+        system holds stopped is unreachable, and any other child is working.
+        Only the caller's own budget ends the wait for the third.
         """
         silence_interval_s = (
             timeout_s
@@ -3034,14 +2854,11 @@ class SandboxProcess:
         seq_key = f"{prefix}_{next(self._seq_counter)}"
         fut: asyncio.Future[dict[str, Any]] = (
             asyncio.get_running_loop().create_future()
-        )  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+        )  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
         self._pending_responses[seq_key] = fut
         silent_since = anyio.current_time()
         try:
-            await self._send(
-                {**msg, "_seq": seq_key},
-                deadline=create_local_deadline(silence_interval_s),
-            )
+            await self._send({**msg, "_seq": seq_key})
             while True:
                 with anyio.move_on_after(silence_interval_s):
                     return await asyncio.shield(fut)
@@ -3055,11 +2872,12 @@ class SandboxProcess:
             _release_response_future(fut)
 
     def _require_sandbox_reachable(self, *, prefix: str, silent_for_s: float) -> None:
-        """Raise unless the silent sandbox is still running and still routable.
+        """Raise unless the silent sandbox is still running.
 
         Returning is the statement that waiting longer is the right thing to
-        do. The kill below is the only one on this path, and it follows a
-        transport that reported the peer gone rather than a clock that ran out.
+        do. The kill below is the only one on this path, and it follows the
+        operating system reporting the process stopped, not a clock that ran
+        out.
         """
         bootstrap = self._bootstrap
         if bootstrap is None or not bootstrap.is_alive:
@@ -3072,16 +2890,8 @@ class SandboxProcess:
                 f"silent_for={silent_for_s:.1f}s",
                 returncode=returncode,
             )
-        try:
-            self._hub.probe_peer_addressable(self._runtime_identity)
-        except ZMQPeerUnreachable as unreachable:
-            self.kill_process(reason=f"{prefix}_peer_unreachable")
-            raise SandboxCrashError(
-                f"SandboxProcess._send_and_wait: operation={prefix!r} "
-                f"task_id={self._runtime_identity!r} the sandbox subprocess is running "
-                f"but its command channel no longer reaches it; pid={self.pid!r} "
-                f"silent_for={silent_for_s:.1f}s reason={unreachable}"
-            ) from unreachable
+        if self._process_is_stopped():
+            raise self._unreachable(prefix, silent_for_s=silent_for_s)
         logger.debug(
             f"[sandbox] operation={prefix!r} task_id={self._runtime_identity!r} is still "
             f"working: pid={self.pid!r} silent_for={silent_for_s:.1f}s"
@@ -3337,91 +3147,6 @@ class SandboxProcess:
         )
         return _validate_namespace_observation(normalized.get("observation"))
 
-    async def prepare_step_runtime(
-        self,
-        preparation: StepRuntimePreparation,
-    ) -> AgentDataPlaneNamespaceObservation:
-        """Install typed me and return the matching namespace observation."""
-
-        started_at = time.perf_counter()
-        logger.debug(
-            "SandboxProcess stage=prepare_step_runtime operation=send task_id={}",
-            self._runtime_identity,
-        )
-        payload = dump_namespace({"preparation": preparation})
-        preparation_shm_uid = self._namespace_ipc_store.put(payload)
-        try:
-            msg = await self._send_and_wait(
-                "prepare_step_runtime",
-                {
-                    "type": "prepare_step_runtime",
-                    "preparation_shm_uid": preparation_shm_uid,
-                },
-            )
-            normalized = _unwrap_control_response(
-                task_id=self._runtime_identity,
-                operation="prepare_step_runtime",
-                message=msg,
-                ok_type="prepare_step_runtime_ok",
-            )
-            observation = _validate_namespace_observation(normalized.get("observation"))
-            logger.debug(
-                "SandboxProcess stage=prepare_step_runtime outcome=ok task_id={} "
-                "elapsed_ms={:.1f}",
-                self._runtime_identity,
-                (time.perf_counter() - started_at) * 1000,
-            )
-            return observation
-        finally:
-            self._namespace_ipc_store.delete(preparation_shm_uid)
-
-    async def apply_handle_states(
-        self,
-        assignments: tuple[HandleStateAssignment, ...],
-    ) -> None:
-        """Set host-resolved states on every bound Handle each assignment names."""
-
-        msg = await self._send_and_wait(
-            "apply_handle_states",
-            {
-                "type": "apply_handle_states",
-                "assignments": [
-                    assignment.model_dump(mode="json") for assignment in assignments
-                ],
-            },
-        )
-        _unwrap_control_response(
-            task_id=self._runtime_identity,
-            operation="apply_handle_states",
-            message=msg,
-            ok_type="apply_handle_states_ok",
-        )
-
-    async def prepare_code_runtime(
-        self,
-        preparation: CodeRuntimePreparation,
-    ) -> None:
-        """Install one Code Resource's initial args without a Task binding."""
-
-        payload = dump_namespace({"preparation": preparation})
-        preparation_shm_uid = self._namespace_ipc_store.put(payload)
-        try:
-            msg = await self._send_and_wait(
-                "prepare_code_runtime",
-                {
-                    "type": "prepare_code_runtime",
-                    "preparation_shm_uid": preparation_shm_uid,
-                },
-            )
-            _unwrap_control_response(
-                task_id=self._runtime_identity,
-                operation="prepare_code_runtime",
-                message=msg,
-                ok_type="prepare_code_runtime_ok",
-            )
-        finally:
-            self._namespace_ipc_store.delete(preparation_shm_uid)
-
     def track_sandbox_blob(
         self,
         uid: str,
@@ -3440,15 +3165,6 @@ class SandboxProcess:
             request_id=request_id,
             purpose=BlobPurpose(purpose),
         )
-
-    async def consume_python_value_transfer(self, uid: str) -> PythonValueGraph:
-        consume = partial(
-            self._namespace_ipc_store.consume_python_value,
-            uid,
-            expected_purpose=BlobPurpose.PYTHON_VALUE_TRANSFER,
-            runtime_identity=self._runtime_identity,
-        )
-        return await to_thread.run_sync(consume)
 
     def bind_python_value_repository(
         self,
@@ -3477,6 +3193,7 @@ class SandboxProcess:
         reference_fields = frozenset(raw_reference)
         if reference_fields not in {
             frozenset({"python_value_id"}),
+            frozenset({"python_value_id", "digest"}),
             frozenset({"handle_type", "identity"}),
             frozenset({"handle_type", "identity", "owner_context_id", "owner_run_id"}),
         }:
@@ -3557,7 +3274,7 @@ class SandboxProcess:
 
     def _dispatch_message(
         self, msg: dict[str, Any]
-    ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
         """Route a decoded message dict to the appropriate pending future or task."""
         dispatch_message(self, msg)
 
@@ -3573,9 +3290,6 @@ class SandboxProcess:
         """
         await stderr_logger(self)
 
-    # Event dispatching is handled by the ZMQHub's single reader task,
-    # which calls _dispatch_message() directly via the registered handler.
-
     async def _exit_watcher(self) -> None:
         """Crash all pending futures immediately when the subprocess exits unexpectedly.
 
@@ -3585,17 +3299,47 @@ class SandboxProcess:
 
     async def _handle_syscall(
         self, msg: dict[str, Any]
-    ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-        await handle_syscall(self, msg)
+    ) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
+        await handle_syscall(self, msg, submission=self._exec_submission)
 
-    # ── Send to subprocess via ZMQHub ROUTER ──────────────────────────────────
+    # ── Send to subprocess ─────────────────────────────────────────────────────
+
+    def _process_is_stopped(self) -> bool:
+        """Whether the operating system holds the sandbox's Python stopped."""
+
+        view = self._bootstrap_view
+        return view is not None and process_identity_is_stopped(view.sender)
+
+    def _unreachable(
+        self, operation: str, *, silent_for_s: float
+    ) -> SandboxUnreachable:
+        """End a process that stays stopped, and every CodeRun it held."""
+
+        self.kill_process(reason=f"{operation}_process_stopped")
+        unreachable = SandboxUnreachable(
+            f"SandboxProcess: operation={operation!r} "
+            f"task_id={self._runtime_identity!r} the sandbox subprocess exists but "
+            f"is stopped and answers nothing; pid={self.pid!r} "
+            f"silent_for={silent_for_s:.1f}s"
+        )
+        self.fail_running_code(unreachable)
+        return unreachable
+
+    async def _require_running_process(self, operation: str) -> None:
+        """Allow a stopped process the tolerated silence to continue in."""
+
+        if not self._process_is_stopped():
+            return
+        with anyio.move_on_after(self._silence_timeout):
+            while self._process_is_stopped():
+                await anyio.sleep(_STOPPED_PROCESS_POLL_SECONDS)
+            return
+        raise self._unreachable(operation, silent_for_s=self._silence_timeout)
 
     async def _send(
         self,
         msg: dict[str, Any],
-        *,
-        deadline: LocalDeadline,
-    ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
         # Every host-to-subprocess command funnels through here, so asking the
         # lifecycle once is the whole answer for all of them. A caller that
         # counted out its own timeout instead would only be correct while that
@@ -3612,15 +3356,23 @@ class SandboxProcess:
                 "expected=connected",
                 returncode=returncode,
             )
+        await self._require_running_process(str(msg.get("type")))
         try:
-            await send(self, msg, deadline=deadline)
-        except ZMQPeerUnreachable as unreachable:
-            # A departed peer is this subprocess's loss, not the channel's, and
-            # every caller of a sandbox command reads sandbox failures.
-            self.kill_process(reason="send_peer_unreachable")
-            raise SandboxCrashError(
-                "SandboxProcess._send: the sandbox subprocess is running but "
-                f"its command channel no longer reaches it; task_id={self._runtime_identity!r} "
-                f"message_type={msg.get('type')!r} pid={self.pid!r} "
-                f"reason={unreachable}"
-            ) from unreachable
+            send(self, msg)
+        except SandboxChannelClosed as closed:
+            self._end_unreachable_process()
+            returncode = await self._confirmed_returncode()
+            raise self.cpu_ceiling_crash(returncode) or SandboxCrashError(
+                "SandboxProcess._send: the sandbox subprocess ended before it "
+                f"could accept work; task_id={self._runtime_identity!r} "
+                f"message_type={msg.get('type')!r} returncode={returncode!r}",
+                returncode=returncode,
+            ) from closed
+
+    async def _confirmed_returncode(self) -> int | None:
+        if self._bootstrap is None:
+            return None
+        try:
+            return await self._bootstrap.wait()
+        except ProcessBrokerLost:
+            return None

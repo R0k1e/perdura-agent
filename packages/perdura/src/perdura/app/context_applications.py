@@ -22,8 +22,8 @@ from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import (
     ContextId,
     DashboardDescriptorId,
+    InferenceAddress,
     PluginName,
-    RunId,
 )
 
 
@@ -151,7 +151,7 @@ class _ApplicationRuntimeView(Protocol):
 
 class ContextApplicationConfigurations(Protocol):
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextState, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
 
     def runtime_for(
@@ -180,12 +180,14 @@ def project_context_applications(
     bindings: PluginPortBindingDirectory,
     context_id: ContextId,
     configuration: ResolvedContext,
-    run_id: RunId | None = None,
+    inference_id: InferenceAddress | None = None,
     owned_only: bool = False,
+    unavailable_reason: str | None = None,
 ) -> tuple[DashboardContextApplicationView, ...]:
     """Read the same effective binding as execution; register its exact UI grant.
 
     ``owned_only`` keeps the apps the Context owns, as the Apps center lists them.
+    ``unavailable_reason`` is the refusal a port call of these apps meets now.
     """
     views: list[DashboardContextApplicationView] = []
     for application in effective_context_applications(
@@ -200,7 +202,7 @@ def project_context_applications(
             instance_key=key,
             activation_message_id=binding.binding_message_id,
             context_id=context_id,
-            run_id=run_id,
+            inference_id=inference_id,
         )
         bindings.register_plugin_port_binding(grant)
         owner_path = quote(str(context_id), safe="")
@@ -210,7 +212,7 @@ def project_context_applications(
         views.append(
             DashboardContextApplicationView(
                 context_id=context_id,
-                run_id=run_id,
+                inference_id=inference_id,
                 id=application_descriptor_id(context_id, binding.name),
                 title=plugin_display_name(registration.plugin_name),
                 src=(
@@ -228,7 +230,7 @@ def project_context_applications(
                     token=grant.binding_id,
                     own_page=bool(command_app and command_app.page_files),
                 ),
-                unavailable_reason=None,
+                unavailable_reason=unavailable_reason,
             )
         )
     return tuple(views)

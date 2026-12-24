@@ -6,8 +6,7 @@ The Plugin declares this contribution against that name; the guide reads the
 tool call itself, never the publisher.
 
 The wait for an outstanding challenge is the session's own Handle: ``settle()`` returns the
-Handle whose completion is the session ending, and one ``WorkItemHandle.wait`` over it
-wakes the Run once.
+Handle whose completion is the session ending, and its readiness wakes the Run once.
 
 The status strings are compared as strings on purpose. A setup result reports
 members of ``IMSetupSessionState`` while an activation reports members of
@@ -43,7 +42,6 @@ from perdura.abi.tool.documentation_snapshot import (
     ToolDocsSnapshot,
     render_next_calls_guide,
 )
-from perdura.abi.tool.taught_passage import TaughtPassage
 from perdura.primitive.identities import PluginName
 
 # MBX-011/MBX-015: the completed/session_discovered branch does not name
@@ -53,19 +51,6 @@ from perdura.primitive.identities import PluginName
 # module tool that returns the Handle the Agent can then call that method on.
 _LIST_CONFIGURED_TARGET = "comms.list_configured"
 _SETTLE_TARGET = "IMSetupHandle.settle"
-_WORK_MODULE = "work"
-_WORK_CREATE_TARGET = f"{_WORK_MODULE}.create"
-# The passages of the outstanding-challenge guide that park on a WorkItem;
-# a run that withdraws work settles the Handle and suspends.
-_PARK_ON_A_WORK_ITEM = ", await item.wait(settled_handle) on a WorkItem you hold,"
-_CREATE_A_WORK_ITEM = (
-    " No open WorkItem exists yet to hold that wait: "
-    "create one first, naming this interaction as its ref."
-)
-SETUP_GUIDE_TAUGHT_PASSAGES = (
-    TaughtPassage(module=_WORK_MODULE, passage=_PARK_ON_A_WORK_ITEM),
-    TaughtPassage(module=_WORK_MODULE, passage=_CREATE_A_WORK_ITEM),
-)
 
 _ACTIVATION_STATUSES = frozenset({"completed", "session_discovered"})
 _OUTSTANDING_CHALLENGE_STATUSES = frozenset(
@@ -256,7 +241,6 @@ def declare_setup_guide_surface(
 
 
 __all__ = [
-    "SETUP_GUIDE_TAUGHT_PASSAGES",
     "build_setup_guide_contribution",
     "declare_setup_guide_surface",
     "im_setup_next_call_guide",

@@ -16,6 +16,7 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStatePartitionDescriptor,
     digest_partition_descriptors,
 )
+from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from perdura.primitive.identities import LogPosition
 
@@ -26,15 +27,30 @@ from .history_check import (
     record_rows_checked_on,
     rows_checked_through_on,
 )
+from .message_index import (
+    MESSAGE_CHANNEL_TABLE,
+    MESSAGE_CHANNEL_TABLE_SQL,
+    MESSAGE_INDEX_INDEX_SQL,
+    MESSAGE_INDEX_TABLE,
+    MESSAGE_INDEX_TABLE_SQL,
+    message_index_row,
+    write_message_index_on,
+)
 from .operation import run_on_connection_thread, shielded_rollback_after_failure
-from .payload_bytes import ADMISSION_WAIT_FRAME_TAGS
-from .projection import PROJECTION_TABLE, PROJECTION_TABLE_SQL
+from .prompt_sections import PROMPT_SECTION_TABLE, PROMPT_SECTION_TABLE_SQL
 from .receipt_work import (
     RECEIPT_BUCKET_TABLE,
     RECEIPT_BUCKET_TABLE_SQL,
     RECEIPT_WORK_TABLE,
     RECEIPT_WORK_TABLE_SQL,
     write_receipt_work_on,
+)
+from .record_payload import pack_record_payload
+from .work_terminal import (
+    WORK_TERMINAL_INDEX,
+    WORK_TERMINAL_INDEX_SQL,
+    WORK_TERMINAL_TABLE,
+    WORK_TERMINAL_TABLE_SQL,
 )
 
 CURRENT_MESSAGE_LOG_GENERATION = PERSISTENCE_FORMAT_REVISION
@@ -116,20 +132,7 @@ INDEX_SQL = {
 }
 
 NAMED_TIME_INDEX = "idx_message_log_name_time_seq"
-ADMISSION_WAIT_TIME_INDEX = "idx_message_log_admission_wait_time"
-# The frame tag identifies wait anchors without decompressing Step payloads in SQLite.
-_ADMISSION_WAIT_SQL_TAGS = ", ".join(
-    f"X'{tag.hex()}'" for tag in ADMISSION_WAIT_FRAME_TAGS
-)
-ADMISSION_WAIT_TIME_PREDICATE = (
-    f"name = 'step.started' AND substr(data_json, 1, 1) IN ({_ADMISSION_WAIT_SQL_TAGS})"
-)
 AUXILIARY_INDEX_SQL = {
-    ADMISSION_WAIT_TIME_INDEX: (
-        f"CREATE INDEX {ADMISSION_WAIT_TIME_INDEX} "
-        "ON message_log (name, occurred_at DESC, seq DESC) "
-        f"WHERE {ADMISSION_WAIT_TIME_PREDICATE}"
-    ),
     NAMED_TIME_INDEX: (
         "CREATE INDEX idx_message_log_name_time_seq "
         "ON message_log (name, occurred_at DESC, seq DESC)"
@@ -161,8 +164,11 @@ CURRENT_EXPECTED_TABLES = (
 )
 # The current revision is this table set. A raw file that carries the current
 # user_version and an older table layout is not this revision.
+# Every revision of the chain shares it: a step moves rows, never tables, and a
+# multi-step upgrade validates the copy once it reaches the target revision.
 _EXPECTED_TABLES_BY_GENERATION: dict[int, tuple[str, ...]] = {
-    CURRENT_MESSAGE_LOG_GENERATION: CURRENT_EXPECTED_TABLES,
+    generation: CURRENT_EXPECTED_TABLES
+    for generation in range(1, CURRENT_MESSAGE_LOG_GENERATION + 1)
 }
 
 
@@ -178,11 +184,16 @@ async def initialize_store(
         await connection.execute(ACTOR_STATE_ROOT_TABLE_SQL)
         await connection.execute(ACTOR_STATE_PARTITION_TABLE_SQL)
         await connection.execute(ACTOR_STATE_RECORD_TABLE_SQL)
-        if plan.scope is MessageScope.INSTANCE:
-            await connection.execute(PROJECTION_TABLE_SQL)
-        else:
+        if plan.scope is MessageScope.CONTEXT:
             await connection.execute(RECEIPT_WORK_TABLE_SQL)
             await connection.execute(RECEIPT_BUCKET_TABLE_SQL)
+            await connection.execute(PROMPT_SECTION_TABLE_SQL)
+            await connection.execute(WORK_TERMINAL_TABLE_SQL)
+            await connection.execute(WORK_TERMINAL_INDEX_SQL)
+            await connection.execute(MESSAGE_CHANNEL_TABLE_SQL)
+            await connection.execute(MESSAGE_INDEX_TABLE_SQL)
+            for statement in MESSAGE_INDEX_INDEX_SQL.values():
+                await connection.execute(statement)
         await connection.execute(HISTORY_CHECK_TABLE_SQL)
         for statement in (*INDEX_SQL.values(), *AUXILIARY_INDEX_SQL.values()):
             await connection.execute(statement)
@@ -250,18 +261,18 @@ async def initialize_auxiliary_storage(
                 )
             )
             if scope_row[0] == MessageScope.INSTANCE.value:
-                await connection.execute(
-                    PROJECTION_TABLE_SQL.replace(
-                        "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1
-                    )
-                )
+                await connection.execute("DROP TABLE IF EXISTS run_projection")
             else:
                 async with connection.execute(
                     "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
                     (RECEIPT_BUCKET_TABLE,),
                 ) as cursor:
                     had_buckets = await cursor.fetchone() is not None
-                for statement in (RECEIPT_WORK_TABLE_SQL, RECEIPT_BUCKET_TABLE_SQL):
+                for statement in (
+                    RECEIPT_WORK_TABLE_SQL,
+                    RECEIPT_BUCKET_TABLE_SQL,
+                    PROMPT_SECTION_TABLE_SQL,
+                ):
                     await connection.execute(
                         statement.replace(
                             "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1
@@ -348,8 +359,23 @@ async def _initialize_actor_state(
                     delta.partition.value,
                     str(record.record_key),
                     record.ordinal,
-                    str(record.payload_json),
+                    pack_record_payload(str(record.payload_json)),
                     str(record.payload_sha256),
+                ),
+            )
+        if delta.partition is ActorStatePartition.CONTEXT_MESSAGE:
+            await run_on_connection_thread(
+                connection,
+                partial(
+                    write_message_index_on,
+                    rows=tuple(
+                        message_index_row(
+                            record.ordinal,
+                            str(record.record_key),
+                            str(record.payload_json),
+                        )
+                        for record in delta.upserts
+                    ),
                 ),
             )
     descriptor_tuple = tuple(descriptors)
@@ -451,10 +477,29 @@ def _validate_store_on_connection(
             ),
         )
     auxiliary_tables = {
-        PROJECTION_TABLE: (PROJECTION_TABLE_SQL, MessageScope.INSTANCE),
+        # Derived rows an earlier release kept; opening the store drops them.
+        "run_projection": (
+            """
+            CREATE TABLE run_projection (
+                context_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                provisioning_message_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                payload_sha256 TEXT NOT NULL,
+                PRIMARY KEY (context_id, run_id)
+            )
+            """,
+            MessageScope.INSTANCE,
+        ),
         RECEIPT_WORK_TABLE: (RECEIPT_WORK_TABLE_SQL, MessageScope.CONTEXT),
         RECEIPT_BUCKET_TABLE: (RECEIPT_BUCKET_TABLE_SQL, MessageScope.CONTEXT),
         HISTORY_CHECK_TABLE: (HISTORY_CHECK_TABLE_SQL, None),
+        # What recorded requests said; unlike the rows above, nothing rebuilds it.
+        PROMPT_SECTION_TABLE: (PROMPT_SECTION_TABLE_SQL, MessageScope.CONTEXT),
+        WORK_TERMINAL_TABLE: (WORK_TERMINAL_TABLE_SQL, MessageScope.CONTEXT),
+        # Derived from the Message records; written with them.
+        MESSAGE_INDEX_TABLE: (MESSAGE_INDEX_TABLE_SQL, MessageScope.CONTEXT),
+        MESSAGE_CHANNEL_TABLE: (MESSAGE_CHANNEL_TABLE_SQL, MessageScope.CONTEXT),
         "receipt_step": (
             """
             CREATE TABLE receipt_step (
@@ -504,6 +549,43 @@ def _validate_store_on_connection(
                 actual_generation=actual_generation,
                 reason="derived_projection_schema_mismatch",
             )
+    if generation >= 6:
+        owner = connection.execute(
+            "SELECT scope FROM actor_state_root WHERE singleton = 1"
+        ).fetchone()
+        if owner is not None and owner[0] == MessageScope.CONTEXT.value:
+            indexes = connection.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
+                "AND tbl_name = ? AND sql IS NOT NULL",
+                (WORK_TERMINAL_TABLE,),
+            ).fetchall()
+            if WORK_TERMINAL_TABLE not in tables or (
+                tuple((name, _normalize_sql(sql)) for name, sql in indexes)
+                != ((WORK_TERMINAL_INDEX, _normalize_sql(WORK_TERMINAL_INDEX_SQL)),)
+            ):
+                _raise_legacy(
+                    path=path,
+                    tables=tables,
+                    actual_generation=actual_generation,
+                    reason="work_terminal_projection_schema_mismatch",
+                )
+            message_indexes = connection.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
+                "AND tbl_name = ? AND sql IS NOT NULL ORDER BY name",
+                (MESSAGE_INDEX_TABLE,),
+            ).fetchall()
+            if MESSAGE_INDEX_TABLE not in tables or {
+                str(name): _normalize_sql(sql) for name, sql in message_indexes
+            } != {
+                name: _normalize_sql(sql)
+                for name, sql in MESSAGE_INDEX_INDEX_SQL.items()
+            }:
+                _raise_legacy(
+                    path=path,
+                    tables=tables,
+                    actual_generation=actual_generation,
+                    reason="message_index_schema_mismatch",
+                )
     _validate_message_log_schema(
         connection,
         path=path,
@@ -830,8 +912,6 @@ __all__ = [
     "ACTOR_STATE_PARTITION_TABLE_SQL",
     "ACTOR_STATE_RECORD_TABLE_SQL",
     "ACTOR_STATE_ROOT_TABLE_SQL",
-    "ADMISSION_WAIT_TIME_INDEX",
-    "ADMISSION_WAIT_TIME_PREDICATE",
     "AUXILIARY_INDEX_SQL",
     "CURRENT_EXPECTED_TABLES",
     "CURRENT_MESSAGE_LOG_GENERATION",

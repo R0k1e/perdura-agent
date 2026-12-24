@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.communication_state import complete_communication
 from helpers.context_execution import responsible_descriptor
 from helpers.email_delivery import email_delivery_credentials
 from helpers.gateway_identity import NoGatewaySpecReads
@@ -26,7 +27,7 @@ from helpers.native_publication import NativePublication
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_communication import prepared_channel
 from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
+    CodeRunOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
@@ -116,7 +117,7 @@ from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.gateway.email_operation_port import (
@@ -371,7 +372,9 @@ class _DeliveryRuntime:
             if decision.failed is not None:
                 delivery = reduce_delivery_failed(delivery, decision.failed)
             if decision.abandoned is not None:
-                delivery = reduce_delivery_abandoned(delivery, decision.abandoned)
+                delivery = reduce_delivery_abandoned(
+                    delivery, decision.abandoned, at=self.command_time()
+                )
         else:
             raise AssertionError(f"unexpected delivery command; name={command.name!r}")
         self.state = self.state.model_copy(update={"delivery": delivery})
@@ -414,7 +417,7 @@ def _context_state(
         messages_per_run=0,
     ).state.model_copy(
         update=dict(
-            communication=CommunicationState(messages=(posted,)),
+            communication=complete_communication(messages=(posted,)),
             delivery=DeliveryState(deliveries=(record,)),
             resources=ResourceState(scope=ResourceScope.CONTEXT, records=resources),
         )
@@ -621,7 +624,7 @@ def _broadcast_state(second_endpoint: EndpointId) -> CommunicationState:
             for endpoint_id in (_session_endpoint(), second_endpoint)
         ),
     )
-    return CommunicationState(
+    return complete_communication(
         endpoints=endpoints,
         channels=(
             ChannelProjection(
@@ -1845,10 +1848,10 @@ async def test_run_local_qr_becomes_one_resource_while_content_only_falls_back(
 async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
     tmp_path: Path,
 ) -> None:
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
+    async with native_active_run(tmp_path) as (opened, context_id, _, claim):
         isolated = NativeRunOperationBoundary(tmp_path / "isolated-ports")
         projection = isolated.template.services.filesystem_projection.model_copy(
-            update={"context_id": context_id, "run_id": run_id}
+            update={"context_id": context_id, "run_id": None}
         )
         projection.workdir.mkdir(parents=True, exist_ok=True)
         qr_path = _write_run_local_qr(projection.workdir)
@@ -1859,14 +1862,14 @@ async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
             "files": [str(qr_path)],
         }
         operation_id = OperationId("send-qr")
-        origin = StepOperationOrigin(step_id=step_id)
+        origin = CodeRunOperationOrigin(claim_message_id=claim.claim_id)
         for name, payload in (
             (
                 RECORD_SYSCALL_REQUEST,
                 RecordSyscallRequest(
                     host_handle_source_operation_id=None,
                     context_id=context_id,
-                    run_id=run_id,
+                    run_id=None,
                     operation_id=operation_id,
                     origin=origin,
                     request=SyscallRequest(
@@ -1914,8 +1917,8 @@ async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
         executor = replace(
             isolated.template,
             context_id=context_id,
-            run_id=run_id,
-            step_id=step_id,
+            origin_run_id=None,
+            origin_step_id=None,
             operation_id=operation_id,
             operation_origin=origin,
             instance_root=tmp_path,
@@ -1943,7 +1946,7 @@ async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
         assert len(after_retry.resources.records) == 1
         posted = tuple(
             item
-            for item in after_retry.communication.messages
+            for item in after_retry.communication.all_messages()
             if item.channel_id == channel_id
             and item.sender_endpoint_id == context_endpoint_id(context_id)
         )

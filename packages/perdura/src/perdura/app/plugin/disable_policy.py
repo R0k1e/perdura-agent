@@ -6,6 +6,7 @@ from collections.abc import Iterable
 
 from perdura.abi.plugin.catalog import PluginArtifactLocation
 from perdura.app.plugin.catalog import ResolvedCatalogPackage
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.plugin_disable import (
     PluginDisableRefusalReason,
     PluginDisableRefused,
@@ -14,10 +15,10 @@ from perdura.primitive.identities import PluginName, PluginVersion
 
 
 def package_is_core(package: ResolvedCatalogPackage) -> bool:
-    """Only a Builtin's own declaration makes a plugin core."""
+    """Whether a Builtin is in the core set or declares itself core."""
 
     return package.artifact_location is PluginArtifactLocation.BUILTIN and (
-        package.manifest.core
+        package.name in CORE_PLUGINS or package.manifest.core
     )
 
 

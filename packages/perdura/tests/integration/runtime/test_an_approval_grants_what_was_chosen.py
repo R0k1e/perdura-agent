@@ -8,14 +8,22 @@ import pytest
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import (
     describe_context_progress,
+    latest_inference_phase,
     wait_for_context_state,
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    configure_local_provider,
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
+    EscalationKind,
     GrantExtent,
     stdin_digest,
 )
@@ -53,7 +61,7 @@ def host_files() -> Iterator[Path]:
 def _cards(state: ContextState) -> list[PostedCommunicationMessage]:
     return [
         message
-        for message in state.communication.messages
+        for message in state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
@@ -77,7 +85,7 @@ def _command(card: PostedCommunicationMessage) -> CommandAction:
 
 
 def _settled(state: ContextState) -> bool:
-    return bool(state.runs) and state.runs[-1].phase in SETTLED_RUN_PHASES
+    return latest_inference_phase(state) in SETTLED_RUN_PHASES
 
 
 async def _respond(
@@ -120,12 +128,12 @@ async def _cards_or_settled(host, context_id: str, count: int, what: str):
 async def test_allow_once_admits_that_command_and_the_next_one_asks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
 ) -> None:
-    program = f"""first = await shell.external(["/bin/echo", "one"], justification="Print the first word.", cwd={str(host_files)!r})
-one = await first.get()
-second = await shell.external(["/bin/echo", "two"], justification="Print the second word.", cwd={str(host_files)!r})
-two = await second.get()
+    program = f"""first = shell.external(["/bin/echo", "one"], justification="Print the first word.", cwd={str(host_files)!r})
+one = await first
+second = shell.external(["/bin/echo", "two"], justification="Print the second word.", cwd={str(host_files)!r})
+two = await second
 assert [one["stdout"], two["stdout"]] == ["one\\n", "two\\n"], (one, two)
-return
+{return_expression()}
 """
     async with scripted_inference(
         tmp_path / "instance",
@@ -161,7 +169,7 @@ return
                 predicate=_settled,
                 what="both commands to run",
             )
-            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
                 describe_context_progress(final)
             )
             assert len(_cards(final)) == 2
@@ -169,14 +177,14 @@ return
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed Agent runs one /bin/echo command outside the sandbox in two Steps; nothing is installed.",
+    reason="The fixed Agent runs one /bin/echo command outside the sandbox in two CodeRuns; nothing is installed.",
 )
 @pytest.mark.anyio
-async def test_a_command_allowed_once_asks_again_in_a_later_step(
+async def test_a_command_allowed_once_asks_again_in_a_later_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
 ) -> None:
-    program = f"""ran = await shell.external(["/bin/echo", "one"], justification="Print the word.", cwd={str(host_files)!r})
-assert (await ran.get())["stdout"] == "one\\n"
+    program = f"""ran = shell.external(["/bin/echo", "one"], justification="Print the word.", cwd={str(host_files)!r})
+assert (await ran)["stdout"] == "one\\n"
 """
     async with scripted_inference(
         tmp_path / "instance",
@@ -184,7 +192,7 @@ assert (await ran.get())["stdout"] == "one\\n"
         (
             execute_python_turn("Run the host command.", program),
             execute_python_turn("Run the same host command again.", program),
-            execute_python_turn("Done.", "return"),
+            execute_python_turn("Done.", return_expression()),
         ),
     ):
         async with open_lane_host(tmp_path / "instance") as host:
@@ -194,7 +202,7 @@ assert (await ran.get())["stdout"] == "one\\n"
             [first] = _cards(asked)
             await _respond(host, context_id, first, "approve")
             again = await _cards_or_settled(
-                host, context_id, 2, "the same command in the next Step"
+                host, context_id, 2, "the same command in the next CodeRun"
             )
             assert len(_cards(again)) == 2, describe_context_progress(again)
             second = _cards(again)[1]
@@ -207,7 +215,7 @@ assert (await ran.get())["stdout"] == "one\\n"
                 predicate=_settled,
                 what="both runs of the command",
             )
-            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
                 describe_context_progress(final)
             )
             assert len(_cards(final)) == 2
@@ -225,19 +233,19 @@ async def test_always_allow_with_a_prefix_admits_that_prefix_in_that_directory_o
     elsewhere = host_files / "elsewhere"
     here.mkdir()
     elsewhere.mkdir()
-    program = f"""first = await shell.external(["/bin/echo", "-n", "alpha"], justification="Say alpha.", cwd={str(here)!r})
-await first.get()
-again = await shell.external(["/bin/echo", "-n", "beta"], justification="Say beta.", cwd={str(here)!r})
-beta = await again.get()
+    program = f"""first = shell.external(["/bin/echo", "-n", "alpha"], justification="Say alpha.", cwd={str(here)!r})
+await first
+again = shell.external(["/bin/echo", "-n", "beta"], justification="Say beta.", cwd={str(here)!r})
+beta = await again
 try:
-    other = await shell.external(["/bin/echo", "-n", "gamma"], justification="Say gamma.", cwd={str(elsewhere)!r})
-    await other.get()
+    other = shell.external(["/bin/echo", "-n", "gamma"], justification="Say gamma.", cwd={str(elsewhere)!r})
+    await other
     gamma = "ran"
 except OperationFailed as error:
     gamma = error.error.code
 assert beta["stdout"] == "beta", beta
 assert gamma == "object_permission_denied", gamma
-return
+{return_expression()}
 """
     async with scripted_inference(
         tmp_path / "instance",
@@ -275,7 +283,7 @@ return
                 predicate=_settled,
                 what="the commands to settle",
             )
-            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
                 describe_context_progress(final)
             )
             assert len(_cards(final)) == 2
@@ -293,20 +301,144 @@ return
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent runs one /bin/echo command outside the sandbox; nothing is installed.",
+)
+@pytest.mark.anyio
+async def test_a_revoked_permission_asks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
+) -> None:
+    echo = f"""async def say():
+    try:
+        ran = await shell.external(["/bin/echo", "one"], justification="Print the word.", cwd={str(host_files)!r})
+        return ran["stdout"].strip()
+    except OperationFailed as error:
+        return error.error.code
+"""
+    while_running = f"""{echo}
+first = await say()
+second = await say()
+question = await me.dashboard.send(f"{{first}} {{second}}: remove it?")
+await question.response()
+await me.dashboard.send(f"Then: {{await say()}}")
+"""
+
+    @local_launch_effect(
+        LaunchEffect.DATA_ONLY,
+        reason="One fixed word is quoted into the same /bin/echo program.",
+    )
+    def later(start: str) -> str:
+        return f"{echo}\nawait me.dashboard.send(f'{start} {{await say()}}')\n"
+
+    def said(state: ContextState, start: str) -> PostedCommunicationMessage | None:
+        return next(
+            (
+                message
+                for message in state.communication.all_messages()
+                if getattr(message.content, "text", "").startswith(start)
+            ),
+            None,
+        )
+
+    async def asks(
+        host, context_id: str, cards: int, start: str, answer: str, then: str
+    ) -> None:
+        """The call asks again, and this answer alone decides it."""
+
+        asked = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context_id,
+            predicate=lambda state: len(_cards(state)) >= cards
+            or said(state, start) is not None,
+            what="the command to ask again",
+        )
+        assert len(_cards(asked)) == cards, describe_context_progress(asked)
+        await _respond(host, context_id, _cards(asked)[-1], answer)
+        ended = await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context_id,
+            predicate=lambda state: said(state, start) is not None,
+            what="the answered command",
+        )
+        message = said(ended, start)
+        assert message is not None
+        assert message.content.text == f"{start} {then}"
+
+    with QueuedInferenceServer(["Noted."] * 8) as inference:
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        inference.answer_when("run-it", execute_python_turn("Run it.", while_running))
+        for marker, start in (
+            ("run-beside", "Beside:"),
+            ("run-later", "Later:"),
+            ("run-restarted", "Restarted:"),
+        ):
+            inference.answer_when(marker, execute_python_turn("Run it.", later(start)))
+        async with open_lane_host(tmp_path) as host:
+            context_id = await personal_context_id(host)
+            await post_directed_message(host, context_id, "run-it")
+            asked = await _cards_or_settled(host, context_id, 1, "the first command")
+            [first] = _cards(asked)
+            await _respond(host, context_id, first, "always")
+            waiting = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: said(state, "one one:") is not None,
+                what="both commands to run after one answer",
+            )
+            question = said(waiting, "one one:")
+            assert question is not None
+            await post_directed_message(host, context_id, "run-beside")
+            beside = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: said(state, "Beside:") is not None,
+                what="the command in other code to run after one answer",
+            )
+            assert len(_cards(beside)) == 1
+            runtime = host_server_state(host.app).services.runtime
+            [held] = runtime.state.settings.always_allow
+            assert held.kind is EscalationKind.SHELL_EXTERNAL
+            removed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"always_allow": []}},
+                headers=headers("remove-the-grant", "remove-the-grant"),
+            )
+            assert removed.status_code == 200, removed.text
+            assert runtime.state.settings.always_allow == ()
+            answered = await host.http.post(
+                f"/api/v1/contexts/{context_id}/channels/{question.channel_id}/messages",
+                json={
+                    "message": "Removed.",
+                    "reply_to_message_id": str(question.message_id),
+                },
+                headers=headers("removed", "removed"),
+            )
+            assert answered.status_code == 200, answered.text
+            await asks(host, context_id, 2, "Then:", "approve", "one")
+            await post_directed_message(host, context_id, "run-later")
+            await asks(host, context_id, 3, "Later:", "approve", "one")
+        async with open_lane_host(tmp_path) as host:
+            await post_directed_message(host, context_id, "run-restarted")
+            await asks(
+                host, context_id, 4, "Restarted:", "deny", "object_permission_denied"
+            )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
     reason="The fixed Agent pipes three echo scripts to /bin/bash outside the sandbox; nothing is installed.",
 )
 @pytest.mark.anyio
 async def test_a_task_grant_of_a_piped_script_admits_only_that_script(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
 ) -> None:
-    program = f"""first = await shell.external(["/bin/bash"], input="echo one\\n", justification="Print one.", cwd={str(host_files)!r})
-one = await first.get()
-same = await shell.external(["/bin/bash"], input="echo one\\n", justification="Print one again.", cwd={str(host_files)!r})
-again = await same.get()
-other = await shell.external(["/bin/bash"], input="echo two\\n", justification="Print two.", cwd={str(host_files)!r})
-two = await other.get()
+    program = f"""first = shell.external(["/bin/bash"], input="echo one\\n", justification="Print one.", cwd={str(host_files)!r})
+one = await first
+same = shell.external(["/bin/bash"], input="echo one\\n", justification="Print one again.", cwd={str(host_files)!r})
+again = await same
+other = shell.external(["/bin/bash"], input="echo two\\n", justification="Print two.", cwd={str(host_files)!r})
+two = await other
 assert [one["stdout"], again["stdout"], two["stdout"]] == ["one\\n", "one\\n", "two\\n"], (one, again, two)
-return
+{return_expression()}
 """
     async with scripted_inference(
         tmp_path / "instance",
@@ -347,7 +479,7 @@ return
                 predicate=_settled,
                 what="the three scripts to run",
             )
-            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
                 describe_context_progress(final)
             )
             assert len(_cards(final)) == 2
@@ -370,7 +502,7 @@ async def test_a_folder_chosen_for_the_task_admits_the_remaining_writes(
     program = f"""from pathlib import Path
 for name in {names!r}:
     Path({str(folder)!r}, name).write_text(name)
-return
+{return_expression()}
 """
     async with scripted_inference(
         tmp_path / "instance",
@@ -402,7 +534,7 @@ return
                 predicate=_settled,
                 what="the remaining writes",
             )
-            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
                 describe_context_progress(final)
             )
             assert len(_cards(final)) == 1

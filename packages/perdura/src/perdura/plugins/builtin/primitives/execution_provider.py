@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 
 from perdura.abi.execution.context import (
@@ -23,16 +22,9 @@ from perdura.abi.plugin.gateway_setup_calls import IM_MODULE_ROOT
 from perdura.abi.plugin.host_ports import (
     KernelOperationRegistration,
     KernelPreparationBinding,
-    PreparedEffect,
     PreparedEffectPort,
     kernel_op,
 )
-from perdura.abi.plugin.permission import (
-    PermissionLevel,
-    PermissionRequirement,
-    RuntimeResourcePermissionObject,
-)
-from pydantic import BaseModel, ConfigDict, field_validator
 
 _MODELS_FIELD = "models"
 
@@ -45,39 +37,12 @@ _INTERACTION_SCOPE_ARGUMENTS: dict[InteractionOperation, ScopeArgument] = {
 }
 
 
-class SuspendIntent(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    timeout_seconds: float | None = None
-
-    @field_validator("timeout_seconds", mode="before")
-    @classmethod
-    def _positive_finite_seconds(cls, timeout: object) -> object:
-        if timeout is not None and (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, int | float)
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            raise ValueError(
-                "run.suspend: timeout_seconds is a positive number of seconds; "
-                f"got={timeout!r}"
-            )
-        return timeout
-
-
 class PrimitiveExecutionProvider:
     """Provide primitive ops using only committed Step capabilities."""
 
     @classmethod
     def operation_declarations(cls) -> Sequence[KernelOperationRegistration]:
         return (
-            kernel_op(
-                "run.suspend",
-                cls._prepare_suspend,
-                prepare=KernelPreparationBinding(cls._prepare_suspend, owner_type=cls),
-                ceiling=SyscallCeiling.LOCAL,
-            ),
             *tuple(
                 kernel_op(
                     operation.value,
@@ -131,28 +96,3 @@ class PrimitiveExecutionProvider:
         return await require_run_owned_operations(ctx).prepare_channel(
             ChannelOperation(str(ctx.request.name)), arguments, ctx
         )
-
-    async def _prepare_suspend(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        intent = SuspendIntent.model_validate(arguments)
-        requirement = PermissionRequirement(
-            object=RuntimeResourcePermissionObject(
-                instance_id=ctx.instance_id,
-                context_id=ctx.context_id,
-                resource_kind="run",
-                resource_identity=str(ctx.run_id),
-            ),
-            level=PermissionLevel.READ_WRITE,
-        )
-        return PreparedEffect(
-            provider_input=intent,
-            _execute=self._run_suspend,
-            requirements=(requirement,),
-            ownership=(requirement,),
-        )
-
-    async def _run_suspend(
-        self, prepared: SuspendIntent, ctx: StepKernelCtx
-    ) -> JsonObject:
-        return {"status": "suspend_requested", "run_id": str(ctx.run_id)}

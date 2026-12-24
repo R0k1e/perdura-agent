@@ -25,6 +25,7 @@ from perdura.infra.plugin.package_archive import (
     materialize_plugin_package_contents,
     read_plugin_package_contents,
 )
+from perdura.infra.plugin.validation_rules import check_python_dependencies
 from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.infra.runtime.builtin_plugin_packages import (
     shipped_builtin_plugin_packages,
@@ -94,9 +95,11 @@ def _write_builtin_declaration_documents(
     source_digest: str | None,
 ) -> tuple[PluginContentDigest, ...]:
     root.mkdir(parents=True, exist_ok=True)
-    current = {
-        declaration_key(package.content_digest, source_digest) for package in captured
+    keys = {
+        package.content_digest: _document_key(root, package, source_digest)
+        for package in captured
     }
+    current = set(keys.values())
     for child in root.iterdir():
         if child.is_dir() and child.name not in current:
             shutil.rmtree(child)
@@ -105,9 +108,7 @@ def _write_builtin_declaration_documents(
         scratch_root = Path(scratch)
         for package in captured:
             digest = package.content_digest
-            document_path = (
-                root / declaration_key(digest, source_digest) / _DOCUMENT_NAME
-            )
+            document_path = root / keys[digest] / _DOCUMENT_NAME
             matching = _matching_document(document_path, digest)
             if matching is not None:
                 canonical = _canonical_document(
@@ -139,6 +140,20 @@ def _write_builtin_declaration_documents(
             document_path.write_text(_canonical_document(document), encoding="utf-8")
             written.append(digest)
     return tuple(written)
+
+
+def _document_key(
+    root: Path, package: CanonicalPluginPackage, source_digest: str | None
+) -> str:
+    """Keep a complete document; write one without dependencies only for want of it."""
+    digest = package.content_digest
+    complete = declaration_key(digest, source_digest)
+    if (
+        not check_python_dependencies(package.manifest)
+        or _matching_document(root / complete / _DOCUMENT_NAME, digest) is not None
+    ):
+        return complete
+    return declaration_key(digest, source_digest, without_dependencies=True)
 
 
 def _matching_document(path: Path, digest: PluginContentDigest) -> bytes | None:

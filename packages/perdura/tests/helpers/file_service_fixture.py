@@ -77,7 +77,7 @@ def file_service_fixture(context: MagicMock, workdir: Path) -> Iterator[None]:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="File component fixture",
-        goal="Read actual allocated sources",
+        instructions="Read actual allocated sources",
     )
 
     @asynccontextmanager

@@ -51,36 +51,30 @@ from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from typing import (
     TYPE_CHECKING,
-    Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 )
 
-import anyio
 from anyio import to_thread
 from loguru import logger
-from perdura.abi.execution.agent_failure import (
-    CallOutcome,
-    call_outcome_sentence,
-)
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
+from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.execution.sandbox import SuspendSignal
 from perdura.abi.execution.syscall import (
     AUTHORIZATION_WAIT_DEFERRED,
-    OperationOutcomeUnknown,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
-    SyscallError,
-    SyscallErrorCategory,
-    SyscallErrorCode,
     operation_failure,
+)
+from perdura.abi.execution.syscall_wait import (
+    SYSCALL_WAIT_ABANDONED,
+    WAIT_ONLY_SYSCALLS,
 )
 from perdura.abi.execution.tool_outcome import (
     TOOL_OUTCOME_ARGUMENT,
     TOOL_OUTCOME_SYSCALL,
     ToolOutcomeReport,
 )
-from perdura.abi.json import JsonValue
+from perdura.abi.tool.based_on import current_references
 from perdura.abi.tool.documentation_snapshot import (
     ToolDocsSnapshot,
     parse_tool_docs_snapshot,
@@ -90,18 +84,10 @@ from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import strip_implementation_traceback
 from perdura.infra.runtime.sandbox.blob_store import (
     read_shm,
-    shared_blob_journal_directory,
-    write_python_value_shm,
-)
-from perdura.infra.runtime.sandbox.step_verdict import (
-    RecordedStepVerdict,
-    StepVerdictKind,
 )
 from perdura.kernel.execution.handle_registry import (
-    resolve_declared_handle_class,
-    restore_declared_handle_result,
+    decode_declared_handle,
 )
-from perdura.kernel.execution.namespace_state import StepRuntimeBinding
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
     build_value_excerpt,
@@ -149,24 +135,20 @@ def _json_default(obj: SyscallBoundaryValue) -> SyscallBoundaryValue:
 
 def write_msg(
     ctx: SandboxProcessContext, msg: dict[str, Any]
-) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-    """Enqueue a message for delivery to the parent process via ZMQ PUSH.
+) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
+    """Queue one message to the Host on the channel's writer thread.
 
-    Uses ctx.write_queue (a SimpleQueue drained by a dedicated writer thread)
-    so that ZMQ backpressure (HWM) never blocks the asyncio event loop,
-    eliminating the PUSH/PULL deadlock risk that exists when send_multipart()
-    is called directly from async code.
-
-    Falls back to ctx.pub_socket.send_multipart() when write_queue is None
-    (e.g. in unit tests that mock pub_socket without setting up the writer thread).
+    The thread sends it, so a Host that reads slowly never blocks this
+    process's event loop, and a held loop never holds a queued message.
     """
+    writer = ctx.channel_writer
+    if writer is None:
+        raise RuntimeError("the sandbox channel is not open")
     message_type = msg.get("type")
-    if message_type == "exec_result":
-        msg = {**msg, "assert_executed": ctx.step_assert_executed}
     sequenced_message = msg
-    # exec_result settles the Host wait even when prepare never minted a Step
-    # identity, so it is sequenced without current_step_id.
-    if message_type == "exec_result" or (
+    # code_run_result settles the Host wait even when no Step identity was
+    # minted, so it is sequenced without current_step_id.
+    if message_type == "code_run_result" or (
         ctx.current_step_id is not None
         and message_type in {"syscall_request", "terminal_log"}
     ):
@@ -183,12 +165,7 @@ def write_msg(
     # leaves no gap in the sequence the Host reads.
     if sequenced_message is not msg:
         ctx._execution_message_sequence += 1
-    if ctx.write_queue is not None:
-        ctx.write_queue.put([ctx.ipc_capability.encode(), payload])
-    else:
-        ctx.pub_socket.send_multipart([ctx.ipc_capability.encode(), payload])
-    if message_type == "exec_result":
-        ctx.exec_result_sent = True
+    writer.put(payload)
 
 
 def build_syscall_request(
@@ -198,7 +175,7 @@ def build_syscall_request(
     name: str,
     args: dict[
         str, Any
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     tool_name: str | None = None,
     invocation_key: str | None = None,
     tool_effect: str | None = None,
@@ -217,7 +194,22 @@ def build_syscall_request(
     single point every syscall_request passes through, so it is the single
     point that offers a resolved write an earlier ride out -- no separate IPC
     round trip is added.
+
+    A call that states what it rests on carries those references, and with
+    them the versions this code has read and not yet reported.
     """
+    based_on = (
+        ()
+        if name == TOOL_OUTCOME_SYSCALL or name in WAIT_ONLY_SYSCALLS
+        else current_references()
+    )
+    basis: dict[str, object] = {}
+    if based_on:
+        ctx.settle_written_sources(based_on)
+        reads = ctx.take_source_reads()
+        basis["based_on"] = list(based_on)
+        if reads is not None:
+            basis["source_reads"] = reads.model_dump(mode="json")
     return {
         "type": "syscall_request",
         "operation_id": operation_id,
@@ -230,6 +222,7 @@ def build_syscall_request(
         "arguments": args,
         "trace_context": ctx.trace_context,
         "resolved_file_writes": ctx.take_resolved_writes_for_early_carry(),
+        **basis,
     }
 
 
@@ -238,7 +231,7 @@ async def _syscall(
     name: str,
     args: dict[
         str, Any
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 ) -> SyscallBoundaryValue:
     """Core: send a syscall_request and await the kernel's response.
 
@@ -327,9 +320,9 @@ async def _do_syscall(
     name: str,
     args: dict[
         str, Any
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 ) -> SyscallBoundaryValue:
-    """Send one syscall request over ZMQ and await the host-owned outcome."""
+    """Send one syscall request over the channel and await the host-owned outcome."""
     operation_id = ctx.next_operation_id()
     fut: asyncio.Future[
         Any
@@ -360,51 +353,33 @@ async def _do_syscall(
         ),
     )
 
-    timeout = ctx.step_timeout
+    # The reply is awaited as long as the call runs: a call bounds itself
+    # with its own timeout, and the code that awaits it can stop awaiting.
+    scope = ctx.submission_scope()
+    scope.waiting_for = (
+        _CALL_LABEL.get()
+        or (None if tool_frame is None else tool_frame.tool_name)
+        or name
+    )
     try:
-        if timeout:
-            try:
-                with anyio.fail_after(timeout):
-                    result = await fut
-            except TimeoutError as err:
-                # The request was already published; giving up on the reply
-                # says nothing about whether the effect ran, so the Agent is
-                # told the one outcome a blind retry can duplicate.
-                raise OperationOutcomeUnknown(
-                    SyscallError(
-                        category=SyscallErrorCategory.TIMEOUT,
-                        code=SyscallErrorCode("sandbox_reply_deadline_expired"),
-                        developer=DeveloperDiagnostic(
-                            summary=(
-                                f"syscall {name!r} produced no reply within "
-                                f"{timeout}s; the effect may have run"
-                            )
-                        ),
-                        agent_sentence=call_outcome_sentence(
-                            _CALL_LABEL.get()
-                            or (None if tool_frame is None else tool_frame.tool_name)
-                            or name,
-                            CallOutcome.OUTCOME_UNKNOWN,
-                            "no reply arrived within its deadline",
-                        ),
-                        expected=True,
-                        details={
-                            "name": name,
-                            "operation_id": str(operation_id),
-                            "timeout_seconds": timeout,
-                        },
-                    )
-                ) from err
-        else:
+        try:
             result = await fut
+        except asyncio.CancelledError:
+            if name in WAIT_ONLY_SYSCALLS:
+                # Only the read ends; the Operation it read keeps running.
+                write_msg(
+                    ctx,
+                    {
+                        "type": SYSCALL_WAIT_ABANDONED,
+                        "operation_id": str(operation_id),
+                    },
+                )
+            raise
+        finally:
+            scope.waiting_for = None
         logger.debug(f"[syscall_bus] result operation_id={operation_id} ok")
         ctx.record_syscall_settled(operation_id)
         if _stopped_waiting_for_approval(result):
-            # The verdict is recorded before the raise, like a suspend: code
-            # that catches the signal cannot keep the Step running past it.
-            ctx.step_verdict = RecordedStepVerdict(
-                kind=StepVerdictKind.SUSPEND, awaiting_approval=True
-            )
             raise SuspendSignal()
         return result
     finally:
@@ -440,7 +415,7 @@ async def sys_call(
     ctx: SandboxProcessContext,
     resource_type: str,
     args: dict[str, Any]
-    | None = None,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    | None = None,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 ) -> SyscallBoundaryValue:
     """The one kernel-crossing verb — a named one-shot kernel op.
 
@@ -492,13 +467,6 @@ class SandboxCtxBus:
         return normalized_value or None
 
     @property
-    def execution_mode(self) -> str:
-        raw_value = self._inner.patch.get("execution_mode")
-        if raw_value == "code":
-            return "code"
-        return "agent_step"
-
-    @property
     def current_output_buf(self) -> SyscallBoundaryValue:
         return self._inner.current_output_buf
 
@@ -514,30 +482,6 @@ class SandboxCtxBus:
         self, op: str, args: dict[str, Any] | None = None
     ) -> SyscallBoundaryValue:
         return await sys_call(self._inner, op, args)
-
-    def restore_local_handle(self, reference: HandleResultRef) -> BaseHandle:
-        return restore_declared_handle_result(reference, source_operation_id=None)
-
-    def export_python_value(self, value: object) -> PythonValueTransfer:
-        shared_memory_uid = write_python_value_shm(
-            value,
-            namespace=self._inner.blob_namespace,
-            journal_directory=shared_blob_journal_directory(self._inner.patch),
-        )
-        write_msg(
-            self._inner,
-            {
-                "type": "shm_created",
-                "uid": shared_memory_uid,
-                "purpose": "python_value_transfer",
-                "context_id": str(self._inner.context_id),
-                "run_id": self._inner.run_id,
-                "request_id": None,
-            },
-        )
-        return PythonValueTransfer(
-            shared_memory_uid=shared_memory_uid,
-        )
 
     def value_excerpt(self, value: object) -> str:
         return build_value_excerpt(value, VALUE_EXCERPT_CHARS)
@@ -560,9 +504,9 @@ class SandboxCtxBus:
         )
         if isinstance(value, ReturnedHandleTransfer):
             reference = value.reference
-            handle_class = resolve_declared_handle_class(reference.handle_type)
-            handle = handle_class.model_validate(
-                {field.name: field.value for field in reference.identity}
+            handle = decode_declared_handle(
+                reference.handle_type,
+                {field.name: field.value for field in reference.identity},
             )
             if not isinstance(handle, BaseHandle):
                 raise TypeError("Returned Handle type must implement BaseHandle")
@@ -577,28 +521,8 @@ class SandboxCtxBus:
             return handle
         return value
 
-    def record_suspend_request(self, *, timeout_seconds: float | None = None) -> None:
-        self._inner.step_verdict = RecordedStepVerdict(
-            kind=StepVerdictKind.SUSPEND, timeout_seconds=timeout_seconds
-        )
-
-    def mark_work_item_started(self, item_id: str) -> None:
-        self._inner.mark_work_item_started(item_id)
-
-    def mark_work_item_terminal(self, item_id: str) -> None:
-        self._inner.mark_work_item_terminal(item_id)
-
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         self._inner.register_grounded_write_grant(path=path, sha256=sha256)
-
-    def visible_message(self, message_id: str) -> object | None:
-        namespace = self._inner.namespace_ref
-        if namespace is None or "me" not in namespace._kernel_ns:
-            return None
-        binding = namespace._kernel_ns["me"]
-        if not isinstance(binding, StepRuntimeBinding):
-            return None
-        return binding.visible_message(message_id)
 
     def tool_scope(
         self,
@@ -609,20 +533,3 @@ class SandboxCtxBus:
 
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         await self._inner.report_tool_outcome(report)
-
-    def append_tool_call(
-        self,
-        *,
-        invocation: _ToolInvocation,
-        args: object,
-        result: JsonValue,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        self._inner.append_tool_call(
-            invocation=invocation,
-            args=args,
-            result=result,
-            duration_ms=duration_ms,
-            error=error,
-        )

@@ -6,6 +6,7 @@ import { Button } from "@/primitives/Button";
 import { SettingField, SettingsGroup } from "@/primitives/settingsDisplay";
 import { SandboxNotice } from "@/shell/SandboxNotice";
 import { ExecutionEnvironment } from "./ExecutionEnvironment";
+import { useImmediateSettingsSave } from "./SettingsDraftRecovery";
 import { FieldControl } from "./settingsControls";
 import type { LocalizedSettingsDocument } from "./settingsPresentation";
 
@@ -116,15 +117,17 @@ export function PermissionsSettings({
   const network = fieldValue(document, "execution.network") !== false;
   const allows = allowEntries(fieldValue(document, "execution.always_allow"));
   const section = useBackendSectionQuery();
+  const { save, note } = useImmediateSettingsSave(onSave);
   return (
     <>
+      {note}
       <SandboxNotice sandbox={section.data?.diagnostics.sandbox} />
       <SettingsGroup help={t("settings.permissions.presetsHelp")} title={t("settings.permissions.title")}>
         <PermissionPresetChoices
           approval={approval}
           disabled={readOnly}
           onSelect={(nextSandbox, nextApproval) => {
-            void onSave({ execution: { sandbox: nextSandbox, approval: nextApproval } });
+            save({ execution: { sandbox: nextSandbox, approval: nextApproval } });
           }}
           sandbox={sandbox}
         />
@@ -137,7 +140,7 @@ export function PermissionsSettings({
             kind="boolean"
             label={t("settings.permissions.network")}
             onChange={(next) => {
-              void onSave({ execution: { network: next === true } });
+              save({ execution: { network: next === true } });
             }}
             value={network}
           />
@@ -154,7 +157,7 @@ export function PermissionsSettings({
                   disabled={readOnly}
                   onClick={() => {
                     const alwaysAllow = allows.filter((item) => item.kind !== entry.kind || item.target !== entry.target);
-                    void onSave({ execution: { always_allow: alwaysAllow } });
+                    save({ execution: { always_allow: alwaysAllow } });
                   }}
                   variant="ghost"
                 >

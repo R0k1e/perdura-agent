@@ -30,6 +30,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.infra.plugin.manager import PluginPackage
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import (
     ContextId,
     PluginName,
@@ -204,7 +205,7 @@ async def test_context_memory_ensure_loads_only_on_first_operation(
         )
     )
     snapshots = MemorySnapshots(registry)
-    run = snapshots.states[MEMORY_OWNER].run(MEMORY_RUN)
+    run = run_by_id(snapshots.states[MEMORY_OWNER], MEMORY_RUN)
     runtimes, _queries = memory_runtimes(tmp_path, registry, snapshots)
     directories = ContextDirectories(
         instance_root=tmp_path, directory=lambda: snapshots.instance.contexts

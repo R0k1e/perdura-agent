@@ -6,11 +6,7 @@ from functools import reduce
 
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.plugin.events import (
-    EventSubscriptionStatus,
-    SpawnActionSpec,
-    TimerEventValue,
-)
+from perdura.abi.plugin.events import EventSubscriptionStatus
 from perdura.kernel.context.events.models import (
     EventFired,
     EventSourceConditionFailed,
@@ -20,7 +16,6 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionResumed,
     EventSubscriptionUpdated,
     EventTimerMissed,
-    SpawnFireReference,
 )
 from perdura.kernel.context.events.source_failure import (
     SOURCE_FAILURE_MESSAGE_NAMES,
@@ -67,7 +62,11 @@ def reduce_event_message(state: BaseModel, message: Message) -> EventState:
     )
     if message.meta.name == EVENT_SUBSCRIPTION_REGISTERED:
         payload = _payload(message, EventSubscriptionRegistered)
-        return current.register(payload.subscription, message.meta.id)
+        return current.register(
+            payload.subscription,
+            message.meta.id,
+            code_goal_revision=payload.code_goal_revision,
+        )
     if message.meta.name == EVENT_SUBSCRIPTION_UPDATED:
         payload = _payload(message, EventSubscriptionUpdated)
         return current.update(payload.subscription)
@@ -85,22 +84,7 @@ def reduce_event_message(state: BaseModel, message: Message) -> EventState:
                 "event fire requires a subscription that was not cancelled; "
                 f"subscription_id={payload.subscription_id!r}"
             )
-        pending = record.pending_spawn_fire_id
-        pending_at = record.pending_spawn_fired_at
-        if isinstance(payload.action, SpawnFireReference):
-            if (
-                not isinstance(record.subscription.action, SpawnActionSpec)
-                or not isinstance(payload.source, TimerEventValue)
-                or payload.action.registration_id != record.registered_message_id
-                or payload.action.selected != (pending is None)
-            ):
-                raise ValueError(
-                    "Spawn fire does not match its retained subscription slot"
-                )
-            if payload.action.selected:
-                pending = message.meta.id
-                pending_at = message.meta.at
-        elif payload.action != record.subscription.action:
+        if payload.action != record.subscription.action:
             raise ValueError(
                 "event fire action snapshot diverges from active subscription; "
                 f"subscription_id={payload.subscription_id!r}"
@@ -110,8 +94,6 @@ def reduce_event_message(state: BaseModel, message: Message) -> EventState:
                 update={
                     "fire_count": record.fire_count + 1,
                     "last_fired_message_id": message.meta.id,
-                    "pending_spawn_fire_id": pending,
-                    "pending_spawn_fired_at": pending_at,
                 }
             ),
         )
@@ -164,11 +146,7 @@ def close_subscriptions_of_ended_owners(
         for record in events.subscriptions
         if record.subscription.owner_context_id in ended_context_ids
         and not record.cancelled
-        and (
-            record.status is EventSubscriptionStatus.ACTIVE
-            or record.pending_spawn_fire_id is not None
-            or record.active_spawn_operation_id is not None
-        )
+        and record.status is EventSubscriptionStatus.ACTIVE
     )
     if not orphaned:
         return events, schedules

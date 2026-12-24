@@ -34,6 +34,10 @@ from perdura.kernel.instance.definitions import (
     build_instance_command_definitions,
     build_instance_message_definitions,
 )
+from perdura.kernel.instance.transitions import (
+    INSTANCE_TRANSITIONS,
+    apply_instance_fact,
+)
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -95,9 +99,14 @@ class _BootstrapRuntime(_Runtime):
         assert definition.authorizer(command.data, self.state)
         facts = definition.decision(command.data, self.state)
         for fact in facts:
-            updated = self.instance_definitions.resolve_current(fact.meta.name).reducer(
-                self.state, fact
-            )
+            if fact.meta.name in INSTANCE_TRANSITIONS:
+                # A core fact changes its object as the Instance writer applies it.
+                updated = apply_instance_fact(self.state, fact)
+            else:
+                # A Plugin-declared fact keeps its own reducer.
+                updated = self.instance_definitions.resolve_current(
+                    fact.meta.name
+                ).reducer(self.state, fact)
             assert isinstance(updated, InstanceState)
             self.state = updated
         self.instance_submissions.append(command)
@@ -203,9 +212,7 @@ def bootstrap_harness(
             plugin_bindings=bindings, plugin_configurations=configurations
         ),
     )
-    backend = SecretOperationBackend(
-        tmp_path / "operations.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
     config = build_test_config_service(
         tmp_path, secret_backend=backend, instance_state=lambda: runtime.state
     )

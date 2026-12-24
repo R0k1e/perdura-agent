@@ -9,23 +9,6 @@ export const chat = {
       conversationOnly: "Conversation only",
       fullActivity: "Full detail",
     },
-    step: {
-      openDetailAffordance: "Open this step",
-      foldedSteps: "{count} steps · nothing changed",
-      executionCluster: "Execution · {count} steps",
-      // The collapsed/expanded StepGroup header's own right-aligned meta —
-      // total measured duration then the group's own timestamp, the same
-      // "{duration} · {time}" shape the approved StepGroup design states on
-      // every header (chat cluster and Timeline block alike).
-      groupMeta: "{duration} · {time}",
-      changeClass: {
-        variables: "Variables",
-        functions: "Functions",
-        handles: "Handles",
-        operations: "Operations",
-        unrecorded: "Not recorded",
-      },
-    },
     spawn: {
       label: "Created {contextLabel}",
       // A move, not a layer: this row's destination is the spawned Context itself,
@@ -49,9 +32,9 @@ export const chat = {
   },
   channelThread: {
     you: "You",
-    jumpToOriginatingStep: "Jump to sending step",
-    jumpToReceivingStep: "Jump to receiving step",
-    deliveryPending: "Waiting for a step to receive this message",
+    jumpToOriginatingCodeRun: "Jump to sending code run",
+    openReceivingInference: "Open the inference that read it",
+    deliveryPending: "Waiting for Perdura to read this message",
     jumpToWorkItem: "Jump to work item",
     jumpToSenderContext: "Open Context · {sender}",
     copyMessage: "Copy message",
@@ -103,9 +86,11 @@ export const chat = {
       runsAnyCode: "This program runs any code it is given. Read the script before you allow it.",
       taskCoversScript: "Allowing it for this task covers only this exact command and script in this directory.",
       networkOff: "Network is turned off",
-      onceCoversWatch: "Allow once covers this watch until it is cancelled or the task ends",
+      onceCoversWatch: "Allow once covers the firings of this watch until it is cancelled, and no other read",
+      onceCoversPage: "Allow once covers this page until it leaves {host}",
+      onceCoversFile: "Allow once covers this file until it is closed",
       scheduledCommand: "Scheduled command “{name}” runs {command}",
-      onceCoversScheduledCommand: "Allow once covers this scheduled command until it is cancelled or the task ends",
+      onceCoversScheduledCommand: "Allow once covers this firing of the scheduled command and no later one",
       access: { read: "Read", read_write: "Write" },
       allowOnce: "Allow once",
       allowTicked: { one: "Allow the {count} ticked request", other: "Allow the {count} ticked requests" },
@@ -143,7 +128,7 @@ export const chat = {
     deliveryFailedBadge: "Delivery failed",
     unanswerableBadge: "No longer answerable",
     unanswerableDetail:
-      "The Run that asked is no longer running, so a reply can no longer reach it.",
+      "The code that asked is no longer running, so a reply can no longer reach it.",
     deliveryFailedDetail: "Provider delivery failed ({category}): {detail}",
     duplicateResponse: "Multiple responses target the same request: {ids}",
     orphanResponse: "The parent request is missing: {id}",
@@ -208,7 +193,7 @@ export const chat = {
     openComposerMenu: "Open actions menu",
     addFromFile: "Add from file",
     delegateWorkMenuItem: "Delegate work",
-    delegateWorkGoalLabel: "Goal",
+    delegateWorkGoalLabel: "Instructions",
     delegateWorkGoalPlaceholder: "What should the new Context do?",
     delegateWorkArgsLabel: "Arguments (optional)",
     delegateWorkArgsPlaceholder: "e.g. range=7d",

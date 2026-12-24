@@ -8,9 +8,9 @@ from pathlib import Path
 
 import aiosqlite
 import pytest
+from helpers.active_code_run import create_native_context
 from helpers.actor_deadline import actor_test_deadline
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
-from helpers.native_active_run import create_native_context
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
@@ -19,7 +19,6 @@ from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     FireEventTimer,
     FireOrdinal,
-    MsgActionSpec,
     RegisterEventSubscription,
     SubscriptionId,
     TimerEverySource,
@@ -62,7 +61,6 @@ def _register(owner: ContextId) -> Command:
                 origin=EventSubscriptionOrigin.AGENT,
                 filesystem_source=None,
                 source=TimerEverySource(seconds=5, max_fires=2),
-                action=MsgActionSpec(text="tick"),
             ),
             occurred_at=OccurredAt(10),
             event_message_id=MessageId("timer-registered"),
@@ -152,3 +150,6 @@ async def test_a_killed_timer_transaction_preserves_its_occurrence(
         )
         assert occurrence[2].meta.name == EVENT_FIRED
         assert not recovered.steps
+        assert not recovered.code_runs.pending
+        assert not recovered.code_runs.running
+        assert not recovered.code_runs.settled

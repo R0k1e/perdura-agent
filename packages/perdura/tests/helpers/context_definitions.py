@@ -1,13 +1,14 @@
 """Compose the real Context registries for isolated command boundary tests."""
 
 from perdura.abi.plugin.delivery import DeliveryPolicy
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
 )
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
+from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.visibility_catalog import (
+    install_context_message_visibility,
 )
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
@@ -15,39 +16,28 @@ from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.delivery_wake import (
-    DeliveryWakeRule,
-    keep_declared_wake,
-)
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import PluginName
 from pydantic import BaseModel
 
+from helpers.historical_step_commands import historical_context_command_definitions
 
-def context_message_registry(
-    wake_rule: DeliveryWakeRule = keep_declared_wake,
-) -> EffectiveMessageDefinitionRegistry:
+
+def context_message_registry() -> EffectiveMessageDefinitionRegistry:
     """The native core definitions and presentations used by Context commands."""
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
-    install_context_message_presentations(
+    install_context_message_visibility(
         registry=registry,
-        guide_registry=MessageGuideContributionRegistry(),
-        additional_presentations=(),
+        additional_registrations=(),
     )
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(
-        registry, wake_rule=wake_rule
-    )
+    definitions, _installer = compose_effective_message_definition_registry(registry)
     return definitions
 
 
 def context_commands(
-    execution_config: StepExecutionConfig,
+    execution_config: ExecutionConfig,
 ) -> tuple[CommandDefinition, ...]:
     return context_command_definitions(
         execution_config,
@@ -57,9 +47,22 @@ def context_commands(
     )
 
 
-def no_effective_skills(run: RunRecord, plugin_name: PluginName, name: str) -> bool:
+def historical_context_commands(
+    execution_config: ExecutionConfig,
+) -> tuple[CommandDefinition, ...]:
+    return historical_context_command_definitions(
+        execution_config,
+        message_definitions=context_message_registry(),
+        skill_is_effective=no_effective_skills,
+        delivery_policies=fixture_delivery_policy,
+    )
+
+
+def no_effective_skills(
+    configuration: ResolvedContext, plugin_name: PluginName, name: str
+) -> bool:
     """This isolated composition has no installed package Skills."""
-    del run, plugin_name, name
+    del configuration, plugin_name, name
     return False
 
 

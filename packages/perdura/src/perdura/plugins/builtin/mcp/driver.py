@@ -44,7 +44,6 @@ from perdura.abi.execution.agent_failure import (
 )
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
-    ContextCaller,
     ContextHostOperation,
     ContextRegisterMcpServerRequest,
     require_context_operations,
@@ -432,11 +431,11 @@ MCPContentBlock = Annotated[
 MCP_CALL_RESULT_BLOCKS: TypeAdapter[list[MCPContentBlock]] = TypeAdapter(
     list[MCPContentBlock]
 )
-"""The one validator of the content blocks ``MCPCallHandle.get()`` returns."""
+"""The one validator of the content blocks ``await MCPCallHandle`` returns."""
 
 
 class MCPCallResult(BaseModel):
-    """What ``MCPCallHandle.get()`` returns: the kept blocks, and how many were dropped."""
+    """What ``await MCPCallHandle`` returns: the kept blocks, and how many were dropped."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -610,7 +609,7 @@ def _agent_content_blocks(
 def _normalize_call_result_payload(
     result: ExternalToolCallResult, *, private_root: Path, server_name: str
 ) -> dict[str, object]:
-    """The value ``get()`` returns: structured data once, first."""
+    """The value awaiting the Handle returns: structured data once, first."""
 
     content, not_listed = _agent_content_blocks(
         result.content, private_root=private_root, server_name=server_name
@@ -1102,16 +1101,6 @@ def _is_remote_mcp(config: ExternalToolRuntimeConfig) -> bool:
     )
 
 
-def _current_run_id(ctx: StepKernelCtx, *, context: str) -> str:
-    run_id = getattr(ctx, "run_id", "")
-    if not isinstance(run_id, str):
-        raise TypeError(f"{context} run_id must be str, got {_type_name(run_id)}")
-    normalized = run_id.strip()
-    if not normalized:
-        raise ValueError(f"{context} run_id must be a non-empty str")
-    return normalized
-
-
 @runtime_checkable
 class MCPSessionIdentity(FDResource, Protocol):
     """Structural contract for resources returned by `MCPDriver.open`.
@@ -1155,7 +1144,6 @@ class MCPSessionResource(FDResource):
         session_id: MCPSessionId,
         config: ExternalToolRuntimeConfig,
         shared_resource_identity: str = "",
-        release_shared: Callable[[str], Awaitable[None]] | None = None,
         on_close: Callable[[MCPSessionId], Awaitable[None]] | None = None,
         *,
         queue_config: IngressQueueConfig,
@@ -1170,7 +1158,6 @@ class MCPSessionResource(FDResource):
         self._session_id = session_id
         self.configuration = config
         self.shared_resource_identity = shared_resource_identity
-        self._release_shared = release_shared
         self._on_close = on_close
         self._closed = False
         self._pending_calls: dict[str, asyncio.Future[Any]] = {}
@@ -1208,7 +1195,6 @@ class MCPSessionResource(FDResource):
         session_id: MCPSessionId,
         config: ExternalToolRuntimeConfig,
         shared_resource_identity: str = "",
-        release_shared: Callable[[str], Awaitable[None]] | None = None,
         on_close: Callable[[MCPSessionId], Awaitable[None]] | None = None,
         *,
         queue_config: IngressQueueConfig,
@@ -1253,7 +1239,6 @@ class MCPSessionResource(FDResource):
             session_id,
             config,
             shared_resource_identity,
-            release_shared,
             on_close=on_close,
             queue_config=queue_config,
             credentials=credentials,
@@ -1403,16 +1388,6 @@ class MCPSessionResource(FDResource):
             await on_close(self._session_id)
         logger.debug(f"[mcp] session closed name={self.server_name!r}")
 
-    async def release_shared(self, run_id: str) -> None:
-        release_shared = self._release_shared
-        if release_shared is not None:
-            await release_shared(run_id)
-            return
-        raise RuntimeError(
-            "MCPSessionResource.release_shared: missing shared release hook; "
-            f"session_id={self._session_id!r}, run_id={run_id!r}"
-        )
-
 
 class MCPConnectRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -1531,9 +1506,8 @@ class MCPDriver(ResourceDriver):
         *,
         context_id: str,
         server_name: str,
-        run_id: str,
     ) -> MCPSessionId | None:
-        if not server_name or not run_id:
+        if not server_name:
             return None
         for session_id, resource in self._sessions.items():
             if self._session_owners.get(session_id) != context_id:
@@ -1549,10 +1523,9 @@ class MCPDriver(ResourceDriver):
         *,
         context_id: str,
         session_id: str,
-        run_id: str,
         server_name: str | None = None,
     ) -> bool:
-        if not session_id or not run_id:
+        if not session_id:
             return False
         exact_session_id = MCPSessionId(session_id)
         resource = self._sessions.get(exact_session_id)
@@ -1620,11 +1593,6 @@ class MCPDriver(ResourceDriver):
         return await native.context_operations.prepare(
             ContextHostOperation.REGISTER_MCP_SERVER,
             ContextRegisterMcpServerRequest.model_validate(arguments),
-            caller=ContextCaller(
-                context_id=native.context_id,
-                run_id=native.run_id,
-                operation_id=native.operation_id,
-            ),
             ctx=ctx,
         )
 
@@ -1640,6 +1608,15 @@ class MCPDriver(ResourceDriver):
         return owned_secret_requirements(requirements, context_id=ctx.context_id)
 
     @staticmethod
+    def _credential_requirements(
+        intent: PreparedMCPConnection,
+    ) -> tuple[PermissionRequirement, ...]:
+        return (
+            *intent.secret_requirements,
+            *(() if intent.endpoint is None else intent.endpoint.requirements),
+        )
+
+    @staticmethod
     def _connection_requirements(
         intent: PreparedMCPConnection,
     ) -> tuple[PermissionRequirement, ...]:
@@ -1647,8 +1624,7 @@ class MCPDriver(ResourceDriver):
             PermissionRequirement(
                 object=intent.target, level=PermissionLevel.READ_WRITE
             ),
-            *intent.secret_requirements,
-            *(() if intent.endpoint is None else intent.endpoint.requirements),
+            *MCPDriver._credential_requirements(intent),
         )
 
     @staticmethod
@@ -1866,7 +1842,7 @@ class MCPDriver(ResourceDriver):
     ) -> PreparedEffectPort:
         request = MCPSessionRequest.model_validate(arguments)
         if not self.mcp_session_is_owned(
-            context_id=ctx.context_id, session_id=request.session_id, run_id=ctx.run_id
+            context_id=ctx.context_id, session_id=request.session_id
         ):
             raise RuntimeError("MCP close requires this Context's held session")
         if self._sessions[request.session_id].server_name != request.server_name:
@@ -1898,12 +1874,7 @@ class MCPDriver(ResourceDriver):
             raise PermissionError("Held MCP session has no frozen acquisition proof")
         return (
             PermissionRequirement(object=intent.target, level=level),
-            *acquisition.secret_requirements,
-            *(
-                ()
-                if acquisition.endpoint is None
-                else acquisition.endpoint.requirements
-            ),
+            *MCPDriver._credential_requirements(acquisition),
         )
 
     async def _prepare_session(
@@ -2199,11 +2170,13 @@ class MCPDriver(ResourceDriver):
     ) -> MCPSessionResource:
         requirements = self._connection_requirements(intent)
         granted.require_covers(requirements)
-        current_run_id = _current_run_id(ctx, context="MCPDriver.open")
         requested_session_id = intent.session_id
         connect_id = intent.target.name
         resolved_transport = self._resolve_frozen_server(
-            intent, await self._materialize_bindings(intent.secret_requirements, ctx)
+            intent,
+            await self._materialize_bindings(
+                self._credential_requirements(intent), ctx
+            ),
         )
         materialized = materialize_mcp_runtime_server(resolved_transport.configuration)
         if isinstance(materialized, MCPRuntimeServerConfig):
@@ -2234,7 +2207,6 @@ class MCPDriver(ResourceDriver):
                             "session_id": requested_session_id,
                             "owner": None if owner is None else str(owner),
                             "context_id": str(ctx.context_id),
-                            "run_id": current_run_id,
                         },
                     )
                 live_resource = self._sessions[requested_session_id]
@@ -2259,9 +2231,7 @@ class MCPDriver(ResourceDriver):
                     )
                 return live_resource
             session_id = requested_session_id or self._find_authorized_session_id(
-                context_id=str(ctx.context_id),
-                server_name=connect_id,
-                run_id=current_run_id,
+                context_id=str(ctx.context_id), server_name=connect_id
             )
             session_id = session_id or MCPSessionId(uuid.uuid4().hex)
             if session_id in self._sessions:
@@ -2306,7 +2276,6 @@ class MCPDriver(ResourceDriver):
         *,
         context_id: str,
         session_id: MCPSessionId,
-        run_id: str,
     ) -> None:
         if self._session_owners.get(session_id) != context_id:
             raise RuntimeError(
@@ -2350,12 +2319,9 @@ class MCPDriver(ResourceDriver):
             return None
         return self._sessions[session_id].end_state
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
         """Every live session held by this Context, across executions."""
 
-        del run_id
         return tuple(
             HeldResource(
                 handle_type=MCP_HANDLE_TYPE,
@@ -2369,7 +2335,7 @@ class MCPDriver(ResourceDriver):
         )
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
         """Close one session held by the same Context."""
 
@@ -2522,21 +2488,14 @@ class MCPDriver(ResourceDriver):
         self, intent: MCPSessionRequest, ctx: StepKernelCtx
     ) -> JsonObject:
         session_id = intent.session_id
-        current_run_id = _current_run_id(ctx, context="MCPDriver.mcp_close")
         if not self.mcp_session_is_owned(
-            context_id=ctx.context_id,
-            session_id=session_id,
-            run_id=current_run_id,
+            context_id=ctx.context_id, session_id=session_id
         ):
             raise RuntimeError(
-                "[MCPDriver] live session access denied: "
-                f"session_id={session_id!r}, "
-                f"current_run_id={current_run_id!r}"
+                f"[MCPDriver] live session access denied: session_id={session_id!r}"
             )
         await self._release_shared_session(
-            context_id=ctx.context_id,
-            session_id=session_id,
-            run_id=current_run_id,
+            context_id=ctx.context_id, session_id=session_id
         )
         return {"ok": True, "closed": True, "session_id": session_id}
 
@@ -2576,7 +2535,7 @@ class MCPDriver(ResourceDriver):
         self,
         future: asyncio.Future[Any],
         *,
-        run_id: RunId,
+        run_id: RunId | None,
         operations: RunOwnedOperationPort,
         operation_id: OperationId,
         identity: McpCallIdentity,
@@ -2780,7 +2739,6 @@ class MCPDriver(ResourceDriver):
 
     async def close(self, session: MCPSessionIdentity, ctx: StepKernelCtx) -> None:
         resource = _require_mcp_session_resource(session, context="MCPDriver.close")
-        current_run_id = str(getattr(ctx, "run_id", "") or "")
-        if current_run_id:
-            await resource.release_shared(current_run_id)
-        return None
+        await self._release_shared_session(
+            context_id=ctx.context_id, session_id=resource.session_id
+        )

@@ -1,0 +1,80 @@
+[change]
+schema_version = 2
+id = "context-state-keeps-one-partition-per-object"
+
+[change.source]
+kind = "human_direction"
+summary = "Context partition member of the architecture consolidation plan approved 2026-12-23/24 (section 2.1 Context merge, section 3.1, transforms 4 to 8 and 10 of section 4.2, the member table and acceptance rows, and the execution corrections of section 8): Context current state keeps one partition per object, 18 in all; the Inbox frames and Run deliveries, the Run audience and lane of Message visibility, the result store and the separate result-body partition are gone; readers use the new partitions; the 5 to 6 upgrade builds them; abandoned deliveries carry their read mark and abandon time, and settled deliveries leave the state a Context opens with."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized merging the Context current-state partitions into one partition per object, removing the Inbox frame and Run delivery records, the Run audience and lane of Message visibility, the result store and the separate result-body partition, adding the read mark and abandon time to delivery records and moving settled deliveries to history, all folded into the unreleased revision 5 to 6 upgrade, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "eb9f197d86006367f40dc63b566c32073e43bfe4" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Context store holds exactly 18 current-state partitions, one per object (metadata, declaration, section, namespace, channel, message, delivery, inbox, inference, code_run, operation, operation_history, work, subscription, resource, value, configuration, legacy_execution); kinds within one partition are told apart by their record key prefix. A Context opens without the Operation history, the value index and the Step history kinds of the legacy partition."
+acceptance = ["A new Context and an upgraded one list exactly the 18 partitions in their root.", "No partition named run_inbox_frame, run_inbox_delivery, result_store or history_blob exists in a new or upgraded store.", "Targeted state, persistence and upgrade tests pass."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Inbox holds one entry per input, keyed by Message id, written when the input arrives, claimed in place, and deleted when the inference or CodeRun that claimed it ends; Inbox frames and Run deliveries are no longer written, and an input a retained Run left undelivered becomes an unclaimed entry."
+acceptance = ["After an inference or CodeRun that claimed inputs settles, the Inbox holds none of those inputs.", "Two Messages arriving during an inference are claimed together by the next one, and a subscription that takes a Message leaves no wake.", "A long text an old Message referenced is still read back through me.history."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Message visibility in the ABI says only whether a Message is an Inbox input and of which kind; the Run audiences and the lane are gone. A stored declaration document that still carries audience or lane keys loads with them ignored, and the builtin declaration documents are regenerated without them."
+acceptance = ["No lane or Run audience type remains in the ABI.", "The regenerated builtin declaration documents contain no lane key.", "A user plugin whose stored declaration document carries lane keys still loads and runs after the upgrade."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Result versions and publications of a WorkItem are kept under that WorkItem in the work partition; versions without a WorkItem are kept in the legacy partition; the results pages and Agent deliveries read the same results as before."
+acceptance = ["Two WorkItems delivering the same path keep consecutive versions as before.", "A goal result of an upgraded store still lists in the results page."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "A delivery record carries when it was abandoned and whether its failure was read; Attention lists the abandoned sends of a Workspace or child whose failure no execution read, native Contexts included. Settled deliveries past the circuit window move to a history kind a Context opens without, and reply routing after a provider receipt, IM activation completion, Handle delivery status, send receipts and Workspace reclaim keep working."
+acceptance = ["A failed send of a native Workspace appears in Attention until an execution reads it, and not after.", "Each of the five readers behaves as before for a settled delivery."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "The 5 to 6 upgrade builds the Inbox, moves results, moves the retired execution records, merges the remaining partitions, reseals the root and ends with a VACUUM; a revision 6 store of the earlier shape is refused with the instruction to rebuild it from a production copy."
+acceptance = ["Revision 1 and 5 fixtures upgrade and open, with Message, Step, Operation and WorkItem counts unchanged.", "A store of at least 10,000 Messages is not larger after the upgrade.", "A revision 6 store of the earlier shape is refused with the rebuild instruction.", "With a real Host and a scripted model, an upgraded revision 4 fixture answers a new message and the checks of plan section 4.4 hold."]
+
+[change.contract.autonomy]
+allowed = ["Choose the record key prefixes, the kind names and how one partition decodes its kinds", "Choose which record fields an Inbox entry keeps, provided every reader is served", "Move callers, including readers the plan's count missed, and the tests that import moved names", "Delete code the requirements retire and the tests that only exercised it", "Add integration tests for the Host scenario"]
+requires_confirmation = ["Any change of Agent-visible text or of when an input wakes the model", "A revision number other than 6"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-006"]
+action = "Add kinded partition contracts, merge the Context partitions, read them in part where the open path needs it, update structure digests and write the legacy, merge and seal transforms."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002", "REQ-006"]
+action = "Replace conversation inputs, frames and deliveries with Inbox entries, move their readers, delete the Run Inbox modules and write the Inbox transform."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "Remove the Run audiences and lane from Message visibility, drop the keys when reading stored declaration documents and regenerate the builtin documents."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-004", "REQ-006"]
+action = "Keep result versions and publications under their WorkItems and write the results transform."
+
+[[change.execution.steps]]
+id = "STEP-005"
+requirements = ["REQ-005"]
+action = "Add the delivery read mark and abandon time, move Attention onto them and keep settled deliveries in a history kind."
+
+[[change.execution.steps]]
+id = "STEP-006"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006"]
+action = "Run the targeted tests, the fixture upgrades, the large-store size check and the real Host scenario."

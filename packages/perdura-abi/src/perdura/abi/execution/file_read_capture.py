@@ -14,6 +14,8 @@ here: every read produces one complete record.
 
 from __future__ import annotations
 
+from perdura.abi.execution.source_version import SourceRead
+from perdura.abi.execution.syscall import SyscallName
 from perdura.primitive.identities import OperationId
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -49,8 +51,27 @@ class CapturedFileRead(BaseModel):
     byte_size: int = Field(ge=0)
 
 
+# The Operation that records which versions of which files a CodeRun read.
+FILE_READ_OPERATION = SyscallName(FILE_READ_OP_OPEN_READ)
+
+
+class CapturedSourceReads(BaseModel):
+    """The files one CodeRun read since it last reported any, as one Operation.
+
+    ``reads`` is in reading order and holds each distinct version of a path
+    once, so a CodeRun that reads many files commits one record.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    reads: tuple[SourceRead, ...] = Field(min_length=1)
+
+
 __all__ = [
     "CAPTURED_FILE_READ_OPS",
+    "FILE_READ_OPERATION",
     "FILE_READ_OP_OPEN_READ",
     "CapturedFileRead",
+    "CapturedSourceReads",
 ]

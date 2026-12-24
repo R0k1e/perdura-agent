@@ -195,7 +195,7 @@ def test_seed_denies_credentials_without_claiming_instance_storage_authority(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=intent.title,
-                goal=intent.goal,
+                instructions=intent.instructions,
                 declarations=intent.initial_declarations,
             ),
             ContextRecord(
@@ -203,7 +203,7 @@ def test_seed_denies_credentials_without_claiming_instance_storage_authority(
                 parent_context_id=intent.context_id,
                 layer=AgentRole.WORKSPACE,
                 title="Child",
-                goal="",
+                instructions="",
             ),
         )
     )

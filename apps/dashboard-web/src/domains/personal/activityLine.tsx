@@ -1,25 +1,20 @@
 import { Grid, Text } from "@/primitives/StyleUtilities";
-import { stepFailureReason } from "@/infra/platform/failurePresentation";
+import { codeRunFailureReason } from "@/infra/platform/failurePresentation";
 import type { DashboardWorkActivityPageOutput, PermissionRequirementOutput } from "@/generated/ui/schemas";
 import { sourceHeadline, sourceKindLabel, type EventSourceKind } from "@/domains/events/eventsFormat";
 import { formatSpan } from "@/primitives/span";
 import { pluginFacts } from "@/infra/i18n/pluginRequest";
 import { approvalTitle, permissionsObject } from "@/infra/i18n/systemLabels";
 import { t, type TranslationKey } from "@/infra/i18n/t";
-import { stepNumber } from "@/infra/stepNumber";
-import { formatAbsoluteInstant } from "@/primitives/timeFormat";
+import { codeRunNumber } from "@/infra/codeRunNumber";
 
 export type ActivityItem = DashboardWorkActivityPageOutput["items"][number];
 
 export function activityIdentity(item: ActivityItem): string {
-  return item.kind === "event_fired" && item.spawn != null
-    ? JSON.stringify([item.context_id, "subscription", item.event_id])
-    : JSON.stringify([item.context_id, item.message_id]);
+  return JSON.stringify([item.context_id, item.message_id]);
 }
 
 type WorkChange = Extract<ActivityItem, { kind: "work_change" }>;
-type Wait = NonNullable<WorkChange["wait"]>;
-type WaitSubject = Wait["subjects"][number];
 type Permissions = Extract<ActivityItem, { kind: "interaction_request" }>["permissions"];
 type EventFact = Extract<ActivityItem, { kind: "event_fired" }>;
 
@@ -72,50 +67,9 @@ function permissionPresentation(permissions: Permissions): { subject: string; de
   return { subject: permissionsObject(permissions), ...(details.length === 0 ? {} : { details }) };
 }
 
-function waitNoun(subject: WaitSubject): { noun: string; subject?: string; details?: readonly ActivityDetail[] } {
-  switch (subject.kind) {
-    case "time": return { noun: t("personal.activityLine.waitNoun.time"), subject: formatAbsoluteInstant(subject.at) };
-    case "answer": return subject.permissions.length
-      ? { noun: t("personal.activityLine.waitNoun.approval"), ...permissionPresentation(subject.permissions) }
-      : { noun: t("personal.activityLine.waitNoun.answer"), subject: approvalTitle(subject.title, subject.permissions) };
-    case "reply": return { noun: t("personal.activityLine.waitNoun.reply") };
-    case "event": return subject.source == null
-      ? { noun: t("personal.activityLine.waitNoun.webhook") }
-      : "paths" in subject.source
-        ? { noun: t("personal.activityLine.waitNoun.file"), subject: fileNames(subject.source) }
-        : { noun: t("personal.activityLine.waitNoun.timer"), subject: sourceHeadline(subject.source) };
-    case "handle": return { noun: t(`personal.activityLine.waitNoun.handle.${subject.handle_kind}`), ...(subject.label == null ? {} : { subject: subject.label }) };
-    case "operation": return subject.tool_names.length
-      ? { noun: t("personal.activityLine.waitNoun.tool"), subject: subject.tool_names.join(", ") }
-      : { noun: t("personal.activityLine.waitNoun.operation", { count: subject.count }) };
-    case "message": return { noun: t("personal.activityLine.waitNoun.message") };
-  }
-}
-
-function waitLine(item: WorkChange, template: "waitStarted" | "waitResumed" | "waitWithdrawn" | "waitDeadline" | "waitFailed"): ActivityLineParts {
-  const [first, ...rest] = item.wait?.subjects ?? [];
-  if (first === undefined) return { lead: t(`personal.activityLine.${template}`, { noun: t("personal.activityLine.waitNoun.item") }), subject: item.goal ?? t("personal.activityLine.unknownItem") };
-  const { noun, subject, details } = waitNoun(first);
-  const wait = item.wait!;
-  const meta = template === "waitResumed" ? t("personal.activityLine.waited", { duration: formatSpan(Math.max(0, item.recorded_at - wait.registered_at)) })
-    : template === "waitStarted" && wait.deadline_at != null && first.kind !== "answer" ? t("personal.activityLine.waitUntil", { at: formatAbsoluteInstant(wait.deadline_at) }) : undefined;
-  return {
-    lead: t(`personal.activityLine.${template}`, { noun }),
-    ...(subject === undefined ? {} : { subject }),
-    ...(rest.length === 0 ? {} : { after: t("personal.activityLine.moreSubjects", { count: rest.length }) }),
-    ...(meta === undefined ? {} : { meta }),
-    ...(details === undefined ? {} : { details }),
-  };
-}
-
 function workLine(item: WorkChange): ActivityLineParts {
   const subject = item.goal ?? t("personal.activityLine.unknownItem");
   switch (item.message_name) {
-    case "work.wait.registered": return waitLine(item, "waitStarted");
-    case "work.wait.resolved": return waitLine(item, "waitResumed");
-    case "work.wait.withdrawn": return waitLine(item, "waitWithdrawn");
-    case "work.wait.deadline_noticed": return waitLine(item, "waitDeadline");
-    case "work.wait.condition_failed": return waitLine(item, "waitFailed");
     case "work.dependency.added":
     case "work.dependency.removed": return { lead: t("personal.activityLine.planItem"), subject, after: t(item.message_name === "work.dependency.added" ? "personal.activityLine.dependsOn" : "personal.activityLine.noLongerDependsOn", { goal: item.prerequisite_goal ?? t("personal.activityLine.unknownItem") }) };
     default: {
@@ -181,13 +135,17 @@ function eventSubject(source: EventFact["source"], kind: EventSourceKind): { lea
     : { lead: t("personal.activityLine.eventTimer"), subject: sourceHeadline(source) };
 }
 
-function stepEnding(kind: string | undefined): string | undefined {
-  return kind === "failed" || kind === "error" || kind === "cancelled" ? t(`personal.activityTerminal.${kind}`) : undefined;
-}
-
-/** A Step stopped before its code ran: nothing ran and its work continued, so it is not a failure. */
-function interruptedLine(stepSeq: number): ActivityLineParts {
-  return { lead: t("personal.activityLine.stepInterrupted", { number: stepNumber(stepSeq) }), meta: t("personal.activityLine.interruptedContinued") };
+/** What a CodeRun that settled did: its title when it finished, its recorded cause when it failed. */
+function codeRunLine(item: Extract<ActivityItem, { kind: "code_run" | "code_run_outcome" }>): ActivityLineParts {
+  const number = codeRunNumber(item.number);
+  const terminal = item.terminal ?? null;
+  switch (terminal?.status) {
+    case "failed": return { lead: t("personal.activityLine.codeRunFailed", { number }), meta: codeRunFailureReason(terminal.error) };
+    case "interrupted": return { lead: t("personal.activityLine.codeRunInterrupted", { number }), ...(terminal.error?.summary == null ? {} : { meta: terminal.error.summary }) };
+    case "cancelled": return { lead: t("personal.activityLine.codeRunStopped", { number }) };
+  }
+  const ended = terminal === null ? undefined : terminal.waiting_for_approval ? t("personal.activityLine.codeRunWaitingForApproval") : t("personal.activityLine.codeRunTook", { duration: formatSpan(Math.max(0, terminal.recorded_at - item.recorded_at)) });
+  return { lead: t("personal.codeRunNumber", { number }), ...(item.title == null ? {} : { subject: item.title }), ...(ended === undefined ? {} : { meta: ended }) };
 }
 
 /** What one recorded fact states, on every surface that lists facts. */
@@ -195,16 +153,11 @@ export function activityLine(item: ActivityItem): ActivityLineParts {
   switch (item.kind) {
     case "creation": return { lead: t("personal.activityLine.created") };
     case "work_change": return workLine(item);
-    case "step": {
-      if (item.terminal?.interrupted) return interruptedLine(item.step_seq);
-      if (item.terminal?.kind === "failed" || item.terminal?.kind === "error") return { lead: t("personal.activityLine.stepFailed", { number: stepNumber(item.step_seq) }), meta: stepFailureReason(item.terminal.error) };
-      const ended = item.terminal == null ? undefined : item.terminal.waiting_for_approval ? t("personal.activityLine.stepWaitingForApproval") : stepEnding(item.terminal.kind) ?? t("personal.activityLine.stepTook", { duration: formatSpan(Math.max(0, item.terminal.recorded_at - item.recorded_at)) });
-      return { lead: t("personal.stepNumber", { number: stepNumber(item.step_seq) }), ...(item.intent_summary == null ? {} : { subject: t("failure.agentNote", { note: item.intent_summary }) }), ...(ended === undefined ? {} : { meta: ended }) };
-    }
-    case "step_outcome": return item.terminal.interrupted ? interruptedLine(item.step_seq) : { lead: t(item.terminal.kind === "cancelled" ? "personal.activityLine.stepStopped" : "personal.activityLine.stepFailed", { number: stepNumber(item.step_seq) }), ...(item.terminal.kind === "cancelled" ? {} : { meta: stepFailureReason(item.terminal.error) }) };
-    case "goal_returned": return {
+    case "code_run":
+    case "code_run_outcome": return codeRunLine(item);
+    case "inference_returned": return {
       lead: t("personal.activityLine.finished"),
-      subject: item.run_title,
+      subject: item.inference_title,
       after: ` · ${item.result_count > 0 ? t("personal.activityLine.resultCount", { count: item.result_count }) : t(`personal.activityLine.trigger.${item.trigger}`)}`,
     };
     case "result_submission": return { lead: t("personal.activityLine.delivered"), subject: item.title, meta: t("personal.resultVersion", { version: item.version }) };
@@ -216,34 +169,10 @@ export function activityLine(item: ActivityItem): ActivityLineParts {
     }
     case "interaction_response": return responseLine(item);
     case "event_fired": {
-      const spawn = item.spawn;
-      if (spawn != null) {
-        const detail = [
-          t("personal.scheduledShell.attempted", { count: spawn.attempted_count }),
-          t("personal.scheduledShell.executing", { duration: formatSpan(spawn.executing_seconds) }),
-          t("personal.scheduledShell.modelCalls", { count: spawn.model_calls }),
-        ];
-        if (spawn.coalesced_count > 0) detail.push(t("personal.scheduledShell.coalesced", { count: spawn.coalesced_count }));
-        if (spawn.pause_reason != null) detail.push(t(`personal.scheduledShell.hold.${spawn.pause_reason}`));
-        const status = t(`personal.scheduledShell.status.${spawn.latest_status}`);
-        return {
-          lead: t("personal.scheduledShell.title"),
-          ...(spawn.subscription_name == null ? {} : { subject: spawn.subscription_name }),
-          after: ` · ${t("personal.scheduledShell.firings", { count: spawn.occurrence_count })} · ${status}`,
-          meta: detail.join(" · "),
-        };
-      }
-      if (item.action_kind === "spawn") {
-        return { ...eventSubject(item.source, item.source_kind), after: t("personal.scheduledShell.firing") };
-      }
       return { ...eventSubject(item.source, item.source_kind), after: t(item.action_kind === "code" ? "personal.activityLine.eventRanCode" : "personal.activityLine.eventWoke") };
     }
     case "event_source_rejected": return { ...eventSubject(item.source, item.source_kind), after: t("personal.activityLine.eventRefused") };
   }
-}
-
-export function ActivityLine({ item }: { item: ActivityItem }) {
-  return <ActivityParts parts={activityLine(item)} />;
 }
 
 export function ActivityParts({ parts: { lead, subject, after, meta } }: { parts: ActivityLineParts }) {

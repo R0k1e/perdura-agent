@@ -11,21 +11,19 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     SandboxMode,
 )
-from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.json import JsonObject
+from perdura.abi.json import JsonObject, is_string_object_dict
 from perdura.abi.plugin.provider import CostBasis
 from perdura.abi.plugin.provider_usage import ProviderErrorCode
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
-    RuntimeDiagnosticRecord,
     RuntimeDiagnosticSeverity,
 )
-from perdura.primitive.identities import ContextId, RunId, StepId
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from perdura.primitive.identities import ContextId, InferenceAddress
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 
 @unique
-class ObservedRunPhase(StrEnum):
+class ObservedInferencePhase(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     CANCELLING = "cancelling"
@@ -35,7 +33,7 @@ class ObservedRunPhase(StrEnum):
     CANCELLED = "cancelled"
 
 
-class ToolStatisticsRowView(BaseModel):
+class OperationStatisticsRowView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = Field(min_length=1)
@@ -47,47 +45,112 @@ class ToolStatisticsRowView(BaseModel):
     p95_duration_ms: float = Field(ge=0.0)
 
 
+class InterruptedCallReason(StrEnum):
+    """Why a provider call without an answer or a provider error ended."""
+
+    # A cancel, a pause or a Host stop ended it, or the runtime failed.
+    INTERRUPTED = "interrupted"
+
+
+# How a call that gave its request no answer ended.
+FailedCallReason = ProviderErrorCode | InterruptedCallReason
+
+
+class FailedCallReasonView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Absent for a call recorded before reasons were kept.
+    reason: FailedCallReason | None = None
+    call_count: int = Field(ge=1)
+
+
+class MeasuredCostView(BaseModel):
+    """What the calls with reported usage cost, whatever other calls lack.
+
+    The full cost beside this view is unknown as soon as one call reported no
+    usage; this one leaves those calls out. The cost is absent when no call was
+    measured or a measured one has no price.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    total_cost: float | None = Field(default=None, ge=0.0)
+    cost_basis: CostBasis = CostBasis.NONE
+    # Absent where the source does not state it, such as the usage file.
+    includes_subscription: bool | None = None
+
+
+class FailedModelCallsView(BaseModel):
+    """The provider calls that did not give their request its answer.
+
+    A total beside this view already includes these calls. The reason is the
+    code the call was recorded with; not every one is a provider error.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    call_count: int = Field(default=0, ge=0)
+    # Calls whose provider reported no usage. Nothing is estimated for them.
+    unmeasured_call_count: int = Field(default=0, ge=0)
+    input_tokens: int = Field(default=0, ge=0)
+    cached_input_tokens: int = Field(default=0, ge=0)
+    cache_write_input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    # The cost of the measured calls; absent when none was measured or one of
+    # them has no price.
+    total_cost: float | None = Field(default=None, ge=0.0)
+    cost_basis: CostBasis = CostBasis.NONE
+    by_reason: tuple[FailedCallReasonView, ...] = ()
+
+
 class UsageTotalsView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    # Every provider call, failed ones included, and so in each total below.
+    model_call_count: int = Field(default=0, ge=0)
+    unmeasured_call_count: int = Field(default=0, ge=0)
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
     input_tokens: int = Field(ge=0)
     cached_input_tokens: int = Field(ge=0)
     cache_write_input_tokens: int = Field(default=0, ge=0)
     uncached_input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
-    realized_hit_step_count: int = Field(ge=0)
+    # Model calls the provider served from its cache in part.
+    cache_hit_count: int = Field(ge=0)
     cache_hit_rate: float = Field(ge=0.0, le=1.0)
     total_cost: float = Field(ge=0.0)
     cost_basis: CostBasis
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
 
 
-class ToolTotalsView(BaseModel):
+class OperationTotalsView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     call_count: int = Field(ge=0)
     succeeded_count: int = Field(ge=0)
     failed_count: int = Field(ge=0)
-    by_name: tuple[ToolStatisticsRowView, ...] = ()
+    by_name: tuple[OperationStatisticsRowView, ...] = ()
 
 
-class RunObservabilitySummaryView(BaseModel):
+class InferenceObservabilitySummaryView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
-    status: ObservedRunPhase
+    inference_id: InferenceAddress
+    status: ObservedInferencePhase
     usage: UsageTotalsView
-    tools: ToolTotalsView
+    operations: OperationTotalsView
     compute_ms: int | None = Field(default=None, ge=0)
-    failed_step_count: int = Field(ge=0)
+    code_run_count: int = Field(ge=0)
+    failed_code_run_count: int = Field(ge=0)
     warning_count: int = Field(ge=0)
     error_count: int = Field(ge=0)
 
 
 class ContextObservabilityView(BaseModel):
-    """One Context's execution telemetry: usage, tool, and failure totals.
+    """One Context's execution telemetry: usage, Operation, and failure totals.
 
-    Composed from every Run's `RunObservabilitySummaryView` by
+    Composed from every Inference's `InferenceObservabilitySummaryView` by
     `ObservabilityQueryProvider.context_summary`
     (`perdura.infra.diagnostics.observability_query`), which is the single
     computation authority this view is derived from. The native Dashboard
@@ -97,18 +160,19 @@ class ContextObservabilityView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_count: int = Field(ge=0)
-    step_count: int = Field(ge=0)
-    failed_run_count: int = Field(ge=0)
-    failed_step_count: int = Field(ge=0)
+    inference_count: int = Field(ge=0)
+    # Includes the CodeRuns subscriptions submitted, which no Inference owns.
+    code_run_count: int = Field(ge=0)
+    failed_inference_count: int = Field(ge=0)
+    failed_code_run_count: int = Field(ge=0)
     usage: UsageTotalsView
-    tools: ToolTotalsView
+    operations: OperationTotalsView
     warning_count: int = Field(ge=0)
     error_count: int = Field(ge=0)
     state_bytes: StoreBytesView
     subtree_state_bytes: StoreBytesView
     subtree_context_count: int = Field(ge=1)
-    runs: tuple[RunObservabilitySummaryView, ...] = ()
+    inferences: tuple[InferenceObservabilitySummaryView, ...] = ()
 
 
 class TraceSummary(BaseModel, frozen=True):
@@ -117,7 +181,7 @@ class TraceSummary(BaseModel, frozen=True):
     trace_id: str
     root_name: str
     context_id: ContextId | None
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     start_ns: int
     duration_ns: int
     span_count: int
@@ -138,15 +202,32 @@ class SpanRecord(BaseModel, frozen=True):
     status_message: str
     service_name: str
     context_id: ContextId | None
-    run_id: RunId | None
+    inference_id: InferenceAddress | None = Field(
+        validation_alias=AliasChoices("inference_id", "run_id")
+    )
     attributes: JsonObject
+
+    @model_validator(mode="before")
+    @classmethod
+    def _exact_retained_address(cls, value: object) -> object:
+        if (
+            is_string_object_dict(value)
+            and "run_id" in value
+            and "inference_id" in value
+            and value["run_id"] != value["inference_id"]
+        ):
+            raise ValueError("Conflicting recorded Inference addresses")
+        return value
 
 
 class UsageSummaryView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    step_count: int = 0
-    realized_hit_step_count: int = 0
+    # Every provider call, failed ones included, and so in each total below.
+    model_call_count: int = 0
+    unmeasured_call_count: int = 0
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
+    cache_hit_count: int = 0
     total_input_tokens: int = 0
     total_cached_input_tokens: int = 0
     total_cache_write_input_tokens: int = 0
@@ -156,14 +237,16 @@ class UsageSummaryView(BaseModel):
     total_cost: float = 0.0
     cost_basis: CostBasis = CostBasis.NONE
     includes_subscription: bool = False
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
 
 
 class UsageHistoryBucketView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     bucket_start: str
-    step_count: int = 0
-    realized_hit_step_count: int = 0
+    model_call_count: int = 0
+    failed_call_count: int = 0
+    cache_hit_count: int = 0
     input_tokens: int = 0
     cached_input_tokens: int = 0
     cache_write_input_tokens: int = 0
@@ -177,8 +260,10 @@ class UsageModelRowView(BaseModel):
 
     provider: str = ""
     model_name: str = ""
-    step_count: int = 0
-    realized_hit_step_count: int = 0
+    model_call_count: int = 0
+    unmeasured_call_count: int = 0
+    failed_calls: FailedModelCallsView = Field(default_factory=FailedModelCallsView)
+    cache_hit_count: int = 0
     total_input_tokens: int = 0
     total_cached_input_tokens: int = 0
     total_cache_write_input_tokens: int = 0
@@ -186,27 +271,7 @@ class UsageModelRowView(BaseModel):
     total_cost: float = 0.0
     cost_basis: CostBasis = CostBasis.NONE
     includes_subscription: bool = False
-
-
-class UsageUnstablePrefixRowView(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    context_id: ContextId
-    run_id: RunId
-    provider: str = ""
-    model_name: str = ""
-    stable_prefix_fingerprint_count: int = 0
-    realized_hit_step_count: int = 0
-    cache_hit_rate: float = 0.0
-
-
-class UsageStepModeView(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    mode: StepMode
-    inference_count: int
-    cache_hit_rate: float | None
-    cache_write_rate: float | None
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
 
 
 class UsageView(BaseModel):
@@ -222,14 +287,88 @@ class UsageView(BaseModel):
     summary: UsageSummaryView
     history: tuple[UsageHistoryBucketView, ...] = ()
     by_model: tuple[UsageModelRowView, ...] = ()
-    by_step_mode: tuple[UsageStepModeView, ...] = ()
-    unstable_prefixes: tuple[UsageUnstablePrefixRowView, ...] = ()
+
+
+class InstanceUsageTotalsView(BaseModel):
+    """Model calls and what they spent; the cost is absent when not all priced."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Every provider call, failed ones included.
+    model_call_count: int = Field(default=0, ge=0)
+    # Both are absent when an hour in the total was written before they were
+    # counted; that hour counts one call per request.
+    unmeasured_call_count: int | None = Field(default=None, ge=0)
+    failed_calls: FailedModelCallsView | None = None
+    input_tokens: int = Field(default=0, ge=0)
+    cached_input_tokens: int = Field(default=0, ge=0)
+    cache_write_input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    total_cost: float | None = None
+    cost_basis: CostBasis = CostBasis.NONE
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
+
+
+class WorkspaceUsageView(BaseModel):
+    """One workspace, or Personal, with the Contexts below it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    title: str | None = None
+    context_count: int = Field(ge=1)
+    usage: InstanceUsageTotalsView
+
+
+class InstanceUsageHourView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    hour_start: str
+    usage: InstanceUsageTotalsView
+
+
+class InstanceUsageReportView(BaseModel):
+    """Usage of the Instance: all time, or the hours from `since` on."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    since: str | None = None
+    total: InstanceUsageTotalsView
+    workspaces: tuple[WorkspaceUsageView, ...] = ()
+    hours: tuple[InstanceUsageHourView, ...] = ()
+    # Contexts whose store could not be read; their usage is not in the total.
+    unavailable_context_ids: tuple[ContextId, ...] = ()
+
+
+class ResourceSeriesView(BaseModel):
+    """One measured quantity over the retained samples."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Absent for a quantity of the Instance.
+    context_id: ContextId | None = None
+    metric: str
+    sample_count: int = Field(ge=1)
+    first: int
+    last: int
+    # From the first to the last sample; absent for a single sample.
+    slope_per_hour: float | None = None
+
+
+class ResourceReportView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sample_count: int = Field(ge=0)
+    first_at: str | None = None
+    last_at: str | None = None
+    series: tuple[ResourceSeriesView, ...] = ()
 
 
 @unique
 class AttentionKind(StrEnum):
-    STEP_ERROR = "step_error"
-    TOOL_FAILURE = "tool_failure"
+    INFERENCE_ERROR = "inference_error"
+    CODE_RUN_ERROR = "code_run_error"
+    OPERATION_FAILURE = "operation_failure"
     DIAGNOSTIC = "diagnostic"
     CONTEXT_UNAVAILABLE = "context_unavailable"
 
@@ -249,7 +388,7 @@ class ContextUnavailableCause(StrEnum):
 class ContextOwnerFailure(StrEnum):
     """What failed when an owner_failed Context's owner stopped.
 
-    Read from the owner's first failure and the step it was taking; the
+    Read from the owner's first failure and what it was doing; the
     exception itself stays in the Host log.
     """
 
@@ -277,15 +416,15 @@ class AttentionGroupView(BaseModel):
     # Absent for an observation recorded without a Run, which no reader can
     # resolve to an owning Context. Such a group is stated and reaches nothing.
     context_id: ContextId | None = None
-    run_id: RunId | None = None
+    inference_id: InferenceAddress | None = None
     # The owning Run's own name, resolved where the Context state that defines it
     # is already open. A reader deciding what to handle reads a name; an
     # opaque identity would make them open the Run to find out what it is.
-    run_name: str | None = None
+    inference_name: str | None = None
     # What makes these occurrences one group within their Run and kind: the
-    # recorded terminal error summary, the failing tool name, or the diagnostic
+    # recorded terminal error summary, the failing Operation's name, or the diagnostic
     # code. `summary` is the newest occurrence's own recorded sentence, which
-    # for a Step error is the same string in its other role.
+    # for a CodeRun error is the same string in its other role.
     subject: str = Field(min_length=1)
     summary: str = Field(min_length=1)
     occurrence_count: int = Field(ge=1)
@@ -293,17 +432,17 @@ class AttentionGroupView(BaseModel):
     # is rendered as unknown and sorts oldest; it is never substituted.
     first_occurred_at: float | None = None
     last_occurred_at: float | None = None
-    # The Step of the newest occurrence. Absent for an observation recorded
-    # without a Step, which is a Run-level fact rather than a Step-level one.
-    latest_step_seq: int | None = Field(default=None, ge=0)
-    latest_step_id: StepId | None = None
+    # The CodeRun of the newest occurrence. Absent for an observation recorded
+    # without one, which concerns its Inference or its Context.
+    latest_code_run_number: int | None = Field(default=None, ge=0)
+    latest_code_run_id: str | None = None
     # A context_unavailable group names the Context that cannot open, which is
     # this Context or, for parent_unavailable, its ancestor, and why.
     unavailable_context_id: ContextId | None = None
     cause: ContextUnavailableCause | None = None
     plugins: tuple[str, ...] | None = None
     # The typed facts a reader words the group from in its own language; the
-    # recorded `summary` is the developer's sentence beside them. A Step error
+    # recorded `summary` is the developer's sentence beside them. A CodeRun error
     # carries its error category, the code of the operation failure that ended
     # it and its failed model request's provider code and exhausted attempts;
     # a diagnostic carries its code and, for an inference failure, the
@@ -343,7 +482,7 @@ class RuntimeContextCountersView(BaseModel):
     closed: int
 
 
-class RuntimeRunCountersView(BaseModel):
+class RuntimeInferenceCountersView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     running: int
@@ -351,14 +490,13 @@ class RuntimeRunCountersView(BaseModel):
     total: int
 
 
-class RuntimeStepCountersView(BaseModel):
+class RuntimeCodeRunCountersView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     total: int
-    # Steps that did measurable work today, counted by the real syscall clocks.
-    # Step lifecycle clocks are propagated from the Message that enabled the
-    # Step, so they date the cause rather than the work and cannot bucket it.
-    active_today: int
+    running: int
+    # Settled since the start of today, UTC.
+    settled_today: int
 
 
 class RuntimeProcessView(BaseModel):
@@ -476,8 +614,8 @@ class RuntimeStatsView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     contexts: RuntimeContextCountersView
-    runs: RuntimeRunCountersView
-    steps: RuntimeStepCountersView
+    inferences: RuntimeInferenceCountersView
+    code_runs: RuntimeCodeRunCountersView
     process: RuntimeProcessView
     process_boundary: RuntimeProcessBoundaryView
     storage: RuntimeStorageView
@@ -486,152 +624,20 @@ class RuntimeStatsView(BaseModel):
     timestamp: str
 
 
-@unique
-class ObservedStepTerminalKind(StrEnum):
-    COMPLETED = "completed"
-    FAILED = "failed"
-    ERROR = "error"
-    CANCELLED = "cancelled"
+class InferenceDiagnosticView(BaseModel):
+    """One runtime diagnostic recorded while an Inference or its CodeRun ran."""
 
-
-class TextSizeView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    characters: int = Field(ge=0)
-    utf8_bytes: int = Field(ge=0)
+    code: RuntimeDiagnosticCode
+    severity: RuntimeDiagnosticSeverity
+    summary: str
+    occurred_at: float
+    code_run_id: str | None = None
 
 
-class TextSizeDeltaView(BaseModel):
+class InferenceObservabilityView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    current: TextSizeView
-    character_delta: int
-    utf8_byte_delta: int
-
-
-class NamespaceCategoryView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    count: int = Field(ge=0)
-    count_delta: int
-    rendered_size: TextSizeDeltaView
-
-
-class NamespaceObservationView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    available: bool
-    functions: NamespaceCategoryView | None = None
-    handles: NamespaceCategoryView | None = None
-    variables: NamespaceCategoryView | None = None
-
-
-class MailboxObservationView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    structured_sections_available: bool
-    message_count: int = Field(ge=0)
-    source_message_count: int = Field(ge=0)
-    meta: TextSizeDeltaView | None = None
-    data: TextSizeDeltaView | None = None
-    guide: TextSizeDeltaView | None = None
-    memory: TextSizeDeltaView | None = None
-    total: TextSizeDeltaView
-
-
-class ContextObservationView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    static_prompt: TextSizeDeltaView
-    data_plane: TextSizeDeltaView
-    retained_history: TextSizeDeltaView
-    current_mailbox: TextSizeDeltaView
-    provider_messages: TextSizeDeltaView
-
-
-class StepUsageObservationView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    provider: str
-    model_name: str
-    input_tokens: int = Field(ge=0)
-    cached_input_tokens: int = Field(ge=0)
-    cache_write_input_tokens: int = Field(default=0, ge=0)
-    uncached_input_tokens: int = Field(ge=0)
-    output_tokens: int = Field(ge=0)
-    cache_hit_rate: float = Field(ge=0.0, le=1.0)
-    realized_cache_hit: bool
-    total_cost: float = Field(ge=0.0)
-    cost_basis: CostBasis
-    stable_prefix_fingerprint: str
-
-
-class StepToolsObservationView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    call_count: int = Field(ge=0)
-    succeeded_count: int = Field(ge=0)
-    failed_count: int = Field(ge=0)
-    by_name: tuple[ToolStatisticsRowView, ...] = ()
-
-
-class StepTimingObservationView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    inference_ms: int | None = Field(default=None, ge=0)
-    execution_ms: int | None = Field(default=None, ge=0)
-    prepare_ms: int | None = Field(default=None, ge=0)
-    decision_ms: int | None = Field(default=None, ge=0)
-
-
-class StepResourceObservationView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    user_cpu_ms: int | None = Field(default=None, ge=0)
-    system_cpu_ms: int | None = Field(default=None, ge=0)
-    max_rss_kb: int | None = Field(default=None, ge=0)
-
-
-class TelemetryAvailabilityView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    retained: bool
-    trace_id: str | None = None
-
-
-class StepTerminalObservationView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: ObservedStepTerminalKind | None
-    error_category: str | None = None
-    error_summary: str | None = None
-    error_location: str | None = None
-
-
-class StepObservationView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    step_seq: int = Field(ge=0)
-    terminal: StepTerminalObservationView
-    context: ContextObservationView | None
-    namespace: NamespaceObservationView | None
-    mailbox: MailboxObservationView | None
-    usage: StepUsageObservationView | None
-    tools: StepToolsObservationView
-    timing: StepTimingObservationView
-    resources: StepResourceObservationView
-    telemetry: TelemetryAvailabilityView
-    diagnostics: tuple[RuntimeDiagnosticRecord, ...] = ()
-    warning_count: int = Field(default=0, ge=0)
-    error_count: int = Field(default=0, ge=0)
-    trace_id: str | None = None
-
-
-class RunObservabilityView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    summary: RunObservabilitySummaryView
-    steps: tuple[StepObservationView, ...] = ()
+    summary: InferenceObservabilitySummaryView
+    diagnostics: tuple[InferenceDiagnosticView, ...] = ()

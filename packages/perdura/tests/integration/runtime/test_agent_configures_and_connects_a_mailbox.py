@@ -260,7 +260,6 @@ async def test_the_reference_survives_a_reopen(tmp_path: Path) -> None:
         assert names, "the reopened configuration must still name its secrets"
 
         reopened = SecretOperationBackend(
-            tmp_path / ".perdura" / "setup-secret-operations.json",
             LocalSecretBackend(tmp_path / ".perdura" / "setup-secrets.json"),
         )
         resolved = await configured.resolved_secrets(reopened)

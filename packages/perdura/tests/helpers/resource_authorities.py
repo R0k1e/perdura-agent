@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
-    RunResourceAuthority,
+    HeldSessionAuthority,
 )
 from perdura.kernel.execution.handle_recovery import (
     ResourceAuthorityIndex,
@@ -27,16 +27,16 @@ class HandleTypeResourceAuthorities:
         self,
         authorities: Mapping[str, HeldObjectAuthority],
         *,
-        task_resources: tuple[RunResourceAuthority, ...] = (),
+        task_resources: tuple[HeldSessionAuthority, ...] = (),
     ) -> None:
         self._authorities = dict(authorities)
         self._task_resources = task_resources
 
-    def run_resource_authorities(
+    def session_authorities(
         self,
         *,
         chain: ContributionOwnerChain,
-    ) -> tuple[RunResourceAuthority, ...]:
+    ) -> tuple[HeldSessionAuthority, ...]:
         del chain
         return self._task_resources
 

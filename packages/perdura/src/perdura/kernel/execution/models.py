@@ -169,25 +169,18 @@ class StepError(BaseModel):
     # None for an ordinary Python bug that names no tracked call, and for
     # every kernel-refusal location that carries no Agent code line at all.
     invoked_name: str | None = None
-    # REJECTION-CONTRACT-004: the reference set of this Step's own code -- the
-    # literal dotted attribute-call targets a static walk of its canonical_code
-    # named, in source order, deduplicated
-    # (perdura.abi.tool.documentation_snapshot.canonical_code_attribute_call_targets).
-    # Derived at the same boundary and for the same reason as invoked_name
-    # above: canonical_code is in hand there, and carrying the bounded names it
-    # yields lets the pure guide layer render each undisclosed contract without
-    # reaching across to another Message. The code itself is deliberately not
-    # carried -- StepExecutionRecord.canonical_code is its one authority, and an
-    # unbounded string has no business on every failure fact. Empty for a
-    # kernel refusal, and for any failure whose Step code could not be walked.
+    # The literal dotted attribute-call targets a recorded Step's code named,
+    # in source order. Only Step-era failures carry them; kept so those
+    # records decode. Empty for a kernel refusal.
     referenced_call_targets: tuple[str, ...] = ()
     # HOLD-001/HOLD-003: for a refused Task boundary, every WorkItem
     # holding it, why each one does, and the action class each admits.
     # Both texts above are rendered from this value by the refusing admission
     # point; nothing reads it back out of that prose. None for every other
     boundary_refusal: RunBoundaryRefusal | None = None
-    # The Step's `return` was not taken (`return_not_taken`): the block ran and
-    # the return failed at its own line. Read instead of either text.
+    # The Step's `return` was not taken because the Step printed or showed
+    # output its Agent has not read: the block ran and the return failed at its
+    # own line. Read instead of either text.
     return_not_taken: bool = False
     # EXPFAIL-AUTH-001: the producer stated `agent_sentence` from typed fields (a
     # domain outcome, not a bug); the report words the failure as that sentence.
@@ -263,23 +256,8 @@ class StepTextOutput(BaseModel):
     total_characters: Annotated[int, Field(ge=0)] = 0
     body_ref: PythonValueRef | None = None
     # The content digest of the whole printed text, set by the one constructor
-    # of a folded output. A display that omitted nothing is the whole text, so
-    # `whole_text_sha256` derives it from the display; absent on a folded
-    # record written before this field.
+    # of a folded output; absent on a folded record written before this field.
     content_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
-
-    def whole_text_sha256(self) -> str:
-        """The content identity of everything the Step printed.
-
-        A folded record written before `content_sha256` has none; its body
-        reference stands in, which no other Step's output shares.
-        """
-
-        if self.content_sha256 is not None:
-            return self.content_sha256
-        if self.body_ref is None:
-            return text_sha256(self.display)
-        return text_sha256(f"body:{self.body_ref.python_value_id}")
 
     @model_validator(mode="before")
     @classmethod

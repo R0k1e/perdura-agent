@@ -11,7 +11,7 @@ from perdura.abi.notice.message import (
     Message,
     require_closed_frozen_model_instance,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
@@ -24,6 +24,12 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.execution.step_interruption import (
     StepFailureOrigin,
+)
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.legacy.step_exit import (
+    decide_record_step_exit,
+    step_exit_messages,
 )
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -38,25 +44,13 @@ from perdura.kernel.run.commands import (
     RunCommand,
     RunContinue,
     RunFail,
-    StartRun,
-    StartStep,
 )
 from perdura.kernel.run.decision_support import PreparedRunDecision, RunDecisionServices
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.inbox_lane import (
-    PendingLaneClassifier,
-)
 from perdura.kernel.run.lifecycle_decisions import (
     decide_cancel_run,
     decide_fail_run,
     decide_pause_run,
-    decide_start_run,
-)
-from perdura.kernel.run.step_decisions import (
-    decide_record_step_exit,
-    decide_start_step,
-    step_exit_messages,
-    step_start_messages,
 )
 from pydantic import BaseModel
 
@@ -84,12 +78,11 @@ def _recover_interrupted_step(
     data: RecoverInterruptedStep, context: ContextState, services: RunDecisionServices
 ) -> tuple[Message, ...]:
     execution_config = services.execution_config
-    pending_lane = services.pending_lane
     message_definitions = services.message_definitions
-    step = context.step(data.step_id)
+    step = legacy_steps.step_by_id(context, data.step_id)
     if step.terminal is not None:
         raise ValueError("Interrupted Step is already settled")
-    run = context.run(data.run_id)
+    run = run_by_id(context, data.run_id)
     operations = context.operations.submitted_by_step(data.step_id)
     # An effect that may have started still fails the Run. A call that only
     # waited for authorization has no effect to protect, so the same Run stays
@@ -103,7 +96,7 @@ def _recover_interrupted_step(
     )
     # Shutdown may have admitted a later Step before its code began. The
     # original pre-effect wait still belongs to this Run, not to that Step.
-    continue_authorization = not unknown_effect and any(
+    continue_authorization = not (unknown_effect or data.steps_ended) and any(
         authorization_wait_resumable(context, operation)
         for operation in context.operations.of_run(data.run_id)
     )
@@ -140,10 +133,12 @@ def _recover_interrupted_step(
         terminal=terminal,
         # A Step whose code never began did nothing; its Run continues and a
         # fresh Step re-admits the same work. Only lost code fails the Run.
+        # Without Steps the Run ends here, and a pausing one is paused next.
         transition=(
             RunContinue()
             if terminal.kind is StepTerminalKind.CANCELLED
-            or terminal.interrupted_before_code
+            or (terminal.interrupted_before_code and not data.steps_ended)
+            or (data.steps_ended and run.phase is RunPhase.PAUSING)
             or continue_authorization
             else RunFail(
                 error=RunFailure(
@@ -160,7 +155,6 @@ def _recover_interrupted_step(
         recovered,
         context,
         execution_config=execution_config,
-        pending_lane=pending_lane,
         message_definitions=message_definitions,
     )
 
@@ -172,8 +166,6 @@ _COMMAND_HANDLERS: dict[type[RunCommand], RunCommandHandler] = {
         RecoverInterruptedStep, _recover_interrupted_step
     ),
     PauseRun: _for_command(PauseRun, decide_pause_run),
-    StartRun: _for_command(StartRun, decide_start_run),
-    StartStep: _for_command(StartStep, decide_start_step),
     RecordStepExit: _for_command(RecordStepExit, decide_record_step_exit),
 }
 
@@ -183,8 +175,7 @@ def decide_run_command(
     state: BaseModel,
     resolved: BaseModel | None = None,
     *,
-    execution_config: StepExecutionConfig,
-    pending_lane: PendingLaneClassifier,
+    execution_config: ExecutionConfig,
     message_definitions: EffectiveMessageDefinitionRegistry,
 ) -> tuple[Message, ...]:
     del resolved
@@ -193,8 +184,8 @@ def decide_run_command(
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="run.command.state"
     )
-    context.run(data.run_id)
-    services = RunDecisionServices(execution_config, pending_lane, message_definitions)
+    run_by_id(context, data.run_id)
+    services = RunDecisionServices(execution_config, message_definitions)
     try:
         for command_type, handler in _COMMAND_HANDLERS.items():
             if isinstance(data, command_type):
@@ -212,10 +203,7 @@ def decide_run_command(
                 context,
                 decision.message,
                 decision.reduced,
-                decision.no_progress_since,
                 services,
             )
-        if isinstance(command, StartStep):
-            return step_start_messages(command, context, decision.message, services)
         return (decision.message, *decision.trailing_messages)
     return decision

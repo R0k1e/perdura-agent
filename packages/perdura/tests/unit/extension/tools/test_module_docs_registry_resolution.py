@@ -93,7 +93,6 @@ def test_events_source_families_register_under_explicit_events_parent() -> None:
         snapshot.module_nodes["events.source.file"].parent_full_name == "events.source"
     )
     assert snapshot.module_nodes["events.source"].parent_full_name == "events"
-    assert snapshot.module_nodes["events.action"].parent_full_name == "events"
     assert snapshot.module_nodes["events.webhook"].parent_full_name == "events"
     assert tuple(
         sorted(
@@ -102,7 +101,6 @@ def test_events_source_families_register_under_explicit_events_parent() -> None:
             if node.parent_full_name == "events"
         )
     ) == (
-        "events.action",
         "events.source",
         "events.webhook",
     )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import shutil
 import threading
 from collections.abc import Mapping
 from concurrent.futures import Future
@@ -8,8 +9,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType
 
+import pytest
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.app.ablation_surfaces import withdrawn_tool_modules
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.implementation import (
     PluginImplementations,
@@ -17,6 +18,15 @@ from perdura.app.plugin_host.implementation import (
 )
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus, PluginStatus
+from perdura.app.tool_module_availability import withdrawn_tool_modules
+from perdura.bootstrap import application_host
+from perdura.infra.plugin.builtin_declaration_documents import (
+    write_builtin_declaration_documents,
+)
+from perdura.infra.plugin.declaration_store import (
+    PluginDeclarationStore,
+    shipped_declaration_documents_root,
+)
 from perdura.infra.plugin.manager import PluginManager, PluginPackage
 from perdura.infra.plugin.message_definition_package import (
     LoadedPluginMessageArtifacts,
@@ -34,10 +44,13 @@ from perdura.infra.runtime.builtin_plugin_packages import (
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.ablation import AblationPolicy
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 
-from helpers.instance_cache import plugin_package_root_store_for_tests
+from helpers.instance_cache import (
+    instance_cache_for_tests,
+    plugin_package_root_store_for_tests,
+)
 from helpers.shell_runtime import default_shell_runtime_services
 
 _BUILTIN_SNAPSHOT_RESOURCES = ExitStack()
@@ -75,6 +88,36 @@ def builtins_with_edited_source(
             members[path] = members[path].replace(old, new)
         edited.append(build_canonical_source_members(root / str(name), members))
     return tuple(edited)
+
+
+def ship_builtins(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    packages: tuple[CanonicalPluginPackage, ...],
+) -> None:
+    """Start Hosts with `packages` as the installed Builtins.
+
+    A core package's declarations are part of the installed code, so the
+    documents of edited core packages are built under `root` beside the shipped
+    ones, as an install of that source would.
+    """
+
+    documents = root / "documents"
+    shutil.copytree(shipped_declaration_documents_root(), documents, dirs_exist_ok=True)
+    built = root / "built"
+    write_builtin_declaration_documents(
+        built,
+        tuple(item for item in packages if item.manifest.name in CORE_PLUGINS),
+    )
+    shutil.copytree(built, documents, dirs_exist_ok=True)
+    monkeypatch.setattr(
+        plugin_package_root_store_for_tests(),
+        "declarations",
+        PluginDeclarationStore(instance_cache_for_tests(), shared_root=documents),
+    )
+    monkeypatch.setattr(
+        application_host, "shipped_builtin_plugin_packages", lambda: packages
+    )
 
 
 def builtin_plugin_package_snapshot() -> tuple[PluginPackage, ...]:
@@ -228,18 +271,14 @@ def builtin_plugin_message_artifacts(name: str) -> LoadedPluginMessageArtifacts:
     return load_builtin_plugin_message_artifacts((package,), scope=MessageScope.CONTEXT)
 
 
-def builtin_registry(policy: AblationPolicy | None = None) -> PluginRegistry:
+def builtin_registry() -> PluginRegistry:
     """The effective builtin registry every standard Plugin registers into.
 
-    Under ``policy`` the registry declares only what that ablation configuration
-    declares, exactly as the composition root resolves it; with none, the
-    complete runtime. The permissions tool module is always withdrawn.
+    The permissions tool module is always withdrawn.
     """
 
     registry = PluginRegistry(
-        withdrawn_tool_modules=withdrawn_tool_modules(
-            policy or AblationPolicy(), chromium_ready=True
-        )
+        withdrawn_tool_modules=withdrawn_tool_modules(chromium_ready=True)
     )
     register_standard_plugins(
         PluginContext(

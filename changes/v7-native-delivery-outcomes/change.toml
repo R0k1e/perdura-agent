@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-delivery-outcomes"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete native outbound delivery outcome handling before retiring the Step execution path."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continuing the v7 runtime convergence and repairing gaps discovered while migrating its tests."
+
+[change.contract]
+version = 1
+approved_base = "bbf5ce4644e62f29dbf16b1fed0862281bc15b4b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Agent learns how its native outbound message was delivered."
+acceptance = ["A CodeRun's queued email or IM send contributes its accepted or abandoned terminal fact to the sender's single Inbox, including after the sending code ends.", "The resulting inference sees the same identifying fields, refused recipients and uncertain failure explanation as the existing Agent projection. Dashboard deliveries and outcomes communicated by a separate interaction or activation do not produce duplicate notices."]
+
+[change.contract.autonomy]
+allowed = ["Reuse canonical delivery facts and the native Inbox admission and prompt projection."]
+requires_confirmation = ["Changing outbound message delivery semantics or creating a second consumption path."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Admit the terminal sender-owned fact once and preserve the visible projection in the native prompt and tail."

@@ -1,8 +1,8 @@
 """The System Capabilities block lists modules, Handles and primitives, and no Skill or MCP server.
 
 Skills and MCP servers are named once, in the Task's opening message, and again
-by `skill.list()` and `mcp.list()`. Driven through the public Run boundary and the
-recorded Dashboard Step context.
+by `skill.list()` and `mcp.list()`. Driven through the public Context boundary and
+the prompt the Dashboard records for each Context's first native Inference.
 
 One Host serves the file's three Contexts, each with its own configuration: no Skill or
 MCP server, then both, then an admitted Skill on its owned path and a read of the
@@ -16,33 +16,30 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
-from helpers.http_app import read_test_context_step_context, read_test_context_steps
+from helpers.context_completion import RunOutcome, wait_for_context_completion
+from helpers.http_app import read_test_context_step_context
 from helpers.mcp_fixture import running_mcp_fixture
-from helpers.queued_inference import SCRIPTED_MODEL_ID, execute_python_turn
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    return_expression,
+)
 from helpers.tool_sandbox_lane_support import (
     json_object,
     observed_once,
     scripted_agent_host,
 )
 from mcp.server.fastmcp import FastMCP
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.permission import (
-    ObjectPermissionRuleDraft,
-    PermissionRuleLifetime,
-    PermissionRulesDraft,
-    PluginCatalogPermissionObject,
-)
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.primitive.identities import ContextId
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.primitive.identities import StepId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
-    PermissionLevel,
 )
 from perdura.sdk import (
     ContextId as SDKContextId,
@@ -71,7 +68,7 @@ Write the report.
 
 _RETURN_PROGRAM = execute_python_turn(
     "Returning at once.",
-    """return {"done": True}""",
+    return_expression('{"done": True}'),
 )
 
 _OWNED_PROGRAM = execute_python_turn(
@@ -92,7 +89,8 @@ report = {
     "unavailable_refused": unavailable_refused,
     "catalog_available": bool(catalog["packages"]),
 }
-return report""",
+"""
+    + return_expression("report"),
 )
 
 
@@ -113,38 +111,20 @@ def _skill_source(root: Path, name: str) -> Path:
     return source
 
 
-def _instance_catalog_read() -> PermissionRulesDraft:
-    """Read the Instance catalog object that `workspace.plugins.list()` checks."""
-    return PermissionRulesDraft(
-        rules=(
-            ObjectPermissionRuleDraft(
-                object=PluginCatalogPermissionObject(
-                    instance_id=str(LOCAL_INSTANCE_ID),
-                    catalog_identity="plugins",
-                ),
-                level=PermissionLevel.READ,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            ),
-        )
-    )
-
-
 async def _execute(
     client: Client,
     task: str,
     *,
     plugins: Sequence[Path],
     servers: Sequence[MCPServerConfig],
-    permissions: PermissionRulesDraft | None = None,
-) -> ContextCompletionReport:
+) -> RunOutcome:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=tuple(servers),
                 mcp_eager_activation=False,
-                # A permission-rule draft is not a creation field. A stored rule does not grant or deny.
                 plugins=tuple(plugins),
             ),
         ),
@@ -156,19 +136,25 @@ async def _execute(
     )
     assert isinstance(completed, Success), completed
     run = completed.unwrap()
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.execution_error
+    assert context_execution_status(run.state) is ContextExecutionStatus.IDLE, run.error
     return run
 
 
-async def _first_step_context(
-    store_root: Path, run: ContextCompletionReport
-) -> JsonObject:
-    steps = await read_test_context_steps(store_root, ContextId(run.context_id))
-    assert steps
+async def _first_inference_context(store_root: Path, run: RunOutcome) -> JsonObject:
+    """The system text of the Context's first native Inference, as recorded.
+
+    The Dashboard serves the Provider messages the Inference sent before its
+    first CodeRun. A top-level `[Capabilities]` row opens with its kind.
+    """
+
+    facts = inference_read_facts(run.state)
+    assert facts, run.context_id
+    code_runs = run.state.code_runs.records_of(facts[0].inference_id)
+    assert code_runs, facts[0]
     context = await read_test_context_step_context(
         store_root,
-        ContextId(str(run.context_id)),
-        steps[0].step_id,
+        run.context_id,
+        StepId(str(code_runs[0].code_run_id)),
     )
     system = "\n".join(
         message.content
@@ -178,13 +164,11 @@ async def _first_step_context(
     return json_object(
         {
             "system": system,
-            "capability_kinds": (
-                None
-                if context.capabilities is None
-                else sorted({str(item.kind) for item in context.capabilities})
+            "capability_kinds": sorted(
+                set(re.findall(r"^(\w+) \S", _capabilities_block(system), re.M))
             ),
         },
-        context="first Step capabilities",
+        context="first Inference capabilities",
     )
 
 
@@ -202,7 +186,7 @@ async def _three_runs(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject
     ):
         without = await _execute(client, "without", plugins=(), servers=())
         observation: JsonObject = {
-            "without": await _first_step_context(store_root, without)
+            "without": await _first_inference_context(store_root, without)
         }
         with_both = await _execute(
             client,
@@ -217,13 +201,12 @@ async def _three_runs(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject
                 ),
             ),
         )
-        observation["with"] = await _first_step_context(store_root, with_both)
+        observation["with"] = await _first_inference_context(store_root, with_both)
         owned = await _execute(
             client,
             "owned skill and catalog calls",
             plugins=(_skill_source(root, "owned-report-writer"),),
             servers=(),
-            permissions=_instance_catalog_read(),
         )
         observation["owned_output"] = owned.output
     return observation
@@ -239,7 +222,7 @@ async def _observation(
     )
 
 
-def _first_step(observation: JsonObject, run: str) -> tuple[str, JsonObject]:
+def _first_inference(observation: JsonObject, run: str) -> tuple[str, JsonObject]:
     read = observation[run]
     assert isinstance(read, dict), run
     system = read["system"]
@@ -258,7 +241,7 @@ async def test_the_capabilities_block_holds_no_skill_or_mcp_row(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    system, context = _first_step(
+    system, context = _first_inference(
         await _observation(module_temp_root, monkeypatch), "with"
     )
     block = _capabilities_block(system)
@@ -278,8 +261,8 @@ async def test_a_skill_or_mcp_server_does_not_change_the_capabilities_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     observation = await _observation(module_temp_root, monkeypatch)
-    with_both, _ = _first_step(observation, "with")
-    without, _ = _first_step(observation, "without")
+    with_both, _ = _first_inference(observation, "with")
+    without, _ = _first_inference(observation, "without")
 
     assert _capabilities_block(with_both) == _capabilities_block(without)
 

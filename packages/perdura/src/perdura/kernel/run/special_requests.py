@@ -12,13 +12,14 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history_compaction import CodeHistoryCompactionPlan
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
     default_fingerprint_projector,
 )
 from perdura.kernel.run.commands import RunCommand
-from perdura.kernel.run.inbox_projection import deliverable_pending
 from perdura.kernel.run.maintenance_round import normal_steps_since_maintenance
 from perdura.primitive.identities import (
     CommandName,
@@ -80,10 +81,10 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
     if not isinstance(data, RequestRunCompression | RequestRunMaintenance):
         raise TypeError("Expected a native Run special request")
-    run = context.run(data.run_id)
+    run = run_by_id(context, data.run_id)
     if (
         run.phase is not RunPhase.RUNNING
-        or context.active_step(data.run_id) is not None
+        or legacy_steps.active_step(context, data.run_id) is not None
     ):
         raise ValueError("Special request requires its Run between active Steps")
     if isinstance(data, RequestRunCompression):
@@ -111,11 +112,6 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             effective_interval_steps=data.effective_interval_steps,
             evidence_steps=data.evidence_steps,
         )
-    if any(
-        context.inbox.frame(delivery.message_id).meta.name == name
-        for delivery in deliverable_pending(context, run)
-    ):
-        raise ValueError("The Run already has this special request pending")
     return (
         Message(
             meta=MessageMeta(
@@ -134,7 +130,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         raise TypeError("Expected a native special request fact")
     if message.data.context_id != context.record.context_id:
         raise ValueError("Special request belongs to another Context")
-    context.run(message.data.run_id)
+    run_by_id(context, message.data.run_id)
     return context
 
 

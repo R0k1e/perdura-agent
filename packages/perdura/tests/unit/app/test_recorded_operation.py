@@ -7,7 +7,6 @@ from helpers.long_context_history import long_context
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import (
     OperationPhase,
-    OperationRecord,
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
@@ -97,14 +96,6 @@ async def test_startup_recovery_reconciles_every_nonterminal_operation(
         del evidence
         reconciled.append(operation_id)
 
-    async def no_durable_pending_effect(
-        source: ContextState, operation: OperationRecord
-    ) -> bool:
-        # The proof reads the Context's current state.
-        assert source == state.current_view()
-        assert isinstance(operation.origin, StepOperationOrigin)
-        return False
-
     monkeypatch.setattr(SyscallReconciliationUseCases, "reconcile", capture)
     state = state.model_copy(
         update={
@@ -118,9 +109,7 @@ async def test_startup_recovery_reconciles_every_nonterminal_operation(
         }
     )
     state = ContextState.model_validate(state.model_dump())
-    await RecordedOperationRecovery(
-        _Runtime(state), no_durable_pending_effect
-    ).catch_up(state.record.context_id)
+    await RecordedOperationRecovery(_Runtime(state)).catch_up(state.record.context_id)
     assert reconciled == [
         *existing_nonterminal,
         OperationId("requested"),

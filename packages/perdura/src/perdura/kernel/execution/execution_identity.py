@@ -1,4 +1,4 @@
-"""Deterministic identities for one PythonRuntimeActor Step-exit batch."""
+"""Deterministic identities of one retired Step-exit batch and its runtime."""
 
 from __future__ import annotations
 
@@ -28,18 +28,6 @@ def derive_step_terminal_message_id(
     return MessageId(_derive("step-message", step_started_message_id))
 
 
-def derive_step_execution_message_id(
-    step_started_message_id: MessageId,
-) -> MessageId:
-    return MessageId(_derive("execution-message", step_started_message_id))
-
-
-def derive_run_transition_message_id(
-    step_started_message_id: MessageId,
-) -> MessageId:
-    return MessageId(_derive("run-message", step_started_message_id))
-
-
 def derive_run_idle_message_id(step_message_id: MessageId) -> MessageId:
     """Derive the one idle checkpoint for a settled Step."""
 
@@ -66,17 +54,6 @@ def derive_step_write_receipt_message_id(step_message_id: MessageId) -> MessageI
     return projected_id(step_message_id, "write_receipt")
 
 
-def derive_step_check_receipt_message_id(step_message_id: MessageId) -> MessageId:
-    """The one id for the one check receipt a Step exit may mint.
-
-    Seeded off the Step's own terminal `step_message_id`, like the write
-    receipt above and for the same reason. There is exactly one receipt per
-    Step, so the domain carries no discriminator.
-    """
-
-    return MessageId(_derive("step-check-receipt", step_message_id))
-
-
 def _derive(domain: str, step_started_message_id: MessageId) -> str:
     digest = sha256(
         bytes(
@@ -90,9 +67,6 @@ def _derive(domain: str, step_started_message_id: MessageId) -> str:
 __all__ = [
     "derive_run_idle_message_id",
     "derive_run_runtime_identity",
-    "derive_run_transition_message_id",
-    "derive_step_check_receipt_message_id",
-    "derive_step_execution_message_id",
     "derive_step_exit_command_id",
     "derive_step_report_message_id",
     "derive_step_terminal_message_id",

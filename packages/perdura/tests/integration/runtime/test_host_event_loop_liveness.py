@@ -13,7 +13,7 @@ import json
 import statistics
 import time
 import tomllib
-from collections.abc import AsyncGenerator, Iterator, Sequence
+from collections.abc import AsyncGenerator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -30,8 +30,6 @@ from anyio.lowlevel import checkpoint
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.message import Message
 from perdura.abi.plugin.provider import (
     ModelCompletion,
     ProviderError,
@@ -41,24 +39,16 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.api.http.deps import SERVER_STATE_KEY, HostServerState
 from perdura.infra.runtime.context_host import ContextHostRuntime
-from perdura.infra.runtime.execution.task_environment import TaskEnvironmentManager
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.messages import (
-    RUN_FAILED,
-    RUN_STARTED,
-    STEP_EXIT_RECORDED,
-    STEP_STARTED,
-)
 from perdura.plugins.builtin.openai_codex_provider.credentials import CodexCredentials
 from perdura.plugins.builtin.openai_codex_provider.service import (
     CodexResponsesEvent,
     CodexSubscriptionService,
 )
-from perdura.primitive.identities import ContextId, LogPosition, MessageId, RunId
-from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
+from perdura.primitive.identities import ContextId, MessageId
 from pydantic import BaseModel
 from returns.pipeline import is_successful
-from returns.result import Result, Success
+from returns.result import Result
 
 _USAGE_PATH = "/api/codex/usage"
 _POPULATING_MESSAGE_COUNT = 400
@@ -69,7 +59,6 @@ _POPULATING_MESSAGE_COUNT = 400
 _DEEP_VALIDATION_SAMPLES = 5
 # Each acknowledges one newer Message; the verdict is their median.
 _PROBED_ACKNOWLEDGEMENTS = 5
-_HISTORY_LIMIT = 256
 
 
 @dataclass
@@ -364,7 +353,7 @@ async def _create_context(client: httpx.AsyncClient) -> ContextId:
     created = await client.post(
         "/api/v1/contexts",
         json={
-            "goal": "Populate one Context for Actor validation liveness",
+            "instructions": "Populate one Context for Actor validation liveness",
             "spec": {"model_id": "fake-model", "mcp_servers": []},
         },
         headers={
@@ -723,144 +712,6 @@ def _runtime_of(app: object) -> ContextHostRuntime:
     if not isinstance(runtime, ContextHostRuntime):
         raise AssertionError(f"expected native Context host runtime, got {runtime!r}")
     return runtime
-
-
-async def _committed(
-    runtime: ContextHostRuntime,
-    context_id: ContextId,
-) -> tuple[Message, ...]:
-    page = await runtime.read_after(
-        context_id,
-        LogPosition(0),
-        limit=_HISTORY_LIMIT,
-    )
-    return tuple(message for _position, _schema_version, message in page)
-
-
-def _names(messages: Sequence[Message]) -> tuple[str, ...]:
-    return tuple(str(message.meta.name) for message in messages)
-
-
-async def _await_message(
-    runtime: ContextHostRuntime,
-    context_id: ContextId,
-    expected_name: str,
-) -> tuple[Message, ...]:
-    subscription = runtime.subscribe(context_id)
-    try:
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while True:
-                committed = await _committed(runtime, context_id)
-                if expected_name in _names(committed):
-                    return committed
-                await subscription.receive()
-    except TimeoutError as error:
-        committed = await _committed(runtime, context_id)
-        raise AssertionError(
-            "location=test_host_event_loop_liveness._await_message "
-            f"cause={expected_name!r} did not commit within "
-            f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s "
-            f"context=context_id={str(context_id)!r} committed={_names(committed)!r}"
-        ) from error
-    finally:
-        await subscription.aclose()
-
-
-@pytest.mark.anyio
-async def test_step_commits_before_run_environment_provisioning_can_block(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The durable Step exists before first-attempt runtime construction starts."""
-
-    runtime_holder: list[ContextHostRuntime] = []
-    active_step_seen_at_provisioning: list[bool] = []
-    observed_identity: list[tuple[ContextId, RunId]] = []
-
-    async def _blocked_environment(
-        self: TaskEnvironmentManager,
-        *,
-        context_id: ContextId,
-        shared_dir: Path,
-    ) -> None:
-        del self, shared_dir
-        if len(runtime_holder) != 1:
-            raise AssertionError(
-                "location=test_step_commits_before_run_environment_"
-                "provisioning_can_block cause=the runtime observation owner was "
-                f"not bound context=runtime_count={len(runtime_holder)}"
-            )
-        runtime = runtime_holder[0]
-        running_contexts = []
-        for candidate_id in runtime.context_ids():
-            state = runtime.resident_state(candidate_id)
-            running_contexts.extend(
-                (candidate_id, state, run)
-                for run in state.runs
-                if run.phase is RunPhase.RUNNING
-            )
-        if len(running_contexts) != 1:
-            raise AssertionError(
-                "location=test_step_commits_before_run_environment_"
-                "provisioning_can_block cause=the provisioning boundary did not "
-                "observe exactly one running Run "
-                f"context=running_contexts={running_contexts!r}"
-            )
-        observed_context_id, context_state, run = running_contexts[0]
-        assert observed_context_id == context_id
-        steps = context_state.steps_of(run.invocation.run_id)
-        if len(steps) != 1:
-            raise AssertionError(
-                "location=test_step_commits_before_run_environment_"
-                "provisioning_can_block cause=the provisioning boundary did not "
-                "observe exactly one Step "
-                f"context=step_count={len(steps)}"
-            )
-        active_step_seen_at_provisioning.append(steps[0].terminal is None)
-        observed_identity.append((context_id, run.invocation.run_id))
-        raise RuntimeError("controlled Run-environment provisioning failure")
-
-    monkeypatch.setattr(TaskEnvironmentManager, "ensure", _blocked_environment)
-    app = create_test_http_app(tmp_path / "instance")
-    async with app.router.lifespan_context(app):
-        runtime = _runtime_of(app)
-        runtime_holder.append(runtime)
-        async with Client.connect(
-            "http://perdura.test",
-            transport=httpx.ASGITransport(app=app),
-            token=http_app_token(app),
-        ) as client:
-            started_result = await client.contexts.create(
-                ContextCreateRequest(
-                    goal="format bibliography",
-                    spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
-                ),
-                idempotency_key=IdempotencyKey("run:step-before-runtime-provisioning"),
-            )
-            if not isinstance(started_result, Success):
-                raise AssertionError(
-                    "location=test_step_commits_before_run_environment_"
-                    "provisioning_can_block cause=the public Run did not start "
-                    f"context=result={started_result!r}"
-                )
-            run = started_result.unwrap()
-            context_id = ContextId(run.context_id)
-            terminal = await _await_message(runtime, context_id, str(RUN_FAILED))
-            execution_id = runtime.resident_state(context_id).runs[0].invocation.run_id
-
-    assert active_step_seen_at_provisioning == [True], (
-        "location=test_step_commits_before_run_environment_provisioning_can_block "
-        "cause=volatile Run-runtime activation started before canonical Step "
-        "admission "
-        f"context=active_step_seen={active_step_seen_at_provisioning!r} "
-        f"committed={_names(terminal)!r} expected_active_step=True"
-    )
-    terminal_names = _names(terminal)
-    assert terminal_names.count(str(RUN_STARTED)) == 1
-    assert terminal_names.count(str(STEP_STARTED)) == 1
-    assert terminal_names.count(str(STEP_EXIT_RECORDED)) == 1
-    assert terminal_names.count(str(RUN_FAILED)) == 1
-    assert observed_identity == [(context_id, execution_id)]
 
 
 pytestmark = pytest.mark.contract_family("runtime.events")

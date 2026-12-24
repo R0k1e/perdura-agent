@@ -54,6 +54,10 @@ _posix_shared_memory = importlib.import_module("_posixshmem")
 if not isinstance(_posix_shared_memory, _PosixSharedMemoryUnlink):
     raise TypeError("The POSIX shared-memory extension has no shm_unlink entrypoint")
 
+# Bound before the sandbox replaces `os.open` for Agent code: the journal is
+# the Runtime's own write, never an Operation of the code that displayed a value.
+_REAL_OS_OPEN = os.open
+
 _UID_SEPARATOR = ":"
 _NAMESPACE_PATTERN = re.compile(r"[A-Za-z0-9_-]{22}")
 _SHM_SUFFIX_PATTERN = re.compile(r"[0-9a-f]{6}")
@@ -478,7 +482,7 @@ def _write_encoded_shared_blob(
     uid = encode_uid(name, len(data), encoding)
     marker = None if journal_directory is None else journal_directory / allocation
     if marker is not None:
-        marker.touch(exist_ok=False)
+        os.close(_REAL_OS_OPEN(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
     if owner is not None:
         owner.track(uid)
     try:

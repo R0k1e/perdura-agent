@@ -119,17 +119,6 @@ class RetainedTurnWindow(BaseModel):
 
         return cls(mode=RetainedTurnWindowMode.UNBOUNDED)
 
-    @classmethod
-    def jumping(cls, *, bound: int, ceiling: int, floor: int) -> Self:
-        """The window with a floor that jumps once the ceiling is exceeded."""
-
-        return cls(
-            mode=RetainedTurnWindowMode.JUMPING,
-            bound=bound,
-            ceiling=ceiling,
-            floor=floor,
-        )
-
     @property
     def is_unbounded(self) -> bool:
         """Whether nothing ever leaves this window."""
@@ -171,55 +160,6 @@ class RetainedTurnWindow(BaseModel):
         if self.mode is RetainedTurnWindowMode.JUMPING:
             return self.floor
         return current_step_index - (self.bound or 0)
-
-    def jump_to_bound(self, current_step_index: int) -> Self:
-        """The floor a jump lands at, whatever calls for the jump.
-
-        The one landing-point computation every jump uses (`max(floor,
-        current_step_index - bound)`), whether the jump is `advance`'s own
-        ceiling-exceeded case or a caller forcing one for a reason this
-        window itself does not evaluate -- a Maintenance or a Compression
-        Step, both of which force the floor to advance on the Step after
-        them (APPEND-011) whether or not the ceiling alone would have. The
-        floor never moves backward, so a forced jump can never undo an
-        earlier, larger one.
-        """
-
-        if self.mode is not RetainedTurnWindowMode.JUMPING:
-            raise ValueError(
-                "RetainedTurnWindow.jump_to_bound: only a jumping window "
-                f"jumps; mode={self.mode.value!r}"
-            )
-        bound = self.bound or 0
-        floor = self.floor or 0
-        ceiling = self.ceiling or 0
-        next_floor = max(floor, current_step_index - bound)
-        return self.__class__.jumping(bound=bound, ceiling=ceiling, floor=next_floor)
-
-    def advance(self, current_step_index: int) -> Self:
-        """The next floor this window's own ceiling rule calls for.
-
-        Only a jumping window advances: the floor holds while the retained
-        span (``current_step_index - floor``) is within the ceiling, and
-        otherwise jumps to `jump_to_bound`'s landing point. The ceiling is
-        the one condition this method answers (APPEND-014): a crossed token
-        budget is a separate concern, answered by requesting Code History
-        compaction rather than by moving this floor, and an unrelievable
-        crossing is answered by one explicit fit-advance a caller computes
-        and applies itself -- never by this method. The floor never moves
-        backward, so a jump can never be undone by a later admission.
-        """
-
-        if self.mode is not RetainedTurnWindowMode.JUMPING:
-            raise ValueError(
-                "RetainedTurnWindow.advance: only a jumping window advances; "
-                f"mode={self.mode.value!r}"
-            )
-        floor = self.floor or 0
-        ceiling = self.ceiling or 0
-        if current_step_index - floor > ceiling:
-            return self.jump_to_bound(current_step_index)
-        return self
 
 
 def _at_or_above(item: object, floor: int) -> bool:

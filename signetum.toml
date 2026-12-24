@@ -166,16 +166,6 @@ inherit = true
 after = ["perdura:check-commits"]
 
 [[validation.shards]]
-name = "perdura:check-environment"
-command = [
-    "mise", "exec", "--", "bash", "tools/perdura_development/scripts/validation/quality_gate.sh", "member", "--group", "environment",
-    "--base", "{signetum.base}", "--ratchet-baseline", "{signetum.ratchet_baseline}", "--changed-paths-file", "{signetum.contribution_paths_file}",
-]
-timeout_seconds = 1200
-inherit = true
-after = ["perdura:check-licenses"]
-
-[[validation.shards]]
 name = "perdura:check-corpus"
 command = [
     "mise", "exec", "--", "bash", "tools/perdura_development/scripts/validation/quality_gate.sh", "member", "--group", "corpus",
@@ -183,7 +173,7 @@ command = [
 ]
 timeout_seconds = 1800
 inherit = true
-after = ["perdura:check-environment"]
+after = ["perdura:check-licenses"]
 
 [[validation.shards]]
 name = "perdura:check-python-graph"
@@ -324,7 +314,6 @@ shards = [
     "perdura:check-files",
     "perdura:check-commits",
     "perdura:check-licenses",
-    "perdura:check-environment",
     "perdura:check-corpus",
     "perdura:check-python-graph",
     "perdura:check-bandit",
@@ -374,7 +363,7 @@ shards = [
 [[impact.rules]]
 name = "perdura.tests"
 paths = ["packages/perdura/tests/**", "apps/perdura-cli/tests/**", "conftest.py"]
-shards = ["perdura:check-environment", "perdura:member-unit"]
+shards = ["perdura:member-unit"]
 
 [[impact.rules]]
 name = "perdura.docs"

@@ -35,6 +35,7 @@ from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.kernel.agent.plugin_driver_registry import PluginDriverRegistry
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.kernel.execution.handle_recovery import ResourceAuthorityIndex
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.operation.stop_clock import SharedStopClock
@@ -307,6 +308,23 @@ class ContextPluginRuntime:
             return None
         return self._views.get(_construction_key(configuration))
 
+    def materialized_runtimes(
+        self, context_id: ContextId
+    ) -> tuple[ContextPluginRuntimeView, ...]:
+        """Every view already built for `context_id`, oldest first.
+
+        An inactive runtime holds none. This read does not materialize one.
+        """
+
+        if not self._active:
+            return ()
+        return tuple(
+            view
+            for key, view in self._views.items()
+            if (held := self._view_resources.get(key)) is not None
+            and held[0] == context_id
+        )
+
     async def release_run(
         self, configuration: ResolvedContext, context_id: ContextId, run_id: RunId
     ) -> None:
@@ -316,6 +334,81 @@ class ContextPluginRuntime:
             view = self._views.get(_construction_key(configuration))
         if view is not None:
             await view.driver_registry.release_run(context_id, run_id)
+
+    def _host_package(self, binding: PluginBinding) -> PluginPackage:
+        """A core plugin as the Host loaded it, held for the Host's lifetime."""
+
+        loaded = self._registry.plugin_package(str(binding.name), str(binding.version))
+        if loaded is None or loaded.content_digest != binding.content_digest:
+            raise ValueError("Core plugin binding is not the one this Host ships")
+        return PluginPackage(
+            manifest=loaded.manifest,
+            root=loaded.root,
+            lease_lock=self._package_roots.module_package(
+                name=loaded.manifest.name,
+                content_digest=loaded.content_digest,
+                root=loaded.root,
+            ).lease_lock,
+            content=loaded.content,
+            content_digest=loaded.content_digest,
+            declarations=loaded.declarations,
+        )
+
+    def _catalog_package(self, binding: PluginBinding) -> PortablePluginPackage:
+        registration = self._resolve_package(binding)
+        if (
+            registration.manifest.name != binding.name
+            or registration.manifest.version != binding.version
+            or registration.content_digest != binding.content_digest
+        ):
+            raise ValueError("Context Plugin pin is absent from the exact Catalog")
+        return registration
+
+    def _hold_package(
+        self,
+        binding: PluginBinding,
+        registration: PortablePluginPackage,
+        resources: AsyncExitStack,
+    ) -> PluginPackage:
+        """Hold one package's verified root for as long as its view lives."""
+
+        contents = read_plugin_package_contents(
+            registration.content,
+            expected_digest=registration.content_digest,
+        )
+        if contents.canonical_manifest() != registration.manifest:
+            raise ValueError("Context Plugin Catalog manifest differs from its bytes")
+        builtin = self._registry.plugin_package(str(binding.name), str(binding.version))
+        trusted_builtin = (
+            builtin is not None
+            and builtin.content_digest == binding.content_digest
+            and self._registry.has_owner(str(binding.name))
+        )
+        package = CanonicalPluginPackage(
+            manifest=registration.manifest,
+            content=registration.content,
+            content_digest=registration.content_digest,
+        )
+        root = resources.enter_context(self._package_roots.hold(package))
+        return PluginPackage(
+            manifest=registration.manifest,
+            root=root,
+            lease_lock=self._package_roots.module_package(
+                name=registration.manifest.name,
+                content_digest=registration.content_digest,
+                root=root,
+            ).lease_lock,
+            content=registration.content,
+            content_digest=registration.content_digest,
+            declarations=self._package_roots.declaration_document(
+                package,
+                trusted_builtin=trusted_builtin,
+                workspace_authored=(
+                    self._workspace_authored is not None
+                    and self._workspace_authored(binding)
+                ),
+            )[0],
+        )
 
     def _load(
         self,
@@ -331,69 +424,22 @@ class ContextPluginRuntime:
             binding = selected.binding
             if binding is None:
                 continue
-            registration = self._resolve_package(binding)
-            if (
-                registration.manifest.name != binding.name
-                or registration.manifest.version != binding.version
-                or registration.content_digest != binding.content_digest
-            ):
-                raise ValueError("Context Plugin pin is absent from the exact Catalog")
             key = PluginInstanceKey(
                 owner_kind=OwnerScopeKind.CONTEXT,
                 owner_id=str(selected.origin.context_id),
                 name=binding.name,
                 plugin_version=binding.version,
             )
-            if registry.has_owner(key.registry_key):
-                continue
-            contents = read_plugin_package_contents(
-                registration.content,
-                expected_digest=registration.content_digest,
-            )
-            if contents.canonical_manifest() != registration.manifest:
-                raise ValueError(
-                    "Context Plugin Catalog manifest differs from its bytes"
-                )
-            builtin = self._registry.plugin_package(
-                str(binding.name), str(binding.version)
-            )
-            trusted_builtin = (
-                builtin is not None
-                and builtin.content_digest == binding.content_digest
-                and self._registry.has_owner(str(binding.name))
-            )
-            root = resources.enter_context(
-                self._package_roots.hold(
-                    CanonicalPluginPackage(
-                        manifest=registration.manifest,
-                        content=registration.content,
-                        content_digest=registration.content_digest,
-                    )
-                )
-            )
-            plugin = PluginPackage(
-                manifest=registration.manifest,
-                root=root,
-                lease_lock=self._package_roots.module_package(
-                    name=registration.manifest.name,
-                    content_digest=registration.content_digest,
-                    root=root,
-                ).lease_lock,
-                content=registration.content,
-                content_digest=registration.content_digest,
-                declarations=self._package_roots.declaration_document(
-                    CanonicalPluginPackage(
-                        manifest=registration.manifest,
-                        content=registration.content,
-                        content_digest=registration.content_digest,
-                    ),
-                    trusted_builtin=trusted_builtin,
-                    workspace_authored=(
-                        self._workspace_authored is not None
-                        and self._workspace_authored(binding)
-                    ),
-                )[0],
-            )
+            if binding.name in CORE_PLUGINS:
+                if registry.has_owner(key.registry_key):
+                    continue
+                plugin = self._host_package(binding)
+            else:
+                registration = self._catalog_package(binding)
+                if registry.has_owner(key.registry_key):
+                    continue
+                plugin = self._hold_package(binding, registration, resources)
+            root = plugin.root
             manager = PluginManager(
                 self._context_factory(
                     key,

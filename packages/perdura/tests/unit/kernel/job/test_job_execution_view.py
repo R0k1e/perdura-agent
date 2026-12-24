@@ -15,6 +15,7 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
+from perdura.contracts.dashboard.inferences import DashboardInferencePhase
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -101,7 +102,7 @@ def _dashboard(runs: tuple[RunRecord, ...] = ()):
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Durable goal",
+            instructions="Durable goal",
         ),
     )
     state = bind_responsible(initial)
@@ -117,7 +118,7 @@ def _dashboard(runs: tuple[RunRecord, ...] = ()):
 async def test_context_without_runs_has_an_empty_run_list_not_a_pending_job():
     port, queries = _dashboard()
 
-    view = await queries.runs(_call(), port.state.record.context_id)
+    view = await queries.inferences(_call(), port.state.record.context_id)
 
     assert view.context_id == port.state.record.context_id
     assert view.items == ()
@@ -132,7 +133,7 @@ async def test_run_list_keeps_each_execution_outcome_and_its_own_timeline():
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Durable goal",
+            instructions="Durable goal",
         ),
     )
     state = bind_responsible(base)
@@ -158,26 +159,26 @@ async def test_run_list_keeps_each_execution_outcome_and_its_own_timeline():
     )
     port, queries = _dashboard((succeeded, failed))
 
-    view = await queries.runs(_call(), context_id)
+    view = await queries.inferences(_call(), context_id)
 
-    assert tuple(item.run_id for item in view.items) == (
+    assert tuple(item.inference_id for item in view.items) == (
         RunId("failed"),
         RunId("succeeded"),
     )
-    by_id = {item.run_id: item for item in view.items}
+    by_id = {item.inference_id: item for item in view.items}
     assert (by_id[RunId("succeeded")].context_id, by_id[RunId("succeeded")].phase) == (
         context_id,
-        RunPhase.SUCCEEDED,
+        DashboardInferencePhase.SUCCEEDED,
     )
     assert by_id[RunId("succeeded")].started_at == OccurredAt(2)
     assert by_id[RunId("succeeded")].settled_at == OccurredAt(5)
-    assert by_id[RunId("failed")].phase is RunPhase.FAILED
+    assert by_id[RunId("failed")].phase is DashboardInferencePhase.FAILED
     assert by_id[RunId("failed")].started_at == OccurredAt(6)
     assert by_id[RunId("failed")].settled_at == OccurredAt(7)
 
-    detail = await queries.run(_call(), context_id, RunId("succeeded"))
-    assert detail.run.run_id == RunId("succeeded")
-    assert detail.run.context_id == context_id
+    detail = await queries.inference(_call(), context_id, RunId("succeeded"))
+    assert detail.inference.inference_id == RunId("succeeded")
+    assert detail.inference.context_id == context_id
 
 
 @pytest.mark.anyio
@@ -192,7 +193,7 @@ async def test_unknown_run_is_not_selected_from_another_run_in_the_same_context(
                             parent_context_id=None,
                             layer=AgentRole.PERSONAL,
                             title="Research",
-                            goal="Durable goal",
+                            instructions="Durable goal",
                         ),
                     )
                 ),
@@ -202,5 +203,5 @@ async def test_unknown_run_is_not_selected_from_another_run_in_the_same_context(
         )
     )
 
-    with pytest.raises(LookupError, match="Run does not exist"):
-        await queries.run(_call(), port.state.record.context_id, RunId("absent"))
+    with pytest.raises(LookupError, match="Inference does not exist"):
+        await queries.inference(_call(), port.state.record.context_id, RunId("absent"))

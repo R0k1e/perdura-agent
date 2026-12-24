@@ -9,7 +9,6 @@ import { WorkFigures } from "@/domains/personal/ReceiptView";
 import { DenseWorkRow, WorkRowLabels } from "@/domains/personal/ReceiptDirectory";
 import { PendingDecisionPager } from "@/domains/personal/PendingDecisionPager";
 import { PendingDecision } from "@/domains/personal/PendingDecision";
-import { ResultsEmptyState } from "@/domains/personal/WorkCollections";
 import { WorkPageLayout, type WorkTab } from "@/domains/personal/WorkPageLayout";
 import { PluginCatalogToolbar } from "@/domains/plugins/PluginCatalogToolbar";
 import { PluginCatalogFiltersControl } from "@/domains/plugins/PluginCatalogFilters";
@@ -24,7 +23,7 @@ import type { ApiClient } from "@/infra/platform/apiClient";
 import { ApiError } from "@/infra/platform/apiError";
 import { Button } from "@/primitives/Button";
 import {
-  ErrorState, FeedItem, FeedList, FilterToolbar, LayoutBadge, LayoutCard, LoadingState, PageHeader,
+  FeedList, FeedRow, FilterToolbar, LayoutBadge, LayoutCard, LoadingState, PageHeader,
   PageTabs, RowList, SectionHeading, StatStrip,
 } from "@/primitives/DashboardLayout";
 import { IdentityChip } from "@/primitives/IdentityChip";
@@ -68,7 +67,7 @@ const sourceLabel = "采购与仓储";
 const status = { tone: "attention", word: "待确认", reason: "需要核实付款条款" } as const;
 const submission = DashboardContextResultView.parse({
   context_id: "catalog", result_id: "catalog-comparison", title: longTitle, primary_resource_id: null,
-  version: 2, source_context_id: "catalog", source_run_id: null, work_item_id: "comparison",
+  version: 2, source_context_id: "catalog", source_inference_id: null, work_item_id: "comparison",
   resources: [{ resource_id: "comparison-report", name: "供应商报价对比.md", media_type: "text/markdown" }],
   committed_at: timestamp,
 });
@@ -111,7 +110,7 @@ function ReceiptPeriodExample() {
   return <PageHeader title={t("personal.views.receipts")} actions={<BriefingCalendar value={dates} today={today} onChange={setDates} />}>
     <WorkFigures totals={[
       { key: "time", label: t("personal.receipt.total.activeTime"), value: "12 分 20 秒" },
-      { key: "steps", label: t("personal.receipt.total.steps"), value: "4" },
+      { key: "code_runs", label: t("personal.receipt.total.codeRuns"), value: "4" },
       { key: "cost", label: t("personal.receipt.total.cost"), value: "$0.08" },
     ]} />
   </PageHeader>;
@@ -134,7 +133,7 @@ function FeedExample({ shared }: { shared: boolean }) {
   const { lead, subject, meta } = activityLine(item);
   return <FeedList showOwners>
     <Text as="li" role="metadata" weight="semibold" className="records-day">{new Date(datetime).toLocaleDateString(getLocale(), { year: "numeric", month: "long", day: "numeric" })}</Text>
-    <FeedItem time={clock} owner={sourceLabel} onOpen={act}>{lead} <strong>{subject}</strong><span className="records-row-note">{meta}</span></FeedItem>
+    <li><FeedRow time={clock} owner={sourceLabel} onClick={act}>{lead} <strong>{subject}</strong><span className="records-row-note">{meta}</span></FeedRow></li>
   </FeedList>;
 }
 
@@ -183,10 +182,10 @@ function SettingsExample() {
   </>;
 }
 
-function EmptyExample({ shared }: { shared: boolean }) {
+function EmptyExample() {
   const props = { title: "暂无成果", body: "当前工作区没有符合筛选条件的成果。", action: <Button size="sm" variant="secondary" onClick={act}>清除筛选</Button> };
   return <>
-    {shared ? <SurfaceEmptyState icon={<Package aria-hidden="true" size={24} />} {...props} /> : <ResultsEmptyState {...props} />}
+    <SurfaceEmptyState icon={<Package aria-hidden="true" size={24} />} {...props} />
     <SectionEmptyNote statement="暂无待确认事项。" />
   </>;
 }
@@ -248,13 +247,13 @@ function LayoutCatalog() {
     <Pair title="双栏与纵向堆叠" source="系统诊断"
       original={<SystemSplitExample />} shared={<SystemSplitExample />} />
     <Pair title="活动条目" source="活动记录" original={<FeedExample shared={false} />} shared={<FeedExample shared />} />
-    <Pair title="空状态" source="成果与工作区概览" original={<EmptyExample shared={false} />} shared={<EmptyExample shared />} />
+    <Specimen title="空状态 · 成果与工作区概览"><EmptyExample /></Specimen>
     <Pair title="加载状态" source="工作区页面与路由"
       original={<><WorkPageLoading title="成果" /><LoadingIndicator label="正在加载" layout="block" size="lg" /></>}
       shared={<><LoadingState title="成果" label={t("personal.loadingWorkPage", { page: "成果" })} /><LoadingIndicator label="正在加载" layout="block" size="lg" /></>} />
-    <Pair title="错误状态" source="工作区读取失败"
-      original={<FailureNote className="failure-note--scoped" failure={statement}><p className="failure-note__context">{context}</p><div className="failure-note__action">{retry}</div>{evidence}</FailureNote>}
-      shared={<ErrorState statement={statement} context={context} action={retry} evidence={evidence} />} />
+    <Specimen title="错误状态 · 工作区读取失败">
+      <FailureNote className="failure-note--scoped" failure={statement}><p className="failure-note__context">{context}</p><div className="failure-note__action">{retry}</div>{evidence}</FailureNote>
+    </Specimen>
     <Pair title="表单布局" source="设置" original={<SettingsExample />} shared={<SettingsExample />} />
     <Pair title="标签页" source="工作区导航" original={<TabsExample shared={false} />} shared={<TabsExample shared />} />
     <Pair title="徽标与标识" source="胶囊样式与标识控件" original={<ChipsExample shared={false} />} shared={<ChipsExample shared />} />

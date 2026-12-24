@@ -1,44 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { isFailedStepStatus, statusTone, stepDotTone } from "./format";
+import { codeRunDurationMs, codeRunTone, isFailedCodeRun } from "./format";
 
-describe("statusTone", () => {
-  it("maps suspended status to wait tone", () => {
-    expect(statusTone("suspended")).toBe("wait");
+describe("codeRunTone", () => {
+  it.each([
+    ["queued", "neutral"],
+    ["running", "active"],
+    ["succeeded", "done"],
+    ["failed", "danger"],
+    ["cancelled", "neutral"],
+    ["interrupted", "neutral"],
+    ["needs_decision", "wait"],
+  ] as const)("shows a %s CodeRun in the %s tone", (status, tone) => {
+    expect(codeRunTone(status)).toBe(tone);
+    expect(isFailedCodeRun(status)).toBe(tone === "danger");
   });
 });
 
-describe("stepDotTone", () => {
-  // Every status _step_view can emit resolves to exactly one tone; a running step
-  // (active) is distinct from a completed-ok step (done).
-  it.each([
-    ["active", "active"],
-    ["completed", "done"],
-    ["failed", "danger"],
-    ["normal", "done"],
-    ["finish", "done"],
-    ["suspended", "wait"],
-    ["error", "danger"],
-    ["crash", "danger"],
-    ["interrupted", "neutral"],
-    ["unknown_exit", "neutral"],
-  ])("maps step status %s to %s tone", (status, tone) => {
-    expect(stepDotTone(status)).toBe(tone);
+describe("codeRunDurationMs", () => {
+  it("sums the measured parts of a CodeRun", () => {
+    expect(codeRunDurationMs({ inference_ms: 2500, execution_ms: 1200 })).toBe(3700);
   });
 
-  it("keeps the running step visually distinct from a completed-ok step", () => {
-    expect(stepDotTone("active")).not.toBe(stepDotTone("normal"));
+  it("reports nothing when the runtime measured neither part", () => {
+    expect(codeRunDurationMs({ inference_ms: null, execution_ms: null })).toBeNull();
   });
 
-  it("is case-insensitive on the backend status literal", () => {
-    expect(stepDotTone("ACTIVE")).toBe("active");
+  it("keeps a measured part when the other is absent", () => {
+    expect(codeRunDurationMs({ inference_ms: 2500, execution_ms: null })).toBe(2500);
+    expect(codeRunDurationMs({ inference_ms: null, execution_ms: 900 })).toBe(900);
   });
 
-  it("falls back to neutral for an unrecognized status", () => {
-    expect(stepDotTone("something-else")).toBe("neutral");
-  });
-
-  it("uses the same failed classification for the progress filter and detail marker", () => {
-    expect(isFailedStepStatus("failed")).toBe(true);
-    expect(stepDotTone("failed")).toBe("danger");
+  it("keeps a genuine zero distinct from an absent measurement", () => {
+    expect(codeRunDurationMs({ inference_ms: 0, execution_ms: 0 })).toBe(0);
   });
 });

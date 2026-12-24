@@ -61,11 +61,12 @@ async def test_email_connect_dispatches_only_the_committed_connection_name() -> 
 
 
 def test_the_connect_handle_states_how_its_result_is_read() -> None:
-    """``get()`` answers an EmailHandle, so no email method has a pending branch."""
+    """Awaiting the connect Handle answers an EmailHandle."""
 
-    methods = {method.name: method for method in EmailConnectHandle.contract.methods}
-
-    assert methods["get"].return_handle_type == "EmailHandle"
+    assert (
+        "returns the connected EmailHandle" in EmailConnectHandle.contract.description
+    )
+    assert EmailConnectHandle.contract.result_reader() is not None
 
 
 @pytest.mark.asyncio
@@ -108,7 +109,7 @@ def test_email_handle_message_actions_live_on_message_handle() -> None:
     assert not hasattr(EmailHandle, "mark_read")
     assert not hasattr(EmailHandle, "move")
     assert hasattr(EmailHandle, "open")
-    assert hasattr(EmailMessageHandle, "get")
+    assert hasattr(EmailMessageHandle, "read")
     assert hasattr(EmailMessageHandle, "reply")
     assert hasattr(EmailMessageHandle, "mark_read")
     assert hasattr(EmailMessageHandle, "move")
@@ -275,7 +276,7 @@ async def test_email_message_handle_get_reply_mark_read_and_move_use_message_ide
     )
 
     try:
-        detail = await message.get()
+        detail = await message.read()
         assert detail["imap_uid"] == "42"
         assert detail["unread"] is False
         assert message.unread is False
@@ -362,8 +363,8 @@ class TestEmailToolEffectClassification:
     ) -> None:
         assert _email_handle_method_effect(method_name) is ToolEffect.MUTATE
 
-    def test_email_message_handle_get_is_observation_safe(self) -> None:
-        assert _email_message_method_effect("get") is ToolEffect.OBSERVE
+    def test_email_message_handle_read_is_observation_safe(self) -> None:
+        assert _email_message_method_effect("read") is ToolEffect.OBSERVE
 
     @pytest.mark.parametrize(
         "method_name",
@@ -510,7 +511,7 @@ async def test_an_email_read_row_is_the_message_it_read() -> None:
     )
 
     try:
-        detail = await message.get()
+        detail = await message.read()
     finally:
         set_sandbox_ctx(None)
 

@@ -61,7 +61,7 @@ def _intent(context_id: str, parent: str | None) -> ContextProvisioningIntent:
         else AgentRole.CHILD,
         operation_id=OperationId(f"{context_id}-op"),
         title=context_id,
-        goal="",
+        instructions="",
     )
 
 
@@ -100,7 +100,7 @@ def _state(context_id: str, lifecycle: ContextLifecycle) -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=context_id,
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("opened"),
                 lifecycle=lifecycle,
             ),
@@ -112,10 +112,14 @@ def _lifecycle(
     target: ContextState,
 ) -> tuple[ContextAgentLifecycle, MagicMock]:
     access = MagicMock(spec=ContextExecutionAccess)
-    source = MagicMock()
-    source.run.return_value.responsible_endpoint_id = _state(
+    # The caller's state holds the one Run the call acts for.
+    run = MagicMock()
+    run.responsible_endpoint_id = _state(
         "a", ContextLifecycle.OPEN
     ).record.responsible_endpoint_id
+    source = MagicMock()
+    source.execution_index.return_value.runs.get.return_value = 0
+    source.runs = (run,)
     access.validate_call = AsyncMock(return_value=source)
     access.target = AsyncMock(return_value=target)
     access.submit_target = AsyncMock()

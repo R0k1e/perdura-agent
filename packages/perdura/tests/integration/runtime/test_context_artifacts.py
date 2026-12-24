@@ -34,7 +34,7 @@ from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
 from perdura.kernel.context.models import ContextDeclarations
@@ -167,7 +167,7 @@ async def test_real_resource_admission_and_restart_use_native_context_artifacts(
         message_declarations=stored_message_declarations,
         skill_is_effective=lambda run, plugin, name: False,
         delivery_policies=fixture_delivery_policy,
-        execution_config=StepExecutionConfig(runtime_operation_timeout_seconds=5),
+        execution_config=ExecutionConfig(runtime_operation_timeout_seconds=5),
         instance_state=lambda: instance,
         instance_package_reader=ResourcePluginPackageReader(
             state_selector=_resources,
@@ -193,7 +193,7 @@ async def test_real_resource_admission_and_restart_use_native_context_artifacts(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Research",
-            goal="Read",
+            instructions="Read",
         ),
         MessageId("intent"),
     )
@@ -303,7 +303,7 @@ async def test_first_child_run_installs_inherited_definitions_before_restart(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create-parent"),
             title="Parent",
-            goal="",
+            instructions="",
             initial_responsible=parent_endpoint,
             parent_endpoint=None,
             initial_declarations=ContextDeclarations(
@@ -328,7 +328,7 @@ async def test_first_child_run_installs_inherited_definitions_before_restart(
         builtin_package_identities=frozenset(),
         builtin_definitions=(),
         builtin_presentations=(),
-        execution_config=StepExecutionConfig(runtime_operation_timeout_seconds=5),
+        execution_config=ExecutionConfig(runtime_operation_timeout_seconds=5),
         skill_is_effective=lambda run, plugin, name: False,
         delivery_policies=fixture_delivery_policy,
         resource_dependencies=ResourceCommandDependencies(
@@ -360,7 +360,7 @@ async def test_first_child_run_installs_inherited_definitions_before_restart(
             layer=AgentRole.PERSONAL if parent_id is None else AgentRole.WORKSPACE,
             operation_id=OperationId("create-child"),
             title="Child",
-            goal="",
+            instructions="",
             initial_responsible=child_endpoint,
             parent_endpoint=parent_endpoint,
             initial_declarations=ContextDeclarations(),

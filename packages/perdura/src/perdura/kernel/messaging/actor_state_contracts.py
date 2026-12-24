@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from enum import StrEnum, unique
+from hashlib import sha256
 from typing import Protocol, Self
 
 from perdura.abi.json import JsonValue
@@ -79,6 +80,12 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
     key_projector: Callable[[PayloadT], ActorStateRecordKey] | None = None
     key_tail_projector: Callable[[PayloadT], tuple[str, ...]] | None = None
     cardinality: ActorStatePartitionCardinality
+    # The kind this contract's records take in a partition that holds several:
+    # every record key of the kind starts with it. None for a partition of one.
+    kind: str | None = None
+    # The partition the kind's records were stored under before revision 6,
+    # read only by the revision 1 to 6 upgrade steps.
+    retired_partition: str | None = None
 
     @model_validator(mode="after")
     def _require_exactly_one_key_projection(self) -> Self:
@@ -96,11 +103,50 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
 
         return structure_digest(self.payload_annotation)
 
+    def key(self, *parts: str) -> ActorStateRecordKey:
+        """The stored record key of the record these identity parts name."""
+
+        return self._kind_key(actor_state_record_key(*parts))
+
+    def _kind_key(self, key: ActorStateRecordKey) -> ActorStateRecordKey:
+        if self.kind is None:
+            return key
+        return ActorStateRecordKey(f"{self.kind}\0{key}")
+
+    def owns_key(self, key: ActorStateRecordKey) -> bool:
+        """Whether a record key of this partition belongs to this kind."""
+
+        return self.kind is None or str(key).startswith(f"{self.kind}\0")
+
+    def key_parts(self, key: ActorStateRecordKey) -> tuple[str, ...]:
+        """The identity parts of one of this kind's record keys."""
+
+        parts = parse_actor_state_record_key(key)
+        return parts if self.kind is None else parts[1:]
+
     def records(
         self,
         materialization: ActorCurrentStateMaterialization,
     ) -> tuple[ActorStateStoredRecord, ...]:
-        return materialization.records_for_partition(self.partition)
+        records = materialization.records_for_partition(self.partition)
+        if self.kind is None:
+            return records
+        return tuple(record for record in records if self.owns_key(record.record_key))
+
+    def record_keys(
+        self,
+        materialization: ActorCurrentStateMaterialization,
+    ) -> tuple[ActorStateRecordKey, ...]:
+        """The keys of every record of this kind, read or not."""
+
+        return tuple(
+            key
+            for key in materialization.record_keys(self.partition)
+            if self.owns_key(key)
+        )
+
+    def holds_records(self, materialization: ActorCurrentStateMaterialization) -> bool:
+        return bool(self.record_keys(materialization))
 
     def decode(
         self,
@@ -148,7 +194,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
         return PartitionSegment(
             context=(),
             members=payloads,
-            key_at=lambda index: key_projector(payloads[index]),
+            key_at=lambda index: self._kind_key(key_projector(payloads[index])),
             payload_at=lambda index: payloads[index],
         )
 
@@ -170,7 +216,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
         return PartitionSegment(
             context=context,
             members=sources,
-            key_at=lambda index: key_of(sources[index]),
+            key_at=lambda index: self._kind_key(key_of(sources[index])),
             payload_at=lambda index: payload_of(sources[index]),
         )
 
@@ -184,7 +230,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
         return PartitionSegment(
             context=prefix,
             members=payloads,
-            key_at=lambda index: actor_state_record_key(
+            key_at=lambda index: self.key(
                 *prefix, *self._require_key_tail(payloads[index])
             ),
             payload_at=lambda index: payloads[index],
@@ -206,7 +252,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
         return PartitionSegment(
             context=(),
             members=(source,),
-            key_at=lambda _index: SINGLETON_RECORD_KEY,
+            key_at=lambda _index: self._kind_key(SINGLETON_RECORD_KEY),
             payload_at=lambda _index: payload_of(source),
         )
 
@@ -230,7 +276,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
         """Return the context part of one contextual record key."""
 
         tail = self._require_key_tail(payload)
-        parts = parse_actor_state_record_key(record.record_key)
+        parts = self.key_parts(record.record_key)
         if len(parts) <= len(tail) or tuple(parts[len(parts) - len(tail) :]) != tail:
             raise ActorStateUpgradeFailed(
                 "ActorStatePartitionContract: payload identity does not match the "
@@ -248,7 +294,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
         if key_projector is None:
             self.key_prefix(record, payload)
             return
-        expected_key = key_projector(payload)
+        expected_key = self._kind_key(key_projector(payload))
         if record.record_key == expected_key:
             return
         raise ActorStateUpgradeFailed(
@@ -272,6 +318,18 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
     ) -> PayloadT:
         stored_value = parse_json_value(record.payload_json)
         return self._validated_payload(record, stored_value)
+
+    def decode_payload(self, payload_json: str) -> PayloadT:
+        """Decode a payload stored under a key this contract no longer checks.
+
+        Only the upgrade steps that read a partition by its retired name use
+        this; every current read goes through `decode_record`.
+        """
+
+        return self.payload_adapter.validate_python(
+            parse_json_value(payload_json),
+            context=INTERNAL_REVALIDATION_CONTEXT,
+        )
 
     def _validated_payload(
         self,
@@ -298,8 +356,11 @@ def keyed_partition_contract[ModelT: BaseModel](
     partition: ActorStatePartition,
     payload_model: type[ModelT],
     key_projector: Callable[[ModelT], ActorStateRecordKey],
+    *,
+    kind: str | None = None,
+    retired: str | None = None,
 ) -> ActorStatePartitionContract[ModelT]:
-    """Declare one keyed partition whose records decode to one model."""
+    """Declare one keyed partition, or kind of one, whose records decode to one model."""
 
     return ActorStatePartitionContract(
         partition=partition,
@@ -307,6 +368,8 @@ def keyed_partition_contract[ModelT: BaseModel](
         payload_adapter=TypeAdapter(payload_model),
         key_projector=key_projector,
         cardinality=ActorStatePartitionCardinality.KEYED,
+        kind=kind,
+        retired_partition=retired,
     )
 
 
@@ -315,6 +378,9 @@ def adapted_partition_contract[PayloadT: BaseModel](
     payload_annotation: object,
     payload_adapter: TypeAdapter[PayloadT],
     key_projector: Callable[[PayloadT], ActorStateRecordKey],
+    *,
+    kind: str | None = None,
+    retired: str | None = None,
 ) -> ActorStatePartitionContract[PayloadT]:
     """Declare one keyed partition whose records decode to a discriminated union.
 
@@ -329,6 +395,8 @@ def adapted_partition_contract[PayloadT: BaseModel](
         payload_adapter=payload_adapter,
         key_projector=key_projector,
         cardinality=ActorStatePartitionCardinality.KEYED,
+        kind=kind,
+        retired_partition=retired,
     )
 
 
@@ -336,6 +404,9 @@ def contextual_partition_contract[ModelT: BaseModel](
     partition: ActorStatePartition,
     payload_model: type[ModelT],
     key_tail_projector: Callable[[ModelT], tuple[str, ...]],
+    *,
+    kind: str | None = None,
+    retired: str | None = None,
 ) -> ActorStatePartitionContract[ModelT]:
     """Declare one partition whose record key is a context prefix plus a payload tail.
 
@@ -350,14 +421,19 @@ def contextual_partition_contract[ModelT: BaseModel](
         payload_adapter=TypeAdapter(payload_model),
         key_tail_projector=key_tail_projector,
         cardinality=ActorStatePartitionCardinality.KEYED,
+        kind=kind,
+        retired_partition=retired,
     )
 
 
 def singleton_partition_contract[ModelT: BaseModel](
     partition: ActorStatePartition,
     payload_model: type[ModelT],
+    *,
+    kind: str | None = None,
+    retired: str | None = None,
 ) -> ActorStatePartitionContract[ModelT]:
-    """Declare one singleton partition and its complete durable contract."""
+    """Declare one singleton partition, or singleton kind of one."""
 
     return ActorStatePartitionContract(
         partition=partition,
@@ -365,7 +441,120 @@ def singleton_partition_contract[ModelT: BaseModel](
         payload_adapter=TypeAdapter(payload_model),
         key_projector=lambda _: SINGLETON_RECORD_KEY,
         cardinality=ActorStatePartitionCardinality.SINGLETON,
+        kind=kind,
+        retired_partition=retired,
     )
+
+
+class PartitionKindDeclaration(Protocol):
+    """One kind of record of a partition that holds several, by what it declares."""
+
+    @property
+    def kind(self) -> str | None: ...
+
+    @property
+    def partition(self) -> ActorStatePartition: ...
+
+    @property
+    def payload_annotation(self) -> object: ...
+
+    def current_structure_digest(self) -> str: ...
+
+    def owns_key(self, key: ActorStateRecordKey) -> bool: ...
+
+    def decode_record(self, record: ActorStateStoredRecord) -> BaseModel: ...
+
+
+class PartitionKind(Protocol):
+    """One kind of record of a partition, whatever its payload type."""
+
+    @property
+    def partition(self) -> ActorStatePartition: ...
+
+    @property
+    def kind(self) -> str | None: ...
+
+    @property
+    def retired_partition(self) -> str | None: ...
+
+    @property
+    def payload_annotation(self) -> object: ...
+
+    def key(self, *parts: str) -> ActorStateRecordKey: ...
+
+    def owns_key(self, key: ActorStateRecordKey) -> bool: ...
+
+    def record_keys(
+        self, materialization: ActorCurrentStateMaterialization
+    ) -> tuple[ActorStateRecordKey, ...]: ...
+
+    def holds_records(
+        self, materialization: ActorCurrentStateMaterialization
+    ) -> bool: ...
+
+    def current_structure_digest(self) -> str: ...
+
+    def decode_record(self, record: ActorStateStoredRecord) -> BaseModel: ...
+
+
+class KindedPartitionDeclaration:
+    """One partition that holds the records of several kinds.
+
+    Each kind is a contract of its own whose record keys start with the kind's
+    name; the partition's persisted shape is the shapes of its kinds, in order.
+    """
+
+    def __init__(
+        self,
+        partition: ActorStatePartition,
+        kinds: tuple[PartitionKindDeclaration, ...],
+    ) -> None:
+        names = tuple(contract.kind for contract in kinds)
+        if (
+            not kinds
+            or any(name is None for name in names)
+            or len(set(names)) != len(names)
+            or any(contract.partition is not partition for contract in kinds)
+        ):
+            raise ValueError(
+                "KindedPartitionDeclaration: every kind is named once and belongs "
+                f"to the partition; partition={partition.value!r} kinds={names!r}"
+            )
+        self.partition = partition
+        self.kinds = kinds
+
+    @property
+    def payload_annotation(self) -> object:
+        return tuple(
+            (contract.kind, contract.payload_annotation) for contract in self.kinds
+        )
+
+    def current_structure_digest(self) -> str:
+        material = "\n".join(
+            f"{contract.kind}={contract.current_structure_digest()}"
+            for contract in self.kinds
+        )
+        return sha256(material.encode("utf-8")).hexdigest()
+
+    def kind_of(self, key: ActorStateRecordKey) -> PartitionKindDeclaration:
+        for contract in self.kinds:
+            if contract.owns_key(key):
+                return contract
+        raise ActorStateUpgradeFailed(
+            "KindedPartitionDeclaration: record key names no kind of its "
+            f"partition; partition={self.partition.value!r} record_key={key!r}"
+        )
+
+    def decode_record(self, record: ActorStateStoredRecord) -> BaseModel:
+        return self.kind_of(record.record_key).decode_record(record)
+
+
+def as_partition_kind[ModelT: BaseModel](
+    contract: ActorStatePartitionContract[ModelT],
+) -> PartitionKind:
+    """A contract as one kind of its partition."""
+
+    return contract
 
 
 __all__ = [
@@ -375,7 +564,11 @@ __all__ = [
     "ActorStatePartitionDeclaration",
     "ActorStateUpgradeFailed",
     "DecodedPartitionRecords",
+    "KindedPartitionDeclaration",
+    "PartitionKind",
+    "PartitionKindDeclaration",
     "adapted_partition_contract",
+    "as_partition_kind",
     "contextual_partition_contract",
     "keyed_partition_contract",
     "singleton_partition_contract",

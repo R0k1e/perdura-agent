@@ -27,7 +27,6 @@ dependencies = [
     "psutil>=7.2.2",
     "pydantic>=2.12.4",
     "pyseccomp>=0.1.2 ; sys_platform == 'linux'",
-    "pyzmq>=27.1.0",
     "pyyaml>=6.0",
     "uvicorn>=0.34.0",
     "uvloop>=0.22.1",
@@ -49,8 +48,6 @@ dependencies = [
     "pyjwt[crypto]>=2.15.0",
     "python-multipart>=0.0.31",
     "starlette>=1.3.1",
-    "playwright==1.63.0",
-    "lark-oapi>=1.3.0",
     "portalocker>=2.10.1",
     "python-dotenv>=1.2.2",
     "cloudpickle>=3.1.2",
@@ -58,11 +55,19 @@ dependencies = [
     "packaging>=26.0",
     "opentelemetry-exporter-otlp-proto-grpc>=1.45.2",
     "pypdfium2>=5.13.0",
+    "jsonschema>=4.26.0",
     "pillow>=13.0.0",
     "greenback>=1.2",
     "trafilatura>=2.0.0",
     "markdown-it-py>=4.2.0",
 ]
+
+[project.optional-dependencies]
+# Plugin-owned dependencies. The production install omits them; the Plugins that
+# need them declare them in `plugin.json` and install them on demand
+# (`perdura plugin-deps install`). Development environments sync every extra.
+browser = ["playwright==1.63.0"]
+feishu = ["lark-oapi>=1.3.0"]
 
 [project.urls]
 Homepage = "https://github.com/R0k1e/perdura-agent"
@@ -158,7 +163,6 @@ sandbox-runtime = [
     "pydantic>=2.12.4",
     "pyseccomp>=0.1.2 ; sys_platform == 'linux'",
     "pyyaml>=6.0",
-    "pyzmq>=27.1.0",
     "regex",
     "returns>=0.26.0",
     "rich",

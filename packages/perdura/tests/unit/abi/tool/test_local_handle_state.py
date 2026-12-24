@@ -4,8 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.json_narrowing import as_dict
-from perdura.abi.context import ContextGoalStatus
-from perdura.abi.plugin.events import MsgActionSpec, TimerEverySource
+from perdura.abi.plugin.events import TimerEverySource
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.communication_message import CommunicationMessageHandle
 from perdura.plugins.builtin.events.events import EventSubscriptionHandle
@@ -28,29 +27,26 @@ async def test_a_clipped_list_state_field_stays_a_list() -> None:
 
 
 @pytest.mark.anyio
-async def test_an_agent_state_distinguishes_paused_scheduling_from_pending_goal() -> (
+async def test_an_agent_state_distinguishes_paused_scheduling_from_pending_work() -> (
     None
 ):
     child = AgentHandle(
         context_id=ContextId("child"),
-        goal="Write a report",
+        instructions="Write a report",
         paused=True,
-        goal_status=ContextGoalStatus.PENDING,
     )
     state = await child.state()
-    assert state["goal"] == "Write a report"
-    assert state["status"] == "pending"
+    assert state["instructions"] == "Write a report"
     assert state["paused"] is True
     child.paused = False
     resumed = await child.state()
-    assert resumed["status"] == "pending"
     assert resumed["paused"] is False
 
 
 @pytest.mark.anyio
-async def test_printing_an_agent_preserves_its_distinguishing_goal() -> None:
-    first = AgentHandle(context_id=ContextId("first"), goal="First report")
-    second = AgentHandle(context_id=ContextId("second"), goal="Second report")
+async def test_printing_an_agent_preserves_its_distinguishing_instructions() -> None:
+    first = AgentHandle(context_id=ContextId("first"), instructions="First report")
+    second = AgentHandle(context_id=ContextId("second"), instructions="Second report")
     assert str(first) == repr(first)
     assert str(first) != str(second)
 
@@ -117,7 +113,7 @@ async def test_agent_search_keeps_message_content_with_its_time(
         {
             "step": 1,
             "code": "return 7",
-            "mailbox": [
+            "messages": [
                 {
                     "name": "communication.message_posted",
                     "at": "2026-11-10T00:00:00Z",
@@ -144,7 +140,6 @@ async def test_subscription_state_distinguishes_an_exhausted_source() -> None:
     subscription = EventSubscriptionHandle(
         subscription_id="timer",
         source=TimerEverySource(seconds=10, max_fires=2),
-        action=MsgActionSpec(text="Check"),
         status="exhausted",
         fire_count=2,
     )

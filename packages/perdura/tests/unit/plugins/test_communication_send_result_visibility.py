@@ -109,7 +109,7 @@ def _failure(tool_name: str) -> PluginToolResultPayload:
 def test_a_successful_send_is_not_admitted() -> None:
     message = _message(
         plugin="primitives",
-        payload=_success("user_channel_reply.reply", _SENT_MESSAGE_HANDLE),
+        payload=_success("channel.reply", _SENT_MESSAGE_HANDLE),
     )
 
     assert admits_only_a_refused_or_failed_send(message, _CONTEXT) is False

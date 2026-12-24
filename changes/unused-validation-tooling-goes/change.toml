@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "unused-validation-tooling-goes"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (deletion principle, plan section 8.z): development tooling that no current path uses or that repeats another authority is deleted, together with the Dashboard code nothing imports."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized deleting the hosted-CI receipt pipeline while keeping CI refusal of an all-skipped or missing slice, the pre-Signetum member-delivery path, the installation-effect audit of test sources, profile and analysis scripts without a caller, line-record test selection, and unused Dashboard client output and exports. The RAM disk, import-graph selection and declared contract family selection stay."
+
+[change.contract]
+version = 1
+approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Hosted CI publishes and combines no validation receipt. Its aggregating job still fails when a required job fails, when a unit, integration or compatibility slice reports no metrics, or when a shard has no passing test, and every slice still checks its time budget."
+acceptance = ["The CI workflow and the validation-authority check agree and the check passes.", "The aggregation step refuses a missing slice and a shard with zero passing tests when run over sample metrics files, and accepts a complete set."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The repository carries one delivery path, the installed Signetum: the member command, member receipts, the deviation ledger, batch provenance, line and execution-map test selection, the installation-effect source audit, scripts without a caller and unused Dashboard code are gone."
+acceptance = ["The static gate passes.", "One ready of the member selects tests through the import graph and declared families and passes."]
+
+[change.contract.autonomy]
+allowed = ["Choose which surviving definitions move into the gate module", "Delete tests that only drive deleted tooling", "Update current documents and manifest entries that name deleted tooling"]
+requires_confirmation = ["Removing the RAM disk", "Removing import-graph or declared contract family selection"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Delete each group with its callers, documents and tests, then run the static gate and one ready."

@@ -60,34 +60,40 @@ def test_page_refuses_foreign_filtered_or_future_fact(
         DashboardWorkActivityPage.model_validate(payload)
 
 
-def test_terminal_after_high_water_cannot_enrich_started_step() -> None:
+def test_terminal_after_high_water_cannot_enrich_a_started_code_run() -> None:
     payload = creation_page()
     payload["items"] = [
         {
-            "kind": "step",
+            "kind": "code_run",
             "associations": associations(),
             "context_id": "work",
             "message_id": "started",
             "source_seq": 2,
             "recorded_at": 101,
-            "run_id": "run",
-            "step_id": "step",
-            "step_seq": 1,
-            "intent_summary": "Inspect input",
+            "inference_id": "run",
+            "code_run_id": "code",
+            "number": 1,
+            "origin": "inference",
+            "title": "Inspect input",
             "terminal": {
                 "message_id": "ended",
                 "source_seq": 11,
                 "recorded_at": 102,
-                "kind": "completed",
+                "status": "succeeded",
             },
-            "detail": {"context_id": "work", "run_id": "run", "step_id": "step"},
+            "detail": {
+                "kind": "code_run",
+                "context_id": "work",
+                "inference_id": "run",
+                "code_run_id": "code",
+            },
         }
     ]
     with pytest.raises(ValidationError):
         DashboardWorkActivityPage.model_validate(payload)
     payload["source_high_water"] = 11
     page = DashboardWorkActivityPage.model_validate(payload)
-    assert page.items[0].kind.value == "step"
+    assert page.items[0].kind.value == "code_run"
 
 
 @pytest.mark.parametrize(

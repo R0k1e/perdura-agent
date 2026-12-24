@@ -2,7 +2,10 @@
 
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.kernel.instance.definition_state import instance_state
+from perdura.kernel.instance.definition_state import (
+    instance_state,
+    refuse_instance_object_fact_reducer,
+)
 from perdura.kernel.instance.im_discovery import (
     CONSUME_IM_DISCOVERY,
     DISCARD_IM_DISCOVERY,
@@ -24,7 +27,6 @@ from perdura.kernel.instance.im_discovery import (
     decide_discard_im_discovery,
     decide_reserve_im_discovery,
     decide_retain_im_discovery,
-    reduce_im_discovery_message,
 )
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -85,13 +87,6 @@ def _discard(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     )
 
 
-def _reduce(state: BaseModel, message: Message) -> BaseModel:
-    current = instance_state(state, location="IM discovery reduction")
-    return current.model_copy(
-        update={"gateways": reduce_im_discovery_message(current.gateways, message)}
-    )
-
-
 def im_discovery_command_definitions() -> tuple[CommandDefinition, ...]:
     return (
         CommandDefinition(
@@ -140,27 +135,27 @@ def im_discovery_message_definitions() -> tuple[MessageDefinition, ...]:
             scope=MessageScope.INSTANCE,
             payload=IMDiscoveryReserved,
             schema_version=SchemaVersion(1),
-            reducer=_reduce,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=IM_DISCOVERY_RETAINED,
             scope=MessageScope.INSTANCE,
             payload=IMDiscoveryRetained,
             schema_version=SchemaVersion(1),
-            reducer=_reduce,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=IM_DISCOVERY_CONSUMED,
             scope=MessageScope.INSTANCE,
             payload=IMDiscoveryConsumed,
             schema_version=SchemaVersion(1),
-            reducer=_reduce,
+            reducer=refuse_instance_object_fact_reducer,
         ),
         MessageDefinition(
             name=IM_DISCOVERY_DISCARDED,
             scope=MessageScope.INSTANCE,
             payload=IMDiscoveryDiscarded,
             schema_version=SchemaVersion(1),
-            reducer=_reduce,
+            reducer=refuse_instance_object_fact_reducer,
         ),
     )

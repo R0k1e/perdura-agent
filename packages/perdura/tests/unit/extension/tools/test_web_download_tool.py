@@ -19,6 +19,7 @@ from helpers.network_egress import (
     configured_transport_egress,
 )
 from helpers.published_model import published_model
+from helpers.result_gist import result_gist
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
 from helpers.web_request_execution import WebRequestExecution, web_request_execution
@@ -87,12 +88,13 @@ from perdura.abi.tool.handle_ready import (
     HandleOperationSubmission,
 )
 from perdura.app.plugin_host.deferred_bindings import DeferredRegistrar, DeferredRuntime
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.sandbox.network_egress import (
     host_configured_egress,
 )
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.web.driver import (
     PreparedWebSearch,
     SearchProviderConfig,
@@ -188,17 +190,6 @@ class _FakeSandboxCtx(ISandboxCtx):
         del effect
         del name
         yield None
-
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: object,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, args, result, duration_ms, error
 
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         self.tool_outcome_reports.append(report)
@@ -471,10 +462,8 @@ async def test_web_download_sends_a_referenced_secret_and_masks_its_echo(
 def test_web_download_handle_is_async_and_cancellable_not_a_session() -> None:
     assert WebDownloadTool.contract.return_kind.value == "async_handle"
     assert not issubclass(WebDownloadHandle, SessionHandle)
-    assert {method.name for method in WebDownloadHandle.contract.methods} >= {
-        "get",
-        "cancel",
-    }
+    assert "cancel" in {method.name for method in WebDownloadHandle.contract.methods}
+    assert WebDownloadHandle.contract.result_reader() is not None
 
 
 async def _cancel_download(
@@ -645,7 +634,7 @@ async def test_web_download_reconnect_reuses_its_context_across_executions(
         )
         assert successor.run_id != original_ctx.run_id
         assert (
-            peer.boundary.state.run(successor.run_id).invocation.context_id
+            run_by_id(peer.boundary.state, successor.run_id).invocation.context_id
             == original_ctx.context_id
         )
         reopened = await peer.driver.open(
@@ -1488,15 +1477,13 @@ def test_a_search_row_is_the_query_and_every_result_with_its_snippet() -> None:
     )
 
     assert value["results"] == results, "the code receives every snippet"
-    assert WebSearchHandle.result_gist(value) == value
-    assert WebSearchHandle.result_outcome(value) == value
+    assert result_gist(WebSearchHandle, value) == value
 
 
 def test_a_download_row_is_the_saved_path() -> None:
     path = "/workdir/.perdura/downloads/paper.pdf"
 
-    assert WebDownloadHandle.result_gist(path) == path
-    assert WebDownloadHandle.result_outcome(path) == path
+    assert result_gist(WebDownloadHandle, path) == path
 
 
 async def _request_materialization_echo(

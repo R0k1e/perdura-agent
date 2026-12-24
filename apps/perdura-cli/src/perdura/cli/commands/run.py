@@ -1,46 +1,27 @@
 from __future__ import annotations
 
 import json
-import signal
 import traceback
-from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 from uuid import uuid4
 
 import anyio
 import typer
-from loguru import logger
-from perdura.abi.context import ContextControlAction, ContextGoalStatus
 from perdura.abi.execution.context_creation import ContextCreationIMProfile
-from perdura.abi.tool.availability import AgentRole
-from perdura.app.application_boundary import (
-    BoundaryCallContext,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    MutationCallContext,
-    TimeoutBoundaryError,
-)
 from perdura.cli.connection_options import API_TOKEN_FILE_OPTION, CONNECT_OPTION
-from perdura.cli.context import CliDependencies
+from perdura.cli.context import CliDependencies, cli_dependencies
+from perdura.cli.local_call import (
+    local_mutation_context,
+)
 from perdura.cli.local_im_profile import LocalIMProfileInput, load_local_im_profile
 from perdura.cli.mcp_eager_activation import resolve_mcp_eager_activation
 from perdura.cli.protocol_stdout import protocol_stdout, reserve_protocol_stdout
 from perdura.contracts.public.context_creation import (
-    ContextCreated,
-)
-from perdura.contracts.public.context_creation import (
     ContextCreateRequest as LocalContextCreateRequest,
 )
-from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import PrincipalId, RequestId
 from perdura.sdk import (
     ContextCreateRequest,
-    RemoteProblem,
-    RemoteProblemKind,
-)
-from perdura.sdk import (
-    ContextId as RemoteContextId,
 )
 from perdura.sdk import (
     IdempotencyKey as RemoteIdempotencyKey,
@@ -59,16 +40,12 @@ def _json_option(name: str, help_text: str) -> OptionInfo:
 
 MODEL_OPTION = typer.Option("--model", help="Required execution model id.")
 NAME_OPTION = typer.Option("--name", help="Optional Context label.")
-GOAL_OPTION = typer.Option("--goal", help="Optional durable Context goal.")
 USER_TIMEZONE_OPTION = typer.Option(
     "--user-timezone", help="Optional IANA timezone for the Context execution settings."
 )
 SPEC_OPTION = _json_option(
     "--spec",
     "Context creation options as inline JSON or @file.json; explicit flags override it.",
-)
-ARGS_OPTION = _json_option(
-    "--args", "Immutable goal arguments as inline JSON or @file.json."
 )
 SANDBOX_OPTION = typer.Option(
     "--sandbox",
@@ -116,28 +93,6 @@ PLUGIN_OPTION = typer.Option(
     help=(
         "Absolute host path to a package source directory or canonical ZIP "
         "this run carries; repeatable."
-    ),
-)
-WORKER_OPTION = typer.Option(
-    "--worker",
-    help=(
-        "Run the Task as a worker: the Host creates an empty workspace that "
-        "runs no Agent and the Task's worker Context under it, so the Task is "
-        "isolated in its own workspace. Same as layer=child in --spec."
-    ),
-)
-
-
-class RunTarget(StrEnum):
-    PERSONAL = "personal"
-
-
-IN_OPTION = typer.Option(
-    "--in",
-    help=(
-        "Send the Task to an existing Agent instead of creating a Context: "
-        "personal sends it to Personal as a message, the way the Dashboard "
-        "does. Same as layer=personal in --spec."
     ),
 )
 IDEMPOTENCY_KEY_OPTION = typer.Option(
@@ -210,7 +165,6 @@ def _load_json(value: str | None, *, option: str) -> object | None:
 def _build_run_spec_data(
     *,
     spec: str | None,
-    args: str | None,
     sandbox: str | None,
     approval: str | None,
     initial_messages: str | None,
@@ -220,13 +174,8 @@ def _build_run_spec_data(
     non_interactive: bool,
     model_id: str | None,
     name: str | None,
-    goal: str | None,
     user_timezone: str | None,
-    worker: bool = False,
-    target: RunTarget | None = None,
 ) -> dict[str, object]:
-    if worker and target is not None:
-        raise ValueError("--worker and --in name different layers; pass one")
     raw_spec = _load_json(spec, option="--spec")
     spec_data: dict[str, object] = {}
     if raw_spec is not None:
@@ -235,13 +184,8 @@ def _build_run_spec_data(
         spec_data = {str(key): value for key, value in raw_spec.items()}
 
     loaded_mcp_servers = _load_json(mcp_servers, option="--mcp-servers")
-    json_overrides = {
-        "args": _load_json(args, option="--args"),
-        "mcp_servers": loaded_mcp_servers,
-    }
-    for field_name, value in json_overrides.items():
-        if value is not None:
-            spec_data[field_name] = value
+    if loaded_mcp_servers is not None:
+        spec_data["mcp_servers"] = loaded_mcp_servers
 
     raw_messages = _load_json(initial_messages, option="--initial-messages")
     if raw_messages is not None:
@@ -254,22 +198,12 @@ def _build_run_spec_data(
         "approval": approval,
         "model_id": model_id,
         "name": name,
-        "goal": goal,
         "user_timezone": user_timezone,
         "interaction_mode": "non_interactive" if non_interactive else None,
-        # Personal runs the Task with its own MCP servers, so only an explicit
-        # value reaches it.
-        "mcp_eager_activation": mcp_eager_activation
-        if target is RunTarget.PERSONAL
-        else resolve_mcp_eager_activation(
+        "mcp_eager_activation": resolve_mcp_eager_activation(
             mcp_servers=loaded_mcp_servers,
             mcp_eager_activation=mcp_eager_activation,
         ),
-        "layer": AgentRole.CHILD.value
-        if worker
-        else AgentRole.PERSONAL.value
-        if target is RunTarget.PERSONAL
-        else None,
     }
     for field_name, value in scalar_overrides.items():
         if value is not None:
@@ -280,179 +214,24 @@ def _build_run_spec_data(
     return spec_data
 
 
-def _local_boundary_call_context() -> BoundaryCallContext:
-    """One fresh call identity for one local-CLI boundary call.
-
-    Factored out because the local branch below makes several distinct calls
-    (start, the completion wait, and a SIGTERM-triggered stop) instead of one,
-    and each mutating call needs its own request id / idempotency key rather
-    than reusing the creation identity.
-    """
-
-    return BoundaryCallContext(
-        request_id=RequestId(uuid4().hex),
-        principal_id=PrincipalId("local-cli"),
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.LOCAL_CLI,
-        trace_context=BoundaryTraceContext(),
-    )
-
-
-def _local_mutation_call_context(
-    idempotency_key: str | None = None,
-) -> MutationCallContext:
-    return MutationCallContext(
-        call=_local_boundary_call_context(),
-        idempotency_key=IdempotencyKey(
-            uuid4().hex if idempotency_key is None else idempotency_key
-        ),
-    )
-
-
-async def _watch_sigterm(
-    services: ApplicationServices,
-    started: ContextCreated,
-) -> None:
-    """Cancel the created Context under its current control revision."""
-
-    with anyio.open_signal_receiver(signal.SIGTERM) as signals:
-        async for _signal_number in signals:
-            state = await services.contexts.scheduling(
-                _local_boundary_call_context(), started.context_id
-            )
-            if isinstance(state, Failure):
-                logger.warning(
-                    "Context cancellation state could not be read: {}", state.failure()
-                )
-                return
-            stop_result = await services.contexts.control(
-                _local_mutation_call_context(),
-                started.context_id,
-                action=ContextControlAction.CANCEL,
-                expected_revision=state.unwrap().control_revision,
-            )
-            if isinstance(stop_result, Failure):
-                # A race with the Task already reaching a terminal phase on
-                # its own is expected and not a defect: the run is already
-                # finishing, so this is logged rather than raised.
-                logger.warning(
-                    "perdura run: SIGTERM-triggered graceful stop did not "
-                    "submit; context_id={} failure={}",
-                    started.context_id,
-                    stop_result.failure(),
-                )
-            return
-
-
-RUN_SUCCEEDED = 0
-RUN_FAILED = 1
-RUN_PENDING = 3
-
-
-def run_exit_status(goal_status: str, *, execution_failed: bool) -> int:
-    """The exit status of a stated report, from its goal status alone.
-
-    0: the goal returned or completed. 1: it failed or closed, or it is still
-    pending because an execution finally failed. 3: it is parked -- the goal is
-    not settled and its execution waits for input or an event (a request
-    awaiting an answer, a pause, Personal after every turn).
-    Local and remote runs both state their report through this function.
-    """
-
-    if goal_status in {ContextGoalStatus.RETURNED, ContextGoalStatus.RETURNED}:
-        return RUN_SUCCEEDED
-    if (
-        goal_status in {ContextGoalStatus.FAILED, ContextGoalStatus.CLOSED}
-        or execution_failed
-    ):
-        return RUN_FAILED
-    return RUN_PENDING
-
-
-def _note_still_working(context_id: str) -> None:
-    """Say on stderr that the created Context is still working and is waited for."""
-
-    typer.echo(
-        json.dumps(
-            {"context_id": context_id, "status": "working", "waiting": True},
-            separators=(",", ":"),
-        ),
-        err=True,
-    )
-
-
-def _echo_created_context_failure(
-    failure: BaseModel, *, context_id: str, connect: str | None
-) -> None:
-    """State the created Context and how to wait or read its completion."""
-
-    payload = failure.model_dump(mode="json")
-    payload["context_id"] = context_id
-    path = f"/api/v1/contexts/{context_id}/completion"
-    wait: dict[str, object] = {
-        "context_id": context_id,
-        "path": path,
-        "wait_for_result": True,
-    }
-    read: dict[str, object] = {
-        "context_id": context_id,
-        "path": path,
-        "wait_for_result": False,
-    }
-    if connect is not None:
-        wait["connect"] = connect
-        read["connect"] = connect
-    payload["wait"] = wait
-    payload["read"] = read
-    typer.echo(json.dumps(payload, separators=(",", ":")), err=True)
-
-
-async def _run_to_outcome(
+async def _create(
     services: ApplicationServices,
     local_request: LocalContextCreateRequest,
     im_profile: ContextCreationIMProfile | None,
     idempotency_key: str | None,
 ) -> int:
-    """Create the Context, observe completion and state the report."""
+    """Create the workspace and state its creation receipt."""
 
-    started_result = await services.context_creation.create(
-        _local_mutation_call_context(idempotency_key),
+    created = await services.context_creation.create(
+        local_mutation_context(idempotency_key),
         local_request,
         im_profile=im_profile,
     )
-    if isinstance(started_result, Failure):
-        typer.echo(started_result.failure().model_dump_json(), err=True)
+    if isinstance(created, Failure):
+        typer.echo(created.failure().model_dump_json(), err=True)
         return 2
-    started = started_result.unwrap()
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(_watch_sigterm, services, started)
-        while True:
-            # One observation waits only as long as the Host's operation
-            # deadline; the job keeps running past it, so the run waits again.
-            local_result = await services.context_completion.observe(
-                _local_boundary_call_context(),
-                started.context_id,
-                wait_for_result=True,
-            )
-            if not (
-                isinstance(local_result, Failure)
-                and isinstance(local_result.failure(), TimeoutBoundaryError)
-            ):
-                break
-            _note_still_working(str(started.context_id))
-        tg.cancel_scope.cancel()
-    if isinstance(local_result, Failure):
-        _echo_created_context_failure(
-            local_result.failure(),
-            context_id=str(started.context_id),
-            connect=None,
-        )
-        return 2
-    report = local_result.unwrap()
-    typer.echo(report.model_dump_json(), file=protocol_stdout())
-    return run_exit_status(
-        report.status, execution_failed=report.execution_error is not None
-    )
+    typer.echo(created.unwrap().model_dump_json(), file=protocol_stdout())
+    return 0
 
 
 async def _execute(
@@ -502,10 +281,7 @@ async def _execute_reserved(
         if raw_im_profile is None
         else _validate_input_model(LocalIMProfileInput, raw_im_profile)
     )
-    creation_spec = dict(run_spec_data)
-    goal = creation_spec.pop("goal", task)
-    arguments = creation_spec.pop("args", {})
-    request_data = {"goal": goal, "args": arguments, "spec": creation_spec}
+    request_data = {"instructions": task, "spec": dict(run_spec_data)}
     if connect is None:
         local_request = _validate_input_model(LocalContextCreateRequest, request_data)
         resolved_im_profile = None
@@ -515,8 +291,8 @@ async def _execute_reserved(
                 typer.echo(profile_result.failure().model_dump_json(), err=True)
                 return 2
             resolved_im_profile = profile_result.unwrap()
-        # The outcome is stated, and its exit status decided, inside the Host's
-        # lifetime: closing the Host is a separate act after the report exists.
+        # The receipt is stated, and its exit status decided, inside the Host's
+        # lifetime: closing the Host is a separate act after the receipt exists.
         exit_status: int | None = None
         try:
             async with dependencies.application_factory.open(
@@ -524,7 +300,7 @@ async def _execute_reserved(
                 store_root=dependencies.store_root,
                 backend_server_state=dependencies.backend_server_state,
             ) as services:
-                exit_status = await _run_to_outcome(
+                exit_status = await _create(
                     services,
                     local_request,
                     resolved_im_profile,
@@ -534,8 +310,8 @@ async def _execute_reserved(
             if exit_status is None:
                 raise
             typer.echo(
-                "perdura run: closing the Host failed after the Context report was "
-                "already stated; the outcome and exit status above stand: "
+                "perdura run: closing the Host failed after the creation receipt "
+                "was already stated; the receipt and exit status above stand: "
                 f"{type(error).__qualname__}: {error}\n"
                 + "".join(traceback.format_exception(error)),
                 err=True,
@@ -560,40 +336,19 @@ async def _execute_reserved(
         if isinstance(created, Failure):
             typer.echo(created.failure().model_dump_json(), err=True)
             return 2
-        context_id = created.unwrap().context_id
-        while True:
-            result = await client.contexts.completion(
-                RemoteContextId(context_id), wait_for_result=True
-            )
-            problem = result.failure() if isinstance(result, Failure) else None
-            if not (
-                isinstance(problem, RemoteProblem)
-                and problem.code is RemoteProblemKind.TIMEOUT
-            ):
-                break
-            _note_still_working(context_id)
-    if isinstance(result, Failure):
-        _echo_created_context_failure(
-            result.failure(), context_id=context_id, connect=connect
-        )
-        return 2
-    remote_report = result.unwrap()
-    typer.echo(remote_report.model_dump_json(), file=protocol_stdout())
-    return run_exit_status(
-        str(remote_report.status),
-        execution_failed=remote_report.execution_error is not None,
-    )
+    typer.echo(created.unwrap().model_dump_json(), file=protocol_stdout())
+    return 0
 
 
 def run_command(
     context: typer.Context,
-    task: Annotated[str, typer.Argument(help="Task prompt or instruction.")],
+    task: Annotated[
+        str, typer.Argument(help="The workspace's instructions: what it answers for.")
+    ],
     model_id: Annotated[str | None, MODEL_OPTION] = None,
     name: Annotated[str | None, NAME_OPTION] = None,
-    goal: Annotated[str | None, GOAL_OPTION] = None,
     user_timezone: Annotated[str | None, USER_TIMEZONE_OPTION] = None,
     spec: Annotated[str | None, SPEC_OPTION] = None,
-    args: Annotated[str | None, ARGS_OPTION] = None,
     sandbox: Annotated[str | None, SANDBOX_OPTION] = None,
     approval: Annotated[str | None, APPROVAL_OPTION] = None,
     initial_messages: Annotated[str | None, INITIAL_MESSAGES_OPTION] = None,
@@ -602,23 +357,15 @@ def run_command(
     mcp_servers: Annotated[str | None, MCP_SERVERS_OPTION] = None,
     mcp_eager_activation: Annotated[bool | None, MCP_EAGER_ACTIVATION_OPTION] = None,
     non_interactive: Annotated[bool, NON_INTERACTIVE_OPTION] = False,
-    worker: Annotated[bool, WORKER_OPTION] = False,
-    target: Annotated[RunTarget | None, IN_OPTION] = None,
     idempotency_key: Annotated[str | None, IDEMPOTENCY_KEY_OPTION] = None,
     connect: Annotated[str | None, CONNECT_OPTION] = None,
     api_token_file: Annotated[Path | None, API_TOKEN_FILE_OPTION] = None,
 ) -> int:
-    """Create one Context and emit exactly one Context completion JSON object."""
-    dependencies = context.find_root().obj
-    if not isinstance(dependencies, CliDependencies):
-        raise RuntimeError(
-            "run_command: CLI dependencies are unavailable; "
-            f"dependency_type={type(dependencies).__qualname__!r}"
-        )
+    """Create one workspace for the task and emit its creation receipt."""
+    dependencies = cli_dependencies(context)
     try:
         resolved_spec = _build_run_spec_data(
             spec=spec,
-            args=args,
             sandbox=sandbox,
             approval=approval,
             initial_messages=initial_messages,
@@ -628,10 +375,7 @@ def run_command(
             non_interactive=non_interactive,
             model_id=model_id,
             name=name,
-            goal=goal,
             user_timezone=user_timezone,
-            worker=worker,
-            target=target,
         )
     except ValueError as error:
         raise _input_usage_error(error) from error

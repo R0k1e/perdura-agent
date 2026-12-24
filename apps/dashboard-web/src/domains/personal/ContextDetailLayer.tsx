@@ -10,8 +10,7 @@ import { ContextEventDetail } from "@/domains/events/ContextEventDetail";
 import { FileBlobContent } from "@/domains/files/FileBlobContent";
 import { FileDownloadLink } from "@/domains/files/FileDownloadLink";
 const ContextMemoryConceptDetail = lazy(() => import("@/domains/memory/ContextMemoryDetail").then((module) => ({ default: module.ContextMemoryConceptDetail })));
-const StepDetailDialog = lazy(() => import("@/domains/workbench/StepDetailDialog").then((module) => ({ default: module.StepDetailDialog })));
-const ContextNamespaceDetail = lazy(() => import("@/domains/workbench/ContextNamespaceDetail").then((module) => ({ default: module.ContextNamespaceDetail })));
+const CodeRunDetailDialog = lazy(() => import("@/domains/workbench/CodeRunDetailDialog").then((module) => ({ default: module.CodeRunDetailDialog })));
 import { requireApiClient } from "@/infra/platform/apiClient";
 import { t } from "@/infra/i18n/t";
 import { queryKeys } from "@/infra/query/keys";
@@ -30,18 +29,17 @@ export function ContextDetailLayer({ target, focus, onNavigate, onClose, headerA
   const { commitWorkspaceSnapshot, focusContext, goBack, hasReturnableFocus, snapshotFromWorkspace } = useWorkspaceNavigation();
   const close = onClose ?? (() => { if (hasReturnableFocus()) goBack(); else focusContext(null, "replace"); });
   if (!hasContextDetailOverlay(target, focus)) return null;
-  if (focus?.kind === "step" && target.runId !== null) {
-    // Stepping replaces where the dialog points rather than adding history, so
-    // one close leaves the dialog however many Steps were read in it.
-    const selectStep = (stepId: string, runId: string) => {
+  if (focus?.kind === "code_run") {
+    // Moving to another CodeRun replaces where the dialog points rather than adding history, so
+    // one close leaves the dialog however many CodeRuns were read in it.
+    const selectCodeRun = (codeRunId: string, inferenceId: string | null) => {
       const current = snapshotFromWorkspace();
-      if (current.preview?.focus.kind === "step") commitWorkspaceSnapshot({ ...current, preview: { target: { ...current.preview.target, runId }, focus: { ...current.preview.focus, stepId } } }, "replace");
-      else commitWorkspaceSnapshot({ ...current, contextTarget: current.contextTarget === null ? null : { ...current.contextTarget, runId }, contextFocus: { ...focus, stepId } }, "replace");
+      if (current.preview?.focus.kind === "code_run") commitWorkspaceSnapshot({ ...current, preview: { target: { ...current.preview.target, inferenceId }, focus: { ...current.preview.focus, codeRunId } } }, "replace");
+      else commitWorkspaceSnapshot({ ...current, contextTarget: current.contextTarget === null ? null : { ...current.contextTarget, inferenceId }, contextFocus: { ...focus, codeRunId } }, "replace");
     };
-    return <Suspense fallback={<AppDialog open onClose={close} title={t("workbench.taskCanvas.stepDetailHeading")} heightTier="document"><LoadingIndicator layout="block" label={t("app.router.pendingLabel")} /></AppDialog>}><StepDetailDialog key={JSON.stringify([target.connectionId, target.contextId])} target={target} stepId={focus.stepId} onNavigate={onNavigate} onClose={close} onSelectStep={selectStep} headerActions={headerActions} /></Suspense>;
+    return <Suspense fallback={<AppDialog open onClose={close} title={t("workbench.codeRun.heading")} heightTier="document"><LoadingIndicator layout="block" label={t("app.router.pendingLabel")} /></AppDialog>}><CodeRunDetailDialog key={JSON.stringify([target.connectionId, target.contextId])} target={target} codeRunId={focus.codeRunId} onNavigate={onNavigate} onClose={close} onSelectCodeRun={selectCodeRun} headerActions={headerActions} /></Suspense>;
   }
-  if ((focus?.kind === "handle" || focus?.kind === "variable") && target.runId !== null) return <AppDialog open headerActions={headerActions} onClose={close} title={focus.publicPath} heightTier="document" peek><Suspense fallback={<LoadingIndicator layout="block" label={t("app.router.pendingLabel")} />}><ContextNamespaceDetail target={target} focus={focus} onNavigate={onNavigate} /></Suspense></AppDialog>;
-  if (focus?.kind === "memory" && target.runId === null) return <AppDialog open headerActions={headerActions} onClose={close} title={focus.path} heightTier="document" peek><Suspense fallback={<LoadingIndicator layout="block" label={t("app.router.pendingLabel")} />}><ContextMemoryConceptDetail target={target} path={focus.path} onOpenConcept={(path) => onNavigate(target, "files", { kind: "memory", path })} /></Suspense></AppDialog>;
+  if (focus?.kind === "memory" && target.inferenceId === null) return <AppDialog open headerActions={headerActions} onClose={close} title={focus.path} heightTier="document" peek><Suspense fallback={<LoadingIndicator layout="block" label={t("app.router.pendingLabel")} />}><ContextMemoryConceptDetail target={target} path={focus.path} onOpenConcept={(path) => onNavigate(target, "files", { kind: "memory", path })} /></Suspense></AppDialog>;
   if (focus?.kind === "event") return <ContextEventDetail key={JSON.stringify([target.contextId, focus.eventId, focus.activityId])} target={target} eventId={focus.eventId} activityId={focus.activityId} onNavigate={onNavigate} onClose={close} headerActions={headerActions} />;
   if (focus?.kind === "work_item") return <AppDialog open headerActions={headerActions} onClose={close} title={t("personal.plan")} heightTier="document" peek><ContextWorkItemDetail key={focus.workItemId} target={target} workItemId={focus.workItemId} onNavigate={onNavigate} /></AppDialog>;
   if (focus?.kind === "receipt") return <ContextReceiptPreview key={JSON.stringify([target.connectionId, target.contextId, focus.workItemId])} target={{ ...target, workItemId: focus.workItemId }} onClose={close} onNavigate={onNavigate} />;

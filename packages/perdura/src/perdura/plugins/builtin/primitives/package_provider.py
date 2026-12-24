@@ -172,7 +172,9 @@ class PackageExecutionProvider:
         if command != prepared.command:
             raise PermissionError("Package execution must use its frozen command")
         if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("The prepared package command belongs to another Run")
+            raise PermissionError(
+                "The prepared package command belongs to another execution"
+            )
         spec = (
             command.request.spec
             if isinstance(command.request, PackageMutationRequest)
@@ -238,7 +240,7 @@ class PackageExecutionProvider:
         identity: RuntimePackageIdentity,
         operation: str,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
     ) -> None:
         if not task.cancelled():
             task.exception()

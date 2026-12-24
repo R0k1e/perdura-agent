@@ -4,6 +4,8 @@ One transaction serves `perdura update` and `perdura update --rollback`: it
 snapshots the selected Instance's stores, moves the checkout, reruns its
 installer and starts the installed version's Host on the Instance with
 `perdura start --check-and-stop`, which opens every Context once and stops.
+A Context that was already unreadable before the switch is named and does not
+fail it.
 That check listens on a port the system assigns, so whatever already listens
 on the configured Dashboard port cannot fail it. A failure restores the
 snapshot and the commit the switch started from.
@@ -45,8 +47,13 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLockUnavailable,
     instance_lock_path,
 )
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 PREVIOUS_VERSION_REF = "refs/perdura/previous-version"
+# A local read answers in a fraction of a second. A read of the remote also waits
+# for the network and for a person who types a passphrase.
+_LOCAL_GIT_READ_SECONDS = 30.0
+_NETWORK_GIT_READ_SECONDS = 120.0
 _HOST_CHECK_SECONDS = 600.0
 _HOST_STOP_SECONDS = 120.0
 _LOG_TAIL_LINES = 40
@@ -125,10 +132,28 @@ def _short(revision: str) -> str:
     return revision[:12]
 
 
-def _read_git(checkout: SourceCheckout, *arguments: str) -> str | None:
-    completed = anyio.run(
-        partial(anyio.run_process, checkout.git_command(*arguments), check=False)
-    )
+async def _run_git_read(
+    command: tuple[str, ...], limit_seconds: float
+) -> subprocess.CompletedProcess[bytes]:
+    # Leaving the block kills the process. It only reads, so nothing is lost.
+    with anyio.fail_after(limit_seconds):
+        return await anyio.run_process(command, check=False)
+
+
+def _read_git(
+    checkout: SourceCheckout,
+    *arguments: str,
+    limit_seconds: float = _LOCAL_GIT_READ_SECONDS,
+) -> str | None:
+    command = checkout.git_command(*arguments)
+    try:
+        completed = anyio.run(_run_git_read, command, limit_seconds)
+    except TimeoutError:
+        raise StepFailed(
+            f"git {arguments[0]} did not answer within {limit_seconds:.0f} s",
+            1,
+            f"Command: {shlex.join(command)}",
+        ) from None
     if completed.returncode != 0:
         return None
     return completed.stdout.decode().strip()
@@ -160,10 +185,17 @@ def _upstream_matches(checkout: SourceCheckout, revision: str) -> bool:
     merge_key = f"branch.{branch.removeprefix('refs/heads/')}.merge"
     if _read_git(checkout, "config", "--get-all", merge_key) != ref:
         return False
-    return (
-        _read_git(checkout, "ls-remote", "--exit-code", "--refs", "--", remote, ref)
-        == f"{revision}\t{ref}"
+    published = _read_git(
+        checkout,
+        "ls-remote",
+        "--exit-code",
+        "--refs",
+        "--",
+        remote,
+        ref,
+        limit_seconds=_NETWORK_GIT_READ_SECONDS,
     )
+    return published == f"{revision}\t{ref}"
 
 
 def previous_version(checkout: SourceCheckout) -> str | None:
@@ -254,12 +286,41 @@ async def _start_check_and_stop(
         )
 
 
+class _UnreadableContext(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    context_id: str
+    reason: str
+
+
+class _OpenReport(BaseModel):
+    """What this version reads of the report of the version it installed."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    opened: tuple[str, ...]
+    already_unreadable: tuple[_UnreadableContext, ...] = ()
+
+
+def _already_unreadable(log_path: Path) -> tuple[_UnreadableContext, ...]:
+    """The Contexts a passed check names as damaged before the switch."""
+
+    with log_path.open("r", encoding="utf-8", errors="replace") as stream:
+        for line in reversed(deque(stream, maxlen=_LOG_TAIL_LINES)):
+            try:
+                return _OpenReport.model_validate_json(line).already_unreadable
+            except ValidationError:
+                continue
+    return ()
+
+
 def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> None:
     """Start the installed version's Host on the Instance, open every Context, stop.
 
     Its readiness follows the whole-Instance inspection, every registered store
     upgrade and the validation of every store; the check then opens every ready
-    Context owner.
+    Context owner. One that was already unreadable before the switch does not fail
+    the check; it is reported with its cause.
     """
 
     launcher = checkout.launcher
@@ -275,7 +336,14 @@ def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> Non
     except StepFailed as failure:
         failure.detail = _log_tail(log_path)
         raise
+    unreadable = _already_unreadable(log_path)
     log_path.unlink()
+    for context in unreadable:
+        _report(
+            f"Warning: Context {context.context_id} was already unreadable before "
+            "this command and stays unavailable; its data was not changed. "
+            f"Cause: {context.reason}"
+        )
 
 
 def _describe(failure: StepFailed) -> str:
@@ -379,10 +447,24 @@ def switch_source_version(
             f"{_short(retained.return_revision)}."
         )
         return 1
-    start_revision = _revision(checkout)
-    target_revision: str | None = None
+    try:
+        start_revision = _revision(checkout)
+        target_revision = (
+            previous_version(checkout) if switch is VersionSwitch.ROLLBACK else None
+        )
+        already_current = (
+            switch is VersionSwitch.UPDATE
+            and not repair_installation
+            and InstanceLock.observe(instance_lock_path(instance_root)).state
+            is InstanceLockState.NOT_HELD
+            and _upstream_matches(checkout, start_revision)
+            and _revision(checkout) == start_revision
+            and read_upgrade_snapshot(instance_root) is None
+        )
+    except StepFailed as failure:
+        _report(f"The {switch} failed: {_describe(failure)}\nNothing was changed.")
+        return failure.exit_code
     if switch is VersionSwitch.ROLLBACK:
-        target_revision = previous_version(checkout)
         if target_revision is None:
             _report(
                 "No previous version is recorded for this checkout; nothing was changed."
@@ -393,15 +475,7 @@ def switch_source_version(
                 "The checkout is already at the previous version; nothing was changed."
             )
             return 0
-    if (
-        switch is VersionSwitch.UPDATE
-        and not repair_installation
-        and InstanceLock.observe(instance_lock_path(instance_root)).state
-        is InstanceLockState.NOT_HELD
-        and _upstream_matches(checkout, start_revision)
-        and _revision(checkout) == start_revision
-        and read_upgrade_snapshot(instance_root) is None
-    ):
+    if already_current:
         _say("The checkout is already current; nothing to reinstall.")
         return 0
     if not _take_snapshot(instance_root, start_revision):
@@ -433,11 +507,12 @@ def switch_source_version(
             f"The {switch} was interrupted. Restoring the snapshot and returning "
             f"to {_short(start_revision)}."
         )
-        _restore(
-            checkout,
-            instance_root,
-            reinstall=installation_changed or _revision(checkout) != start_revision,
-        )
+        try:
+            changed = installation_changed or _revision(checkout) != start_revision
+        except StepFailed:
+            # Unread, the commit may have moved; restoring then returns to it too.
+            changed = True
+        _restore(checkout, instance_root, reinstall=changed)
         return _INTERRUPTED_EXIT_CODE
     discard_upgrade_snapshot(instance_root)
     if reached_revision == start_revision:
@@ -453,7 +528,7 @@ def switch_source_version(
     verb = "Updated" if switch is VersionSwitch.UPDATE else "Rolled back"
     _say(
         f"{verb} from {_short(start_revision)} to {_short(reached_revision)}. "
-        "It started on this Instance and opened every Context; the snapshot was removed."
+        "It started on this Instance and opened every readable Context; the snapshot was removed."
     )
     _say(f"To return to {_short(start_revision)}: perdura update --rollback")
     _say("Start Perdura with: perdura start")

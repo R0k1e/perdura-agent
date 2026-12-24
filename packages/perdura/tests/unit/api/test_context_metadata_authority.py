@@ -18,7 +18,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
     context_endpoint_id,
@@ -71,7 +70,7 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import OpenContext
 from perdura.kernel.context.definitions import OPEN_CONTEXT, context_message_definitions
 from perdura.kernel.context.lifecycle_commands import (
@@ -86,22 +85,19 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.work.commands import (
     COMPLETE_WORK,
     CREATE_WORK,
-    START_WORK,
     UPDATE_WORK,
 )
 from perdura.kernel.context.work.messages import WORK_COMPLETED
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    StartWorkItem,
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandDefinitionRegistry
 from perdura.kernel.messaging.idempotency import (
@@ -109,8 +105,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.commands import RecordStepExit, RunWait
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -164,7 +158,9 @@ def _dashboard_boundary(opened):
             folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
         )
         channels = ChannelUseCases(runtime)
-        interactions = InteractionUseCases(runtime, goal_grants=GoalApprovalGrants())
+        interactions = InteractionUseCases(
+            runtime, approval_grants=HostApprovalGrants()
+        )
         secret_interactions = SecretInteractionUseCases(runtime, opened.settings)
 
     app = FastAPI()
@@ -210,7 +206,7 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
             assert changed.json() == {
                 "context_id": "personal",
                 "title": "Incident",
-                "goal": first.json()["goal"],
+                "instructions": first.json()["instructions"],
                 "revision": 2,
                 "title_source": "manual",
             }
@@ -220,7 +216,7 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
                 json={"expected_revision": 2, "title": "  Revised  "},
             )
             assert title_only.status_code == 200, title_only.text
-            assert title_only.json()["goal"] == first.json()["goal"]
+            assert title_only.json()["instructions"] == first.json()["instructions"]
             assert title_only.json()["title"] == "Revised"
             same_value = await client.patch(
                 path,
@@ -239,10 +235,10 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
             later_goal = await client.patch(
                 path,
                 headers={"Idempotency-Key": "later-goal"},
-                json={"expected_revision": 4, "goal": "A later goal"},
+                json={"expected_revision": 4, "instructions": "A later goal"},
             )
             assert later_goal.status_code == 200, later_goal.text
-            assert later_goal.json()["goal"] == "A later goal"
+            assert later_goal.json()["instructions"] == "A later goal"
             assert later_goal.json()["title"] == "Revised"
             title_after_goal = await client.patch(
                 path,
@@ -253,7 +249,7 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
             assert title_after_goal.json() == title_only.json()
             canonical = await opened.contexts.snapshot(context_id)
             assert canonical.record.title == title_only.json()["title"]
-            assert canonical.record.goal == "A later goal"
+            assert canonical.record.instructions == "A later goal"
             settled = await opened.contexts.snapshot(context_id)
             replay = await client.patch(
                 path, headers={"Idempotency-Key": "first"}, json=request
@@ -381,36 +377,8 @@ async def test_metadata_patch_cannot_write_a_canonically_closed_context(tmp_path
 
 
 @pytest.mark.anyio
-async def test_dashboard_waiting_run_is_not_a_pending_operator_request(tmp_path):
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
-        state = await opened.contexts.snapshot(context_id)
-        await opened.commands.submit(
-            context_id,
-            Command(
-                command_id=CommandId("dashboard-park"),
-                name=RECORD_STEP_EXIT,
-                data=RecordStepExit(
-                    context_id=context_id,
-                    run_id=run_id,
-                    step_id=step_id,
-                    attempt=state.run(run_id).attempt,
-                    terminal=StepTerminal(
-                        kind=StepTerminalKind.COMPLETED,
-                        output=StepOutput(value=None),
-                        error=None,
-                    ),
-                    transition=RunWait(message_ids=()),
-                    message_id=MessageId("dashboard-parked"),
-                    occurred_at=OccurredAt(6),
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("test.dashboard"),
-                    ),
-                ),
-            ),
-            deadline=actor_test_deadline(),
-        )
+async def test_dashboard_active_inference_is_not_a_pending_operator_request(tmp_path):
+    async with native_active_run(tmp_path) as (opened, context_id, admission, _):
         canonical = await opened.contexts.snapshot(context_id)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=_dashboard_boundary(opened)),
@@ -421,10 +389,8 @@ async def test_dashboard_waiting_run_is_not_a_pending_operator_request(tmp_path)
         assert response.status_code == attention.status_code == 200
         progress = response.json()
         assert progress["context_id"] == context_id
-        assert [
-            (run["context_id"], run["run_id"], run["phase"]) for run in progress["runs"]
-        ] == [(context_id, run_id, canonical.run(run_id).phase.value)]
-        assert canonical.run(run_id).phase.value == "waiting"
+        assert [run["context_id"] for run in progress["inferences"]] == [context_id]
+        assert canonical.code_runs.active_inference() == admission
         assert (
             progress["pending_requests"] == attention.json()["pending_requests"] == []
         )
@@ -437,9 +403,10 @@ async def test_dashboard_work_commands_survive_recovery_without_settling_the_run
     tmp_path,
 ):
     work_id = WorkItemId("investigate")
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
+    async with native_active_run(tmp_path) as (opened, context_id, _, _):
         initial = await opened.contexts.snapshot(context_id)
-        trace = {"run_id": run_id, "step_id": step_id}
+        # A native write states no Run or Step provenance.
+        trace = {}
         commands = (
             (
                 CREATE_WORK,
@@ -452,17 +419,6 @@ async def test_dashboard_work_commands_survive_recovery_without_settling_the_run
                     origin=WorkItemOrigin.RUNTIME,
                     message_id=MessageId("work-created"),
                     occurred_at=OccurredAt(6),
-                ),
-                "ready",
-                "Investigate",
-            ),
-            (
-                START_WORK,
-                StartWorkItem(
-                    **trace,
-                    work_item_id=work_id,
-                    message_id=MessageId("work-started"),
-                    occurred_at=OccurredAt(7),
                 ),
                 "active",
                 "Investigate",
@@ -528,11 +484,8 @@ async def test_dashboard_work_commands_survive_recovery_without_settling_the_run
                 )
                 assert item["phase"] == canonical.work.require(work_id).phase.value
                 assert {key: detail.json()[key] for key in item} == item
-                assert (
-                    detail.json()["created_by_run_id"],
-                    detail.json()["created_from_step_id"],
-                ) == (run_id, step_id)
-                assert canonical.runs == initial.runs
+                assert detail.json()["created_by_inference_id"] is None
+                assert canonical.code_runs == initial.code_runs
                 assert tuple(
                     head for item in canonical.work.items for head in item.results
                 ) == tuple(head for item in initial.work.items for head in item.results)
@@ -574,7 +527,7 @@ async def test_dashboard_interaction_outcome_is_the_canonical_channel_reply(
     tmp_path, kind
 ):
     plaintext = "private-dashboard-credential-value"
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
+    async with native_active_run(tmp_path) as (opened, context_id, _, claim):
         channel_id = operator_channel_id(context_id)
         request_id = MessageId(f"dashboard-request:{kind}")
         if kind == "deny":
@@ -634,16 +587,16 @@ async def test_dashboard_interaction_outcome_is_the_canonical_channel_reply(
                     content=InteractionRequestContent(
                         kind=MessageContentKind.INTERACTION_REQUEST,
                         context_id=context_id,
-                        run_id=run_id,
+                        run_id=None,
                         request=card,
                     ),
                     attachments=(),
                     message_id=request_id,
                     occurred_at=OccurredAt(6),
                     reply_to=None,
-                    origin=CommunicationOrigin(
-                        context_id=context_id, run_id=run_id, step_id=step_id
-                    ),
+                    # A CodeRun's request states its CodeRun, not a Step origin.
+                    origin=None,
+                    code_run_id=str(claim.code_run_id),
                 ),
             ),
             deadline=actor_test_deadline(),
@@ -714,23 +667,14 @@ async def test_dashboard_interaction_outcome_is_the_canonical_channel_reply(
         assert row["data"] == posted.content.model_dump(mode="json")
         assert posted.content.answered_by_policy is False
         assert row["meta"]["reply_parent"]["message_id"] == request_id
-        assert (result.json()["context_id"], result.json()["run_id"]) == (
-            context_id,
-            run_id,
-        )
+        assert result.json()["context_id"] == context_id
         request_row = next(
             row for row in history.json()["messages"] if row["message_id"] == request_id
         )
         original = canonical.communication.posted_message(request_id)
-        assert original.origin == CommunicationOrigin(
-            context_id=context_id, run_id=run_id, step_id=step_id
-        )
-        assert original.origin is not None
-        assert request_row["meta"]["origin"] == original.origin.model_dump(mode="json")
-        assert (request_row["data"]["context_id"], request_row["data"]["run_id"]) == (
-            context_id,
-            run_id,
-        )
+        assert original.origin is None
+        assert original.code_run_id == str(claim.code_run_id)
+        assert request_row["data"]["context_id"] == context_id
         assert request_row["data"]["lifecycle"]["state"] == "answered"
         assert thread.json()["root"]["message_id"] == request_id
         assert [reply["message_id"] for reply in thread.json()["replies"]] == [
@@ -793,23 +737,23 @@ def test_metadata_commands_require_a_revision_and_concrete_intent():
         == "Title"
     )
     both = ChangeContextMetadata(
-        **envelope, expected_revision=0, title="Title", goal="Replacement"
+        **envelope, expected_revision=0, title="Title", instructions="Replacement"
     )
     assert both.title == "Title"
-    assert both.goal == "Replacement"
+    assert both.instructions == "Replacement"
     goal_only = ChangeContextMetadata(
-        **envelope, expected_revision=0, goal="Replacement"
+        **envelope, expected_revision=0, instructions="Replacement"
     )
     assert goal_only.title is None
-    assert goal_only.goal == "Replacement"
+    assert goal_only.instructions == "Replacement"
     with pytest.raises(ValidationError, match="must not be blank"):
-        ChangeContextMetadata(**envelope, expected_revision=0, goal="   ")
+        ChangeContextMetadata(**envelope, expected_revision=0, instructions="   ")
 
 
 def test_metadata_fingerprints_ignore_only_append_envelope_identity():
     registry = CommandDefinitionRegistry()
     for definition in context_commands(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5)
+        ExecutionConfig(runtime_operation_timeout_seconds=5)
     ):
         registry.register(definition)
     registry.close()
@@ -874,7 +818,7 @@ async def test_metadata_projection_is_typed_and_wrong_fact_family_is_refused(tmp
         definition = next(
             item
             for item in context_commands(
-                StepExecutionConfig(runtime_operation_timeout_seconds=5)
+                ExecutionConfig(runtime_operation_timeout_seconds=5)
             )
             if item.name == CHANGE_CONTEXT_METADATA
         )
@@ -905,31 +849,31 @@ async def test_metadata_projection_is_typed_and_wrong_fact_family_is_refused(tmp
             reducer(original, wrong_family)
         assert await opened.contexts.snapshot(original.record.context_id) == original
         renamed = reducer(original, fact)
-        assert renamed.record.goal == original.record.goal
+        assert renamed.record.instructions == original.record.instructions
         view = ContextMetadataView(
             context_id=original.record.context_id,
             title=fact.data.title,
-            goal=renamed.record.goal,
+            instructions=renamed.record.instructions,
             revision=original.record.revision + 1,
         )
         assert ContextMetadataView.model_validate(view.model_dump()) == view
         assert view.model_dump(mode="json") == {
             "context_id": "personal",
             "title": "Changed",
-            "goal": original.record.goal,
+            "instructions": original.record.instructions,
             "revision": 1,
             "title_source": "unknown",
         }
 
 
 @pytest.mark.anyio
-async def test_title_edit_commits_one_fact_without_inbox_delivery_after_first_step(
+async def test_title_edit_commits_one_fact_without_inbox_delivery_after_first_code(
     tmp_path,
 ):
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
+    async with native_active_run(tmp_path) as (opened, context_id, _, claim):
         before = await opened.contexts.snapshot(context_id)
-        assert before.run(run_id).step_ids == (step_id,)
-        key = "metadata-after-first-step"
+        assert before.code_runs.running_claim(claim.claim_id) == claim
+        key = "metadata-after-first-code"
         app = _boundary(opened.bootstrap.runtime)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://native.test"
@@ -956,12 +900,40 @@ async def test_title_edit_commits_one_fact_without_inbox_delivery_after_first_st
         )
         (canonical,) = messages
         after = await opened.contexts.snapshot(context_id)
-        assert after.record.goal == before.record.goal
+        assert after.record.instructions == before.record.instructions
         assert after.record.title == "Updated title"
         assert after.inbox == before.inbox
-        assert all(
-            item.message_id != canonical.meta.id for item in after.inbox.deliveries
+        assert after.inbox.get(canonical.meta.id) is None
+
+
+@pytest.mark.anyio
+async def test_revised_instructions_after_first_code_are_an_input_of_the_agent(
+    tmp_path,
+):
+    async with native_active_run(tmp_path) as (opened, context_id, _, _claim):
+        before = await opened.contexts.snapshot(context_id)
+        app = _boundary(opened.bootstrap.runtime)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://native.test"
+        ) as client:
+            response = await client.patch(
+                f"/api/v1/contexts/{context_id}",
+                headers={"Idempotency-Key": "instructions-after-first-code"},
+                json={
+                    "expected_revision": before.record.revision,
+                    "instructions": "Revised instructions",
+                },
+            )
+        assert response.status_code == 200, response.text
+        after = await opened.contexts.snapshot(context_id)
+        assert after.record.instructions == "Revised instructions"
+        (revision,) = (
+            item
+            for item in after.inbox.all_entries()
+            if item not in before.inbox.all_entries()
         )
+        assert revision.channel_id is None
+        assert revision.source_context_id == context_id
 
 
 @pytest.mark.anyio
@@ -973,7 +945,7 @@ async def test_title_fact_before_first_step_is_committed_but_not_delivered(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "metadata-queued-run"},
             json={
-                "goal": "Observe metadata later",
+                "instructions": "Observe metadata later",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],
@@ -1052,4 +1024,4 @@ async def test_title_fact_before_first_step_is_committed_but_not_delivered(
                 },
             )
             assert later.status_code == 200, later.text
-            assert later.json()["goal"] == before.record.goal
+            assert later.json()["instructions"] == before.record.instructions

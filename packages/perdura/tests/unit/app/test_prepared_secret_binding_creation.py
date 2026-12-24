@@ -17,6 +17,8 @@ from helpers.builtin_plugins import builtin_registry
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness, _Materializer, _Runtime
 from helpers.declared_waker_fixtures import exit_command, state_with_active_step
+from helpers.historical_step_commands import RECORD_STEP_EXIT
+from helpers.native_filesystem_views import HeldViewLookup
 from helpers.native_run_communication import (
     NoExternalInteraction,
     NoIMSessions,
@@ -83,7 +85,6 @@ from perdura.abi.plugin.security import (
 )
 from perdura.abi.tool.handle_ready import HandleOperationSubmission, WebSearchIdentity
 from perdura.app.config.scoped_settings import (
-    ScopedModelsSettingsPatch,
     ScopedSettingsPatch,
 )
 from perdura.app.context_agent_secrets import ContextAgentSecrets
@@ -127,20 +128,18 @@ from perdura.infra.plugin.validator import validate_plugin_declaration_shape
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    redact_syscall_request,
-)
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOperationServices,
     RunOwnedOperationExecutor,
 )
+from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+    redact_syscall_request,
+)
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.communication.queries import ChannelHistoryResolution
-from perdura.kernel.context.current_state_contracts import CONTEXT_OPERATION
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
 from perdura.kernel.context.plugin_commands import (
     BindContextPlugin,
     ConfigureContextPlugin,
@@ -149,11 +148,11 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkState
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.commands import RunReturn
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -275,7 +274,7 @@ async def _fixture(
             )
             family.state = family.state.model_copy(update={"record": child})
             family.state = family.state.with_execution(
-                family.state.run(family.run_id).model_copy(
+                run_by_id(family.state, family.run_id).model_copy(
                     update={
                         "configuration": resolve_context(
                             ContextLineage(nodes=(parent, child))
@@ -364,7 +363,6 @@ async def _fixture(
             settings=MagicMock(),
             plugins=MagicMock(),
             capabilities=MagicMock(),
-            references=MagicMock(),
             run_control=MagicMock(),
             lifecycle=MagicMock(),
             messages=MagicMock(),
@@ -372,7 +370,6 @@ async def _fixture(
         live = ContextLivePermissions(caller.context_id, ports)
         profile = SandboxProfile(profile_id="native-secret-store")
         assert runtime.queries is not None
-        filesystem_views = NativeFilesystemViews()
         services = RunOperationServices(
             requester_targets=UnexpectedRequesterApprovalTargets(),
             context_messages=MagicMock(),
@@ -385,7 +382,6 @@ async def _fixture(
                     instance_root=root, directory=lambda: runtime.state.contexts
                 ),
                 instance=lambda: runtime.state,
-                views=filesystem_views,
             ),
             plugin_agent=MagicMock(),
             resources=MagicMock(),
@@ -395,11 +391,9 @@ async def _fixture(
             im_admission=NoIMSessions(),
             instance_state=lambda: runtime.state,
             settings=settings,
-            webhook_network=MagicMock(),
             public_base_url="",
             endpoint_limit=8,
             deliveries_per_minute=60,
-            channel_history=ChannelHistoryResolution.RETRIEVED,
             sandbox_profile=profile,
             configurations=runtime.queries,
         )
@@ -409,15 +403,14 @@ async def _fixture(
             commands=ports,
             coordinator=runtime.coordinator,
             context_id=caller.context_id,
-            run_id=caller.run_id,
-            step_id=family.step_id,
+            origin_run_id=caller.run_id,
+            origin_step_id=family.step_id,
             operation_id=caller.operation_id,
             operation_origin=source.origin,
             instance_root=root,
             clock=runtime.command_time,
             deadline_factory=actor_test_deadline,
             user_timezone="UTC",
-            past_is_retrievable=True,
             secret_backend=backend,
             services=services,
         )
@@ -447,16 +440,14 @@ async def _fixture(
             workdir=root,
             private_root=root / "private",
             filesystem_projection=communication.filesystem_projection,
-            filesystem_views=filesystem_views,
+            filesystem_views=HeldViewLookup(),
             file_policy_resolver=current_file_policy,
             execution_profile_resolver=reject_execution_profile,
             runtime_root=context_runtime_root(root, caller.context_id),
             environment_root=root / "environment",
             media_inputs_root=root / "media",
             shared_dir=root / "shared",
-            settings=family.state.run(caller.run_id).configuration.settings,
-            input_resource_ids=(),
-            readonly_resource_roots=(),
+            settings=run_by_id(family.state, caller.run_id).configuration.settings,
             effective_sandbox_profile=profile,
             process_boundary=SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
@@ -472,9 +463,8 @@ async def _fixture(
             deadline=actor_test_deadline(),
         )
         writes, reads, batches = [], [], []
-        actual_set, actual_set_batch, actual_resolve, actual_prepare = (
+        actual_set, actual_resolve, actual_prepare = (
             backend.set,
-            backend.set_batch,
             backend.resolve,
             settings.prepare_context_secret_batch,
         )
@@ -482,10 +472,6 @@ async def _fixture(
         def record_set(command_id, binding, value):
             writes.append(binding)
             return actual_set(command_id, binding, value)
-
-        def record_set_batch(command_id, requests):
-            writes.extend(binding for binding, _value in requests)
-            return actual_set_batch(command_id, requests)
 
         def record_resolve(binding, revision):
             reads.append(binding)
@@ -501,7 +487,6 @@ async def _fixture(
             )
 
         patch.setattr(backend, "set", record_set)
-        patch.setattr(backend, "set_batch", record_set_batch)
         patch.setattr(backend, "resolve", record_resolve)
         patch.setattr(settings, "prepare_context_secret_batch", record_prepare)
         if profile_setup is not None:
@@ -561,9 +546,7 @@ async def _operator_store(runtime, operator, target, key, value, *, name="api"):
 
 
 async def _prepare(host, ctx, caller, request):
-    prepared = await host.prepare(
-        ContextHostOperation.STORE_SECRET, request, caller=caller, ctx=ctx
-    )
+    prepared = await host.prepare(ContextHostOperation.STORE_SECRET, request, ctx=ctx)
     assert isinstance(prepared, PreparedEffect)
     assert isinstance(prepared.provider_input, PreparedContextSecretStore)
     return prepared
@@ -634,6 +617,27 @@ async def _creation(root: Path, race: bool):
                 == prepared.provider_input.binding.binding_identity
             )
             assert len(writes) == len(batches) == 1
+
+            repeated = await _prepare(host, ctx, caller, request)
+            assert await repeated.invoke(ctx) == OpaqueSecretRef(name="api").model_dump(
+                mode="json"
+            )
+            await _operator_store(
+                runtime, operator, caller.context_id, "rotate-created", "rotated-value"
+            )
+            superseded = await _prepare(host, ctx, caller, request)
+            with pytest.raises(PermissionError):
+                await superseded.invoke(ctx)
+            (rotated,) = runtime.states[
+                caller.context_id
+            ].record.declarations.secret_bindings
+            key = SecretBindingKey(
+                owner_kind=SecretBindingOwnerKind.CONTEXT,
+                owner_id=str(caller.context_id),
+                name="api",
+            )
+            assert backend.resolve(key, rotated.revision) == "rotated-value"
+            assert backend.resolve(key, current.revision) is None
 
 
 async def _denied(root: Path, level: PermissionLevel | None, new: bool):
@@ -1992,10 +1996,10 @@ async def _native_search_profile(
         assert model_id is not None
         await settings.patch_instance(
             instance,
-            ScopedSettingsPatch(
-                models=ScopedModelsSettingsPatch(
-                    default_model_id=model_id,
-                    models=(
+            ScopedSettingsPatch.of(
+                {
+                    "default_model_id": model_id,
+                    "models": (
                         ModelEntryPatch(
                             model_id=model_id,
                             protocol="responses",
@@ -2004,7 +2008,7 @@ async def _native_search_profile(
                             api_key="isolated-native-search-model-key",
                         ),
                     ),
-                )
+                }
             ),
             IdempotencyKey("native-search-model-source"),
         )
@@ -2106,9 +2110,9 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             target = selected.target
             binding = selected.credential
         else:
-            model_id = (
-                runtime.states[caller.context_id].run(caller.run_id).driver.model_id
-            )
+            model_id = run_by_id(
+                runtime.states[caller.context_id], caller.run_id
+            ).driver.model_id
             assert model_id is not None
             model = selected_provider_model_metadata(runtime.state.settings, model_id)
             assert model is not None and model.api_key_binding is not None
@@ -2222,7 +2226,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             source = state.operations.get(caller.operation_id)
             assert source is not None
             command_id = CommandId("return-search-owning-goal")
-            # The native exit command, not a rewritten Run phase, ends task grants.
+            # The native exit command ends the Run; its Context keeps its grants.
             returned = exit_command(
                 transition=RunReturn(value=python_value_ref("native-search-return"))
             ).model_copy(
@@ -2246,7 +2250,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                     ),
                 )
             ended = runtime.states[caller.context_id]
-            assert ended.record.permission_goal_epoch > previous_epoch
+            assert ended.record.permission_goal_epoch == previous_epoch
             assert ended.operations.get(operation_id).phase is OperationPhase.EXECUTING
             before_retained = (
                 len(reads),
@@ -2457,8 +2461,8 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             operations = replace(
                 operations,
                 context_id=foreign_id,
-                run_id=foreign_run,
-                step_id=foreign_step,
+                origin_run_id=foreign_run,
+                origin_step_id=foreign_step,
                 operation_id=foreign_operation,
                 operation_origin=origin,
             )

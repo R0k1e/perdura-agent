@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-retire-default-instruction-watch"
+
+[change.source]
+kind = "human_direction"
+summary = "The owner approved the P7-8 native-only retirement of automatic resident instruction file watches. Per the accepted plan, native Inferences read AGENTS.md when they ask; an instruction change alone does not wake an idle Agent."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized deleting default instruction registration, filesystem watcher machinery, declaration selection and retired-behavior tests on the fixed native naming checkpoint with explicit Agent subscriptions and historical record filtering intact."
+
+[change.contract]
+version = 1
+approved_base = "e24730aea9c53dd5aa894a6e9992da3a85f62687" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Only explicit file subscriptions own active filesystem watchers; historical default instruction records cannot restart a watch."
+acceptance = ["Remove all live default-only registration, declaration resolution, census, hint filtering and comparison paths.", "Read old Runtime-origin instruction subscription records for compatibility without treating them as active file sources; verify an Agent can still explicitly subscribe to the same path and receive one file event.", "Preserve bounded explicit notification and census behavior, source authority and webhook reconciliation. Delete test_instruction_file_change_is_announced.py and test_a_lost_instruction_notification_still_wakes_its_task.py because their only contract is retired default instruction wake. Retain mixed explicit subscription tests."]
+
+[change.contract.autonomy]
+allowed = ["Remove default-only watcher/source machinery and obsolete fixtures/tests, and verify historical record exclusion and explicit source behavior."]
+requires_confirmation = ["Changing explicit file or webhook subscription authority, wake policy, or historical persisted records."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Remove automatic source creation and declaration comparison, retain one active source filter and adjust direct tests."

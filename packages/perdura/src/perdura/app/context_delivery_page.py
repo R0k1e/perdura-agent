@@ -11,7 +11,7 @@ import heapq
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, unique
 from itertools import chain, islice
@@ -24,7 +24,7 @@ from perdura.kernel.communication.attention_queries import (
     DeliveredMessage,
     DeliveredMessages,
 )
-from perdura.kernel.communication.read_index import communication_index
+from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
@@ -149,17 +149,15 @@ def _stream(
     )
 
 
-def delivery_page(
+def delivery_page_entries(
     sources: Sequence[DeliverySource],
     *,
-    unreadable: int,
-    observed_at: OccurredAt,
     since: float | None,
     until: float | None,
     limit: int,
     cursor: str | None,
-) -> DashboardDeliveryPage:
-    """The next `limit` deliveries after `cursor`: unread first, then the period's."""
+) -> tuple[list[tuple[_Phase, ContextId, DeliveredMessage]], bool]:
+    """The next `limit` deliveries after `cursor`, and whether more follow."""
 
     position = None if cursor is None else _decode(cursor)
     unread_stream = (
@@ -175,10 +173,34 @@ def delivery_page(
         until,
     )
     taken = list(islice(chain(unread_stream, read_stream), limit + 1))
-    page, more = taken[:limit], len(taken) > limit
+    return taken[:limit], len(taken) > limit
+
+
+def delivery_page(
+    sources: Sequence[DeliverySource],
+    *,
+    unreadable: int,
+    observed_at: OccurredAt,
+    since: float | None,
+    until: float | None,
+    limit: int,
+    cursor: str | None,
+    read: Mapping[tuple[ContextId, MessageId], PostedCommunicationMessage]
+    | None = None,
+) -> DashboardDeliveryPage:
+    """The next `limit` deliveries after `cursor`: unread first, then the period's.
+
+    `read` holds the Messages of the page a source's current view does not
+    hold, read from the store.
+    """
+
+    page, more = delivery_page_entries(
+        sources, since=since, until=until, limit=limit, cursor=cursor
+    )
     by_context = {source.state.record.context_id: source for source in sources}
     items = tuple(
-        _view(by_context[context_id], phase, entry) for phase, context_id, entry in page
+        _view(by_context[context_id], phase, entry, read or {})
+        for phase, context_id, entry in page
     )
     return DashboardDeliveryPage(
         observed_at=observed_at,
@@ -220,10 +242,19 @@ def _truncated(deliveries: DeliveredMessages, since: float | None) -> bool:
 
 
 def _view(
-    source: DeliverySource, phase: _Phase, entry: DeliveredMessage
+    source: DeliverySource,
+    phase: _Phase,
+    entry: DeliveredMessage,
+    read: Mapping[tuple[ContextId, MessageId], PostedCommunicationMessage],
 ) -> DashboardDeliveryView:
     communication = source.state.communication
-    message = communication_index(communication).message(entry.message_id)
+    context_id = source.state.record.context_id
+    message = (
+        communication.find_message(entry.message_id)
+        if communication.holds_message(entry.message_id)
+        or (context_id, entry.message_id) not in read
+        else read[context_id, entry.message_id]
+    )
     if message is None:
         raise ValueError("A delivery names a Message its Context does not hold")
     return DashboardDeliveryView(

@@ -16,13 +16,11 @@ from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.data_plane_binding import OwnedDataPlaneSurfaceBinding
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
-    MsgActionSpec,
     SubscriptionId,
 )
 from perdura.abi.tool.availability import AgentRole
@@ -60,7 +58,7 @@ class _Runtime:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Watch lifecycle",
-            goal="Release native resources",
+            instructions="Release native resources",
         )
         run_id = RunId("watch-lifecycle-run")
         run = RunRecord(
@@ -92,7 +90,6 @@ class _Runtime:
             origin=EventSubscriptionOrigin.AGENT,
             source=FileEventSource(paths=("*.txt",)),
             filesystem_source=prepared_host_watch_source(root),
-            action=MsgActionSpec(text="Changed"),
         )
         self.state = ContextState(
             record=record,
@@ -146,15 +143,10 @@ class _Runtime:
         raise AssertionError("Lifecycle-only source must not submit Context commands")
 
 
-async def _no_declarations(run: RunRecord) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
-    return ()
-
-
 def _bindings(root: Path) -> EventSourceBindingRuntime:
     runtime = _Runtime(root / "watched")
     return EventSourceBindingRuntime(
         runtime=runtime,
-        declarations=_no_declarations,
         file_sources=file_watch_authority(runtime, root),
     )
 

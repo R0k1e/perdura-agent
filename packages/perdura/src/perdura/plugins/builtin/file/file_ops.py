@@ -169,11 +169,12 @@ _SHOW_RESULT_SHAPE = (
 class ShowTool(Tool):
     """show() presents images, PDFs, and text. ``path=`` or raw bytes is a
     file/image/PDF window and the grounded-write gate. show(value) pages text
-    as a contiguous observation.show page in the Mailbox.
+    as a contiguous observation.show page. The model receives what code shows
+    once, with the result of that code.
 
     Name a file with ``path=`` under one of the current ``me`` filesystem
-    capabilities; pass raw bytes or a Python value positionally. Exactly one
-    of the two is given. MIME type is auto-detected from magic bytes;
+    capabilities, or positionally when it exists; pass raw bytes or any other
+    value positionally. Exactly one source is given. MIME type is auto-detected from magic bytes;
     override with mime= if needed.
 
     images (image/*)        → media ref planned at the model input boundary
@@ -183,7 +184,7 @@ class ShowTool(Tool):
 
     Existing bounded bytes can be edited when this Context has read, shown or
     successfully written that canonical path/byte version, including Python
-    reads in the same Step and observations from earlier executions. Unknown
+    reads in the same code and observations from earlier executions. Unknown
     current bytes must be read before an intercepted overwrite.
     """
 
@@ -194,16 +195,15 @@ class ShowTool(Tool):
             kernel_ops=SHOW_OPERATIONS,
         ),
         description=(
-            "Present images, PDFs or text with show(path=...); a positional string is a "
-            "value, not a filename, and raw bytes need mime=. A listed path is not its "
-            "content: read it before relying on wording, structure or pixels. "
-            "An unsupported attachment yields a notice, not a read before overwrite. "
-            "show(value) puts a page of derived text or media in this Step's Mailbox; "
-            "read an existing page there. path accepts a string or Path. "
-            "Images and PDF pages become media in the next observation; PDF page is "
-            "1-based, default 1, and only that page is sent. Text pages are contiguous, at most ${show_page_chars} "
-            "characters; offset and limit count characters. "
-            "The returned dict describes the page; see man('ShowResultDict')."
+            "Present images, PDFs or text. A str or Path naming an existing file "
+            "shows that file, as path= does; any other value shows as a page of "
+            "derived text; raw bytes need mime=. An unsupported attachment yields "
+            "a notice, not a read before overwrite. What code shows reaches the "
+            "model once, with the result of that code; PDF page is 1-based, "
+            "default 1, and only that page is sent. Text pages are contiguous, at "
+            "most ${show_page_chars} characters; offset and limit count "
+            "characters. The returned dict describes the page; see "
+            "man('ShowResultDict')."
         ),
         signature=(
             "await show(source: object = None, *, "
@@ -222,6 +222,22 @@ class ShowTool(Tool):
     def setup(self, ctx: ISandboxCtx) -> None:
         self._ctx = ctx
 
+    def _named_file(self, source: object) -> str | None:
+        """The name a positional source states, when a file of that name exists."""
+
+        if isinstance(source, str):
+            name = source
+        elif is_boundary_path(source):
+            name = project_boundary_path(source)
+        else:
+            return None
+        if not name:
+            return None
+        # os.path.isfile answers False for a name the filesystem cannot hold.
+        if not os.path.isfile(os.path.join(self._ctx.workdir or "", name)):
+            return None
+        return name
+
     async def __call__(
         self,
         source: object = None,
@@ -238,6 +254,8 @@ class ShowTool(Tool):
                 "raw bytes, or path=<a str or path object> for a file; got "
                 f"source={type(source).__name__}, path={path!r}"
             )
+        if path is None and (named := self._named_file(source)) is not None:
+            source, path = None, named
         if path is None and not isinstance(source, bytes):
             if mime is not None or page != 1:
                 raise TypeError(

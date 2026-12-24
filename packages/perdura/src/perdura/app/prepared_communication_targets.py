@@ -1,16 +1,20 @@
 """Prepare canonical Channel authority and immutable external delivery targets."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
+from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, context_endpoint_id
 from perdura.abi.plugin.gateway import IMOperationPort, gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_owner
 from perdura.abi.plugin.messaging_identity import (
     owns_setup_counterpart,
     resolve_bound_im_account,
 )
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
     MessagingAccountPermissionObject,
@@ -38,18 +42,118 @@ from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
 )
 from perdura.kernel.communication.queries import channel_by_id, message_by_id
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     EndpointId,
+    InstanceId,
     PluginName,
     RunId,
+    SecretRevision,
 )
+
+if TYPE_CHECKING:
+    pass
+
+
+class ChannelTargetAuthority(Protocol):
+    """Who sends: what names its accounts and the conversations it set up."""
+
+    @property
+    def instance_id(self) -> InstanceId: ...
+
+    def bound_account(
+        self, *, owner: IMProfileOwner, platform: str, name: str
+    ) -> MessagingAccountPermissionObject: ...
+
+    async def owns_counterpart(
+        self, account: MessagingAccountPermissionObject, counterpart_id: str
+    ) -> bool: ...
+
+
+@dataclass(frozen=True)
+class StepChannelTargetAuthority:
+    """The sender is the Step whose kernel context this is."""
+
+    ctx: StepKernelCtx
+
+    @property
+    def instance_id(self) -> InstanceId:
+        return self.ctx.instance_id
+
+    def bound_account(
+        self, *, owner: IMProfileOwner, platform: str, name: str
+    ) -> MessagingAccountPermissionObject:
+        return resolve_bound_im_account(
+            self.ctx, owner=owner, platform=platform, name=name
+        )
+
+    async def owns_counterpart(
+        self, account: MessagingAccountPermissionObject, counterpart_id: str
+    ) -> bool:
+        return await owns_setup_counterpart(self.ctx, account, counterpart_id)
+
+
+def context_secret_revisions(state: ContextState) -> dict[str, SecretRevision]:
+    """The Context's current secret bindings by name."""
+
+    return {
+        str(item.name): item.revision
+        for item in state.record.declarations.secret_bindings
+    }
+
+
+def setup_person_for_conversation(
+    state: ContextState, account: MessagingAccountPermissionObject, chat_id: str
+) -> str | None:
+    """The person whose sign-in opened this conversation of the Context, if any."""
+
+    for row in state.communication.endpoints:
+        descriptor = row.endpoint.descriptor
+        if (
+            isinstance(descriptor, ImEndpointDescriptor)
+            and descriptor.session == chat_id
+            and descriptor.setup_account == account
+            and descriptor.setup_person
+            and descriptor.owner_context_id == state.record.context_id
+            and descriptor.profile_id
+            == gateway_profile_id(account.owner, account.platform, account.profile_name)
+        ):
+            return descriptor.setup_person
+    return None
+
+
+def channel_endpoints(
+    state: ContextState, channel_id: ChannelId
+) -> tuple[CommunicationEndpoint, ...]:
+    return tuple(
+        state.communication.endpoint(item.endpoint_id).endpoint
+        for item in state.communication.memberships
+        if item.channel_id == channel_id
+    )
+
+
+def channel_owner_context(state: ContextState, channel_id: ChannelId) -> ContextId:
+    """The Context that owns a Channel this Context belongs to."""
+
+    owners = {
+        item.source_context_id
+        # An owner that posted only inputs that ended still owns it.
+        for item in state.inbox.all_entries()
+        if item.channel_id == channel_id
+        and item.source_context_id != state.record.context_id
+    }
+    if len(owners) > 1:
+        raise ValueError("A Channel requires one canonical owning Context")
+    return next(iter(owners)) if owners else state.record.context_id
 
 
 async def channel_target_requirements(
-    ctx: StepKernelCtx,
+    authority: ChannelTargetAuthority,
     *,
     channel_owner: ContextId,
     channel_id: ChannelId,
@@ -64,7 +168,9 @@ async def channel_target_requirements(
 ]:
     channel = PermissionRequirement(
         object=ChannelPermissionObject(
-            instance_id=ctx.instance_id, context_id=channel_owner, channel_id=channel_id
+            instance_id=authority.instance_id,
+            context_id=channel_owner,
+            channel_id=channel_id,
         ),
         level=level,
     )
@@ -91,8 +197,7 @@ async def channel_target_requirements(
                 raise PermissionError(
                     "External counterpart has no canonical account owner"
                 )
-            account = resolve_bound_im_account(
-                ctx,
+            account = authority.bound_account(
                 owner=descriptor.profile_owner,
                 platform=descriptor.platform,
                 name=descriptor.connection,
@@ -109,7 +214,7 @@ async def channel_target_requirements(
                 )
             counterpart = PermissionRequirement(
                 object=MessagingCounterpartPermissionObject(
-                    instance_id=ctx.instance_id,
+                    instance_id=authority.instance_id,
                     account=account,
                     counterpart_kind=MessagingCounterpartKind.CHAT,
                     counterpart_id=descriptor.session,
@@ -117,7 +222,7 @@ async def channel_target_requirements(
                 level=level,
             )
             requirements.append(counterpart)
-            if await owns_setup_counterpart(ctx, account, descriptor.session):
+            if await authority.owns_counterpart(account, descriptor.session):
                 ownership.append(counterpart)
             binding = PreparedAccountDeliveryBinding(account=account)
         targets.append(
@@ -148,39 +253,114 @@ class PreparedRequesterApprovalRoute:
     members: tuple[EndpointId, ...]
 
 
+# The execution whose requester is asked: a Run, or the Inference that
+# submitted the code that asks.
+ApprovalAsker = RunId | ContextInferenceOrigin
+
+
 class RequesterApprovalTargets(Protocol):
     async def prepare(
-        self, state: ContextState, run_id: RunId, reader: CommunicationEndpoint
+        self, state: ContextState, asker: ApprovalAsker, reader: CommunicationEndpoint
     ) -> PreparedRequesterApprovalRoute | None: ...
 
 
 def requester_approval_source(
-    state: ContextState, run_id: RunId
+    state: ContextState, asker: ApprovalAsker
 ) -> tuple[ChannelId, CommunicationEndpoint] | None:
-    run = state.run(run_id)
-    origin = run.invocation.communication_origin
-    if origin is None or origin.source_context_id != state.record.context_id:
-        return None
-    origins = {
-        (item.source_context_id, item.channel_id)
-        for item in state.conversation_inputs
-        if item.assigned_run_id == run_id
-    }
-    origins.add((origin.source_context_id, origin.channel_id))
-    if len(origins) != 1:
-        return None
-    message = message_by_id(state.communication, origin.message_id)
+    """The one person's conversation that asked for this work, when it is proven."""
+
+    context_id = state.record.context_id
+    communication = state.communication
+    admission = (
+        state.code_runs.inference_admission(asker.operation_id)
+        if isinstance(asker, ContextInferenceOrigin)
+        else None
+    )
+    if admission is not None:
+        if admission.origin != asker:
+            return None
+        origin = admission.communication_origin
+        if origin is None or origin.source_context_id != context_id:
+            return None
+        answering = admission.responsible_endpoint_id
+        message = message_by_id(communication, origin.message_id)
+        channel_id = origin.channel_id
+        predecessors = {str(admission.origin.operation_id)}
+        previous = admission.continued_from
+        while previous is not None:
+            prior = state.code_runs.inference_admission(previous)
+            if (
+                prior is None
+                or str(previous) in predecessors
+                or prior.origin.input_message_id != admission.origin.input_message_id
+                or prior.communication_origin != origin
+            ):
+                return None
+            predecessors.add(str(previous))
+            previous = prior.continued_from
+        inputs = tuple(
+            item
+            for item in state.inbox.all_entries()
+            if item.claimed_by is not None
+            and item.claimed_by.kind is InputClaimKind.INFERENCE
+            and item.claimed_by.consumer_id in predecessors
+        )
+        if (
+            not inputs
+            and admission.legacy_proof_message_id is not None
+            and admission.origin.run_id is not None
+        ):
+            inputs = tuple(
+                item
+                for item in state.inbox.all_entries()
+                if _read_by_run(item, admission.origin.run_id)
+            )
+        elif not any(
+            item.source_message_id == origin.message_id
+            and item.source_context_id == context_id
+            and item.channel_id == channel_id
+            for item in inputs
+        ):
+            return None
+    elif isinstance(asker, ContextInferenceOrigin):
+        run_id = asker.run_id
+        if run_id is None or run_position(state, run_id) is None:
+            return None
+        # A retained execution may predate explicit Inference admission.
+        answering = context_endpoint_id(context_id)
+        message = message_by_id(communication, asker.input_message_id)
+        channel_id = None if message is None else message.channel_id
+        inputs = tuple(
+            item for item in state.inbox.all_entries() if _read_by_run(item, run_id)
+        )
+    else:
+        run_id = asker
+        run = run_by_id(state, run_id)
+        origin = run.invocation.communication_origin
+        if origin is None or origin.source_context_id != context_id:
+            return None
+        answering = run.responsible_endpoint_id
+        message = message_by_id(communication, origin.message_id)
+        channel_id = origin.channel_id
+        inputs = tuple(
+            item for item in state.inbox.all_entries() if _read_by_run(item, run_id)
+        )
     if (
         message is None
-        or message.channel_id != origin.channel_id
+        or message.channel_id != channel_id
         or message.origin is not None
+        or message.code_run_id is not None
     ):
         return None
-    communication = state.communication
-    channel = channel_by_id(communication, origin.channel_id)
+    channel_id = message.channel_id
+    if {(item.source_context_id, item.channel_id) for item in inputs} - {
+        (context_id, channel_id)
+    }:
+        return None
+    channel = channel_by_id(communication, channel_id)
     if channel is None or not channel.is_open:
         return None
-    if not communication.is_member(origin.channel_id, message.sender_endpoint_id):
+    if not communication.is_member(channel_id, message.sender_endpoint_id):
         return None
     sender = communication.endpoint(message.sender_endpoint_id).endpoint
     descriptor = sender.descriptor
@@ -203,25 +383,25 @@ def requester_approval_source(
         member.channel_id
         for member in communication.memberships
         if member.endpoint_id == sender.endpoint_id
-    ) != (origin.channel_id,):
+    ) != (channel_id,):
         return None
-    if not communication.is_member(origin.channel_id, run.responsible_endpoint_id):
+    if not communication.is_member(channel_id, answering):
         return None
-    return origin.channel_id, sender
+    return channel_id, sender
 
 
 @dataclass(frozen=True)
 class CurrentRequesterApprovalTargets:
-    """Prepare only the authenticated user conversation that admitted this Run."""
+    """Prepare only the authenticated user conversation that asked for this work."""
 
     configurations: ContextRuntimeQueries
     operations: IMOperationPort
     secret_backend: SecretOperationPort
 
     async def prepare(
-        self, state: ContextState, run_id: RunId, reader: CommunicationEndpoint
+        self, state: ContextState, asker: ApprovalAsker, reader: CommunicationEndpoint
     ) -> PreparedRequesterApprovalRoute | None:
-        selected = requester_approval_source(state, run_id)
+        selected = requester_approval_source(state, asker)
         if selected is None:
             return None
         channel_id, sender = selected
@@ -320,3 +500,13 @@ class CurrentRequesterApprovalTargets:
             ),
             members=members,
         )
+
+
+def _read_by_run(item: InboxEntry, run_id: RunId) -> bool:
+    """Whether a Run recorded before native execution read this input."""
+
+    return (
+        item.claimed_by is not None
+        and item.claimed_by.kind is InputClaimKind.RUN
+        and item.claimed_by.consumer_id == str(run_id)
+    )

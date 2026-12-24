@@ -14,6 +14,7 @@ from helpers.builtin_plugins import (
 )
 from helpers.context_execution import responsible_descriptor
 from helpers.conversation_state import conversation_of
+from helpers.historical_step_text import build_step_text_output
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_context import runtime_context
@@ -65,7 +66,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     load_builtin_plugin_message_artifacts,
 )
 from perdura.infra.runtime.context_artifacts import build_context_message_artifacts
-from perdura.infra.runtime.execution.step_text_output import build_step_text_output
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -97,6 +97,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueSlot,
 )
 from perdura.kernel.instance.definitions import build_instance_message_definitions
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
@@ -183,7 +184,7 @@ async def _persist_context_with_file_shown(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Evidence",
-        goal="Export evidence",
+        instructions="Export evidence",
         opened_message_id=MessageId("opened"),
         responsible_endpoint_id=context_endpoint_id(CTX),
         declarations=ContextDeclarations(
@@ -203,7 +204,7 @@ async def _persist_context_with_file_shown(
         responsible=descriptor,
         system_recovery_ceiling=3,
     )
-    run = admitted.run(RUN).model_copy(
+    run = run_by_id(admitted, RUN).model_copy(
         update={
             "phase": phase,
             "attempt": 1,
@@ -419,8 +420,9 @@ def test_trajectory_export_decodes_runtime_readable_plugin_messages(
     assert _export(instance, output) == 0
     with ZipFile(output) as archive:
         manifest = json.loads(archive.read("manifest.json"))
-    # The persisted fixture's goal never settled, so its trajectory is not complete.
-    assert manifest["complete"] is False
+    # Every Run of the persisted fixture settled, so its trajectory is complete.
+    assert manifest["complete"] is True
+    assert manifest["schema_version"] == 3
     assert manifest["context_id"] == CTX
 
 
@@ -465,9 +467,11 @@ def test_trajectory_export_succeeds_for_a_pending_context(tmp_path: Path) -> Non
     with ZipFile(output) as archive:
         manifest = json.loads(archive.read("manifest.json"))
     assert manifest["lifecycle"] == "open"
+    # A Run still waits, so the trajectory is not complete.
+    assert manifest["complete"] is False
+    assert manifest["schema_version"] == 3
     with ZipFile(output) as archive:
-        result = json.loads(archive.read("canonical/result.json"))
-    assert result["status"] == "pending"
+        assert "canonical/result.json" not in archive.namelist()
 
 
 def test_export_refuses_existing_output_without_changing_archive_or_store(

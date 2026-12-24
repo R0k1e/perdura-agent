@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 
+from perdura.kernel.context.message_migrations import CONTEXT_MESSAGE_MIGRATIONS
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.execution.step_observation_delta import MAX_OBSERVATION_HOPS
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, StepExitRecorded
 from perdura.kernel.run.step_storage import StoredStepExit
-from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.primitive.identities import ContextId, MessageId, RunId, SchemaVersion
 
 from .payload_bytes import decode_payload_bytes
 
@@ -38,8 +40,8 @@ def hydrate_step_exit(
                 raise ValueError("Step observation chain is too deep")
             cursor = connection.execute(
                 """
-                SELECT seq, data_json FROM message_log
-                WHERE message_id = ? AND name = ? AND schema_version = 1 AND seq < ?
+                SELECT seq, schema_version, data_json FROM message_log
+                WHERE message_id = ? AND name = ? AND seq < ?
                 """,
                 (base, STEP_EXIT_RECORDED, position),
             )
@@ -49,8 +51,15 @@ def hydrate_step_exit(
                 cursor.close()
             if row is None:
                 raise ValueError("Step observation references an absent or later exit")
-            earlier_position, payload = row
-            earlier = StoredStepExit.model_validate_json(decode_payload_bytes(payload))
+            earlier_position, version, payload = row
+            earlier = StoredStepExit.model_validate(
+                CONTEXT_MESSAGE_MIGRATIONS[STEP_EXIT_RECORDED]
+                .migrate_from(
+                    json.loads(decode_payload_bytes(payload)),
+                    from_version=SchemaVersion(version),
+                )
+                .payload
+            )
             if (earlier.context_id, earlier.run_id) != (
                 stored.context_id,
                 stored.run_id,

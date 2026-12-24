@@ -334,7 +334,6 @@ class MessageLog(Protocol):
         before: MessageTimeKey | None,
         limit: int,
         not_before: OccurredAt | None = None,
-        only_admission_wait_anchors: bool = False,
     ) -> MessageLogPage: ...
 
     async def read_history(
@@ -349,6 +348,8 @@ class MessageLog(Protocol):
     async def read_current_state(self) -> ActorCurrentStateMaterialization: ...
 
     async def read_complete_state(self) -> ActorCurrentStateMaterialization: ...
+
+    async def read_decision_state(self) -> ActorCurrentStateMaterialization: ...
 
     async def close(self) -> None: ...
 

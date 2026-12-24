@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import tempfile
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,11 +22,11 @@ from helpers.direct_tool_invoker import (
 )
 from helpers.granted_objects import granted
 from helpers.mcp_sessions import FakeMcpSessionModule, invoke_prepared_mcp
+from helpers.result_gist import result_gist
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.current_context import set_sandbox_ctx
-from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.execution.tool_invocation import ToolInvoker, set_tool_invoker
 from perdura.abi.json import JsonObject, JsonValue
@@ -170,7 +169,7 @@ async def test_every_list_row_has_the_same_five_keys() -> None:
     descriptors = TypeAdapter(list[JsonObject]).validate_python(raw_descriptors)
     assert descriptors[0]["name"] == "release_status"
     assert descriptors[0]["signature"] == (
-        "await server.call('release_status', verbose: bool) -> MCPCallHandle"
+        "server.call('release_status', verbose: bool) -> MCPCallHandle"
     )
     row_keys = {"name", "description", "signature", "structured", "annotations"}
     assert [set(row) for row in descriptors] == [row_keys, row_keys]
@@ -264,8 +263,8 @@ async def test_explicit_repeated_calls_get_distinct_handle_identities() -> None:
     set_sandbox_ctx(context)
     set_tool_invoker(direct_tool_invoker())
     try:
-        first_result = await handle.call("release_status")
-        second_result = await handle.call("release_status")
+        first_result = await handle.call("release_status").handle()
+        second_result = await handle.call("release_status").handle()
     finally:
         set_sandbox_ctx(None)
         set_tool_invoker(None)
@@ -280,9 +279,8 @@ async def test_explicit_repeated_calls_get_distinct_handle_identities() -> None:
 
 
 @pytest.mark.asyncio
-async def test_call_handle_get_uses_stable_identity_after_reconnect() -> None:
+async def test_awaiting_a_call_handle_uses_stable_identity_after_reconnect() -> None:
     context = MagicMock()
-    context.execution_mode = "agent_step"
     context.sys_call = AsyncMock(
         return_value={
             "kind": "succeeded",
@@ -301,7 +299,7 @@ async def test_call_handle_get_uses_stable_identity_after_reconnect() -> None:
     set_sandbox_ctx(context)
     set_tool_invoker(direct_tool_invoker())
     try:
-        result = await restored.get()
+        result = await restored
     finally:
         set_sandbox_ctx(None)
         set_tool_invoker(None)
@@ -313,8 +311,8 @@ async def test_call_handle_get_uses_stable_identity_after_reconnect() -> None:
     request_payload = request.args[1]
     assert isinstance(request_payload, dict)
     assert request_payload["operation_id"] == "operation-1"
-    # Agent-Step Handle reads wait at most five seconds on the Operation.
-    assert request_payload["settle_seconds"] == 5.0
+    # A Handle read waits until the Operation ends.
+    assert request_payload["settle_seconds"] is None
 
 
 def test_forked_handle_preserves_session_identity_without_ephemeral_session() -> None:
@@ -588,7 +586,7 @@ def _mcp_kernel_context(
         context_id=owner,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Exercise the held MCP server",
+        instructions="Exercise the held MCP server",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(
                 rules=(
@@ -809,77 +807,6 @@ async def test_pending_at_crash_call_is_never_repeated_for_an_idempotent_hint(
     assert statuses == [OperationOutcome.FAILED]
 
 
-class _CountingInvoker:
-    """A tool invoker that records how many calls actually reached it."""
-
-    def __init__(self) -> None:
-        self.reached = 0
-        self._delegate = direct_tool_invoker()
-
-    async def __call__(
-        self,
-        ctx: ISandboxCtx,
-        *,
-        tool_name: str,
-        signature: str,
-        description: str,
-        contract_payload: dict[str, str],
-        fn: Callable[..., object],
-        call_args: tuple[object, ...],
-        call_kwargs: dict[str, object],
-        doc_name: str | None = None,
-    ) -> object:
-        self.reached += 1
-        return await self._delegate(
-            ctx,
-            tool_name=tool_name,
-            signature=signature,
-            description=description,
-            contract_payload=contract_payload,
-            fn=fn,
-            call_args=call_args,
-            doc_name=doc_name,
-            call_kwargs=call_kwargs,
-        )
-
-
-@pytest.mark.asyncio
-async def test_an_unawaited_handle_method_call_names_the_await_it_needs() -> None:
-    context = MagicMock()
-    context.sys_call = AsyncMock(
-        return_value={
-            "call_id": "call-new-1",
-            "operation_id": "operation-new-1",
-            "tool": "release_status",
-        }
-    )
-    handle = MCPHandle(
-        server_name="release",
-        session_id="session-1",
-        mcp_tools=[{"name": "release_status", "input_schema": {"type": "object"}}],
-    )
-    invoker = _CountingInvoker()
-    set_sandbox_ctx(context)
-    set_tool_invoker(invoker)
-    try:
-        pending = handle.call("release_status")
-        with pytest.raises(TypeError) as refused:
-            pending.get()
-        never_started = (invoker.reached, context.sys_call.await_count)
-        awaited = await handle.call("release_status")
-    finally:
-        set_sandbox_ctx(None)
-        set_tool_invoker(None)
-
-    assert str(refused.value) == (
-        "<MCPHandle>.call(...) is async: write 'await <MCPHandle>.call(...)'"
-    )
-    assert never_started == (0, 0)
-    assert isinstance(awaited, MCPCallHandle)
-    assert invoker.reached == 1
-    pending.__await__().close()
-
-
 def test_a_handle_method_called_outside_a_sandbox_context_is_a_coroutine() -> None:
     handle = MCPHandle(
         server_name="release",
@@ -1088,12 +1015,11 @@ async def _get_through_the_driver(
     *,
     invoker: ToolInvoker | None = None,
 ) -> object:
-    """What MCPCallHandle.get() returns for one real driver call."""
+    """What awaiting an MCPCallHandle returns for one real driver call."""
 
     completion = await _settled_call(monkeypatch, private_root, answer)
     assert isinstance(completion, HandleCompletionWithResult)
     context = MagicMock()
-    context.execution_mode = "agent_step"
     context.sys_call = AsyncMock(
         return_value={
             "kind": "succeeded",
@@ -1110,7 +1036,7 @@ async def _get_through_the_driver(
     set_sandbox_ctx(context)
     set_tool_invoker(invoker or direct_tool_invoker())
     try:
-        return await call_handle.get()
+        return await call_handle
     finally:
         set_sandbox_ctx(None)
         set_tool_invoker(None)
@@ -1121,14 +1047,13 @@ def _text(text: str) -> JsonObject:
 
 
 @pytest.mark.asyncio
-async def test_a_large_call_result_row_is_the_blocks_the_call_returned(
+async def test_a_large_call_result_is_the_blocks_the_call_returned(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """READ-SHOWS-001, READ-SHOWS-003: MCPCallHandle.get's row is its content blocks."""
+    """READ-SHOWS-001, READ-SHOWS-003: awaiting the call returns its content blocks."""
 
     report = "".join(f"release {number}: shipped\n" for number in range(120))
-    invoker = OutcomeRecordingToolInvoker()
 
     result = await _get_through_the_driver(
         monkeypatch,
@@ -1138,7 +1063,6 @@ async def test_a_large_call_result_row_is_the_blocks_the_call_returned(
             is_error=False,
             structured_content={"releases": 120},
         ),
-        invoker=invoker,
     )
 
     expected = {
@@ -1148,27 +1072,9 @@ async def test_a_large_call_result_row_is_the_blocks_the_call_returned(
         ]
     }
     assert result == expected
-    assert invoker.gists == [expected]
-    assert MCPCallHandle.result_gist(result) == result, (
+    assert result_gist(MCPCallHandle, result) == result, (
         "a delivered readiness states the same result"
     )
-
-
-@pytest.mark.asyncio
-async def test_a_small_call_result_is_its_own_row(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    invoker = OutcomeRecordingToolInvoker()
-
-    blocks = await _get_through_the_driver(
-        monkeypatch,
-        tmp_path,
-        ExternalToolCallResult(content=(_text("Notification sent"),), is_error=False),
-        invoker=invoker,
-    )
-
-    assert invoker.gists == [blocks]
 
 
 @pytest.mark.parametrize(

@@ -11,17 +11,17 @@ from helpers.run_canonical_code import CanonicalStateReader
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
 )
+from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle_status import ReferenceState, SessionState
-from perdura.infra.runtime.execution.live_step_execution import LiveAgentStepExecution
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkState
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
+    plan_handle_recovery,
 )
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
 from perdura.kernel.execution.namespace_generation import (
@@ -31,7 +31,11 @@ from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
     load_namespace,
 )
-from perdura.kernel.execution.namespace_transport import encode_generation
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_generation,
+    encode_namespace_restore,
+)
 from perdura.kernel.execution.namespace_value_graph import load_value_graph
 from perdura.plugins.builtin.browser.browser import PageHandle
 from perdura.plugins.builtin.browser.input_devices import (
@@ -40,7 +44,7 @@ from perdura.plugins.builtin.browser.input_devices import (
 )
 from perdura.plugins.builtin.shell.driver import ShellSessionHandle
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
-from perdura.primitive.identities import MessageId, RunId, StepId, WorkItemId
+from perdura.primitive.identities import RunId, StepId, WorkItemId
 
 _CONTEXT_ID = LONG_CONTEXT_ID
 _RUN_ID = RunId("run-0")
@@ -64,9 +68,6 @@ class _Sandbox:
             ),
         )
 
-    async def start(self) -> None:
-        return None
-
     async def restore_namespace(self, payload: bytes) -> None:
         decoded = load_namespace(payload)
         if not isinstance(decoded, NamespaceRestorePayload):
@@ -84,24 +85,24 @@ class _Sandbox:
         )
 
 
-class _UnusedResolver:
-    async def resolve(self, execution, snapshot, deadline):
-        raise AssertionError("restore must not resolve a Step input")
-
-    async def prepare(self, execution: object) -> None:
-        del execution
-
-    async def resolve_recorded_if_present(self, execution):
-        raise AssertionError("restore must not resolve a Step input")
-
-
-class _UnusedPreparation:
-    async def resolve(self, execution):
-        raise AssertionError("restore must not prepare a Step runtime")
-
-
-async def _unused_syscall(request):
-    raise AssertionError("restore must not issue a syscall")
+async def _restore_recorded_generation(
+    state: ContextState, sandbox: _Sandbox, payload: bytes
+) -> None:
+    generation = decode_generation(payload)
+    reader = CanonicalStateReader(state)
+    recovery = await plan_handle_recovery(
+        generation.handle_bindings,
+        handle_classes=HANDLE_CLASS_REGISTRY,
+        authorities=context_state_durable_control_authorities(
+            reader, _CONTEXT_ID, messages=reader
+        ),
+        resource_authority_index=NO_RESOURCE_AUTHORITIES,
+        chain=contribution_owner_chain(context_lineage=(_CONTEXT_ID,)),
+        context_id=_CONTEXT_ID,
+    )
+    await sandbox.restore_namespace(
+        encode_namespace_restore(generation, handles=recovery.handles)
+    )
 
 
 def _state() -> ContextState:
@@ -121,27 +122,6 @@ def _state() -> ContextState:
                 )
             )
         }
-    )
-
-
-def _runtime(state: ContextState, sandbox: _Sandbox) -> LiveAgentStepExecution:
-    reader = CanonicalStateReader(state)
-    return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
-        run=state.run(_RUN_ID),
-        handle_classes=HANDLE_CLASS_REGISTRY,
-        input_resolver=_UnusedResolver(),
-        sandbox=sandbox,
-        syscall_handler=_unused_syscall,
-        step_runtime_preparation=_UnusedPreparation(),
-        context_state=reader,
-        handle_authorities=context_state_durable_control_authorities(
-            reader, _CONTEXT_ID, _RUN_ID, messages=reader
-        ),
-        resource_authority_index=NO_RESOURCE_AUTHORITIES,
-        clock=lambda: 1.0,
-        decision_operation_timeout_seconds=60.0,
-        compute_operation_timeout_seconds=60.0,
     )
 
 
@@ -174,7 +154,7 @@ async def test_replacement_restores_work_and_resource_handles_without_dropping_v
         context_id=_CONTEXT_ID,
         work_item_id=_WORK_ITEM_ID,
         goal="Confirm the old snapshot.",
-        phase=WorkPhase.READY.value,
+        phase=WorkPhase.ACTIVE.value,
     )
     first[_SHELL_PATH] = ShellSessionHandle(
         session_id="shell-session-1",
@@ -195,13 +175,7 @@ async def test_replacement_restores_work_and_resource_handles_without_dropping_v
 
     state = _state()
     sandbox = _Sandbox(tmp_path / "runtime-b")
-    runtime = _runtime(state, sandbox)
-    await runtime.restore_namespace(
-        encode_generation(generation),
-        MessageId("terminal"),
-        expected_step_terminal_message_id=MessageId("terminal"),
-        environment_replaced=False,
-    )
+    await _restore_recorded_generation(state, sandbox, encode_generation(generation))
 
     assert sandbox.restored is not None
     assert sandbox.restored.value_graph is not None

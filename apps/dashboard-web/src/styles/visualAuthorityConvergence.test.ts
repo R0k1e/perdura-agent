@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { Grid, Stack } from "@/primitives/StyleUtilities";
+import { Grid } from "@/primitives/StyleUtilities";
 
 import { PNG } from "pngjs";
 import { createElement } from "react";
@@ -9,13 +9,12 @@ import { describe, expect, it } from "vitest";
 import { Button } from "@/primitives/Button";
 import { LeafCard, type LeafCardTone } from "@/primitives/LeafCard";
 import { ProductPage, ProductSection, ProductSectionHeading } from "@/shell/ProductPage";
-import { LedgerRow } from "@/primitives/Ledger";
 import { useStyledPage } from "./testUtils";
 
 const VIEWPORT = { height: 900, width: 1440 } as const;
 
 // Fixtures below are sourced from the real components wherever one exists and
-// is safely renderable without a live Host (LeafCard, LedgerRow,
+// is safely renderable without a live Host (LeafCard,
 // ProductSectionHeading, Button): `renderToStaticMarkup` produces the exact
 // HTML the app ships, so a fixture here cannot drift from what the component
 // actually emits — unlike a hand-typed `class="perdura-leaf-card ..."` string,
@@ -117,12 +116,12 @@ describe("Dashboard visual authority convergence", () => {
     ).toBeLessThanOrEqual(1);
   });
 
-  it("keeps real Access, Work Item, and Plugin catalog leaves full-bleed", async () => {
-    // Three leaf lists that ship, wired exactly as their route components wire
+  it("keeps real Access and Plugin catalog leaves full-bleed", async () => {
+    // Two leaf lists that ship, wired exactly as their route components wire
     // them: an Access row (`WorkbenchAccessView.tsx`, the default `as="div"`,
-    // banded), a Work Item row (`WorkbenchLedger.tsx`), and a Plugin catalog row
+    // banded) and a Plugin catalog row
     // (`PluginCatalogList.tsx`, `as="button"`). So the primitive-level defect
-    // above is not a hypothetical for these three; it is exactly what ships.
+    // above is not a hypothetical for these two; it is exactly what ships.
     //
     // This case used to name a Job Overview recent-activity row instead of the
     // Access row, and to state that no production leaf list renders `as="div"`.
@@ -135,16 +134,6 @@ describe("Dashboard visual authority convergence", () => {
         children: "workdir/shared",
         className: "access-row",
         contentClassName: "access-row-content",
-      }),
-    );
-    const workRow = renderToStaticMarkup(
-      createElement(LedgerRow, {
-        className: "is-workitem work-item-row",
-        marker: null,
-        metadata: "Ready",
-        onClick: () => {},
-        primary: "Work item goal",
-        selected: false,
       }),
     );
     const pluginRow = renderToStaticMarkup(
@@ -163,15 +152,12 @@ describe("Dashboard visual authority convergence", () => {
     const page = await renderPage({
       markup: `
         <div id="access-list">${accessRow}</div>
-        <div>
-          ${renderToStaticMarkup(createElement(Stack, { gap: "0", className: "workbench-ledger-list", id: "work-list", dangerouslySetInnerHTML: { __html: `${workRow}` } }))}
-        </div>
         ${renderToStaticMarkup(createElement(Grid, { columns: "implicit", className: "plugin-catalog-list", id: "plugin-list", dangerouslySetInnerHTML: { __html: `${pluginRow}` } }))}
       `,
       viewport: VIEWPORT,
     });
     const geometry = await page.evaluate(() =>
-      ["access-list", "work-list", "plugin-list"].map((id) => {
+      ["access-list", "plugin-list"].map((id) => {
         const list = document.getElementById(id);
         const leaf = list?.querySelector<HTMLElement>(".perdura-leaf-card") ?? null;
         const frame = leaf?.querySelector<HTMLElement>(".perdura-leaf-card__frame") ?? null;

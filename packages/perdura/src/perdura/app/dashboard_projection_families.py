@@ -17,8 +17,8 @@ _F = DashboardQueryFamily
 CONTEXT_FAMILIES = frozenset(family for family in _F if family is not _F.BACKEND)
 
 _CONVERSATION = frozenset({_F.CONVERSATION, _F.ATTENTION, _F.CONTEXTS})
-_EXECUTION = frozenset({_F.RUNS, _F.RUN_DETAIL, _F.STEPS, _F.PROGRESS})
-_LIFECYCLE = frozenset({_F.CONTEXTS, _F.CONTEXT_DETAIL, _F.RUNS, _F.PROGRESS})
+_EXECUTION = frozenset({_F.INFERENCES, _F.INFERENCE_DETAIL, _F.CODE_RUNS, _F.PROGRESS})
+_LIFECYCLE = frozenset({_F.CONTEXTS, _F.CONTEXT_DETAIL, _F.INFERENCES, _F.PROGRESS})
 _SETTINGS = frozenset({_F.SETTINGS, _F.CONTEXT_DETAIL})
 
 # Exact names win over the namespace prefixes below.
@@ -40,8 +40,16 @@ _BY_NAME: dict[str, frozenset[_F]] = {
         _F.FILES,
     },
     "syscall.authorization_noted": _EXECUTION | {_F.ATTENTION},
+    "syscall.execution_started": _EXECUTION | {_F.CONTEXTS},
+    "syscall.succeeded": _EXECUTION | {_F.CONTEXTS},
+    "syscall.failed": _EXECUTION | {_F.CONTEXTS},
+    "syscall.timed_out": _EXECUTION | {_F.CONTEXTS},
+    "syscall.cancelled": _EXECUTION | {_F.CONTEXTS},
+    "syscall.outcome_unknown": _EXECUTION | {_F.CONTEXTS},
     "context.message_received": _CONVERSATION,
     "context.conversation_input_assigned": _CONVERSATION,
+    "inference.admitted": _EXECUTION | _LIFECYCLE | _CONVERSATION,
+    "inference.terminated": _EXECUTION | _LIFECYCLE | _CONVERSATION | {_F.RESULTS},
     "context.opened": _LIFECYCLE,
     "context.reopened": _LIFECYCLE,
     "context.controlled": _LIFECYCLE | {_F.ATTENTION},
@@ -60,12 +68,6 @@ _BY_NAME: dict[str, frozenset[_F]] = {
     "context.resource_exported": frozenset({_F.RESULTS, _F.CONTEXT_DETAIL}),
     "context.reference_attached": frozenset({_F.RESULTS, _F.CONTEXT_DETAIL}),
     "context.reference_unlinked": frozenset({_F.RESULTS, _F.CONTEXT_DETAIL}),
-    "work.wait.condition_failed": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.deadline_noticed": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.registered": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.reply_refused": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.resolved": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.withdrawn": frozenset({_F.PROGRESS, _F.ATTENTION}),
 }
 
 # A namespace shared by every record of one kind of fact.
@@ -81,6 +83,19 @@ _BY_PREFIX: tuple[tuple[str, frozenset[_F]], ...] = (
             _F.RESULTS,
         },
     ),
+    (
+        "code_run.",
+        _EXECUTION
+        | {
+            _F.CONTEXTS,
+            _F.CONTEXT_DETAIL,
+            _F.ATTENTION,
+            _F.CONVERSATION,
+            _F.RESULTS,
+            _F.FILES,
+        },
+    ),
+    ("inference.", _EXECUTION | {_F.CONTEXTS, _F.CONVERSATION}),
     ("syscall.", _EXECUTION),
     ("plugin.", _EXECUTION),
     ("communication.", _CONVERSATION),

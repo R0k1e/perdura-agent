@@ -1,6 +1,6 @@
 import { useContext, useMemo } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import type { DashboardFileLinkViewOutput, DashboardStepRefOutput } from "@/generated/ui/schemas";
+import type { DashboardFileLinkViewOutput, DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import { dashboardOpenLocalFile, dashboardResolveMessageLinks } from "@/generated/ui/client";
 import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
 import { MarkdownBlock } from "@/primitives/MarkdownBlock";
@@ -25,8 +25,8 @@ function dashboardRoute(actions: MessageReferenceActions | null): (href: string)
 
 type Props = {
   body: string;
-  origin: DashboardStepRefOutput | null;
-  onWorkspaceFile?: (origin: DashboardStepRefOutput, path: string) => void;
+  origin: DashboardCodeRunRefOutput | null;
+  onWorkspaceFile?: (origin: DashboardCodeRunRefOutput, path: string) => void;
 };
 
 export function MessageFileBody(props: Props) {
@@ -40,15 +40,15 @@ export function MessageFileBody(props: Props) {
     }} />;
 }
 
-function ResolvedMessageBody({ body: written, origin, actions }: Props & { origin: DashboardStepRefOutput; actions: MessageReferenceActions }) {
+function ResolvedMessageBody({ body: written, origin, actions }: Props & { origin: DashboardCodeRunRefOutput; actions: MessageReferenceActions }) {
   // The stored text is the Agent's own; the reader sees a path inside this Context's files as the path within it.
   const places = useInsideContextPaths(actions.api, actions.connectionId, origin.context_id, [written]);
   const body = useMemo(() => relativizeMessageBody(written, places), [written, places]);
   const destinations = useMemo(() => messageFileDestinations(body), [body]);
   const links = useQuery({
-    queryKey: ["message-file-links", actions.connectionId, origin.context_id, origin.run_id, destinations],
+    queryKey: ["message-file-links", actions.connectionId, origin.context_id, origin.inference_id, destinations],
     enabled: destinations.length > 0,
-    queryFn: ({ signal }) => dashboardResolveMessageLinks(origin.context_id, { destinations: [...destinations] }, { run_id: origin.run_id }, { signal }, actions.api?.fetch),
+    queryFn: ({ signal }) => dashboardResolveMessageLinks(origin.context_id, { destinations: [...destinations] }, { inference_id: origin.inference_id }, { signal }, actions.api?.fetch),
   });
   const open = useMutation({ mutationFn: (path: string) => dashboardOpenLocalFile({ path }, mutationRequestOptions(createMutationIntent({ path })), actions.api?.fetch) });
   const target = (href: string): DashboardFileLinkViewOutput | undefined => links.data?.find((link) => link.destination === href.trim().split(/[#?]/u)[0]);

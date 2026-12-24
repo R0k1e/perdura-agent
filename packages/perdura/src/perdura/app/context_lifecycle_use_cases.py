@@ -121,7 +121,7 @@ class WorkspaceListItem(BaseModel):
 
     workspace_id: ContextId
     title: str | None
-    goal: str
+    instructions: str
     revision: int = Field(ge=0)
     lifecycle: ContextLifecycle
     cursor: MessageLogCursor
@@ -140,7 +140,7 @@ class ContextListItem(BaseModel):
     parent_context_id: ContextId | None
     layer: AgentRole
     title: str | None
-    goal: str
+    instructions: str
     lifecycle: ContextLifecycle
 
 
@@ -157,55 +157,6 @@ def context_layer(directory: ContextDirectory, context_id: ContextId) -> AgentRo
     if entry is None:
         raise ContextNotFoundError(context_id)
     return entry.intent.layer
-
-
-class ContextLifecycleApplicationService(Protocol):
-    async def read(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        wait_for_closed: bool = False,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-    async def read_workspace(
-        self,
-        call: BoundaryCallContext,
-        workspace_id: ContextId,
-        *,
-        wait_for_archived: bool = False,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-    async def list_workspaces(
-        self, call: BoundaryCallContext
-    ) -> Result[WorkspaceListReading, BoundaryError]: ...
-    async def list_contexts(
-        self, call: BoundaryCallContext
-    ) -> Result[ContextListReading, BoundaryError]: ...
-    async def request_close(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        expected_revision: int,
-        *,
-        wait_for_closed: bool = False,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-    async def archive(
-        self,
-        call: MutationCallContext,
-        workspace_id: ContextId,
-        expected_revision: int,
-        *,
-        wait_for_archived: bool = False,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-
-    async def reopen(
-        self, call: MutationCallContext, context_id: ContextId, expected_revision: int
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
-    async def restore(
-        self,
-        call: MutationCallContext,
-        workspace_id: ContextId,
-        expected_revision: int,
-    ) -> Result[ContextLifecycleReading, BoundaryError]: ...
 
 
 class ContextLifecycleUseCases:
@@ -267,7 +218,7 @@ class ContextLifecycleUseCases:
                     WorkspaceListItem(
                         workspace_id=reading.context_id,
                         title=state.record.title,
-                        goal=state.record.goal,
+                        instructions=state.record.instructions,
                         revision=reading.revision,
                         lifecycle=reading.lifecycle,
                         cursor=reading.cursor,
@@ -293,7 +244,7 @@ class ContextLifecycleUseCases:
                         parent_context_id=entry.intent.parent_context_id,
                         layer=context_layer(directory, entry.intent.context_id),
                         title=state.record.title,
-                        goal=state.record.goal,
+                        instructions=state.record.instructions,
                         lifecycle=state.record.lifecycle,
                     )
                 )

@@ -455,6 +455,8 @@ class PermissionActionKind(StrEnum):
     COMMAND = "command"
     WEB_REQUEST = "web_request"
     SUBSCRIPTION = "subscription"
+    PAGE = "page"
+    FILE = "file"
 
 
 class CommandOperation(StrEnum):
@@ -568,8 +570,9 @@ class SubscriptionAction(BaseModel):
 
     A file watch asks at registration. A scheduled command asks when one of
     its firings is refused, and the card's items name the refused access.
-    Allow once on it covers that subscription's observations and actions
-    until it is cancelled or the current goal settles.
+    Allow once on a file watch covers that watch's own observations until it
+    is cancelled, also after a restart, and no other read. Allow once on a
+    scheduled command covers the one firing that asked.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -583,14 +586,47 @@ class SubscriptionAction(BaseModel):
     subscription: str | None = Field(default=None, min_length=1)
 
 
+class PageAction(BaseModel):
+    """The address a browser page goes to, as the person sees it on a card.
+
+    Allow once on it covers that page's traffic to ``host`` until the page
+    goes to another host or closes. Going to another host asks again.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[PermissionActionKind.PAGE] = PermissionActionKind.PAGE
+    url: str = Field(min_length=1)
+    host: str = Field(min_length=1)
+
+
+class FileAction(BaseModel):
+    """The file code opens, as the person sees it on a card.
+
+    Allow once on it covers what code then does through that opened file,
+    at the card's level, until the file is closed or the code's process ends.
+    Opening the file again asks again.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[PermissionActionKind.FILE] = PermissionActionKind.FILE
+    path: str = Field(min_length=1)
+
+
 PermissionAction = Annotated[
-    CommandAction | WebRequestAction | SubscriptionAction,
+    CommandAction | WebRequestAction | SubscriptionAction | PageAction | FileAction,
     Field(discriminator="kind"),
 ]
 
 # What a provider states about its request so a card can name it.
 type RequestDisplay = (
-    PluginRequestFacts | CommandAction | WebRequestAction | SubscriptionAction
+    PluginRequestFacts
+    | CommandAction
+    | WebRequestAction
+    | SubscriptionAction
+    | PageAction
+    | FileAction
 )
 
 
@@ -926,8 +962,10 @@ __all__ = [
     "CommandAction",
     "CommandOperation",
     "CommandRunsAs",
+    "FileAction",
     "FilesystemRefusalAliases",
     "LivePermissionResolver",
+    "PageAction",
     "PermissionAction",
     "PermissionActionKind",
     "PermissionConfiguration",

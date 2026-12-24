@@ -74,6 +74,8 @@ class NativeToolChoicePolicy(StrEnum):
     """Provider-neutral tool-choice requirements for live execution Steps."""
 
     REQUIRED_SINGLE = "required_single"
+    # The model may call a tool or answer, and calls at most one tool.
+    SINGLE = "single"
 
 
 NATIVE_TOOL_CHOICE_POLICY_KEY = "native_tool_choice_policy"
@@ -92,7 +94,10 @@ def anthropic_messages_tool_choice(
     choice, not as a provider failure.
     """
 
-    if policy is NativeToolChoicePolicy.REQUIRED_SINGLE:
+    if policy in {
+        NativeToolChoicePolicy.REQUIRED_SINGLE,
+        NativeToolChoicePolicy.SINGLE,
+    }:
         return {"type": "auto", "disable_parallel_tool_use": True}
     return None
 

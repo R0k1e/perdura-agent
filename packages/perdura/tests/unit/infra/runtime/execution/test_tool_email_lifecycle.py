@@ -61,7 +61,7 @@ from perdura.app.delivery_executor import (
 )
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.native_delivery_reference import NativeDeliveryReference
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.provider_delivery import (
@@ -215,12 +215,12 @@ async def test_opening_a_message_returns_its_detail() -> None:
     ctx = _MailboxSandboxCtx()
     handle = _message_handle()
 
-    detail = await _in_sandbox(ctx, handle.get)
+    detail = await _in_sandbox(ctx, handle.read)
 
     # da7e8adbf "fix(tools): return plain dict from every pure-data
     # agent-visible tool" made every pure-data Handle method dump its
     # pydantic model to a plain dict at the agent boundary -- including
-    # EmailMessageHandle.get() -- so a signature's inline `-> {"field":
+    # EmailMessageHandle.read() -- so a signature's inline `-> {"field":
     # type}` notation cannot be ambiguous between `result["field"]` and
     # `result.field`. This test predates that decision and asserted the
     # superseded model-instance contract.
@@ -234,7 +234,7 @@ async def test_opening_a_message_preserves_the_returned_unread_state() -> None:
     ctx = _MailboxSandboxCtx()
     handle = _message_handle()
 
-    await _in_sandbox(ctx, handle.get)
+    await _in_sandbox(ctx, handle.read)
 
     assert handle.unread is True
 
@@ -403,7 +403,7 @@ class _EmailStepCtx:
                 context_id=self.context_id,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="Email unit boundary",
+                instructions="Email unit boundary",
             )
         )
         source.grant(

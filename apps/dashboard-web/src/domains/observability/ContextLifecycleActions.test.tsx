@@ -20,21 +20,21 @@ const figure = (bytes: number) => ({ bytes, sampled_at: "2026-10-23T00:00:00Z", 
 function observed(contextId: string): ContextObservabilityViewOutput {
   return ContextObservabilityView.parse({
     context_id: contextId,
-    run_count: 0,
-    step_count: 0,
-    failed_run_count: 0,
-    failed_step_count: 0,
+    inference_count: 0,
+    code_run_count: 0,
+    failed_inference_count: 0,
+    failed_code_run_count: 0,
     usage: {
+      cache_hit_count: 0,
       cache_hit_rate: 0,
       cached_input_tokens: 0,
       cost_basis: "none",
       input_tokens: 0,
       output_tokens: 0,
-      realized_hit_step_count: 0,
       total_cost: 0,
       uncached_input_tokens: 0,
     },
-    tools: { call_count: 0, failed_count: 0, succeeded_count: 0 },
+    operations: { call_count: 0, failed_count: 0, succeeded_count: 0 },
     warning_count: 0,
     error_count: 0,
     state_bytes: figure(2048),
@@ -65,7 +65,7 @@ async function render(contextId: string, lifecycle: "open" | "closed") {
           layer: "workspace", parent_context_id: "personal",
           availability: "available",
           title: contextId,
-          goal: "",
+          instructions: "",
           lifecycle,
           revision: 3,
         }],
@@ -161,7 +161,7 @@ it("offers restore and delete on an archived workspace", async () => {
   const open = await render("work", "open");
   expect(button("Delete")).toBeUndefined();
   await open.cleanup();
-  useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: { connectionId: "remote", contextId: "work", runId: null } });
+  useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: { connectionId: "remote", contextId: "work", inferenceId: null } });
   const { sent, cleanup } = await render("work", "closed");
   expect(button("Restore")).toBeDefined();
   await act(async () => button("Delete")?.click());

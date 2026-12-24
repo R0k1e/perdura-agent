@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "tests-share-cheaper-fixtures"
+
+[change.source]
+kind = "human_direction"
+summary = "First test-suite member of the architecture consolidation plan approved 2026-12-23/24: lower the cost of the gate's tests through test helpers, fixtures, conftest and gate scripts, without editing test bodies and without losing coverage."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized reducing test-suite cost through fixtures, helpers and test gate scripts, with test bodies and tested behaviour unchanged, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "8ef6c73cacc32b18be8566a4d7155d1072f7e17b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Test waits and shared fixtures stop spending time that no tested behaviour needs; every test that ran before still runs with the same assertions."
+acceptance = ["Targeted runs of the affected tests pass, with before and after durations on the same machine.", "The collected test count is unchanged."]
+
+[change.contract.autonomy]
+allowed = ["Change conftest modules, test helpers, support modules, fixtures and test gate scripts"]
+requires_confirmation = ["Editing or deleting a test body", "Any product behaviour change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Measure the slowest tests and fixtures from gate logs and targeted runs, remove the causes that live in shared test infrastructure, and compare durations."

@@ -14,7 +14,7 @@ class PublicContextListItem(BaseModel):
     # Personal at the root, a workspace beneath it, a worker (`child`) below.
     layer: AgentRole
     title: str | None
-    goal: str
+    instructions: str
     lifecycle: ContextLifecycle
 
 

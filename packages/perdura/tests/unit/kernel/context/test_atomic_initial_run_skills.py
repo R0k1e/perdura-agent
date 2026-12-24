@@ -39,7 +39,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
@@ -64,8 +64,13 @@ from perdura.kernel.context.models import (
     ContextRecord,
     retain_definition_pins,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
 from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
@@ -74,7 +79,7 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.message_log import CommandIdReuseDetected
-from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -122,11 +127,11 @@ class _SkillsOnlyPackage:
         return _Publication(message)
 
 
-def _available(run: RunRecord, plugin: PluginName, name: str) -> bool:
+def _available(configuration: ResolvedContext, plugin: PluginName, name: str) -> bool:
     return (
         plugin == PLUGIN
         and name in {"alpha", "zeta"}
-        and any(item.binding == BINDING for item in run.configuration.plugins)
+        and any(item.binding == BINDING for item in configuration.plugins)
     )
 
 
@@ -139,7 +144,7 @@ async def _actor(root: Path, *, current_only: bool = False):
     definitions, installer = compose_effective_message_definition_registry(registry)
     commands = CommandDefinitionRegistry()
     for definition in context_command_definitions(
-        StepExecutionConfig(runtime_operation_timeout_seconds=30),
+        ExecutionConfig(runtime_operation_timeout_seconds=30),
         message_definitions=definitions,
         skill_is_effective=_available,
         delivery_policies=fixture_delivery_policy,
@@ -166,7 +171,7 @@ async def _actor(root: Path, *, current_only: bool = False):
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Atomic Skills",
-                goal="Read",
+                instructions="Read",
                 provisioning_message_id=MessageId("provisioned"),
                 declarations=ContextDeclarations(plugin_bindings=(BINDING,)),
             ),
@@ -238,7 +243,7 @@ async def _prepare(actor: ContextActor) -> None:
         ),
         deadline=actor_test_deadline(),
     )
-    assert len(actor.state.conversation_inputs) == 1
+    assert len(actor.state.inbox.all_entries()) == 1
 
 
 def _admission(state: ContextState, names=("zeta", "alpha")) -> Command:
@@ -276,7 +281,7 @@ async def test_queued_admission_recovers_with_all_initial_skills_and_exact_retry
         await _prepare(actor)
         command = _admission(actor.state)
         receipt = await actor.ref.ask(command, deadline=actor_test_deadline())
-        run = actor.state.run(RunId("conversation"))
+        run = run_by_id(actor.state, RunId("conversation"))
         assert run.phase is RunPhase.QUEUED
         assert tuple(pin.name for pin in run.execution_skills) == ("alpha", "zeta")
         records = (
@@ -284,15 +289,17 @@ async def test_queued_admission_recovers_with_all_initial_skills_and_exact_retry
                 after=LogPosition(int(receipt.first_position) - 1), limit=10
             )
         ).records
+        # The admitted Run reads its input through its native Inference.
         assert tuple(item.message_name for item in records) == (
             "run.admitted",
+            "inference.admitted",
             "run.skill_activated",
             "run.skill_activated",
         )
-        assert tuple(item.batch_index for item in records) == (0, 1, 2)
-        assert tuple(item.batch_size for item in records) == (3, 3, 3)
-        assert tuple(item.command_id for item in records) == (command.command_id,) * 3
-        assert tuple(item.message_id for item in records[1:]) == tuple(
+        assert tuple(item.batch_index for item in records) == (0, 1, 2, 3)
+        assert tuple(item.batch_size for item in records) == (4, 4, 4, 4)
+        assert tuple(item.command_id for item in records) == (command.command_id,) * 4
+        assert tuple(item.message_id for item in records[2:]) == tuple(
             MessageId(
                 derive_intent_digest(
                     "context.run.initial_skill", "run-admitted", str(index)
@@ -300,21 +307,23 @@ async def test_queued_admission_recovers_with_all_initial_skills_and_exact_retry
             )
             for index in range(2)
         )
-        assert tuple(item.data["name"] for item in records[1:]) == ("zeta", "alpha")
+        assert tuple(item.data["name"] for item in records[2:]) == ("zeta", "alpha")
         assert tuple(
             (pin.plugin_name, pin.name, pin.activation_message_id)
             for pin in run.execution_skills
         ) == (
-            (PLUGIN, "alpha", records[2].message_id),
-            (PLUGIN, "zeta", records[1].message_id),
+            (PLUGIN, "alpha", records[3].message_id),
+            (PLUGIN, "zeta", records[2].message_id),
         )
         assert await actor.ref.ask(command, deadline=actor_test_deadline()) == receipt
     # Closing immediately after the one atomic admission models the crash cut:
     # no post-admit activation command is available to complete recovery.
     async with _actor(tmp_path) as (actor, log):
-        assert actor.state.run(RunId("conversation")) == run
+        assert run_by_id(actor.state, RunId("conversation")) == run
         assert (
-            actor.state.run(RunId("conversation")).configuration.plugins[0].binding
+            run_by_id(actor.state, RunId("conversation"))
+            .configuration.plugins[0]
+            .binding
             == BINDING
         )
         assert await actor.ref.ask(command, deadline=actor_test_deadline()) == receipt
@@ -323,7 +332,7 @@ async def test_queued_admission_recovers_with_all_initial_skills_and_exact_retry
                 after=LogPosition(int(receipt.first_position) - 1), limit=10
             )
         ).records
-        assert len(records) == 3
+        assert len(records) == 4
 
 
 @pytest.mark.parametrize("names", [("zeta", "unknown"), ("alpha", "alpha")])
@@ -339,7 +348,6 @@ async def test_invalid_initial_skill_selection_commits_no_partial_run(tmp_path, 
         assert actor.state == before
         assert await log.read_history(after=LogPosition(0), limit=100) == before_history
         assert actor.state.runs == ()
-        assert actor.state.conversation_inputs[0].assigned_run_id is None
     async with _actor(tmp_path) as (actor, _):
         assert actor.state == before
 
@@ -349,13 +357,16 @@ async def test_empty_initial_selection_preserves_plain_conversation_admission(tm
         await _prepare(actor)
         command = _admission(actor.state, ())
         receipt = await actor.ref.ask(command, deadline=actor_test_deadline())
-        assert actor.state.run(RunId("conversation")).execution_skills == ()
+        assert run_by_id(actor.state, RunId("conversation")).execution_skills == ()
         records = (
             await log.read_history(
                 after=LogPosition(int(receipt.first_position) - 1), limit=10
             )
         ).records
-        assert tuple(item.message_name for item in records) == ("run.admitted",)
+        assert tuple(item.message_name for item in records) == (
+            "run.admitted",
+            "inference.admitted",
+        )
 
 
 async def test_same_command_with_different_initial_selection_is_not_an_exact_retry(
@@ -548,19 +559,10 @@ async def test_external_bootstrap_is_one_batch_before_dispatch_or_start(tmp_path
         await _open(actor)
         command = _bootstrap(actor.state)
         receipt = await actor.ref.ask(command, deadline=actor_test_deadline())
-        run = actor.state.run(RunId("conversation"))
+        run = run_by_id(actor.state, RunId("conversation"))
         assert run.phase is RunPhase.QUEUED
         assert tuple(pin.name for pin in run.execution_skills) == ("alpha", "zeta")
-        assert tuple(item.message_id for item in actor.state.conversation_inputs) == (
-            MessageId("operator-input"),
-            MessageId("additional-1"),
-            MessageId("additional-2"),
-        )
-        assert (
-            tuple(item.assigned_run_id for item in actor.state.conversation_inputs)
-            == (run.invocation.run_id,) * 3
-        )
-        assert tuple(item.message_id for item in actor.state.inbox.deliveries) == (
+        assert tuple(item.message_id for item in actor.state.inbox.all_entries()) == (
             MessageId("operator-input"),
             MessageId("additional-1"),
             MessageId("additional-2"),
@@ -655,9 +657,6 @@ async def test_instruction_only_bootstrap_needs_no_separate_post(tmp_path):
             }
         )
         receipt = await actor.ref.ask(command, deadline=actor_test_deadline())
-        assert tuple(item.message_id for item in actor.state.inbox.deliveries) == (
-            MessageId("operator-input"),
-        )
         records = (
             await log.read_history(
                 after=LogPosition(int(receipt.first_position) - 1), limit=100
@@ -666,8 +665,9 @@ async def test_instruction_only_bootstrap_needs_no_separate_post(tmp_path):
         assert tuple(item.message_name for item in records) == (
             "communication.message_posted",
             "run.admitted",
+            "inference.admitted",
         )
-        assert tuple(item.batch_size for item in records) == (2, 2)
+        assert tuple(item.batch_size for item in records) == (3, 3, 3)
 
 
 def test_history_requires_the_complete_identity_batch_before_admission():

@@ -10,7 +10,7 @@ from hypothesis import strategies as st
 from perdura.plugins.builtin.browser.browser_results import BROWSER_READ_CHAR_BUDGET
 from perdura.plugins.builtin.browser.locator_members import LocatorMember
 from perdura.plugins.builtin.browser.locator_replay import encode_result
-from perdura.plugins.builtin.browser.locator_surface_generated import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 
 
 def _member(name: str) -> LocatorMember:

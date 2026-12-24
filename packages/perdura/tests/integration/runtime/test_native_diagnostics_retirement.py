@@ -7,9 +7,14 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import run_outcome
 from helpers.host_context_observation import wait_for_personal_context
 from helpers.http_sdk_lane_app import application_services, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.subprocess_environment import subprocess_environment
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.bootstrap import application_host
@@ -19,6 +24,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
     open_builtin_plugin_package_snapshot,
 )
+from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.host")]
 
@@ -60,7 +66,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
             "settings",
             "set",
             "--no-trace-enabled",
-            "--retention-max-traces",
+            "--retention-max-diagnostics",
             "800",
             "--no-evaluation-preset",
         ],
@@ -88,7 +94,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         (
             execute_python_turn(
                 "Record settled evidence before retiring diagnostics.",
-                "return {'retired': True}",
+                return_expression("{'retired': True}"),
             ),
         ),
     ):
@@ -105,11 +111,11 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
                 )
                 assert settled.output == {"retired": True}
                 evidence = await host.http.get(
-                    f"/ui-api/v1/contexts/{settled.context_id}/runs"
+                    f"/ui-api/v1/contexts/{settled.context_id}/inferences"
                 )
                 assert evidence.status_code == 200, evidence.text
                 (execution,) = evidence.json()["items"]
-                execution_id = execution["run_id"]
+                execution_id = execution["inference_id"]
                 settled_plugins = await host.http.get(
                     f"/ui-api/v1/contexts/{settled.context_id}/plugins"
                 )
@@ -218,16 +224,17 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         settings = application_services(reopened).runtime.state.settings
         assert (
             settings.trace_enabled,
-            settings.retention_max_traces,
+            settings.retention_max_diagnostics,
             settings.evaluation_preset,
         ) == (False, 800, False)
-        old_result = await reopened.http.get(
-            f"/api/v1/contexts/{settled.context_id}/result"
+        old_result = run_outcome(
+            await application_services(reopened).runtime.snapshot(
+                ContextId(str(settled.context_id))
+            )
         )
-        assert old_result.status_code == 200, old_result.text
-        assert old_result.json()["output"] == {"retired": True}
+        assert old_result.output == {"retired": True}
         retained_run = await reopened.http.get(
-            f"/ui-api/v1/contexts/{settled.context_id}/runs/{execution_id}/observability"
+            f"/ui-api/v1/contexts/{settled.context_id}/inferences/{execution_id}/observability"
         )
         assert retained_run.status_code == 200, retained_run.text
         diagnostics = await reopened.http.get("/ui-api/v1/diagnostics/usage")
@@ -239,7 +246,8 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         }
         assert native_fields["diagnostics.trace_enabled"]["effective_value"] is False
         assert (
-            native_fields["diagnostics.retention_max_traces"]["effective_value"] == 800
+            native_fields["diagnostics.retention_max_diagnostics"]["effective_value"]
+            == 800
         )
         assert (
             native_fields["diagnostics.evaluation_preset"]["effective_value"] is False
@@ -252,12 +260,12 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
             key: native_fields[key]["depends_on"]
             for key in (
                 "diagnostics.trace_enabled",
-                "diagnostics.retention_max_traces",
+                "diagnostics.retention_max_diagnostics",
                 "diagnostics.evaluation_preset",
             )
         } == {
             "diagnostics.trace_enabled": None,
-            "diagnostics.retention_max_traces": "diagnostics.trace_enabled",
+            "diagnostics.retention_max_diagnostics": "diagnostics.trace_enabled",
             "diagnostics.evaluation_preset": "diagnostics.trace_enabled",
         }
         traces = await reopened.http.get("/ui-api/v1/diagnostics/traces")

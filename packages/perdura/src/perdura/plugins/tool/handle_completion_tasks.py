@@ -1,6 +1,6 @@
 """One lifecycle owner for asynchronous Handle work and terminal completion.
 
-Completion identities retain exact Context/Execution/Operation provenance.
+The Context owns each completion, keyed by its durable Operation identity.
 Context release stops work and suppresses late commits; execution stops do not
 end the Context's asynchronous work.
 """
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.run_owned_operations import RunOwnedOperationPort
+from perdura.abi.execution.run_owned_operations import HandleCompletionPort
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -58,7 +58,7 @@ class CompletionSettlement:
     port and the identity its ``handle.ready`` names, so it states them here.
     """
 
-    operations: RunOwnedOperationPort
+    operations: HandleCompletionPort
     identity: HandlePublicIdentity
     operation: str
 
@@ -151,16 +151,14 @@ async def await_operation_outcome[ResultT](
 
 
 class HandleCompletionTasks:
-    """Track each completion by its actual Context, Run and Operation."""
+    """Track each completion by its Context and Operation."""
 
     def __init__(self) -> None:
         self._tasks: set[asyncio.Task[None]] = set()
-        self._by_operation: dict[
-            tuple[ContextId, RunId, OperationId], asyncio.Task[None]
-        ] = {}
+        self._by_operation: dict[tuple[ContextId, OperationId], asyncio.Task[None]] = {}
         self._by_context: dict[ContextId, set[asyncio.Task[None]]] = {}
         self._work_by_context: dict[
-            ContextId, dict[tuple[RunId, OperationId], ContextScopedWorkCloser]
+            ContextId, dict[OperationId, tuple[RunId | None, ContextScopedWorkCloser]]
         ] = {}
         self._released_contexts: set[ContextId] = set()
 
@@ -169,19 +167,25 @@ class HandleCompletionTasks:
         operation_id: OperationId,
         *,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         close: ContextScopedWorkCloser,
     ) -> None:
-        self._work_by_context.setdefault(context_id, {})[(run_id, operation_id)] = close
+        self._work_by_context.setdefault(context_id, {})[operation_id] = (run_id, close)
 
-    def forget_work(
-        self, operation_id: OperationId, *, context_id: ContextId, run_id: RunId
-    ) -> None:
+    def forget_work(self, operation_id: OperationId, *, context_id: ContextId) -> None:
         owned = self._work_by_context.get(context_id)
         if owned is not None:
-            owned.pop((run_id, operation_id), None)
+            owned.pop(operation_id, None)
             if not owned:
                 self._work_by_context.pop(context_id, None)
+
+    def owns(self, operation_id: OperationId, *, context_id: ContextId) -> bool:
+        """Whether this Operation's work, or the commit of its end, still runs here."""
+
+        return (
+            operation_id in self._work_by_context.get(context_id, {})
+            or (context_id, operation_id) in self._by_operation
+        )
 
     def schedule(
         self,
@@ -189,16 +193,16 @@ class HandleCompletionTasks:
         coro_factory: Callable[[], Coroutine[object, object, None]],
         *,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         settlement: CompletionSettlement | None = None,
         on_finished: Callable[[], None] | None = None,
     ) -> None:
-        self.forget_work(operation_id, context_id=context_id, run_id=run_id)
+        self.forget_work(operation_id, context_id=context_id)
         if context_id in self._released_contexts:
             if on_finished is not None:
                 on_finished()
             return
-        identity = (context_id, run_id, operation_id)
+        identity = (context_id, operation_id)
         if identity in self._by_operation:
             if on_finished is not None:
                 on_finished()
@@ -239,7 +243,7 @@ class HandleCompletionTasks:
         operation_id: OperationId,
         coro_factory: Callable[[], Coroutine[object, object, None]],
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         settlement: CompletionSettlement | None,
     ) -> None:
         try:
@@ -272,10 +276,10 @@ class HandleCompletionTasks:
     async def _close_work(
         context_id: ContextId,
         registered: tuple[
-            tuple[tuple[RunId, OperationId], ContextScopedWorkCloser], ...
+            tuple[OperationId, tuple[RunId | None, ContextScopedWorkCloser]], ...
         ],
     ) -> None:
-        for (run_id, operation_id), close in registered:
+        for operation_id, (run_id, close) in registered:
             try:
                 await close()
             except Exception as error:

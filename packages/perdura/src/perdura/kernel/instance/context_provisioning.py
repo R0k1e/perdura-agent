@@ -9,9 +9,9 @@ from typing import Annotated, Literal, Self
 
 from perdura.abi.context import ContextTitleSource
 from perdura.abi.execution.context_creation import ContextCreationPreparation
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.derived_index import DerivedIndex
@@ -22,6 +22,7 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
 )
+from perdura.primitive.object_identity import ObjectKind, resolve_digest_identity
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -64,16 +65,31 @@ class ContextProvisioningIntent(BaseModel):
     source_request_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     title: str | None = Field(default=None, min_length=1)
     title_source: ContextTitleSource = ContextTitleSource.UNKNOWN
-    goal: str
-    goal_signature: ContextGoalSignature = ContextGoalSignature()
+    # What the Agent is and answers for; creation carries no work.
+    instructions: str
     creation_preparation: ContextCreationPreparation | None = None
     initial_resources: tuple[ResourceRecord, ...] = ()
     initial_responsible: ContextEndpointDescriptor
     initial_declarations: ContextDeclarations
+    # A child Agent's copy of its parent's workspace grants at its creation.
+    initial_workspace_grants: tuple[AlwaysAllowEntry, ...] = ()
     parent_endpoint: ContextEndpointDescriptor | None
     # An existing Host folder this workspace works in instead of its own
     # directory; recorded resolved, and never owned or removed by the Context.
     workspace_folder: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        # Intents recorded while a Context had a goal carry its text as
+        # `goal` and its call signature as `goal_signature`.
+        if not isinstance(data, dict) or not {"goal", "goal_signature"} & data.keys():
+            return data
+        recorded = dict(data)
+        recorded.pop("goal_signature", None)
+        if "goal" in recorded:
+            recorded.setdefault("instructions", recorded.pop("goal"))
+        return recorded
 
     @property
     def source_operation_identity(
@@ -248,6 +264,45 @@ class ContextDirectory(BaseModel):
             self, lambda: {entry.intent.context_id: entry for entry in self.entries}
         )
         return entries.get(context_id)
+
+    def context_for_source(
+        self, source_operation_identity: SourceOperationIdentity
+    ) -> ContextId | None:
+        """Return the Context already provisioned for one creation operation.
+
+        A retry, and a Context minted in the long form before the short form,
+        resolves here by its stored operation identity; deleted Contexts keep
+        theirs so a retry never provisions again.
+        """
+
+        for entry in self.entries:
+            if entry.intent.source_operation_identity == source_operation_identity:
+                return entry.intent.context_id
+        for tombstone in self.deleted:
+            if tombstone.source_operation_identity == source_operation_identity:
+                return tombstone.context_id
+        return None
+
+    def mint_context_id(
+        self, digest: str, source_operation_identity: SourceOperationIdentity
+    ) -> ContextId:
+        """Derive the Context identity of one creation intent inside the writer.
+
+        The same operation resolves to its stored identity. Another operation
+        that meets the same short characters extends deterministically.
+        """
+
+        return ContextId(
+            resolve_digest_identity(
+                ObjectKind.AGENT,
+                digest,
+                existing=self.context_for_source(source_operation_identity),
+                held_by_other=lambda candidate: (
+                    self.entry(ContextId(candidate)) is not None
+                    or self.tombstone(ContextId(candidate)) is not None
+                ),
+            )
+        )
 
     def tombstone(self, context_id: ContextId) -> ContextTombstone | None:
         return next(

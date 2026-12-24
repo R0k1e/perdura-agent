@@ -28,7 +28,7 @@ from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
+from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
@@ -40,6 +40,7 @@ from perdura.kernel.context.resolution import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_authorities import ResourceAuthorityIndex
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
@@ -101,7 +102,9 @@ class NativeProviderContext:
 
     @property
     def configuration(self):
-        return self.run_owned_operations.snapshot().run(self.run_id).configuration
+        return run_by_id(
+            self.run_owned_operations.snapshot(), self.run_id
+        ).configuration
 
     @property
     def context_lineage(self):
@@ -198,7 +201,7 @@ class NativeRunOperationBoundary:
         )
         record = self.family.state.record
         self.family.state = self.family.state.with_execution(
-            self.family.state.run(template.run_id).model_copy(
+            run_by_id(self.family.state, template.run_id).model_copy(
                 update={
                     "configuration": resolve_context(ContextLineage(nodes=(record,)))
                 }
@@ -222,7 +225,7 @@ class NativeRunOperationBoundary:
         dispatcher: VFSDispatcher,
     ) -> None:
         boundary = self
-        run = self.state.run(self.template.run_id)
+        run = run_by_id(self.state, self.template.run_id)
         admitted = run.configuration
 
         @dataclass(frozen=True)
@@ -247,7 +250,7 @@ class NativeRunOperationBoundary:
 
         class SelectedRuntime:
             def runtime_for(self, configuration: ResolvedContext) -> InstalledView:
-                current = boundary.state.run(run.invocation.run_id)
+                current = run_by_id(boundary.state, run.invocation.run_id)
                 if (
                     configuration != admitted
                     or current.configuration != admitted

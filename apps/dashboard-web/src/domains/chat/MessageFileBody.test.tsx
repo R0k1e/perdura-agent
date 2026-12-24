@@ -30,7 +30,7 @@ it.each([true, false])("routes Files links and renders outside links according t
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"), root = createRoot(container);
   const openFile = vi.fn();
-  const origin = { context_id: "workspace", run_id: "run", step_id: "step" };
+  const origin = { context_id: "workspace", inference_id: "run", code_run_id: "code_run" };
   try {
     await act(async () => root.render(<QueryClientProvider client={client}>
       <MessageReferenceContext.Provider value={{ connectionId: "test", api: { fetch, url: (path) => path, rootUrl: () => "" }, openFile, localFiles }}>
@@ -50,7 +50,7 @@ it.each([true, false])("routes Files links and renders outside links according t
 it("shows a path inside the workspace as a workspace-relative file link that opens in Files, and leaves outside paths as written", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const hostRoot = "/private/tmp/run/instance4/contexts/w1/workspace";
-  const origin = { context_id: "w1", run_id: "r1", step_id: "s1" };
+  const origin = { context_id: "w1", inference_id: "r1", code_run_id: "s1" };
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, options) => {
     if (!String(input).includes("/files/links")) throw new Error(`Unexpected request ${String(input)}`);
     const destinations = (JSON.parse(String(options?.body)) as { destinations: string[] }).destinations;
@@ -109,7 +109,7 @@ it("opens Dashboard links in the Dashboard and leaves Host service paths and mis
   try {
     await act(async () => root.render(<QueryClientProvider client={client}>
       <MessageReferenceContext.Provider value={{ connectionId: "test", api: { fetch, url: (path) => path, rootUrl: () => "" }, openFile, localFiles: true, openDashboardLink }}>
-        <MessageFileBody origin={{ context_id: "ws1", run_id: "run", step_id: "step" }} body={body} />
+        <MessageFileBody origin={{ context_id: "ws1", inference_id: "run", code_run_id: "code_run" }} body={body} />
       </MessageReferenceContext.Provider>
     </QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(resolved).toHaveLength(1), untilObserved); });
@@ -122,8 +122,8 @@ it("opens Dashboard links in the Dashboard and leaves Host service paths and mis
       await act(async () => link.click());
     }
     expect(places.map((place) => [place.center, place.contextTarget, place.contextFocus])).toEqual([
-      ["app", { connectionId: "test", contextId: "ws1", runId: null }, { kind: "application", applicationId: "context:ws1:plugin:notes" }],
-      ["app", { connectionId: "test", contextId: "ws1", runId: null }, { kind: "application", applicationId: "context:ws1:plugin:notes" }],
+      ["app", { connectionId: "test", contextId: "ws1", inferenceId: null }, { kind: "application", applicationId: "context:ws1:plugin:notes" }],
+      ["app", { connectionId: "test", contextId: "ws1", inferenceId: null }, { kind: "application", applicationId: "context:ws1:plugin:notes" }],
       ["apps", null, null],
     ]);
     expect(container.textContent).toContain("missing");

@@ -4,11 +4,13 @@ import os
 import stat
 import sys
 from pathlib import Path, PurePosixPath
+from threading import Lock
 
 from perdura.abi.execution.context import FilesystemDirectoryPort
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.filesystem_plan import (
     FilesystemBindingPlan,
+    FilesystemSourcePlacement,
     FilesystemSourceProjection,
 )
 from perdura.abi.execution.process_environment import SANDBOX_TEMPORARY_DIRECTORY
@@ -22,6 +24,7 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     FilesystemBindIntent,
     HeldDirectoryAnchor,
     HeldFileAnchor,
+    HeldPath,
     NativeFilesystemViewUnavailable,
     walk_anchored,
 )
@@ -46,6 +49,116 @@ def _direct_entry_has_no_alias(anchor: HeldDirectoryAnchor, name: str) -> bool:
             os.close(readable)
 
 
+class _SharedAnchor:
+    def __init__(self, anchor: HeldDirectoryAnchor | HeldFileAnchor) -> None:
+        self.anchor = anchor
+        self.holders = 1
+
+
+class _HostSourceAnchors:
+    """Anchors of Host-owned sources, held once per process and route.
+
+    Every resident CodeRun process pins the same package roots, package locks
+    and sealed runtime roots, so one pair of descriptors per source serves
+    every lease that pins the same object, and the last holder closes it. A
+    lease that finds the route resolving to another object gets an anchor of
+    its own object, as an unshared acquisition would.
+    """
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._root: HeldDirectoryAnchor | None = None
+        self._current: dict[str, _SharedAnchor] = {}
+        self._held: dict[int, _SharedAnchor] = {}
+
+    def acquire(self, path: str) -> HeldDirectoryAnchor | HeldFileAnchor:
+        with self._lock:
+            root = self._root
+            if root is None:
+                descriptor = os.open(
+                    "/",
+                    getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_CLOEXEC,
+                )
+                try:
+                    root = HeldDirectoryAnchor(descriptor, host_root=True)
+                finally:
+                    os.close(descriptor)
+                self._root = root
+            try:
+                route = walk_anchored(root, path)
+                try:
+                    shared = self._current.get(path)
+                    if shared is not None and _same_route(shared.anchor, route):
+                        try:
+                            shared.anchor.require_current()
+                        except PermissionError:
+                            shared = None
+                        else:
+                            shared.holders += 1
+                            route.close()
+                            return shared.anchor
+                    with route._held.borrow() as descriptor:
+                        anchor = (
+                            HeldDirectoryAnchor(descriptor, route=route)
+                            if stat.S_ISDIR(os.fstat(descriptor).st_mode)
+                            else HeldFileAnchor(descriptor, route=route)
+                        )
+                except BaseException:
+                    route.close()
+                    raise
+                shared = _SharedAnchor(anchor)
+                self._current[path] = shared
+                self._held[id(anchor)] = shared
+                return anchor
+            finally:
+                self._close_root_if_unused()
+
+    def release(self, anchor: HeldDirectoryAnchor | HeldFileAnchor) -> None:
+        with self._lock:
+            shared = self._held[id(anchor)]
+            shared.holders -= 1
+            if shared.holders:
+                return
+            del self._held[id(anchor)]
+            self._current = {
+                path: item for path, item in self._current.items() if item is not shared
+            }
+            try:
+                anchor.close()
+            finally:
+                self._close_root_if_unused()
+
+    def _close_root_if_unused(self) -> None:
+        if self._root is not None and not self._held:
+            self._root.close()
+            self._root = None
+
+
+def _same_route(anchor: HeldDirectoryAnchor | HeldFileAnchor, route: HeldPath) -> bool:
+    held = anchor._route
+    return (
+        held is not None
+        and held.canonical_path == route.canonical_path
+        and held._components == route._components
+        and held._held.identity == route._held.identity
+    )
+
+
+# Process scope: a source anchor is the same object for every lease of this
+# process, like a cache entry's lease lock.
+_HOST_SOURCE_ANCHORS = _HostSourceAnchors()
+
+
+def _shared_source(binding: FilesystemSourcePlacement) -> bool:
+    """Whether a source is the Host's own, the same for every Context."""
+
+    return (
+        binding.identity.namespace is FilesystemNamespace.HOST
+        and binding.identity.owner_context_id is None
+        and binding.native_root != Path("/")
+    )
+
+
 class NativeFilesystemLaunchLease:
     """Pin the origin of each bound source for as long as its owner holds it.
 
@@ -56,11 +169,13 @@ class NativeFilesystemLaunchLease:
     mount ids, origin identity checks and host origin path resolution, so a
     source replaced after binding is detected rather than followed. A
     short-lived launch owner closes its lease when that launch ends. `close`
-    releases every descriptor.
+    releases every descriptor. The Host's own sources share one anchor per
+    process with every other lease that pins the same object.
     """
 
     def __init__(self) -> None:
         self._anchors: list[HeldDirectoryAnchor | HeldFileAnchor] = []
+        self._shared: list[HeldDirectoryAnchor | HeldFileAnchor] = []
         self._mask_descriptors: list[int] = []
         self.cwd_descriptor: int | None = None
         # A second descriptor of the same held cwd for bwrap's --bind-fd. The
@@ -140,6 +255,9 @@ class NativeFilesystemLaunchLease:
                 and process_home_lease is not None
             ):
                 backing = process_home_lease.merged_anchor
+            elif _shared_source(binding):
+                backing = _HOST_SOURCE_ANCHORS.acquire(str(binding.native_root))
+                self._shared.append(backing)
             else:
                 route = walk_anchored(host_root, str(binding.native_root))
                 try:
@@ -381,6 +499,9 @@ class NativeFilesystemLaunchLease:
         for anchor in reversed(self._anchors):
             anchor.close()
         self._anchors.clear()
+        for anchor in reversed(self._shared):
+            _HOST_SOURCE_ANCHORS.release(anchor)
+        self._shared.clear()
         for descriptor in self._mask_descriptors:
             os.close(descriptor)
         self._mask_descriptors.clear()
@@ -396,7 +517,7 @@ class NativeFilesystemLaunchLease:
         self.close()
 
     def require_current(self) -> None:
-        for anchor in self._anchors:
+        for anchor in (*self._anchors, *self._shared):
             anchor.require_current()
         for descriptor in self._mask_descriptors:
             os.fstat(descriptor)

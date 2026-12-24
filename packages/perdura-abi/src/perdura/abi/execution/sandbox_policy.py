@@ -44,6 +44,29 @@ class ApprovalPolicy(StrEnum):
     NEVER = "never"
 
 
+class RequestFlags(BaseModel):
+    """The sandbox and approval one request stated for its work.
+
+    An absent field follows the Instance setting as it is when it is read.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sandbox: SandboxMode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    approval: ApprovalPolicy | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def stated(self) -> bool:
+        return self != NO_REQUEST_FLAGS
+
+
+NO_REQUEST_FLAGS = RequestFlags()
+
+
 class EscalationKind(StrEnum):
     """One of the five ways an action leaves the sandbox."""
 
@@ -440,11 +463,9 @@ def path_is_temporary(path: PurePath) -> bool:
 
 
 def _is_relative_to(path: PurePath, root: PurePath) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
+    # Every checked file asks this of every root; `relative_to` builds a path
+    # for each parent.
+    return path.parts[: len(root.parts)] == root.parts
 
 
 def _token(value: object) -> str | None:

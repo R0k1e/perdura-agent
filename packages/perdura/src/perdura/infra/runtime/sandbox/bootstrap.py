@@ -1,28 +1,25 @@
 """SandboxProcess bootstrap — entry point for the isolated Python subprocess.
 
-Protocol (DEALER/ROUTER + PUSH/PULL):
+Protocol, one JSON object per frame of `sandbox_channel`:
 
-  Commands ← main process (DEALER socket, identity=task_id, connects to ROUTER):
-    {"type": "exec", "seq": 1, "submission_kind": "agent_step", "code": "..."}
+  Commands from the Host:
+    {"type": "code_run_start", "token": "...", "code": "..."}
     {"type": "syscall_result", "operation_id": "operation-2", "kind": "succeeded", ...}
     {"type": "load_tools", "tools": [...], "_seq": "..."}
     {"type": "unload_tools", "names": [...], "_seq": "..."}
 
-  Events → main process (PUSH socket, connects to PULL, two-frame multipart):
-    [task_id_bytes, {"type": "exec_result", "seq": 1, "exit": "normal", ...}]
-    [task_id_bytes, {"type": "exec_result", "seq": 1, "exit": "finish", "payload_shm_uid": "..."}]
-    [task_id_bytes, {"type": "exec_result", "seq": 1, "exit": "failure", "reason": "..."}]
-    [task_id_bytes, {"type": "syscall_request", "operation_id": "operation-2", ...}]
-    [task_id_bytes, {"type": "load_ok", "_seq": "..."}]
-    [task_id_bytes, {"type": "unload_ok", "_seq": "..."}]
+  Events to the Host:
+    {"type": "code_run_result", "token": "...", ...}
+    {"type": "syscall_request", "operation_id": "operation-2", ...}
+    {"type": "load_ok", "_seq": "..."}
+    {"type": "unload_ok", "_seq": "..."}
 
 Startup:
-  Parent sets env vars PERDURA_ZMQ_CMD_PORT, PERDURA_ZMQ_EVT_PORT,
-  PERDURA_PATCH_CONFIG_PATH (JSON file path), PERDURA_TASK_ID before spawning.
-  Subprocess connects PUSH to PULL (evt_port),
-  connects DEALER (identity=task_id) to ROUTER (cmd_port),
-  sends {"type": "zmq_connected"} via DEALER so ROUTER learns the identity,
-  initializes the runtime, sends {"type": "sandbox_ready"}, then enters main loop.
+  The isolated bootstrap exports its view over the private socketpair it
+  inherited and passes that socket's descriptor as this module's one argument.
+  This process reports {"type": "sandbox_connected"}, initializes the runtime,
+  reports {"type": "sandbox_ready"}, then enters its main loop. The Host's
+  closed end ends that loop and this process.
 """
 
 from __future__ import annotations
@@ -36,9 +33,8 @@ import importlib
 import inspect
 import json
 import os
-import queue as _stdlib_queue
+import socket
 import sys
-import threading as _threading
 import time
 import types as _types
 from collections.abc import Awaitable, Callable, Mapping
@@ -46,15 +42,12 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from types import MappingProxyType
 from typing import (
-    Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     ClassVar,
     NoReturn,
 )
 
-import zmq
-import zmq.asyncio as zmq_asyncio
 from loguru import logger
 from perdura.abi.execution.namespace import VariableMemoryItem
 from perdura.abi.execution.process_boundary import (
@@ -69,7 +62,6 @@ from perdura.abi.execution.syscall import AGENT_OPERATION_FAILURES
 from perdura.abi.json import (
     JsonObject,
     JsonValue,
-    validate_json_object_projection,
     validate_json_value,
 )
 from perdura.abi.notice.agent_context import (
@@ -82,7 +74,6 @@ from perdura.abi.notice.agent_context import (
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessage,
     AgentVisibleMessageMemoryHit,
-    MailboxItemKind,
     agent_visible_gist,
     is_tool_result_envelope,
     mailbox_item_kind,
@@ -92,25 +83,23 @@ from perdura.abi.plugin.sandbox_bindings import (
     parse_builtin_module_specs,
     parse_tool_class_specs,
 )
-from perdura.abi.temporal import render_iso_timestamp
-from perdura.abi.tool.async_result import HandleNotReady, InteractionDeliveryFailed
+from perdura.abi.tool.async_result import InteractionDeliveryFailed
 from perdura.abi.tool.handle import (
     BaseHandle,
     project_local_handle_state,
     restore_handle_states,
 )
 from perdura.abi.tool.specification import ToolSpec
+from perdura.abi.tool.submitted_handle import submitting_or_awaitable
 from perdura.infra.config.host_environment import (
     COVERAGE_PROCESS_START_ENV,
     PERDURA_BLOB_NAMESPACE_ENV,
     PERDURA_BOOT_REQUESTED_AT_NS_ENV,
     PERDURA_PATCH_CONFIG_PATH_ENV,
     PERDURA_RUNTIME_IDENTITY_ENV,
-    PERDURA_ZMQ_CMD_ADDR_ENV,
-    PERDURA_ZMQ_EVT_ADDR_ENV,
 )
 from perdura.infra.runtime.sandbox.agent_step_refusal import (
-    NotAvailableInAStep,
+    NotAvailableInCode,
     refusing_getattr,
 )
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
@@ -131,10 +120,10 @@ from perdura.infra.runtime.sandbox.bootstrap_commands import (
     resolve_sandbox_reference,
 )
 from perdura.infra.runtime.sandbox.core_dump import install_core_dump_signal_handlers
-from perdura.infra.runtime.sandbox.exec_flow import ToolMaps, _AssertionMarker
 from perdura.infra.runtime.sandbox.function_provenance import (
     ObservedFunction,
     StampedFunction,
+    ToolMaps,
     function_body_fingerprint,
     stamp_function_provenance,
 )
@@ -148,28 +137,30 @@ from perdura.infra.runtime.sandbox.patches import (
 from perdura.infra.runtime.sandbox.process_logging import (
     configure_sandbox_process_logging,
 )
-from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
+from perdura.infra.runtime.sandbox.process_state import (
+    CURRENT_SUBMISSION_SCOPE,
+    SandboxProcessContext,
+)
 from perdura.infra.runtime.sandbox.python_value import (
     materialize_python_arguments,
-    materialize_return_contract,
+)
+from perdura.infra.runtime.sandbox.sandbox_channel import (
+    SANDBOX_CONNECTED,
+    SANDBOX_READY,
+    SandboxChannelWriter,
+    read_frame,
 )
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
 )
-from perdura.infra.runtime.sandbox.work_item_namespace import (
-    last_public_name_of_open_item,
-    merge_pending_cancel,
-    mint_for_handle,
-    public_work_item_ids,
-)
-from perdura.infra.runtime.sandbox.zmq_heartbeat import heartbeat_for
 from perdura.kernel.execution.handle_introspection import (
     handle_lifecycle_kind,
     is_handle_value,
 )
-from perdura.kernel.execution.handle_registry import resolve_declared_handle_class
+from perdura.kernel.execution.handle_registry import (
+    decode_declared_handle,
+)
 from perdura.kernel.execution.namespace_generation import (
-    HandleStateAssignment,
     NamespaceHandleBinding,
     NamespacePath,
     RestoredHandleBinding,
@@ -177,19 +168,8 @@ from perdura.kernel.execution.namespace_generation import (
 )
 from perdura.kernel.execution.namespace_state import (
     CodeRuntimePreparation,
-    MailboxTimeline,
-    RuntimeMailboxHandleType,
-    RuntimeMailboxItem,
     RuntimeMailboxReplyHandle,
     RuntimeUserMailboxReplyHandle,
-    StepAgentHandle,
-    StepDashboardHandle,
-    StepMailboxBodyBinding,
-    StepParentChannelHandle,
-    StepRuntimeBinding,
-    StepRuntimeMailboxHandleBinding,
-    StepRuntimePreparation,
-    StepRuntimeWorkItemBinding,
 )
 from perdura.kernel.execution.namespace_value_graph import (
     DETACHED_HANDLES_ROOT,
@@ -208,8 +188,7 @@ from perdura.kernel.execution.variable_memory import (
     is_oversized_resident_variable,
     should_skip_memory_deep_scan,
 )
-from perdura.kernel.security_config import SecurityConfig
-from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
+from perdura.primitive.identities import ContextId, RunId, StepId
 
 
 def _identity_items(
@@ -230,96 +209,6 @@ def _identity_items(
 type SandboxNamespaceValue = Any
 
 _MODULE_IMPORT_STARTED_AT = time.monotonic()
-
-# Fallback defaults when a minimal or historical ctx.patch lacks the pin keys
-# (e.g. a test fixture built before this pair existed). Production always
-# populates both from SecurityConfig via process_env.build_patch_config, so
-# this mirrors -- rather than replaces -- that single authority.
-_DEFAULT_SECURITY_CONFIG = SecurityConfig()
-
-
-def _build_dashboard_handle(
-    preparation: StepRuntimePreparation,
-) -> StepDashboardHandle:
-    dashboard = preparation.dashboard
-    handle_class = resolve_declared_handle_class("UserChannelHandle")
-    handle = handle_class.model_validate(
-        {
-            "channel_id": dashboard.channel_id,
-            "owner_context_id": dashboard.owner_context_id,
-        }
-    )
-    if not isinstance(handle, StepDashboardHandle):
-        raise TypeError(
-            "_build_dashboard_handle: resolved handle lacks dashboard "
-            f"identity contract; handle_type={type(handle).__qualname__!r}"
-        )
-    return handle
-
-
-def _build_packages_handle(preparation: StepRuntimePreparation) -> BaseHandle:
-    """``me.packages``: the PackagesHandle over this Context's environment."""
-
-    handle = resolve_declared_handle_class("PackagesHandle").model_validate(
-        {"context_id": preparation.context_id}
-    )
-    if not isinstance(handle, BaseHandle):
-        raise TypeError("Declared PackagesHandle is not a Handle")
-    return handle
-
-
-def _build_context_handle(preparation: StepRuntimePreparation) -> StepAgentHandle:
-    handle_class = resolve_declared_handle_class("AgentHandle")
-    handle = handle_class.model_validate(
-        {
-            "context_id": preparation.context_id,
-            "goal": preparation.context.goal,
-        }
-    )
-    if not isinstance(handle, StepAgentHandle):
-        raise TypeError("Declared AgentHandle lacks its native Context identity")
-    handle._bind_goal(
-        materialize_python_arguments(preparation.arguments),
-        materialize_return_contract(preparation.signature_return_contract),
-        preparation.context.opened_message_id,
-    )
-    return handle
-
-
-def _build_parent_channel_handle(
-    preparation: StepRuntimePreparation,
-) -> StepParentChannelHandle | None:
-    binding = preparation.parent
-    if binding is None:
-        return None
-    handle_class = resolve_declared_handle_class("ChannelHandle")
-    handle = handle_class.model_validate(
-        {
-            "channel_id": str(binding.channel_id),
-            "owner_context_id": binding.owner_context_id,
-        }
-    )
-    if not isinstance(handle, StepParentChannelHandle):
-        raise TypeError(
-            "Declared ChannelHandle lacks its native parent Channel identity"
-        )
-    return handle
-
-
-def _build_step_work_item_handle(
-    binding: StepRuntimeWorkItemBinding,
-) -> BaseHandle:
-    """Reconstruct one registered handle from a typed Step binding."""
-
-    handle_class = resolve_declared_handle_class(binding.handle_type)
-    handle = handle_class.model_validate(binding.object_data())
-    if not isinstance(handle, BaseHandle):
-        raise TypeError(
-            "_build_step_work_item_handle: resolved handle is not a BaseHandle; "
-            f"public_name={binding.public_name!r} handle_type={binding.handle_type!r} "
-            f"actual={type(handle).__name__!r}"
-        )
-    return handle
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -453,93 +342,6 @@ _REPLY_CAPABILITY_MEMBERS = frozenset(
 )
 
 
-def _bind_runtime_mailbox_messages(
-    messages: tuple[AgentVisibleMessage, ...],
-    step: StepSeq,
-    bindings: tuple[StepRuntimeMailboxHandleBinding, ...],
-    body_bindings: tuple[StepMailboxBodyBinding, ...] = (),
-) -> tuple[RuntimeMailboxItem, ...]:
-    """Bind private reply Handles without changing the pure visible projection.
-
-    The runtime capability is rebuilt from private canonical bindings, so
-    restoration and first execution expose identical behavior without
-    persisting a Handle field.
-    """
-
-    communication_ids = frozenset(
-        message.meta.message_id
-        for message in messages
-        if mailbox_item_kind(message.meta.name) is MailboxItemKind.MESSAGE
-    )
-    step_bindings = tuple(binding for binding in bindings if binding.step == step)
-    body_by_message_id = {
-        binding.message_id: binding.text
-        for binding in body_bindings
-        if binding.step == step
-    }
-    binding_by_message_id = {binding.message_id: binding for binding in step_bindings}
-    bound_ids = frozenset(binding_by_message_id)
-    if bound_ids != communication_ids:
-        raise ValueError(
-            "bootstrap.py:_bind_runtime_mailbox_messages: private binding cardinality "
-            f"does not match communication projection; step={int(step)!r} "
-            f"missing={sorted(communication_ids - bound_ids)!r} "
-            f"extra={sorted(bound_ids - communication_ids)!r}"
-        )
-    rebound: list[RuntimeMailboxItem] = []
-    for message in messages:
-        if mailbox_item_kind(message.meta.name) is MailboxItemKind.RECORD:
-            rebound.append(
-                _RuntimeMailboxItem(
-                    visible=message,
-                    full_text=body_by_message_id.get(message.meta.message_id),
-                )
-            )
-            continue
-        binding = binding_by_message_id.get(message.meta.message_id)
-        if binding is None:
-            raise ValueError(
-                "bootstrap.py:_bind_runtime_mailbox_messages: communication Message "
-                "requires one private canonical binding; "
-                f"message_id={message.meta.message_id!r}"
-            )
-        resolved_handle_class = resolve_declared_handle_class(
-            "UserChannelReplyHandle"
-            if binding.handle_type is RuntimeMailboxHandleType.USER_CHANNEL_REPLY
-            else "ChannelReplyHandle"
-        )
-        handle = resolved_handle_class.model_validate(
-            {
-                "channel_id": str(binding.channel_id),
-                "owner_context_id": str(binding.owner_context_id),
-                "reply_to_message_id": str(binding.reply_to_message_id),
-            }
-        )
-        full_text = body_by_message_id.get(message.meta.message_id)
-        if binding.handle_type is RuntimeMailboxHandleType.USER_CHANNEL_REPLY:
-            if not isinstance(handle, RuntimeUserMailboxReplyHandle):
-                raise TypeError(
-                    "bootstrap.py:_bind_runtime_mailbox_messages: resolved handle "
-                    "is not RuntimeUserMailboxReplyHandle; "
-                    f"actual={type(handle).__qualname__!r}"
-                )
-            rebound.append(
-                _RuntimeUserMailboxMessage(
-                    visible=message, handle=handle, full_text=full_text
-                )
-            )
-            continue
-        if not isinstance(handle, RuntimeMailboxReplyHandle):
-            raise TypeError(
-                "bootstrap.py:_bind_runtime_mailbox_messages: resolved handle is "
-                f"not RuntimeMailboxReplyHandle; actual={type(handle).__qualname__!r}"
-            )
-        rebound.append(
-            _RuntimeMailboxMessage(visible=message, handle=handle, full_text=full_text)
-        )
-    return tuple(rebound)
-
-
 def _start_coverage_when_requested(environment: Mapping[str, str]) -> None:
     """Start coverage only when the Host forwarded a coverage configuration."""
     if COVERAGE_PROCESS_START_ENV not in environment:
@@ -622,7 +424,6 @@ def _classify_public_name(
     if name in {
         "__builtins__",
         "_FinishSignal",
-        "_ReturnNotTakenSignal",
         "__track_line__",
         "__mailbox_getitem__",
         "completed_task",
@@ -689,12 +490,6 @@ class _VariableSummary:
     fingerprint: str
     excerpt: str | None
     value_limit: int | None
-
-
-def _handle_identity_key(handle_type: str, identity: JsonObject) -> str:
-    """One comparable key for a Handle type and identity."""
-
-    return json.dumps([handle_type, identity], sort_keys=True)
 
 
 def _container_bound_handles(
@@ -874,7 +669,7 @@ class TaskExecutionNamespace(dict):
 
     Previous design used a single dict with a `reserved_keys: frozenset` passed
     through every exec path to filter framework objects. That approach required
-    20+ filter expressions scattered across exec_flow.py and caused bugs when
+    20+ filter expressions scattered across the exec paths and caused bugs when
     dict.get() (CPython-internal) bypassed Python-level __getitem__ overrides,
     making instance-attribute state (like _module_changes) invisible to callers.
     """
@@ -890,7 +685,7 @@ class TaskExecutionNamespace(dict):
         self._kernel_ns: dict[str, Any] = kernel_ns if kernel_ns is not None else {}
         self._module_changes: list[
             dict[str, Any]
-        ] = []  # Type-boundary rationale: module/function change dicts cross ZMQ sandbox boundary; schema defined by sandbox protocol
+        ] = []  # Type-boundary rationale: module/function change dicts cross the sandbox boundary; schema defined by sandbox protocol
         self._current_step: int = 0
         self._var_step: dict[str, int] = {}
         # The Step that last recorded an assignment to this name or an access
@@ -909,7 +704,6 @@ class TaskExecutionNamespace(dict):
         self._var_memory: dict[str, VariableMemoryItem] = {}
         self._handle_registry: dict[str, object] = {}
         self._context_handle_names: set[str] = set()
-        self._pending_work_cancels: list[JsonObject] = []
         # Restored Handles whose container did not survive a runtime
         # replacement, keyed by their original rendered path; reachable as
         # `me.detached_handles` until the Agent rebinds them.
@@ -946,10 +740,6 @@ class TaskExecutionNamespace(dict):
             if dict.__contains__(self, key):
                 self.__delitem__(key)
             return
-        if dict.__contains__(self, key):
-            previous = dict.__getitem__(self, key)
-            if previous is not value:
-                self._queue_last_name_work_cancel(key, previous)
         self._record_variable_write(key, value)
         super().__setitem__(key, value)
 
@@ -961,7 +751,11 @@ class TaskExecutionNamespace(dict):
         if super().__contains__(key):
             val = super().__getitem__(key)
             self._var_step[key] = self._current_step
-            self._read_step_names.add(key)
+            scope = CURRENT_SUBMISSION_SCOPE.get()
+            if scope is not None and scope.code_run is not None:
+                scope.namespace_reads.add(key)
+            else:
+                self._read_step_names.add(key)
             if is_mutable_like(val):
                 self._memory_dirty.add(key)
                 self._stamp_variable_changed(key)
@@ -986,8 +780,6 @@ class TaskExecutionNamespace(dict):
                 "there is nothing to delete"
             )
         if super().__contains__(key):
-            previous = dict.__getitem__(self, key)
-            self._queue_last_name_work_cancel(key, previous)
             super().__delitem__(key)
         self._drop_variable_state(key)
 
@@ -1175,13 +967,6 @@ class TaskExecutionNamespace(dict):
         for path, handle in durable_pairs:
             if len(path) > 1:
                 nested_handle_paths.setdefault(id(handle), []).append(path)
-        # A function that reads `me` carries a copy of it; me.packages is a
-        # Plugin Handle whose class a restoring process has not imported, so
-        # the copy names it by reference and the restore leaves it unset.
-        binding = self._kernel_ns.get("me")
-        packages = getattr(binding, "packages", None)
-        if isinstance(packages, BaseHandle):
-            nested_handle_paths.setdefault(id(packages), []).append(("me", "packages"))
         self._checkpoint_omissions = {}
         dumped = complete_value_graph(
             items,
@@ -1217,8 +1002,7 @@ class TaskExecutionNamespace(dict):
 
         built: list[tuple[NamespacePath, BaseHandle]] = []
         for binding in bindings:
-            handle_class = resolve_declared_handle_class(binding.handle_type)
-            handle = handle_class.model_validate(dict(binding.data))
+            handle = decode_declared_handle(binding.handle_type, dict(binding.data))
             if not isinstance(handle, BaseHandle):
                 raise TypeError(
                     "TaskExecutionNamespace.build_restored_handles: resolved type "
@@ -1259,145 +1043,11 @@ class TaskExecutionNamespace(dict):
                 continue
             self._detached_handles[_detached_handle_key(path)] = handle
 
-    def prepare_step_runtime(
-        self,
-        preparation: StepRuntimePreparation,
-    ) -> StepRuntimeBinding:
-        """Install a fresh reserved me binding over the exact live namespace."""
-
-        if (
-            preparation.context_id != self._ctx.context_id
-            or preparation.run_id != self._ctx.run_id
-        ):
-            raise ValueError(
-                "Step preparation does not belong to this sandbox's Context and Run"
-            )
-        current_step = preparation.step
-        return_contract = materialize_return_contract(preparation.return_contract)
-        self._function_provenance_bound = preparation.function_provenance_bound
-        self._clear_context_handles()
-        dashboard = _build_dashboard_handle(preparation)
-        binding = StepRuntimeBinding(
-            goal=preparation.context.goal,
-            endpoint_id=preparation.endpoint_id,
-            step=current_step,
-            workspace=preparation.workdir,
-            agentdir=preparation.shared,
-            userdir=preparation.user_root,
-            settings=preparation.settings,
-            started_at=render_iso_timestamp(
-                float(preparation.started_at),
-                timezone_name=preparation.settings.user_timezone,
-            ),
-            opened_message_id=preparation.context.opened_message_id,
-            context=_build_context_handle(preparation),
-            parent=_build_parent_channel_handle(preparation),
-            mailbox=MailboxTimeline(
-                current_step=current_step,
-                snapshots={
-                    historical.step: _bind_runtime_mailbox_messages(
-                        historical.mailbox,
-                        historical.step,
-                        preparation.mailbox_handle_bindings,
-                        preparation.mailbox_body_bindings,
-                    )
-                    for historical in preparation.historical_mailbox_snapshots
-                }
-                | {
-                    current_step: _bind_runtime_mailbox_messages(
-                        preparation.mailbox,
-                        current_step,
-                        preparation.mailbox_handle_bindings,
-                        preparation.mailbox_body_bindings,
-                    )
-                },
-            ),
-            dashboard=dashboard,
-            packages=_build_packages_handle(preparation),
-            detached_handles=MappingProxyType(dict(self._detached_handles)),
-        )
-        self.update_kernel("me", binding)
-        self.update_kernel("_return_contract", return_contract)
-        self.update_kernel(
-            "_return_contract_excerpt",
-            None
-            if return_contract is None
-            else preparation.context.return_contract_excerpt,
-        )
-        self.update_kernel("_goal_return", preparation.goal_return)
-        bound_work_item_ids = public_work_item_ids(dict(self), self._kernel_ns)
-        for work_item_binding in preparation.work_item_bindings:
-            handle = _build_step_work_item_handle(work_item_binding)
-            item_id = str(work_item_binding.object_data().get("work_item_id") or "")
-            if item_id and item_id in bound_work_item_ids:
-                continue
-            public_name = work_item_binding.public_name
-            if (
-                not public_name
-                or public_name.startswith("_")
-                or public_name == "me"
-                or public_name in self._kernel_ns
-                or public_name in self._context_handle_names
-                or dict.__contains__(self, public_name)
-            ):
-                public_name = mint_for_handle(
-                    handle,
-                    agent_layer=dict(self),
-                    kernel_layer=self._kernel_ns,
-                )
-            if not public_name or public_name.startswith("_"):
-                raise ValueError(
-                    "TaskExecutionNamespace.prepare_step_runtime: WorkItem binding "
-                    "public_name must be a non-private name; "
-                    f"actual={public_name!r} step={current_step!r}"
-                )
-            if public_name == "me" or public_name in self._kernel_ns:
-                raise ValueError(
-                    "TaskExecutionNamespace.prepare_step_runtime: WorkItem binding "
-                    "collides with a kernel name; "
-                    f"public_name={public_name!r} step={current_step!r}"
-                )
-            if public_name in self._context_handle_names:
-                raise ValueError(
-                    "TaskExecutionNamespace.prepare_step_runtime: duplicate WorkItem "
-                    "binding public name; "
-                    f"public_name={public_name!r} step={current_step!r}"
-                )
-            self.update_kernel(public_name, handle)
-            self._context_handle_names.add(public_name)
-            if item_id:
-                bound_work_item_ids[item_id] = public_name
-        for mcp_eager_binding in preparation.mcp_eager_handle_bindings:
-            public_name = mcp_eager_binding.public_name
-            if not public_name or public_name.startswith("_"):
-                raise ValueError(
-                    "TaskExecutionNamespace.prepare_step_runtime: eager MCP "
-                    "Handle binding public_name must be a non-private name; "
-                    f"actual={public_name!r} step={current_step!r}"
-                )
-            if public_name == "me" or public_name in self._kernel_ns:
-                raise ValueError(
-                    "TaskExecutionNamespace.prepare_step_runtime: eager MCP "
-                    "Handle binding collides with a kernel name; "
-                    f"public_name={public_name!r} step={current_step!r}"
-                )
-            # Unlike work_item_bindings above, this is a normal agent-layer
-            # assignment (not update_kernel): the resulting MCPHandle must
-            # persist across later Steps exactly like a model-constructed
-            # Handle, not be rebuilt fresh into the kernel layer every Step.
-            self[public_name] = _build_step_work_item_handle(mcp_eager_binding)
-        return binding
-
     def prepare_code_runtime(self, preparation: CodeRuntimePreparation) -> None:
         """Install only initial args for one isolated Code Resource."""
 
         self._clear_context_handles()
-        if "me" in self._kernel_ns:
-            self.delete_kernel("me")
         self.update_kernel("args", materialize_python_arguments(preparation.args))
-        self.update_kernel("_return_contract", None)
-        self.update_kernel("_return_contract_excerpt", None)
-        self.update_kernel("_goal_return", False)
 
     def _bound_handles(self) -> list[_BoundHandle]:
         """Every Handle a public path reaches, released or not, in listing order.
@@ -1412,31 +1062,6 @@ class TaskExecutionNamespace(dict):
         """
 
         bound: list[_BoundHandle] = []
-        me = self._kernel_ns.get("me")
-        if isinstance(me, StepRuntimeBinding) and is_handle_value(me.dashboard):
-            bound.append(
-                _BoundHandle(
-                    public_path="me.dashboard",
-                    handle_type="UserChannelHandle",
-                    handle=me.dashboard,
-                )
-            )
-        if isinstance(me, StepRuntimeBinding) and is_handle_value(me.parent):
-            bound.append(
-                _BoundHandle(
-                    public_path="me.parent",
-                    handle_type="ChannelHandle",
-                    handle=me.parent,
-                )
-            )
-        if isinstance(me, StepRuntimeBinding) and is_handle_value(me.context):
-            bound.append(
-                _BoundHandle(
-                    public_path="me.context",
-                    handle_type="AgentHandle",
-                    handle=me.context,
-                )
-            )
         for public_path in sorted(self._name_registry.durable_name_set()):
             if not super().__contains__(public_path):
                 continue
@@ -1482,47 +1107,6 @@ class TaskExecutionNamespace(dict):
                 )
             )
         return bound
-
-    def apply_handle_states(
-        self,
-        assignments: tuple[HandleStateAssignment, ...],
-    ) -> None:
-        """Set host-resolved states on every bound Handle each assignment names.
-
-        Whether a Handle was released is the holder's own fact and is not
-        written here.
-        """
-
-        assignments_by_key = {
-            _handle_identity_key(
-                assignment.handle_type, assignment.identity
-            ): assignment
-            for assignment in assignments
-        }
-        for bound in self._bound_handles():
-            assignment = assignments_by_key.get(
-                _handle_identity_key(
-                    bound.handle_type,
-                    validate_json_object_projection(
-                        bound.handle.identity_data(),
-                        location="TaskExecutionNamespace.apply_handle_states",
-                    ),
-                )
-            )
-            if assignment is not None:
-                restore_handle_states(bound.handle, assignment.states)
-                if assignment.details is not None:
-                    for name, value in assignment.details.items():
-                        field = type(bound.handle).model_fields.get(name)
-                        if field is not None and not field.frozen:
-                            # The authority's details are JSON; the Handle's
-                            # field owns its type, so the value is validated
-                            # into it instead of stored as the raw object.
-                            type(
-                                bound.handle
-                            ).__pydantic_validator__.validate_assignment(
-                                bound.handle, name, value
-                            )
 
     def observe_data_plane(
         self,
@@ -1636,6 +1220,7 @@ class TaskExecutionNamespace(dict):
             previous=self._previous_functions,
             observed=self._observed_functions(),
             step_id=step_id,
+            writers=self._var_changed_step,
         )
         self._previous_functions = stamped
         return AgentDataPlaneNamespaceObservation(
@@ -1823,24 +1408,6 @@ class TaskExecutionNamespace(dict):
                 return function.agent_function()
         return None
 
-    def _queue_last_name_work_cancel(self, key: str, value: object) -> None:
-        payload = last_public_name_of_open_item(
-            name=key,
-            value=value,
-            agent_layer=dict(self),
-            kernel_layer=self._kernel_ns,
-        )
-        if payload is None:
-            return
-        self._pending_work_cancels = merge_pending_cancel(
-            self._pending_work_cancels, payload
-        )
-
-    def take_pending_work_item_cancels(self) -> list[JsonObject]:
-        payloads = list(self._pending_work_cancels)
-        self._pending_work_cancels = []
-        return payloads
-
     def _record_variable_write(self, key: str, value: object) -> None:
         self._var_step[key] = self._current_step
         if is_handle_value(value):
@@ -1850,8 +1417,6 @@ class TaskExecutionNamespace(dict):
         self._register_name(key, value, from_kernel=False)
         self._memory_dirty.add(key)
         self._stamp_variable_changed(key)
-        self._ctx._step_variable_set_count += 1
-        self._ctx._step_variable_touched_names.add(key)
 
     def _stamp_variable_changed(self, key: str) -> None:
         """Record the current Step as this name's last-changed Step.
@@ -1880,8 +1445,6 @@ class TaskExecutionNamespace(dict):
                 0,
             )
         self._memory_dirty.discard(key)
-        self._ctx._step_variable_delete_count += 1
-        self._ctx._step_variable_touched_names.add(key)
 
     def drain_module_changes(self) -> list[dict[str, Any]]:
         """Return and clear the accumulated module/function change list."""
@@ -1902,8 +1465,7 @@ class TaskExecutionNamespace(dict):
 
         The accounting is driven by variable reads/writes/deletes and a low
         frequency full recompute fallback. It never deletes kernel-owned
-        variables; hard-limit enforcement is reported as a recoverable failed
-        step by exec_flow.
+        variables; the caller reports a hard-limit breach.
         """
         should_full_recompute = (
             full_recompute_interval_steps > 0
@@ -1974,7 +1536,6 @@ class TaskExecutionNamespace(dict):
         self._read_step_names.clear()
         self._last_flushed_reads = frozenset()
         self._handle_registry.clear()
-        self._pending_work_cancels = []
         self._detached_handles.clear()
         self._memory_total_bytes = 0
         self._last_full_memory_recompute_step = 0
@@ -2117,16 +1678,20 @@ def _make_top_level_async_bound(
 ) -> object:
     contract_payload = tool_contract_payload(spec)
 
-    async def _async(*args: object, **kwargs: object) -> object:
-        return await invoke_visible_tool_async(
-            ctx,
-            tool_name=tool_name,
-            signature=sig_str,
-            description=full_doc,
-            contract_payload=contract_payload,
-            fn=tool_call,
-            call_args=(bus, *args) if pass_ctx_arg else args,
-            call_kwargs=kwargs,
+    def _async(*args: object, **kwargs: object) -> Awaitable[object]:
+        return submitting_or_awaitable(
+            lambda: invoke_visible_tool_async(
+                ctx,
+                tool_name=tool_name,
+                signature=sig_str,
+                description=full_doc,
+                contract_payload=contract_payload,
+                fn=tool_call,
+                call_args=(bus, *args) if pass_ctx_arg else args,
+                call_kwargs=kwargs,
+            ),
+            return_kind=contract_payload["return_kind"],
+            handle_type=contract_payload["handle_type"],
         )
 
     return BoundToolMethod(
@@ -2145,7 +1710,7 @@ def _build_agent_time_module() -> _types.ModuleType:
 
     Every clock reader (``time``, ``monotonic``, ``perf_counter``, ``time_ns``,
     ...) is the stdlib's own, so a Step measures real elapsed time. ``sleep`` is
-    refused with the Agent facade's one refusal, because a Step does not wait.
+    refused because it would block the event loop every CodeRun shares.
     """
 
     agent_time = _types.ModuleType("time", time.__doc__)
@@ -2175,7 +1740,7 @@ def _refuse_unoffered_from_import(
             if callable(refuse):
                 try:
                     refuse(member)
-                except NotAvailableInAStep:
+                except NotAvailableInCode:
                     raise
                 except AttributeError:
                     continue
@@ -2209,12 +1774,6 @@ def _build_runtime_bridge_builtins(
         fromlist: SandboxNamespaceValue = (),
         level: int = 0,
     ) -> SandboxNamespaceValue:
-        if level == 0 and (
-            name == "asyncio" or name.startswith("asyncio.") or name == "_asyncio"
-        ):
-            # Only Agent builtins use this hook. Imported libraries keep their
-            # own builtins and therefore use the real asyncio normally.
-            raise NotAvailableInAStep("asyncio", "import")
         runtime_bindings = (
             system_ns if ctx.namespace_ref is None else ctx.namespace_ref._kernel_ns
         )
@@ -2280,14 +1839,14 @@ def build_system_namespace(
     ],  # Type-boundary rationale: tool spec/object from runtime plugin; schema defined by each plugin
     module_groups: dict[
         str, list[Any]
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 ) -> dict[str, Any]:
     """Build the sandbox-lifetime system namespace template.
 
     Built-in modules are injected from module_groups (pkgutil-discovered).
     Top-level tools such as `man` are pre-injected standalone.
     """
-    system_ns: dict[str, Any] = {"__perdura_assert__": _AssertionMarker(ctx)}
+    system_ns: dict[str, Any] = {}
     builtins_copy, set_namespace_binding = _build_runtime_bridge_builtins(
         ctx, system_ns
     )
@@ -2300,22 +1859,17 @@ def build_system_namespace(
     # A tool failure interrupts the Agent as an exception; deciding what to do
     # next is a type decision, so the exception set has to be nameable in
     # Agent-authored `except` clauses without importing a runtime module path.
-    # HandleNotReady / InteractionDeliveryFailed are raised into the step from
-    # Handle.get(); CheckFailed stays verify.CheckFailed; KernelError is not
+    # InteractionDeliveryFailed is raised by awaiting an interaction Handle;
+    # KernelError is not
     # a catch-all. RunFailed is the one type the Agent raises rather than
     # catches: as a Step's last top-level statement it ends the Task as
     # failed, and raised anywhere else it is a correctable Step failure.
     for failure_type in (
         *AGENT_OPERATION_FAILURES,
-        HandleNotReady,
         InteractionDeliveryFailed,
         RunFailed,
     ):
         system_ns[failure_type.__name__] = failure_type
-
-    # `verify` is a root primitive (`module=""`), injected with the other
-    # top-level tools by `_inject_top_level_tools`. `verify.CheckFailed` is an
-    # attribute of that binding, not a second module.
 
     builtin_specs = parse_builtin_module_specs(
         list(ctx.patch.get("builtin_module_specs", []))
@@ -2327,33 +1881,23 @@ def build_system_namespace(
     return system_ns
 
 
-async def _zmq_reader_coro(
+async def _read_commands(
+    reader: asyncio.StreamReader,
     ctx: SandboxProcessContext,
     ns: TaskExecutionNamespace,
     tool_maps: ToolMaps,
 ) -> None:
-    """Read JSON messages from ZMQ DEALER socket and dispatch.
+    """Dispatch the Host's messages until it closes the channel.
 
     exec commands are spawned as tasks so that the reader loop can continue
     receiving messages (e.g. syscall_result) while user code is executing.
     All other messages are handled inline (they are short synchronous operations
     or future resolutions).
     """
-    if ctx.cmd_dealer_socket is None:
-        raise RuntimeError("ctx.cmd_dealer_socket is None in _zmq_reader")
     loop = asyncio.get_running_loop()
-    while True:
+    while (payload := await read_frame(reader)) is not None:
         try:
-            frames = await ctx.cmd_dealer_socket.recv_multipart()
-        except asyncio.CancelledError:
-            break
-        except Exception as exc:
-            logger.error(f"[bootstrap] ZMQ reader crashed: {type(exc).__name__}: {exc}")
-            break
-        if not frames:
-            continue
-        try:
-            msg = json.loads(frames[0])
+            msg = json.loads(payload)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             # The command may be the Step the Host is waiting on, and its
             # sequence cannot be read. Ending the process is the one report
@@ -2361,10 +1905,10 @@ async def _zmq_reader_coro(
             # Step deadline as a timeout.
             logger.error(
                 f"[bootstrap] unreadable command frame, stopping: {exc} "
-                f"raw={frames[0][:200]!r}"
+                f"raw={payload[:200]!r}"
             )
             raise
-        logger.debug(f"[bootstrap] zmq recv type={msg.get('type')!r}")
+        logger.debug(f"[bootstrap] recv type={msg.get('type')!r}")
         dispatch_command(msg, ctx, ns, tool_maps, loop)
 
 
@@ -2453,7 +1997,7 @@ def _drop_dangerous_capabilities() -> None:
 
 
 def _install_namespaces() -> None:
-    """Apply process-level security hardening after ZMQ connections are established.
+    """Apply process-level security hardening after the channel is open.
 
     Network and PID namespace isolation belong to the process-launch bwrap
     boundary. This bootstrap-side step only drops dangerous Linux capabilities
@@ -2462,28 +2006,23 @@ def _install_namespaces() -> None:
     _drop_dangerous_capabilities()
 
 
-def _read_bootstrap_env() -> tuple[str, str, dict[str, Any], str, int]:
-    cmd_addr = os.environ[PERDURA_ZMQ_CMD_ADDR_ENV]
-    evt_addr = os.environ[PERDURA_ZMQ_EVT_ADDR_ENV]
+def _read_bootstrap_env() -> tuple[dict[str, Any], str, int]:
     patch_config_path = Path(os.environ[PERDURA_PATCH_CONFIG_PATH_ENV]).resolve()
     runtime_identity = os.environ[PERDURA_RUNTIME_IDENTITY_ENV]
     if not runtime_identity.strip():
-        raise ValueError("Sandbox routing identity must be nonempty")
+        raise ValueError("Sandbox runtime identity must be nonempty")
     requested_at_ns_raw = os.environ.get(PERDURA_BOOT_REQUESTED_AT_NS_ENV, "0")
     requested_at_ns = int(requested_at_ns_raw) if requested_at_ns_raw.isdigit() else 0
     cfg_msg = json.loads(patch_config_path.read_text(encoding="utf-8"))
     if not isinstance(cfg_msg, dict):
         raise ValueError("Sandbox configuration must be an object")
-    ipc_capability = cfg_msg.get("ipc_capability")
-    if not isinstance(ipc_capability, str) or not ipc_capability:
-        raise ValueError("Sandbox configuration requires a private IPC capability")
     context_id = cfg_msg["context_id"]
     run_id = cfg_msg["run_id"]
     if not isinstance(context_id, str) or not context_id.strip():
         raise ValueError("Sandbox configuration requires its actual Context identity")
     if run_id is not None and (not isinstance(run_id, str) or not run_id.strip()):
         raise ValueError("Sandbox Run identity must be nonempty or explicitly absent")
-    return cmd_addr, evt_addr, cfg_msg, runtime_identity, requested_at_ns
+    return cfg_msg, runtime_identity, requested_at_ns
 
 
 def _bootstrap_timing_ns(requested_at_ns: int) -> tuple[float, float, float]:
@@ -2526,127 +2065,6 @@ def _build_bootstrap_boot_logger() -> Callable[[str], None]:
     return _boot
 
 
-def _spawn_writer_thread(
-    evt_push: zmq.Socket,
-) -> tuple[_stdlib_queue.SimpleQueue[list[bytes] | None], _threading.Thread]:
-    write_queue: _stdlib_queue.SimpleQueue[list[bytes] | None] = (
-        _stdlib_queue.SimpleQueue()
-    )
-    writer_thread = _threading.Thread(
-        target=_zmq_writer_loop,
-        args=(evt_push, write_queue),
-        daemon=True,
-        name="SandboxZMQWriter",
-    )
-    writer_thread.start()
-    return write_queue, writer_thread
-
-
-def _zmq_writer_loop(
-    sock: zmq.Socket, q: _stdlib_queue.SimpleQueue[list[bytes] | None]
-) -> None:
-    while True:
-        item = q.get()
-        if item is None:
-            break
-        sock.send_multipart(item)
-
-
-def _bootstrap_ipc(
-    runtime_identity: str,
-    cmd_addr: str,
-    evt_addr: str,
-    cfg_msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-) -> tuple[
-    float,
-    float,
-    zmq_asyncio.Socket,
-    _stdlib_queue.SimpleQueue[list[bytes] | None],
-    _threading.Thread,
-]:
-    hwm = int(cfg_msg.get("high_water_mark", 1000))
-    heartbeat = heartbeat_for(float(cfg_msg["sandbox_silence_timeout"]))
-    zmq_init_started_at = time.monotonic()
-    sync_zmq_ctx = zmq.Context()
-    evt_push = sync_zmq_ctx.socket(zmq.PUSH)
-    evt_push.setsockopt(zmq.SNDHWM, hwm)
-    evt_push.connect(evt_addr)
-
-    async_zmq_ctx = zmq_asyncio.Context()
-    cmd_dealer = async_zmq_ctx.socket(zmq.DEALER)
-    cmd_dealer.setsockopt(zmq.SNDHWM, hwm)
-    cmd_dealer.setsockopt(zmq.RCVHWM, hwm)
-    cmd_dealer.setsockopt(zmq.IDENTITY, ctx.ipc_capability.encode())
-    # Answered by libzmq's I/O thread, which is why the host can still tell a
-    # sandbox that is merely busy from one that has stopped: this loop is
-    # blocked inline in `dispatch_command` for the whole of a large namespace
-    # dump, and the heartbeat is not.
-    cmd_dealer.setsockopt(zmq.HEARTBEAT_IVL, heartbeat.interval_ms)
-    cmd_dealer.setsockopt(zmq.HEARTBEAT_TIMEOUT, heartbeat.timeout_ms)
-    zmq_init_ms = (time.monotonic() - zmq_init_started_at) * 1000.0
-
-    dealer_connect_started_at = time.monotonic()
-    cmd_dealer.connect(cmd_addr)
-    dealer_connect_ms = (time.monotonic() - dealer_connect_started_at) * 1000.0
-
-    ctx.pub_socket = evt_push
-    ctx.cmd_dealer_socket = cmd_dealer
-
-    write_queue, writer_thread = _spawn_writer_thread(evt_push)
-    ctx.write_queue = write_queue
-
-    return (
-        zmq_init_ms,
-        dealer_connect_ms,
-        cmd_dealer,
-        write_queue,
-        writer_thread,
-    )
-
-
-async def _send_bootstrap_connected(
-    *,
-    cmd_dealer: zmq_asyncio.Socket,
-    write_queue: _stdlib_queue.SimpleQueue[list[bytes] | None],
-    runtime_identity: str,
-    bootstrap_entry_ms: float,
-    pre_main_ms: float,
-    module_import_ms: float,
-    zmq_init_ms: float,
-    dealer_connect_ms: float,
-) -> None:
-    connection_payload = json.dumps(
-        {
-            "type": "zmq_connected",
-            "bootstrap_entry_ms": bootstrap_entry_ms,
-            "pre_main_ms": pre_main_ms,
-            "module_import_ms": module_import_ms,
-            "zmq_init_ms": zmq_init_ms,
-            "dealer_connect_ms": dealer_connect_ms,
-            "connected_send_ms": 0.0,
-        },
-        ensure_ascii=False,
-    ).encode()
-    await cmd_dealer.send_multipart([connection_payload])
-
-
-async def _send_bootstrap_ready(
-    *,
-    cmd_dealer: zmq_asyncio.Socket,
-    landlock_outcome: LandlockApplicationOutcome,
-) -> None:
-    ready_payload = json.dumps(
-        {
-            "type": "sandbox_ready",
-            "ready_send_ms": 0.0,
-            "landlock_outcome": landlock_outcome.value,
-        },
-        ensure_ascii=False,
-    ).encode()
-    await cmd_dealer.send_multipart([ready_payload])
-
-
 def _run_bootstrap_step[BootstrapStepResult](
     label: str,
     boot: Callable[[str], None],
@@ -2659,13 +2077,11 @@ def _run_bootstrap_step[BootstrapStepResult](
         raise
 
 
-async def _async_main() -> None:
+async def _async_main(endpoint: socket.socket) -> None:
     # Install die-with-parent before anything else so the sandbox is guaranteed
     # to exit if the kernel process dies, even during initialisation.
     install_pdeathsig()
-    cmd_addr, evt_addr, cfg_msg, runtime_identity, requested_at_ns = (
-        _read_bootstrap_env()
-    )
+    cfg_msg, runtime_identity, requested_at_ns = _read_bootstrap_env()
 
     # Apply OS-level resource limits first, before any library initialisation.
     install_rlimits(cfg_msg)
@@ -2675,7 +2091,6 @@ async def _async_main() -> None:
         workdir=".",
         private_root=".",
         runtime_identity=runtime_identity,
-        ipc_capability=cfg_msg["ipc_capability"],
         blob_namespace=os.environ[PERDURA_BLOB_NAMESPACE_ENV],
         context_id=ContextId(cfg_msg["context_id"]),
         run_id=None if cfg_msg["run_id"] is None else RunId(cfg_msg["run_id"]),
@@ -2684,36 +2099,21 @@ async def _async_main() -> None:
     bootstrap_entry_ms, pre_main_ms, module_import_ms = _bootstrap_timing_ns(
         requested_at_ns
     )
-    (
-        zmq_init_ms,
-        dealer_connect_ms,
-        cmd_dealer,
-        write_queue,
-        writer_thread,
-    ) = _bootstrap_ipc(
-        runtime_identity=runtime_identity,
-        cmd_addr=cmd_addr,
-        evt_addr=evt_addr,
-        cfg_msg=cfg_msg,
-        ctx=ctx,
-    )
+    channel_writer = SandboxChannelWriter(endpoint)
+    ctx.channel_writer = channel_writer
+    reader, transport = await asyncio.open_unix_connection(sock=endpoint)
 
     _boot = _build_bootstrap_boot_logger()
-    await _send_bootstrap_connected(
-        cmd_dealer=cmd_dealer,
-        write_queue=write_queue,
-        runtime_identity=runtime_identity,
-        bootstrap_entry_ms=bootstrap_entry_ms,
-        pre_main_ms=pre_main_ms,
-        module_import_ms=module_import_ms,
-        zmq_init_ms=zmq_init_ms,
-        dealer_connect_ms=dealer_connect_ms,
+    ctx.write_msg(
+        {
+            "type": SANDBOX_CONNECTED,
+            "bootstrap_entry_ms": bootstrap_entry_ms,
+            "pre_main_ms": pre_main_ms,
+            "module_import_ms": module_import_ms,
+        }
     )
+    _boot("sandbox_connected sent")
 
-    _boot("zmq_connected sent")
-
-    # Enter namespace isolation after ZMQ connections are established so the
-    # already-connected sockets keep working while new outbound connections are blocked.
     _run_bootstrap_step("_install_namespaces", _boot, _install_namespaces)
     _boot("namespaces installed")
 
@@ -2789,30 +2189,24 @@ async def _async_main() -> None:
     ctx.namespace_ref = ns
     tool_maps = build_tool_maps(tools)
 
-    await _send_bootstrap_ready(
-        cmd_dealer=cmd_dealer,
-        landlock_outcome=LandlockApplicationOutcome.NOT_APPLICABLE,
+    ctx.write_msg(
+        {
+            "type": SANDBOX_READY,
+            "landlock_outcome": LandlockApplicationOutcome.NOT_APPLICABLE.value,
+        }
     )
     _boot("sandbox_ready sent")
-    _boot("entering zmq reader loop")
 
-    try:
-        await _zmq_reader_coro(ctx, ns, tool_maps)
-    finally:
-        exec_task = ctx.exec_task
-        if exec_task is not None:
-            exec_task.cancel()
-            await asyncio.gather(exec_task, return_exceptions=True)
-            ctx.exec_task = None
+    await _read_commands(reader, ctx, ns, tool_maps)
 
-    # Signal the ZMQ writer thread to flush and exit cleanly.
-    write_queue.put(None)
-    writer_thread.join(timeout=2.0)
+    channel_writer.close(timeout=2.0)
+    transport.close()
 
 
 def main() -> None:
     configure_sandbox_process_logging()
-    asyncio.run(_async_main())
+    # The isolated bootstrap passed the descriptor; Task code sees no argument.
+    asyncio.run(_async_main(socket.socket(fileno=int(sys.argv.pop()))))
 
 
 if __name__ == "__main__":

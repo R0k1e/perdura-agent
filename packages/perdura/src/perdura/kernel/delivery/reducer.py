@@ -21,7 +21,7 @@ from perdura.kernel.delivery.models import (
     DeliveryRecord,
     DeliveryState,
 )
-from perdura.primitive.identities import DeliveryId
+from perdura.primitive.identities import DeliveryId, OccurredAt
 from transitions import Machine
 
 
@@ -170,18 +170,13 @@ def reduce_delivery_requested(
             "reduce_delivery_requested: delivery already exists; "
             f"delivery_id={payload.delivery_id!r}"
         )
-    record = DeliveryRecord(
-        delivery_id=payload.delivery_id,
-        message_id=payload.message_id,
-        endpoint_id=payload.endpoint_id,
-        provider_target=payload.provider_target,
-    )
-    records = tuple(
-        sorted((*state.deliveries, record), key=lambda item: str(item.delivery_id))
-    )
-    return DeliveryState(
-        deliveries=records,
-        circuit_breakers=state.circuit_breakers,
+    return state.with_added(
+        DeliveryRecord(
+            delivery_id=payload.delivery_id,
+            message_id=payload.message_id,
+            endpoint_id=payload.endpoint_id,
+            provider_target=payload.provider_target,
+        )
     )
 
 
@@ -262,6 +257,8 @@ def reduce_delivery_failed(
 def reduce_delivery_abandoned(
     state: DeliveryState,
     payload: DeliveryAbandoned,
+    *,
+    at: OccurredAt,
 ) -> DeliveryState:
     record = state.require(payload.delivery_id)
     phase = _next_phase(record.phase, trigger="abandon")
@@ -269,6 +266,7 @@ def reduce_delivery_abandoned(
         update={
             "phase": phase,
             "abandon_reason": payload.reason,
+            "abandoned_at": at,
         }
     )
     return _replace(state, replacement)
@@ -278,10 +276,7 @@ def _require_active_attempt(
     state: DeliveryState,
     delivery_id: DeliveryId,
 ) -> DeliveryRecord:
-    record = next(
-        (item for item in state.deliveries if item.delivery_id == delivery_id),
-        None,
-    )
+    record = state.get(delivery_id)
     if record is None:
         raise KeyError(
             f"delivery reducer: delivery does not exist; delivery_id={delivery_id!r}"
@@ -296,13 +291,7 @@ def _require_active_attempt(
 
 
 def _replace(state: DeliveryState, replacement: DeliveryRecord) -> DeliveryState:
-    return DeliveryState(
-        deliveries=tuple(
-            replacement if item.delivery_id == replacement.delivery_id else item
-            for item in state.deliveries
-        ),
-        circuit_breakers=state.circuit_breakers,
-    )
+    return state.with_replaced(replacement)
 
 
 def _replace_circuit_breaker(
@@ -334,7 +323,7 @@ def _replace_circuit_breaker(
     retained = tuple(
         breaker for breaker in state.circuit_breakers if breaker.provider != provider
     )
-    return DeliveryState(
+    return DeliveryState.model_construct(
         deliveries=state.deliveries,
         circuit_breakers=tuple(
             sorted((*retained, replacement), key=lambda breaker: breaker.provider)

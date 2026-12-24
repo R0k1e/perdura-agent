@@ -61,8 +61,10 @@ async def test_activation_is_one_kernel_operation_returning_its_handle() -> None
     context = _context(address)
     set_sandbox_ctx(context)
     try:
-        activation = await _profile().activate_for_context(
-            chat_id="chat-7", greeting="Ready to chat."
+        activation = (
+            await _profile()
+            .activate_for_context(chat_id="chat-7", greeting="Ready to chat.")
+            .handle()
         )
     finally:
         set_sandbox_ctx(None)

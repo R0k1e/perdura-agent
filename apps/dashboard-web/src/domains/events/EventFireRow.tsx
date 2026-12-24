@@ -13,12 +13,9 @@ type EventOccurrence = DashboardEventFiredViewOutput["occurrence"];
 function describeOccurrence(item: EventActivity): string | null {
   if (item.kind === "source_rejected") return item.rejection;
   const execution = item.execution;
-  if (execution.kind === "msg") return t("events.fireTimeline.msgDelivered");
-  if (execution.kind === "code") {
-    if (execution.error != null) return t("events.fireTimeline.codeFailed", { error: execution.error });
-    return execution.phase === "settled" ? t("events.fireTimeline.codeSettled") : t("events.fireTimeline.codeRunning");
-  }
-  return null;
+  if (execution.kind === "wake") return t("events.fireTimeline.agentWoken");
+  if (execution.error != null) return t("events.fireTimeline.codeFailed", { error: execution.error });
+  return execution.phase === "settled" ? t("events.fireTimeline.codeSettled") : t("events.fireTimeline.codeRunning");
 }
 
 /**
@@ -43,7 +40,7 @@ const OCCURRENCE_CHARACTER_BUDGET = 20_000;
  *    guarantee this renderer holds, so the failure is caught and stated rather
  *    than crashing the detail that was opened to read it.
  *  - Length is bounded. A payload over the budget is cut and carries its own
- *    omission marker, exactly like a cut `args_excerpt` in Step Detail: the
+ *    omission marker, exactly like a cut `args_excerpt` in CodeRun Detail: the
  *    result is deliberately not parseable JSON, because a cut object dressed up
  *    as a whole one is the more dangerous of the two.
  *  - Encoding is already settled before this point. The value reached the client

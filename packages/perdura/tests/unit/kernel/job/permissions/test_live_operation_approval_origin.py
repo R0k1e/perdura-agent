@@ -70,8 +70,9 @@ from perdura.kernel.context.definitions import (
     context_message_definitions,
     validate_context_post_source,
 )
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import (
@@ -100,7 +101,7 @@ def anyio_backend() -> str:
 
 def _suspended_effect(tmp_path):
     context, communication, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     step = context.state.step(context.step_id)
     operation = OperationRecord(
         host_handle_source_operation_id=None,
@@ -171,7 +172,7 @@ def _in_sandbox():
 
 
 def _approval(context, approval: ApprovalPolicy) -> None:
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={
@@ -203,7 +204,7 @@ async def test_waiting_run_and_terminal_step_retain_exact_live_operation_admissi
     assert isinstance(card.origin, OperationCommunicationOrigin)
     assert card.origin.operation_id == operation.operation_id
     assert card.origin.step_id == context.step_id
-    assert context.state.run(context.run_id).phase is RunPhase.WAITING
+    assert run_by_id(context.state, context.run_id).phase is RunPhase.WAITING
     assert context.state.active_step(context.run_id) is None
     held = context.state.operations.require(operation.operation_id)
     assert held.phase is OperationPhase.EXECUTING
@@ -258,7 +259,7 @@ async def test_non_interactive_in_sandbox_effect_does_not_need_card_admission(
     tmp_path,
 ):
     context, interactions, _operation = _suspended_effect(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={
@@ -287,8 +288,8 @@ async def test_non_interactive_in_sandbox_effect_does_not_need_card_admission(
         )
     [card] = [
         item
-        for item in context.state.communication.messages
-        if item not in before.messages
+        for item in context.state.communication.all_messages()
+        if item not in before.all_messages()
         and isinstance(item.content, InteractionRequestContent)
     ]
     assert isinstance(card.content.request, ApprovalRequest)
@@ -404,7 +405,7 @@ def _put(context, operation: OperationRecord) -> None:
 
 
 def _aim(context, interactions, operation: OperationRecord):
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     origin = OperationCommunicationOrigin(
         context_id=context.context_id,
         run_id=context.run_id,
@@ -453,6 +454,9 @@ class _FamilyAccess:
     def __init__(self, context) -> None:
         self._context = context
 
+    async def load_history(self, context_id: ContextId) -> None:
+        """This Context always holds its history."""
+
     def resident_state(self, context_id):
         assert context_id == self._context.context_id
         return self._context.state
@@ -487,7 +491,7 @@ class _Once:
 
 def _dispatcher(context, effect: _Once) -> RecordedSandboxSyscallDispatcher:
     return RecordedSandboxSyscallDispatcher(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         context_id=context.context_id,
         run_id=context.run_id,
         access=_FamilyAccess(context),
@@ -574,7 +578,7 @@ async def test_a_fully_retained_second_operation_links_every_card_across_restart
     assert noted.authorization.state is OperationAuthorizationState.AWAITING
     assert noted.authorization.request_message_ids == (card_id,)
     assert refused.value.request_message_ids == (card_id,)
-    assert len(_cards(context.state.communication.messages)) == 1
+    assert len(_cards(context.state.communication.all_messages())) == 1
     produced = tuple(context.messages[prior:])
     assert any(message.meta.name == SYSCALL_AUTHORIZATION_NOTED for message in produced)
     restored = _fold(before, produced)
@@ -591,14 +595,14 @@ async def test_a_fully_retained_second_operation_links_every_card_across_restart
     assert context.state.operations.require(
         second.operation_id
     ).authorization.request_message_ids == (card_id,)
-    assert len(_cards(context.state.communication.messages)) == 1
+    assert len(_cards(context.state.communication.all_messages())) == 1
     durable = _notes(context)
     with pytest.raises(PermissionRequiredError):
         await interactions.require_permissions(
             (_external(),), reason="Use the external file"
         )
     assert _notes(context) == durable
-    assert len(_cards(context.state.communication.messages)) == 1
+    assert len(_cards(context.state.communication.all_messages())) == 1
 
 
 @pytest.mark.anyio
@@ -628,13 +632,13 @@ async def test_a_mixed_retained_and_new_vector_links_both_cards(tmp_path):
     assert noted.authorization is not None
     assert noted.authorization.request_message_ids == (retained, fresh)
     assert refused.value.request_message_ids == (retained, fresh)
-    assert len(_cards(context.state.communication.messages)) == 2
+    assert len(_cards(context.state.communication.all_messages())) == 2
     produced = tuple(context.messages[prior:])
     restored = _fold(before, produced)
     assert restored.operations.require(
         second.operation_id
     ).authorization.request_message_ids == (retained, fresh)
-    assert len(_cards(restored.communication.messages)) == 2
+    assert len(_cards(restored.communication.all_messages())) == 2
     context.state = before.model_copy(deep=True)
     assert context.state.operations.require(second.operation_id).authorization is None
     with pytest.raises(PermissionRequiredError) as retried:
@@ -670,13 +674,15 @@ async def test_distinct_linked_operations_run_once_and_a_duplicate_does_not(tmp_
     assert isinstance(duplicate.outcome, RecordedSyscallOutcomeUnknown)
     assert effect.calls == []
     await _answer(context, card_id)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(update={"phase": RunPhase.RUNNING})
     )
-    await dispatch.continue_pre_effect_authorizations()
+    for held in (operation, second):
+        await dispatch.continue_pre_effect_authorization(held.operation_id)
     assert effect.calls == [operation.operation_id, second.operation_id]
-    await dispatch.continue_pre_effect_authorizations()
+    for held in (operation, second):
+        await dispatch.continue_pre_effect_authorization(held.operation_id)
     assert effect.calls == [operation.operation_id, second.operation_id]
     again = await dispatch(_dispatch_request(context, operation.operation_id))
     assert isinstance(again.outcome, RecordedSyscallSuccess)
@@ -722,11 +728,11 @@ async def test_a_recorded_denial_settles_as_its_own_termination(
         decision=ApprovalDecision.DENY,
         termination=termination,
     )
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(update={"phase": RunPhase.RUNNING})
     )
-    await dispatch.continue_pre_effect_authorizations()
+    await dispatch.continue_pre_effect_authorization(operation.operation_id)
     settled = context.state.operations.require(operation.operation_id)
     assert effect.calls == []
     assert settled.phase is OperationPhase.SETTLED
@@ -766,7 +772,9 @@ def test_recovered_communication_requires_a_granted_executing_original_operation
     )
     command = PostCommunicationMessage(
         channel_id=ChannelId("existing-channel"),
-        sender_endpoint_id=context.state.run(context.run_id).responsible_endpoint_id,
+        sender_endpoint_id=run_by_id(
+            context.state, context.run_id
+        ).responsible_endpoint_id,
         content=TextMessageContent(
             kind=MessageContentKind.TEXT, text="One recorded effect"
         ),

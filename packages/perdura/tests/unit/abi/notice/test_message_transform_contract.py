@@ -10,7 +10,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import (
     AgentContentBlockKind,
@@ -21,29 +20,16 @@ from perdura.abi.notice.message_transform import (
     AgentVisibleMessageProjection,
     MediaRefBlock,
     MessageGuideContribution,
-    MessagePresentation,
 )
 from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
     MessageVisibility,
     WakeAlways,
-)
-from perdura.kernel.agent.notice.message_transform_pipeline import (
-    run_message_presentation_pipeline,
-)
-from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
 )
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
-    SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -59,7 +45,7 @@ class _MutablePayload(BaseModel):
 
 
 _CONTEXT_BROADCAST_VISIBILITY = MessageVisibility(
-    audience=ContextBroadcastAudience(),
+    inbox=True,
     wake=WakeAlways(),
 )
 _CONTEXT_ID = ContextId("memory-context")
@@ -401,82 +387,3 @@ class _EchoPresenter:
     ) -> AgentVisibleMessageProjection:
         del context
         return AgentVisibleMessageProjection(data=message.data)
-
-
-def test_projected_authority_never_reads_a_data_field_named_authority() -> None:
-    """MESSAGE-AUTHORITY-003: for the same canonical MessageSource, a Message
-    whose `data` carries a key literally named `authority` projects the
-    identical `meta.authority` as one that does not. `AgentVisibleMessageProjection`
-    carries `data` and `media` and no `meta` field at all, so the payload
-    cannot forge the value; this test proves the observable relation rather
-    than asserting the projection type's shape."""
-
-    source = RuntimeMessageSource(
-        kind=MessageSourceKind.RUNTIME,
-        content_authority=MessageAuthority.RUNTIME,
-        component_id=RuntimeComponentId("actor:test"),
-    )
-    plain_name = parse_message_name("test.plain")
-    forged_name = parse_message_name("test.forged")
-
-    plain_message = Message(
-        meta=MessageMeta(
-            id=MessageId("message-plain"),
-            name=plain_name,
-            source=source,
-            at=OccurredAt(1.0),
-        ),
-        data=_Payload(text="honest"),
-    )
-    forged_message = Message(
-        meta=MessageMeta(
-            id=MessageId("message-forged"),
-            name=forged_name,
-            source=source,
-            at=OccurredAt(1.0),
-        ),
-        data=_PayloadWithAuthorityKey(text="dishonest", authority="user"),
-    )
-
-    definitions = MessageDefinitionRegistry()
-    presenter = _EchoPresenter()
-    for name, payload_model in (
-        (plain_name, _Payload),
-        (forged_name, _PayloadWithAuthorityKey),
-    ):
-        definitions.register(
-            MessageDefinition(
-                name=name,
-                scope=MessageScope.CONTEXT,
-                payload=payload_model,
-                schema_version=SchemaVersion(1),
-                reducer=_reduce,
-            )
-        )
-        definitions.register_presentation(
-            name,
-            MessagePresentation(projector=presenter),
-            owner="test",
-            visibility=_CONTEXT_BROADCAST_VISIBILITY,
-        )
-    definitions.close()
-    effective, _installer = compose_effective_message_definition_registry(definitions)
-
-    visible = run_message_presentation_pipeline(
-        (
-            (SchemaVersion(1), plain_message),
-            (SchemaVersion(1), forged_message),
-        ),
-        definitions=effective,
-        guide_registry=MessageGuideContributionRegistry(),
-        context=AgentViewContext(),
-    )
-
-    plain_visible, forged_visible = visible
-    assert plain_visible.data == {"text": "honest"}
-    assert forged_visible.data == {"text": "dishonest", "authority": "user"}
-    assert (
-        plain_visible.meta.authority
-        == forged_visible.meta.authority
-        == (MessageAuthority.RUNTIME)
-    )

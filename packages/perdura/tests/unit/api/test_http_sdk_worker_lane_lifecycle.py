@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
 import httpx
 import pytest
 from anyio.from_thread import BlockingPortal, start_blocking_portal
 from fastapi import FastAPI
+from helpers import http_sdk_lane_app
 from helpers.http_sdk_lane_app import (
     BASE_URL,
     LaneHost,
@@ -35,6 +37,29 @@ def host_loop() -> Iterator[BlockingPortal]:
     """The lane's own loop thread, as `worker_host_lane` gives it one."""
     with start_blocking_portal(backend="asyncio") as portal:
         yield portal
+
+
+class _IdleRuntime:
+    """The Application of a fake Host that serves HTTP only.
+
+    It has no Personal Context, and each Context it archived owns no work.
+    """
+
+    state = SimpleNamespace(contexts=SimpleNamespace(personal_context_id=None))
+
+    async def snapshot(self, context_id: ContextId) -> SimpleNamespace:
+        return SimpleNamespace(
+            code_runs=SimpleNamespace(active_inference=lambda: None, pending=())
+        )
+
+
+@pytest.fixture(autouse=True)
+def http_only_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        http_sdk_lane_app,
+        "application_services",
+        lambda host: SimpleNamespace(runtime=_IdleRuntime()),
+    )
 
 
 @pytest.fixture
@@ -331,7 +356,7 @@ async def test_a_finished_test_leaves_its_contexts_closed(
         started = await first.http.post(
             "/api/v1/contexts",
             json={
-                "goal": "Return a short acknowledgement",
+                "instructions": "Return a short acknowledgement",
                 "spec": {"model_id": "gpt-4o-mini", "mcp_servers": []},
             },
             headers=headers("lane-settlement-create", "lane-settlement-create"),
@@ -412,7 +437,7 @@ async def test_cleanup_waits_for_children_before_parent_and_preserves_personal_r
                     "parent_context_id": parent,
                     "layer": layer,
                     "title": context_id,
-                    "goal": "",
+                    "instructions": "",
                     "lifecycle": "open",
                     "revision": 0,
                     "availability": "available",

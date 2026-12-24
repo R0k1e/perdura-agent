@@ -6,17 +6,25 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
 )
+from helpers.host_context_observation import parked as parked_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import subprocess_environment
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
+from perdura.kernel.context.inference_reading import inference_read_facts
+from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
@@ -24,7 +32,6 @@ from perdura.sdk import (
     ContextCreateSpec,
     IdempotencyKey,
 )
-from perdura.sdk import ContextId as SDKContextId
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
 
@@ -37,19 +44,25 @@ pytestmark = pytest.mark.anyio
 
 _CHOICE_PROGRAM = execute_python_turn(
     "Ask the operator to pick a color.",
-    """await me.dashboard.request_choice(
+    """choice = me.dashboard.request_choice(
     "Choose color",
-    "Pick one color.",
-    question="Red or blue?",
+    body="Pick one color.",
     options=[{"value": "blue", "label": "Blue"}, {"value": "red", "label": "Red"}],
 )
-await suspend()""",
+await choice.handle()
+"""
+    + return_expression(),
 )
 _WAIT_PROGRAM = execute_python_turn(
-    "Wait for the next operator message.",
-    """await suspend()""",
+    "Wait for the next operator message.", return_expression()
 )
-_DONE_PROGRAM = execute_python_turn("Finish after the operator acted.", "return True")
+_DONE_PROGRAM = execute_python_turn(
+    "Finish after the operator acted.", return_expression("True")
+)
+
+
+def _failed(snapshot: ContextState) -> bool:
+    return any(fact.phase is RunPhase.FAILED for fact in inference_read_facts(snapshot))
 
 
 class _BrowserObservation(BaseModel):
@@ -134,12 +147,12 @@ async def _create_waiting_context(
     sdk: Client,
     state: HostServerState,
     *,
-    goal: str,
+    instructions: str,
     idempotency_key: str,
 ) -> str:
     started_result = await sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=instructions,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=[],
@@ -152,12 +165,10 @@ async def _create_waiting_context(
     parked = await wait_for_context_state(
         state,
         context_id=str(started.context_id),
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and snapshot.runs[-1].phase
-        in (RunPhase.WAITING, RunPhase.FAILED, RunPhase.SUCCEEDED),
-        what=f"the Context waiting for the operator ({goal})",
+        predicate=lambda snapshot: parked_state(snapshot) or _failed(snapshot),
+        what=f"the Context waiting for the operator ({instructions})",
     )
-    assert parked.runs[-1].phase is RunPhase.WAITING, describe_context_progress(parked)
+    assert not _failed(parked), describe_context_progress(parked)
     return str(started.context_id)
 
 
@@ -191,20 +202,20 @@ async def test_six_dashboard_tabs_complete_send_read_and_request_choice(
                     choice_context_id = await _create_waiting_context(
                         sdk,
                         state,
-                        goal="Hold a color choice for the operator.",
+                        instructions="Hold a color choice for the operator.",
                         idempotency_key="two-tabs-choice-context",
                     )
                     send_context_id = await _create_waiting_context(
                         sdk,
                         state,
-                        goal="Wait for a follow-up Channel message.",
+                        instructions="Wait for a follow-up Channel message.",
                         idempotency_key="two-tabs-send-context",
                     )
                     extra_context_ids = [
                         await _create_waiting_context(
                             sdk,
                             state,
-                            goal=f"Wait in extra workspace {index}.",
+                            instructions=f"Wait in extra workspace {index}.",
                             idempotency_key=f"six-tabs-extra-{index}",
                         )
                         for index in range(4)
@@ -222,33 +233,29 @@ async def test_six_dashboard_tabs_complete_send_read_and_request_choice(
                 # Keep the actual browser outcome available even if teardown
                 # raises, and settle both effects accepted by those UI actions.
                 print(observation.model_dump_json())
-                async with Client.connect(
-                    base_url, token=http_app_token(app)
-                ) as completed_client:
-                    for context_id in (choice_context_id, send_context_id):
-                        before = state.services.runtime.resident_state(
-                            ContextId(context_id)
+                for context_id in (choice_context_id, send_context_id):
+                    before = state.services.runtime.resident_state(
+                        ContextId(context_id)
+                    )
+                    print(describe_context_progress(before))
+                    # An Inference before the action already returned None;
+                    # only the one reading the action finishes with True.
+                    completed = await wait_for_context_state(
+                        state,
+                        context_id=context_id,
+                        predicate=lambda snapshot: (
+                            (outcome := run_outcome(snapshot)).status
+                            is RunOutcomeStatus.RETURNED
+                            and outcome.output is True
                         )
-                        print(describe_context_progress(before))
-                        completed = await wait_for_context_state(
-                            state,
-                            context_id=context_id,
-                            predicate=lambda snapshot: snapshot.record.goal_outcome
-                            is not None
-                            or any(
-                                run.phase is RunPhase.FAILED for run in snapshot.runs
-                            ),
-                            what="the actual browser action's resumed goal to settle",
-                        )
-                        assert completed.record.goal_outcome is not None, (
-                            describe_context_progress(completed)
-                        )
-                        result = await completed_client.contexts.completion(
-                            SDKContextId(context_id)
-                        )
-                        assert isinstance(result, Success), result
-                        assert result.unwrap().status.value == "returned", result
-                        assert result.unwrap().output is True, result
+                        or _failed(snapshot),
+                        what="the actual browser action's inference to settle",
+                    )
+                    outcome = run_outcome(completed)
+                    assert outcome.status is RunOutcomeStatus.RETURNED, (
+                        describe_context_progress(completed)
+                    )
+                    assert outcome.output is True, outcome
 
     assert observation.closed_subscription_released
     assert observation.leader_handoff

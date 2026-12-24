@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { receiverExecution } from "./contextExecutionState";
-import type { DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
-const run = (run_id: string, phase: DashboardRunSummaryViewOutput["phase"], settled_at: number | null): DashboardRunSummaryViewOutput => ({ context_id: "owner", run_id, name: "Recorded execution", phase, admitted_at: 1, started_at: 1, settled_at, wait_reason: null, failure: null });
+import type { DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
+const run = (inference_id: string, phase: DashboardInferenceSummaryViewOutput["phase"], settled_at: number | null): DashboardInferenceSummaryViewOutput => ({ context_id: "owner", inference_id, name: "Recorded execution", phase, admitted_at: 1, started_at: 1, settled_at, wait_reason: null, failure: null });
 
 it.each(["waiting", "paused"] as const)("shows the latest recorded execution after an earlier %s stop", (phase) => {
   const historical = run("old", phase, 2);

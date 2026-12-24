@@ -40,8 +40,8 @@ class _Reads:
         self.requested_owners = []
         self.spans = ()
 
-    async def usage(self, *, context_id, run_id):
-        self.requested_owners.append((context_id, run_id))
+    async def usage(self, *, context_id, inference_id):
+        self.requested_owners.append((context_id, inference_id))
         return UsageView(summary=UsageSummaryView())
 
     async def current(self, context_id):
@@ -59,22 +59,24 @@ class _Reads:
     async def system_stats(self):
         raise AssertionError("A Context grant does not expose system statistics")
 
-    async def attention(self, *, context_id, run_id, limit):
+    async def attention(self, *, context_id, inference_id, limit):
         raise AssertionError("This query does not read attention")
 
-    async def traces(self, *, context_id, run_id, limit):
+    async def traces(self, *, context_id, inference_id, limit):
         raise AssertionError("This query does not read traces")
 
     async def trace_detail(self, trace_id):
         return self.spans
 
-    async def run_spans(self, *, context_id, run_id):
+    async def inference_spans(self, *, context_id, inference_id):
         raise AssertionError("This query does not read spans")
 
-    async def diagnostics(self, *, context_id, run_id):
+    async def diagnostics(self, *, context_id, inference_id):
         raise AssertionError("This query does not read diagnostics")
 
-    async def run_diagnostics(self, *, context_id, run_ids):
+    async def inference_diagnostics(
+        self, *, context_id, inference_ids, native_inferences=()
+    ):
         raise AssertionError("This query does not read Run diagnostics")
 
 
@@ -83,7 +85,7 @@ class _SystemPortResult(BaseModel):
 
     owner_id: str
     context_id: str | None
-    run_id: str | None
+    inference_id: str | None
 
 
 class _SystemPortProvider:
@@ -95,7 +97,9 @@ class _SystemPortProvider:
         return _SystemPortResult(
             owner_id=context.instance_key.owner_id,
             context_id=None if context.context_id is None else str(context.context_id),
-            run_id=None if context.run_id is None else str(context.run_id),
+            inference_id=None
+            if context.inference_id is None
+            else str(context.inference_id),
         )
 
 
@@ -144,7 +148,7 @@ def test_instance_system_bridge_call_has_no_synthetic_work_identity():
         async def require_context_access(self, context_id):
             raise AssertionError("Instance dispatch does not request Context access")
 
-        async def plugin_configuration(self, context_id, run_id):
+        async def plugin_configuration(self, context_id, inference_id):
             raise AssertionError(
                 "Instance dispatch does not read Context configuration"
             )
@@ -173,12 +177,12 @@ def test_instance_system_bridge_call_has_no_synthetic_work_identity():
     assert response.json() == {
         "owner_id": "system",
         "context_id": None,
-        "run_id": None,
+        "inference_id": None,
     }
     (invocation,) = provider.contexts
     assert invocation.instance_key == key
     assert invocation.context_id is None
-    assert invocation.run_id is None
+    assert invocation.inference_id is None
 
 
 @pytest.mark.parametrize("authenticated", (False, True))

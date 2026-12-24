@@ -27,7 +27,7 @@ async def _context(opened: NativeExternalRuns, key: str) -> ContextId:
         "/api/v1/contexts",
         headers={"Idempotency-Key": key},
         json={
-            "goal": "Keep resource integrity",
+            "instructions": "Keep resource integrity",
             "spec": {
                 "model_id": "model",
                 "mcp_servers": [],
@@ -114,7 +114,7 @@ def test_a_closed_metadata_record_is_not_a_valid_complete_context_state() -> Non
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Owned resources",
-        goal="Verify the owning current state",
+        instructions="Verify the owning current state",
     )
 
     with pytest.raises(ValidationError):

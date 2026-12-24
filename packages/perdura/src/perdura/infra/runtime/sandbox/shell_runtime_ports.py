@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from perdura.abi.execution.context import FilesystemDirectoryPort, StepKernelCtx
+from perdura.abi.execution.context import (
+    FilesystemDirectoryPort,
+    StepKernelCtx,
+)
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
 from perdura.abi.execution.network import (
     NetworkEgressPort,
@@ -346,7 +349,9 @@ class ManagedPackageCommands:
         operation_id: str,
     ) -> ShellResult:
         if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("The prepared package command belongs to another Run")
+            raise PermissionError(
+                "The prepared package command belongs to another execution"
+            )
         launcher = self.services.open_task_shell_process
         if launcher is None:
             raise ValueError("me.packages: the Run process boundary is unavailable")

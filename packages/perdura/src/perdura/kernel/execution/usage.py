@@ -1,24 +1,32 @@
-"""What a Job spent, projected out of its recorded operations.
+"""What a Context spent on provider calls, projected out of its records.
 
-The usage a Provider reported is recorded on the model.infer operation -- in
-its result when it succeeded, in its error when it failed, with the earlier
-calls of the same request beside it -- and the wall clock an operation took is
-stamped on the operation itself. Read projections can estimate missing costs
-from the recorded usage and current prices supplied by the caller. Every
-consumer — per-Run totals, prompt-cache diagnostics, per-Step ledgers and
-per-Task overviews — reads it through this projection so no two answers can
-disagree about what a Job consumed.
+Every provider call is counted: the ones that answered a request, the ones it
+made before and could not use, and the ones of a request that failed. They are
+recorded on the Inference turn, or on the model.infer operation of a retired
+Step, beside what the provider reported. `recorded_requests` is the one walk
+over them and `UsageTally` the one sum, so receipts, the usage view, the
+hourly usage file, the wake ledger and the export cannot disagree about what a
+Context consumed. A call whose provider reported nothing is counted as
+unmeasured and nothing is estimated for it. Missing costs of measured calls can
+be estimated from current prices the caller supplies.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Set
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from fractions import Fraction
 
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationRecord,
+)
+from perdura.abi.observability import (
+    FailedCallReason,
+    FailedCallReasonView,
+    FailedModelCallsView,
+    MeasuredCostView,
 )
 from perdura.abi.plugin.provider import (
     CostBasis,
@@ -29,25 +37,27 @@ from perdura.abi.plugin.provider import (
     UsageMetrics,
 )
 from perdura.abi.plugin.provider_pricing import estimate_usage_cost
-from perdura.abi.tool.results import ToolCallRecord
+from perdura.kernel.context.code_run_state import (
+    InferenceTurnRecord,
+    inference_turn_public_id,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.operation_history_index import (
-    characters_per_token_pair,
-    fold_characters_per_token,
-    inference_history,
     recorded_model_id,
 )
-from perdura.kernel.execution.step_decision import (
-    MODEL_INFER_SYSCALL,
-    StepCompletionShape,
-    classify_step_completion,
+from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
+from perdura.kernel.legacy import runs as legacy_runs
+from perdura.kernel.legacy import steps as legacy_steps
+from perdura.kernel.legacy.runs import run_by_id, run_position
+from perdura.kernel.legacy.steps import StepProjection
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    OccurredAt,
+    RunId,
+    StepId,
 )
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import ContextId, RunId, StepId
-from perdura.primitive.identity_span import (
-    IncrementalStateDiverged,
-    cross_check_incremental_state,
-)
+from pydantic import BaseModel, ConfigDict
 
 type ModelPriceLookup = Callable[[str], ProviderModelMetadata | None]
 
@@ -56,6 +66,23 @@ type ModelPriceLookup = Callable[[str], ProviderModelMetadata | None]
 class ModelPrices:
     by_id: Mapping[str, ProviderModelMetadata] = field(default_factory=dict)
     subscriptions: frozenset[str] = frozenset()
+
+
+class ModelCall(BaseModel):
+    """One provider call: what its provider reported and whether it failed.
+
+    A failed call did not give its request an answer. `reason` is the code it
+    was recorded with, None on a record written before codes were kept. An
+    answer the Runtime could not run is no failed call: the provider answered.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    model_id: str | None = None
+    # None when the provider reported nothing.
+    usage: UsageMetrics | None = None
+    failed: bool = False
+    reason: FailedCallReason | None = None
 
 
 @dataclass(frozen=True)
@@ -88,71 +115,40 @@ class InferenceUsageRecord:
     def usage(self) -> UsageMetrics:
         """Everything the provider measured for this request, across its calls."""
         return total_usage(
-            tuple(
-                usage
-                for usage in (
-                    self.attempt_usage,
-                    *(attempt.usage for attempt in self.prior_attempts),
-                )
-                if usage is not None
-            )
+            tuple(call.usage for call in self.calls if call.usage is not None)
         )
-
-    @property
-    def provider_calls(self) -> int:
-        """How many provider calls this request actually made."""
-        return len(self.prior_attempts) + int(self.settled_by_provider_call)
 
     @property
     def model_id(self) -> str | None:
         return recorded_model_id(self.operation)
 
-    def spend_usages(self, resolve_price: ModelPriceLookup) -> tuple[UsageMetrics, ...]:
-        """Read the cost evidence of each provider call, preserving retry costs."""
+    @property
+    def calls(self) -> tuple[ModelCall, ...]:
+        """Every provider call this request actually made, in order."""
         model_id = self.model_id
-        usages = tuple(attempt.usage for attempt in self.prior_attempts)
-        if self.settled_by_provider_call:
-            usages += (self.attempt_usage,)
-        return tuple(
-            price_recorded_usage(usage, model_id, resolve_price)
-            if usage is not None
-            else UsageMetrics()
-            for usage in usages
-        )
-
-
-def settled_inference_usage(
-    operation: OperationRecord, context_id: ContextId
-) -> UsageMetrics | None:
-    """The provider-measured usage of one settled `model.infer`, if it has any."""
-
-    if operation.request.name != MODEL_INFER_SYSCALL or operation.outcome is None:
-        return None
-    if operation.outcome is OperationOutcome.SUCCEEDED:
-        completion = _recorded_completion(operation, context_id)
-        return total_usage(
-            tuple(
-                usage
-                for usage in (
-                    completion.usage,
-                    *(attempt.usage for attempt in completion.prior_attempts),
-                )
-                if usage is not None
+        earlier = tuple(
+            ModelCall(
+                model_id=model_id,
+                usage=attempt.usage,
+                failed=True,
+                reason=attempt.code,
             )
+            for attempt in self.prior_attempts
         )
-    error = operation.error
-    if error is None:
-        return None
-    return total_usage(
-        tuple(
-            usage
-            for usage in (
-                error.usage,
-                *(attempt.usage for attempt in error.prior_attempts),
-            )
-            if usage is not None
+        if not self.settled_by_provider_call:
+            return earlier
+        error = self.operation.error
+        return (
+            *earlier,
+            ModelCall(
+                model_id=model_id,
+                usage=self.attempt_usage,
+                failed=self.completion is None,
+                reason=ProviderErrorCode(str(error.code))
+                if error is not None and str(error.code) in ProviderErrorCode
+                else None,
+            ),
         )
-    )
 
 
 def iter_inference_usage(
@@ -291,147 +287,399 @@ def total_usage(records: tuple[UsageMetrics, ...]) -> UsageMetrics:
     )
 
 
-def run_inference_usage(
-    state: ContextState,
-    context_id: ContextId,
-    run_id: RunId,
-) -> UsageMetrics:
-    """Sum every inference one Task recorded, over all of its Steps."""
-    return run_inference_totals(state, context_id, run_id).usage
+def turn_calls(turn: InferenceTurnRecord) -> tuple[ModelCall, ...]:
+    """Every provider call one Inference turn made, in order."""
+
+    failed = turn.failed_call_count
+    return tuple(
+        ModelCall(
+            model_id=turn.model_id,
+            usage=usage,
+            failed=index < failed,
+            reason=turn.failure_codes[index]
+            if index < len(turn.failure_codes)
+            else None,
+        )
+        for index, usage in enumerate(turn.usages)
+    )
 
 
 @dataclass(frozen=True)
-class InferenceTotals:
-    """Usage, provider-call count, and settled-step count for one grain.
+class RecordedRequest:
+    """The provider calls of one settled model request."""
 
-    ``run_inference_totals`` fills this for one Task: ``request_count`` is
-    every provider call that Task's settled inference requests actually made,
-    including calls that failed or were retried, and ``step_count`` is that
-    Task's settled Steps of every outcome. ``context_inference_totals`` fills the
-    same bag for every recorded inference and settled Step in the Job.
+    inference_id: InferenceAddress
+    completed_at: float
+    calls: tuple[ModelCall, ...]
+
+
+def recorded_requests(
+    state: ContextState, inference_id: InferenceAddress | None = None
+) -> Iterator[RecordedRequest]:
+    """Every settled model request of a Context, or of one Inference.
+
+    The requests of retired Steps come first, then the turns of Inferences,
+    then the requests that once named a Run.
     """
 
-    usage: UsageMetrics
-    request_count: int
-    step_count: int
-    deviation_counts: dict[str, int] = field(default_factory=dict)
-
-
-def _inference_totals(
-    records: tuple[InferenceUsageRecord, ...],
-    steps: tuple[StepProjection, ...],
-) -> InferenceTotals:
-    deviations: dict[str, int] = {}
-    for record in records:
-        causes = [
-            attempt.cause or attempt.code.value for attempt in record.prior_attempts
-        ]
-        if record.completion is not None:
-            shape = classify_step_completion(record.completion, mode=StepMode.NORMAL)
-            if shape is not StepCompletionShape.EXECUTE:
-                causes.append(shape.value)
-        elif record.operation.error is not None:
-            error = record.operation.error
-            shape = (
-                error.details.get("completion_shape")
-                if isinstance(error.details, dict)
-                else None
+    run_id = None if inference_id is None else RunId(str(inference_id))
+    for record in iter_inference_usage(state, state.record.context_id, run_id=run_id):
+        yield RecordedRequest(
+            InferenceAddress(str(record.run_id)), record.terminal_at, record.calls
+        )
+    turns = (
+        state.code_runs.turns
+        if inference_id is None
+        else state.code_runs.turns_of(inference_id)
+    )
+    for turn in turns:
+        yield RecordedRequest(
+            inference_turn_public_id(turn), float(turn.completed_at), turn_calls(turn)
+        )
+    for entry in legacy_runs.run_names(state):
+        if run_id is None or entry.run_id == run_id:
+            yield RecordedRequest(
+                InferenceAddress(str(entry.run_id)),
+                float(run_named_at(state, entry.run_id) or 0.0),
+                (ModelCall(model_id=entry.record.model_id, usage=entry.record.usage),),
             )
-            causes.append(shape if isinstance(shape, str) else str(error.code))
-        for cause in causes:
-            deviations[cause] = deviations.get(cause, 0) + 1
-    return InferenceTotals(
-        deviation_counts=deviations,
-        usage=total_usage(tuple(record.usage for record in records)),
-        request_count=sum(record.provider_calls for record in records),
-        step_count=sum(1 for step in steps if step.terminal is not None),
-    )
 
 
-def run_inference_totals(
-    state: ContextState,
-    context_id: ContextId,
-    run_id: RunId,
-) -> InferenceTotals:
-    """Read one Task's usage, provider calls, and settled Steps."""
-    return _inference_totals(
-        tuple(iter_inference_usage(state, context_id, run_id=run_id)),
-        state.steps_of(run_id),
-    )
+def run_named_at(state: ContextState, run_id: RunId) -> OccurredAt | None:
+    """When a named Run ended, or was admitted while it is open.
+
+    A recorded name keeps no clock of its own.
+    """
+
+    native = state.code_runs.admission_for_legacy_run(run_id)
+    if native is not None and native.lifecycle is not None:
+        return native.lifecycle.settled_at or native.admitted_at
+    run = run_by_id(state, run_id)
+    return run.settled_at or run.admitted_at
 
 
-def context_inference_totals(
-    state: ContextState,
-    context_id: ContextId,
-) -> InferenceTotals:
-    """Read the Job's usage, provider calls, and settled Steps."""
-    return _inference_totals(
-        tuple(iter_inference_usage(state, context_id)),
-        state.steps,
-    )
+_TOKEN_FIELDS = (
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "reasoning_tokens",
+)
+_NO_TOKENS = (0, 0, 0, 0, 0, 0)
+_ZERO = Fraction(0)
+
+
+class UsageGroup(BaseModel):
+    """What the calls of one sum share, so their total can still be priced."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    model_id: str | None = None
+    cost_basis: CostBasis = CostBasis.NONE
+    has_input: bool = False
+    has_output: bool = False
+    has_cached: bool = False
+    failed: bool = False
+    reason: FailedCallReason | None = None
+
+    @classmethod
+    def of(cls, call: ModelCall) -> UsageGroup:
+        usage = call.usage or UsageMetrics()
+        return cls.model_construct(
+            model_id=call.model_id,
+            cost_basis=usage.cost_basis,
+            has_input=usage.input_tokens is not None,
+            has_output=usage.output_tokens is not None,
+            has_cached=usage.cached_input_tokens is not None,
+            failed=call.failed,
+            reason=call.reason,
+        )
+
+    @property
+    def order(self) -> tuple[str, str, bool, bool, bool, bool, str]:
+        return (
+            self.model_id or "",
+            self.cost_basis.value,
+            self.has_input,
+            self.has_output,
+            self.has_cached,
+            self.failed,
+            self.reason or "",
+        )
+
+
+class UsageTotal(BaseModel):
+    """Exact sums of the calls in one group."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    group: UsageGroup = UsageGroup()
+    calls: int = 0
+    unmeasured: int = 0
+    cache_hits: int = 0
+    tokens: tuple[int, int, int, int, int, int] = _NO_TOKENS
+    # How many calls reported each token field; an unreported sum stays None.
+    reported: tuple[int, int, int, int, int, int] = _NO_TOKENS
+    cost: Fraction = _ZERO
+
+    def metrics(self) -> UsageMetrics:
+        values: dict[str, object] = {
+            name: total if count else None
+            for name, total, count in zip(
+                _TOKEN_FIELDS, self.tokens, self.reported, strict=True
+            )
+        }
+        return UsageMetrics.model_construct(
+            None,
+            **values,
+            total_cost=float(self.cost),
+            cost_basis=self.group.cost_basis,
+        )
+
+
+@dataclass
+class _UsageSums:
+    calls: int = 0
+    unmeasured: int = 0
+    cache_hits: int = 0
+    tokens: list[int] = field(default_factory=lambda: [0] * 6)
+    reported: list[int] = field(default_factory=lambda: [0] * 6)
+    cost: Fraction = _ZERO
 
 
 @dataclass(frozen=True)
 class JobSpend:
-    """What one Job spent: its tokens and one cost that states its basis.
+    """What some provider calls spent: tokens and one cost that states its basis.
 
-    `total_cost` is None exactly when `cost_basis` is NONE: some request
-    carried no price, so any sum would be a partial one.
+    `total_cost` is None exactly when `cost_basis` is NONE: some call has no
+    price, so any sum would be a partial one. `usage` holds the token sums and
+    the recorded cost while every priced call shares one basis.
     """
 
     usage: UsageMetrics
     total_cost: float | None
     cost_basis: CostBasis
     includes_subscription: bool = False
+    # Every provider call, the failed ones included.
+    model_calls: int = 0
+    unmeasured_calls: int = 0
+    cache_hits: int = 0
+    failed: FailedModelCallsView = field(default_factory=FailedModelCallsView)
+    # The cost without the calls that reported no usage.
+    measured_cost: MeasuredCostView = field(default_factory=MeasuredCostView)
 
 
-def job_spend(
-    state: ContextState,
-    context_id: ContextId,
-    *,
-    resolve_price: ModelPriceLookup = lambda _model_id: None,
-    subscriptions: Set[str] = frozenset(),
-) -> JobSpend:
-    """Sum every inference the Job recorded, and say what its cost rests on.
+@dataclass
+class UsageTally:
+    """Combine provider calls exactly, so any partition sums to one figure."""
 
-    Every request that reached a provider, and every Run naming inference,
-    must have a recorded cost or enough evidence to estimate it. A single
-    unpriced request makes the cost unknown. A total that includes an estimate
-    is an estimate. Requests that never reached a provider are skipped.
-    """
+    groups: dict[UsageGroup, _UsageSums] = field(default_factory=dict)
 
-    records = tuple(iter_inference_usage(state, context_id))
-    requests = tuple(
-        usage for record in records for usage in record.spend_usages(resolve_price)
-    ) + run_naming_spend_usages(state, resolve_price)
-    includes_subscription = any(
-        record.provider_calls and record.model_id in subscriptions for record in records
-    ) or run_naming_uses_subscription(state, subscriptions)
-    return summarize_spend(requests, includes_subscription=includes_subscription)
+    def _sums(self, group: UsageGroup) -> _UsageSums:
+        sums = self.groups.get(group)
+        if sums is None:
+            sums = self.groups[group] = _UsageSums()
+        return sums
+
+    def add_calls(self, calls: Iterable[ModelCall]) -> None:
+        for call in calls:
+            sums = self._sums(UsageGroup.of(call))
+            sums.calls += 1
+            usage = None if call.usage is None else call.usage.measured
+            if usage is None:
+                sums.unmeasured += 1
+                continue
+            sums.cache_hits += bool(usage.cached_input_tokens)
+            for index, name in enumerate(_TOKEN_FIELDS):
+                value = getattr(usage, name)
+                if value is not None:
+                    sums.tokens[index] += value
+                    sums.reported[index] += 1
+            if usage.total_cost:
+                sums.cost += Fraction(usage.total_cost)
+
+    def add_totals(self, totals: Iterable[UsageTotal], sign: int = 1) -> None:
+        for total in totals:
+            sums = self._sums(total.group)
+            sums.calls += sign * total.calls
+            sums.unmeasured += sign * total.unmeasured
+            sums.cache_hits += sign * total.cache_hits
+            for index in range(6):
+                sums.tokens[index] += sign * total.tokens[index]
+                sums.reported[index] += sign * total.reported[index]
+            if total.cost:
+                sums.cost += total.cost if sign > 0 else -total.cost
+
+    def totals(self) -> tuple[UsageTotal, ...]:
+        return tuple(
+            UsageTotal.model_construct(
+                group=group,
+                calls=sums.calls,
+                unmeasured=sums.unmeasured,
+                cache_hits=sums.cache_hits,
+                tokens=tuple(sums.tokens),
+                reported=tuple(sums.reported),
+                cost=sums.cost,
+            )
+            for group, sums in sorted(
+                self.groups.items(), key=lambda item: item[0].order
+            )
+            if sums.calls
+        )
+
+    def priced(
+        self, prices: ModelPrices
+    ) -> tuple[tuple[UsageTotal, UsageMetrics], ...]:
+        """Each group with its usage, estimating a missing cost where possible."""
+        return tuple(
+            (
+                total,
+                price_recorded_usage(
+                    total.metrics(), total.group.model_id, prices.by_id.get
+                ),
+            )
+            for total in self.totals()
+        )
+
+    def spend(self, prices: ModelPrices | None = None) -> JobSpend:
+        """Sum the calls. Without prices only recorded costs are stated.
+
+        The cost is known only when every call has one, and an estimate in it
+        makes it an estimate. Without any call nothing was measured, so it is
+        unknown, not zero.
+        """
+        prices = ModelPrices() if prices is None else prices
+        priced = self.priced(prices)
+        usages = tuple(usage for _, usage in priced)
+        total_cost, cost_basis = _known_cost(usages)
+        return JobSpend(
+            usage=total_usage(usages),
+            total_cost=total_cost,
+            cost_basis=cost_basis,
+            includes_subscription=total_cost is not None
+            and any(
+                total.group.model_id in prices.subscriptions for total, _ in priced
+            ),
+            model_calls=sum(total.calls for total, _ in priced),
+            unmeasured_calls=sum(total.unmeasured for total, _ in priced),
+            cache_hits=sum(total.cache_hits for total, _ in priced),
+            failed=_failed_calls(
+                tuple(entry for entry in priced if entry[0].group.failed)
+            ),
+            measured_cost=_measured_cost(priced, prices),
+        )
 
 
-def run_naming_uses_subscription(
-    state: ContextState, subscriptions: Set[str], *, run_id: RunId | None = None
-) -> bool:
-    return any(
-        entry.record.usage is not None
-        and entry.record.model_id in subscriptions
-        and (run_id is None or entry.run_id == run_id)
-        for entry in state.run_names
+def _known_cost(usages: tuple[UsageMetrics, ...]) -> tuple[float | None, CostBasis]:
+    """The sum of the costs when each part has one, and what it rests on."""
+
+    bases = {usage.cost_basis for usage in usages}
+    if not usages or CostBasis.NONE in bases:
+        return None, CostBasis.NONE
+    return (
+        sum(usage.total_cost for usage in usages),
+        CostBasis.ESTIMATED if CostBasis.ESTIMATED in bases else CostBasis.PRICE_TABLE,
     )
 
 
-def run_naming_spend_usages(
-    state: ContextState,
-    resolve_price: ModelPriceLookup,
-    *,
-    run_id: RunId | None = None,
-) -> tuple[UsageMetrics, ...]:
+def _measured_cost(
+    priced: tuple[tuple[UsageTotal, UsageMetrics], ...], prices: ModelPrices
+) -> MeasuredCostView:
+    measured = tuple(entry for entry in priced if entry[0].calls > entry[0].unmeasured)
+    total_cost, cost_basis = _known_cost(tuple(usage for _, usage in measured))
+    return MeasuredCostView(
+        total_cost=total_cost,
+        cost_basis=cost_basis,
+        includes_subscription=total_cost is not None
+        and any(total.group.model_id in prices.subscriptions for total, _ in measured),
+    )
+
+
+def _failed_calls(
+    failed: tuple[tuple[UsageTotal, UsageMetrics], ...],
+) -> FailedModelCallsView:
+    reasons: Counter[FailedCallReason | None] = Counter()
+    for total, _ in failed:
+        reasons[total.group.reason] += total.calls
+    usage = total_usage(tuple(usage for _, usage in failed))
+    # An unmeasured call has no cost to state; the view counts it instead.
+    total_cost, cost_basis = _known_cost(
+        tuple(usage for total, usage in failed if total.calls > total.unmeasured)
+    )
+    return FailedModelCallsView(
+        call_count=sum(total.calls for total, _ in failed),
+        unmeasured_call_count=sum(total.unmeasured for total, _ in failed),
+        input_tokens=usage.input_tokens or 0,
+        cached_input_tokens=usage.cached_input_tokens or 0,
+        cache_write_input_tokens=usage.cache_write_input_tokens or 0,
+        output_tokens=usage.output_tokens or 0,
+        total_cost=total_cost,
+        cost_basis=cost_basis,
+        by_reason=_reason_rows(reasons),
+    )
+
+
+def _reason_rows(
+    reasons: Counter[FailedCallReason | None],
+) -> tuple[FailedCallReasonView, ...]:
     return tuple(
-        price_recorded_usage(entry.record.usage, entry.record.model_id, resolve_price)
-        for entry in state.run_names
-        if entry.record.usage is not None and (run_id is None or entry.run_id == run_id)
+        FailedCallReasonView(reason=reason, call_count=count)
+        for reason, count in sorted(
+            reasons.items(), key=lambda item: (-item[1], item[0] or "")
+        )
     )
+
+
+def sum_failed_calls(views: Iterable[FailedModelCallsView]) -> FailedModelCallsView:
+    """Add failed parts that were already summed, such as the hours of a file."""
+
+    held = tuple(views)
+    reasons: Counter[FailedCallReason | None] = Counter()
+    for view in held:
+        for row in view.by_reason:
+            reasons[row.reason] += row.call_count
+    measured = tuple(
+        view for view in held if view.call_count > view.unmeasured_call_count
+    )
+    priced = bool(measured) and all(view.total_cost is not None for view in measured)
+    estimated = any(view.cost_basis is CostBasis.ESTIMATED for view in measured)
+    return FailedModelCallsView(
+        call_count=sum(view.call_count for view in held),
+        unmeasured_call_count=sum(view.unmeasured_call_count for view in held),
+        input_tokens=sum(view.input_tokens for view in held),
+        cached_input_tokens=sum(view.cached_input_tokens for view in held),
+        cache_write_input_tokens=sum(view.cache_write_input_tokens for view in held),
+        output_tokens=sum(view.output_tokens for view in held),
+        total_cost=sum(view.total_cost or 0.0 for view in measured) if priced else None,
+        cost_basis=CostBasis.NONE
+        if not priced
+        else CostBasis.ESTIMATED
+        if estimated
+        else CostBasis.PRICE_TABLE,
+        by_reason=_reason_rows(reasons),
+    )
+
+
+def spend_of(calls: Iterable[ModelCall], prices: ModelPrices | None = None) -> JobSpend:
+    tally = UsageTally()
+    tally.add_calls(calls)
+    return tally.spend(prices)
+
+
+def job_spend(state: ContextState, prices: ModelPrices | None = None) -> JobSpend:
+    """Sum every provider call the Context recorded."""
+
+    return spend_of(
+        (call for request in recorded_requests(state) for call in request.calls),
+        prices,
+    )
+
+
+def turn_duration_ms(turn: InferenceTurnRecord) -> int | None:
+    if turn.requested_at is None:
+        return None
+    return max(0, round((turn.completed_at - turn.requested_at) * 1000))
 
 
 def price_recorded_usage(
@@ -457,197 +705,6 @@ def price_recorded_usage(
             "cost_basis": estimate.cost_basis,
         }
     )
-
-
-def summarize_spend(
-    requests: tuple[UsageMetrics, ...], *, includes_subscription: bool = False
-) -> JobSpend:
-    """Sum cost only when every provider call is priced.
-
-    Without any call nothing was measured, so the cost is unknown, not zero.
-    """
-    tokens = total_usage(requests)
-    bases = {request.cost_basis for request in requests}
-    if not requests or CostBasis.NONE in bases:
-        return JobSpend(usage=tokens, total_cost=None, cost_basis=CostBasis.NONE)
-    return JobSpend(
-        usage=tokens,
-        total_cost=sum(request.total_cost for request in requests),
-        includes_subscription=includes_subscription,
-        cost_basis=(
-            CostBasis.ESTIMATED
-            if CostBasis.ESTIMATED in bases
-            else CostBasis.PRICE_TABLE
-        ),
-    )
-
-
-def most_recent_measured_input_tokens(
-    state: ContextState,
-    model_id: str,
-) -> int | None:
-    """The provider-reported ``input_tokens`` of the conversation's latest Step.
-
-    Reads the newest Step of the conversation whose inference recorded a
-    non-``None`` ``input_tokens``, through the Operation authority's own
-    decision lookup, and answers it only when `model_id` measured it: a
-    prompt measured by another model is no anchor for this one. ``None``
-    when no Step has recorded one yet, when a provider never reports usage,
-    or after a model change, which the compaction decision reads as "no
-    measured input available", never as zero
-    (``perdura-abi/src/perdura/abi/plugin/provider.py`` UsageMetrics docstring).
-    """
-
-    history = inference_history(state)
-    if history.readable:
-        measured = history.measured_input_tokens(model_id)
-        if cross_check_incremental_state():
-            _require_same_answer(
-                measured,
-                _walked_measured_input_tokens(state, model_id),
-                "most_recent_measured_input_tokens",
-            )
-        return measured
-    return _walked_measured_input_tokens(state, model_id)
-
-
-def _walked_measured_input_tokens(
-    state: ContextState,
-    model_id: str,
-) -> int | None:
-    """The whole-history walk the carried fold answers for, and its oracle."""
-
-    for step in reversed(state.steps):
-        operation = state.operations.decision_of(step.step_id)
-        if operation is None or operation.outcome is not OperationOutcome.SUCCEEDED:
-            continue
-        completion = ModelCompletion.model_validate(operation.succeeded_result.value)
-        if completion.usage.input_tokens is not None:
-            return (
-                completion.usage.input_tokens
-                if recorded_model_id(operation) == model_id
-                else None
-            )
-    return None
-
-
-def most_recent_step_context_overflow(state: ContextState) -> bool:
-    """Whether the conversation's latest Step failed on a provider CONTEXT_OVERFLOW.
-
-    Reads the same recorded decision operation ``most_recent_measured_input_tokens``
-    does, but for the failed case: ``RecordSyscallFailure`` persists the exact
-    ``SyscallError`` a rejected ``model.infer`` carried
-    (``perdura.app.recorded_step_decision``), whose ``code`` is the provider's own
-    ``ProviderErrorCode`` value when the failure came from a Provider rejection
-    (``perdura.infra.runtime.execution.step_decision_provider._provider_error``).
-    This is how a context-overflow rejection's classification reaches the
-    continuation builder without a new field on ``StepError``
-    (PROVIDER-OVERFLOW-002).
-    """
-
-    if not state.steps:
-        return False
-    latest_step = state.steps[-1]
-    operation = state.operations.decision_of(latest_step.step_id)
-    if operation is None or operation.outcome is not OperationOutcome.FAILED:
-        return False
-    error = operation.error
-    return error is not None and error.code == ProviderErrorCode.CONTEXT_OVERFLOW.value
-
-
-@dataclass(frozen=True)
-class CharactersPerTokenRatio:
-    """One characters-per-token figure, with its own provenance stated.
-
-    ``is_bootstrap`` distinguishes a Job that has recorded no usable pair yet
-    from one whose real ratio happens to equal the bootstrap constant, per
-    TOKEN-RATIO-002's requirement that the two cases be told apart by
-    provenance rather than by value.
-    """
-
-    value: float
-    is_bootstrap: bool
-
-
-# A conservative English-text average, used only until a Job has recorded its
-# own (provider, model) evidence. Not a claim about any one tokenizer.
-BOOTSTRAP_CHARACTERS_PER_TOKEN: float = 4.0
-
-
-def characters_per_token_ratio(
-    state: ContextState,
-    context_id: ContextId,
-    *,
-    model_id: str,
-) -> CharactersPerTokenRatio:
-    """The running characters-per-token ratio this Job has recorded for ``model_id``.
-
-    Folded as an exponential moving average over every recorded
-    (prompt characters, input_tokens) pair `iter_inference_usage` yields for an
-    inference that used this exact ``model_id``. A configured ``model_id``
-    already names exactly one provider (``ProviderModelConfig`` binds one
-    ``model_id`` to one provider), so ``model_id`` alone is the
-    ``(provider_name, model_name)`` identity this ratio is keyed by. Adds no
-    persisted partition: the fold is held beside the state value and carried
-    through each change (TOKEN-RATIO-001). Falls back to
-    `BOOTSTRAP_CHARACTERS_PER_TOKEN` when no such pair exists yet
-    (TOKEN-RATIO-002).
-    """
-
-    history = inference_history(state)
-    if not history.readable:
-        return _walked_characters_per_token_ratio(state, context_id, model_id=model_id)
-    ratio = history.ratio(model_id)
-    answer = (
-        CharactersPerTokenRatio(value=BOOTSTRAP_CHARACTERS_PER_TOKEN, is_bootstrap=True)
-        if ratio is None
-        else CharactersPerTokenRatio(value=ratio, is_bootstrap=False)
-    )
-    if cross_check_incremental_state():
-        _require_same_answer(
-            answer,
-            _walked_characters_per_token_ratio(state, context_id, model_id=model_id),
-            "characters_per_token_ratio",
-        )
-    return answer
-
-
-def _walked_characters_per_token_ratio(
-    state: ContextState,
-    context_id: ContextId,
-    *,
-    model_id: str,
-) -> CharactersPerTokenRatio:
-    """The whole-history walk the carried fold answers for, and its oracle."""
-
-    ratio: float | None = None
-    for record in iter_inference_usage(state, context_id):
-        if recorded_model_id(record.operation) != model_id:
-            continue
-        prompt = state.step_prompts.get(record.step_id)
-        # The call that settled the request measured this Step's prompt;
-        # earlier calls of the same request measured the same prompt again.
-        pair = characters_per_token_pair(
-            record.attempt_usage,
-            None if prompt is None else prompt.sizes.provider_messages.characters,
-        )
-        if pair is None:
-            continue
-        ratio = fold_characters_per_token(ratio, pair)
-    if ratio is None:
-        return CharactersPerTokenRatio(
-            value=BOOTSTRAP_CHARACTERS_PER_TOKEN,
-            is_bootstrap=True,
-        )
-    return CharactersPerTokenRatio(value=ratio, is_bootstrap=False)
-
-
-def _require_same_answer(carried: object, walked: object, reader: str) -> None:
-    if carried != walked:
-        raise IncrementalStateDiverged(
-            f"{reader}: the carried answer differs from the whole-history walk; "
-            f"carried={carried!r} walked={walked!r}"
-        )
 
 
 def operation_duration_ms(operation: OperationRecord) -> int | None:
@@ -677,16 +734,38 @@ def step_execution_ms(step: StepProjection) -> int | None:
     return round(execution.execution_ms)
 
 
-def run_compute_ms(state: ContextState, run_id: RunId) -> int | None:
-    """Return the wall clock one Task spent inferring and executing.
+def run_compute_ms(state: ContextState, run_id: InferenceAddress | RunId) -> int | None:
+    """Return the time one Task spent inferring and executing.
 
-    None means no Step of the Task measured anything. A Step that measured zero
-    contributes zero, so an all-zero Task answers 0 rather than None: zero is a
-    measurement and absence is not.
+    CodeRuns that ran side by side each count in full. None means nothing of
+    the Task measured anything, which differs from measuring zero.
     """
-    measured = tuple(
+    admission = state.code_runs.inference_for_public_id(run_id)
+    if admission is None:
+        turns = state.code_runs.turns_of(run_id)
+        records = state.code_runs.records_of(run_id)
+        historical_run_id = RunId(str(run_id))
+    else:
+        turns = state.code_runs.turns_for_inference(admission.origin.operation_id)
+        records = state.code_runs.records_for_inference(admission.origin.operation_id)
+        historical_run_id = admission.origin.run_id
+    native = (
+        *(turn_duration_ms(turn) for turn in turns),
+        *(
+            round((record.settled_at - record.started_at) * 1000)
+            for record in records
+            if record.started_at is not None and record.settled_at is not None
+        ),
+    )
+    historical_steps = (
+        ()
+        if historical_run_id is None
+        or (admission is not None and run_position(state, historical_run_id) is None)
+        else legacy_steps.steps_of(state, historical_run_id)
+    )
+    measured = tuple(duration for duration in native if duration is not None) + tuple(
         duration
-        for step in state.steps_of(run_id)
+        for step in historical_steps
         for duration in (
             step_inference_ms(state, step.step_id),
             step_execution_ms(step),
@@ -698,47 +777,30 @@ def run_compute_ms(state: ContextState, run_id: RunId) -> int | None:
     return sum(measured)
 
 
-def recorded_tool_calls(
-    state: ContextState,
-    *,
-    run_id: RunId | None = None,
-) -> tuple[ToolCallRecord, ...]:
-    """Every Tool call recorded by one Task's Steps, or by the whole Job."""
-    steps = state.steps if run_id is None else state.steps_of(run_id)
-    return tuple(
-        tool_call
-        for step in steps
-        for tool_call in (() if step.execution is None else step.execution.tool_calls)
-    )
-
-
 __all__ = [
-    "BOOTSTRAP_CHARACTERS_PER_TOKEN",
-    "CharactersPerTokenRatio",
-    "InferenceTotals",
     "InferenceUsageRecord",
     "JobSpend",
+    "ModelCall",
     "ModelPriceLookup",
     "ModelPrices",
     "RecordedInferenceCompletionInvalid",
-    "characters_per_token_ratio",
-    "context_inference_totals",
+    "RecordedRequest",
+    "UsageGroup",
+    "UsageTally",
+    "UsageTotal",
     "inference_usage_record",
     "iter_inference_usage",
     "job_spend",
-    "most_recent_measured_input_tokens",
-    "most_recent_step_context_overflow",
     "operation_duration_ms",
     "price_recorded_usage",
-    "recorded_tool_calls",
+    "recorded_requests",
     "run_compute_ms",
-    "run_inference_totals",
-    "run_inference_usage",
-    "run_naming_spend_usages",
-    "run_naming_uses_subscription",
-    "settled_inference_usage",
+    "run_named_at",
+    "spend_of",
     "step_execution_ms",
     "step_inference_ms",
-    "summarize_spend",
+    "sum_failed_calls",
     "total_usage",
+    "turn_calls",
+    "turn_duration_ms",
 ]

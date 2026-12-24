@@ -1,27 +1,13 @@
-"""Hold the actual current Run sources while selecting an Email CA file."""
+"""Hold the actual current sources while selecting an Email CA file."""
 
 from collections.abc import AsyncIterator
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from pathlib import Path
 
-from perdura.abi.execution.filesystem_identity import (
-    FilesystemIdentity,
-    FilesystemNamespace,
-)
-from perdura.abi.execution.sandbox import SandboxProfile
-from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.email import (
     AdmittedEmailCertificate,
     EmailExecutionOwner,
     PreparedEmailCertificate,
-)
-from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    FilesystemPermissionObject,
-    PermissionDeniedError,
-    PermissionLevel,
-    PermissionRequirement,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import (
@@ -36,15 +22,10 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
-from perdura.infra.runtime.filesystem_grant import grant_filesystem_route
-from perdura.infra.runtime.sandbox.filesystem_launch_lease import (
-    NativeFilesystemLaunchLease,
-)
-from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
-from perdura.kernel.context.filesystem_sources import FilesystemSourceRegistry
+from perdura.infra.runtime.host_file_read import authorized_host_file
 from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.run.runtime_projection import run_rebind_authority
-from returns.result import Success
+from perdura.kernel.legacy.run_rebind import run_rebind_authority
+from perdura.kernel.legacy.runs import run_by_id
 
 
 @dataclass(frozen=True)
@@ -62,122 +43,56 @@ class EmailCertificateAuthority:
     ) -> AsyncIterator[AdmittedEmailCertificate]:
         async with self.coordinator.hold():
             state = await self.contexts.snapshot(execution.context_id)
-            run = state.run(execution.run_id)
-            projection = await self.filesystems.projection_held(run)
             policy = await self.configurations.runtime_file_policy(state)
-            authority = run_rebind_authority(state, run, file_policy=policy)
             root = self.directories.instance_root
-            compiled = self.profile(
-                activation=RunActivation(**authority.model_dump()),
+            runtime_root = context_runtime_root(root, execution.context_id)
+            environment_root = context_environment_root(root, execution.context_id)
+            media_inputs_root = context_media_inputs_root(root, execution.context_id)
+            if execution.run_id is None:
+                # Code reads it under the Context's files as they are now.
+                configuration = await self.configurations.configuration_for_held(state)
+                projection = self.filesystems.context_projection_held(configuration)
+                compiled = self.profile.compile_for_owner(
+                    policy=policy,
+                    configuration=configuration,
+                    projection=projection,
+                    runtime_root=runtime_root,
+                    environment_root=environment_root,
+                    media_inputs_root=media_inputs_root,
+                    constructor_private_tmp=False,
+                    runtime_ipc_root=None,
+                    isolation_released=False,
+                    publication_only=False,
+                    constructs_process_home=False,
+                )
+            else:
+                run = await self.configurations.run_with_configuration(
+                    run_by_id(state, execution.run_id)
+                )
+                projection = await self.filesystems.projection_held(run)
+                authority = run_rebind_authority(state, run, file_policy=policy)
+                compiled = self.profile(
+                    activation=RunActivation(**authority.model_dump()),
+                    projection=projection,
+                    runtime_root=runtime_root,
+                    environment_root=environment_root,
+                    media_inputs_root=media_inputs_root,
+                    constructor_private_tmp=False,
+                )
+            with authorized_host_file(
+                path,
+                purpose="email-ca-sources",
+                replaced="Email CA constructor source is no longer available",
+                policy=policy,
                 projection=projection,
-                runtime_root=context_runtime_root(root, execution.context_id),
-                environment_root=context_environment_root(root, execution.context_id),
-                media_inputs_root=context_media_inputs_root(root, execution.context_id),
-                constructor_private_tmp=False,
-            )
-            constructed_roots = {
-                item.resolve()
-                for item in (
+                compiled=compiled,
+                constructor_roots=(
                     context_runtime_root(root, execution.context_id),
                     context_environment_root(root, execution.context_id),
                     context_media_inputs_root(root, execution.context_id),
-                )
-            }
-            # Only physical constructor roots belong here. Process-home and
-            # temporary overlay placements are not Host-origin source proof.
-            declared_sources = FilesystemSourceRegistry(
-                instance_id=policy.instance_id,
-                bindings=(
-                    *projection.source_bindings(
-                        policy.instance_id, resolve=Path.resolve
-                    ),
-                    *(
-                        binding
-                        for binding in compiled.sources.bindings
-                        if binding.native_root in constructed_roots
-                        and binding.identity.namespace is FilesystemNamespace.TASK
-                    ),
                 ),
-            )
-
-            sources = FilesystemSourceRegistry(
-                instance_id=policy.instance_id,
-                bindings=tuple(
-                    binding
-                    for binding in declared_sources.bindings
-                    if binding.native_root.is_dir()
-                ),
-            )
-
-            def veto(
-                identity: FilesystemIdentity, extent: FilesystemObjectExtent
-            ) -> None:
-                requirement = PermissionRequirement(
-                    object=FilesystemPermissionObject(
-                        instance_id=identity.instance_id,
-                        namespace=identity.namespace,
-                        owner_context_id=identity.owner_context_id,
-                        path=identity.path,
-                        extent=extent,
-                    ),
-                    level=PermissionLevel.READ,
-                )
-                decision = policy.resolve((requirement,))
-                if decision.denied:
-                    raise PermissionDeniedError(
-                        decision.denied,
-                        writable_roots_only=decision.writable_roots_only,
-                        refusal=decision.refusal,
-                    )
-
-            veto(
-                declared_sources.object_at(Path(path)).identity,
-                FilesystemObjectExtent.EXACT,
-            )
-            with ExitStack() as stack:
-                lease = NativeFilesystemLaunchLease.acquire(
-                    sources=sources,
-                    bindings=(),
-                    profile=SandboxProfile(profile_id="email-ca-sources"),
-                    process_home_lease=None,
-                    constructor_private_tmp=False,
-                )
-                stack.callback(lease.close)
-                resources = HostFilesystemResources(
-                    None,
-                    instance_id=policy.instance_id,
-                    origin_intents=lease.intents,
-                    storage_profile=compiled.profile,
-                )
-                stack.callback(resources.close)
-                target = resources.prepare_host_target(path, proposal_veto=veto)
-                stack.callback(target.close)
-                granted = grant_filesystem_route(
-                    policy,
-                    target,
-                    required_access=FileAccess.READ_ONLY,
-                    extent=FilesystemObjectExtent.EXACT,
-                    ownership=(),
-                    revision=self.configurations.permission_revision(
-                        execution.context_id
-                    ),
-                    approved_earlier=True,
-                )
-                if not isinstance(granted, Success):
-                    refusal = granted.failure()
-                    raise PermissionError(refusal.sentence) from refusal.denial
-                grant = granted.unwrap()
-                stack.callback(grant.lease.end)
-                route = grant.route
-                if (
-                    target.identity
-                    != declared_sources.object_at(Path(target.canonical_path)).identity
-                    or route.requested_identity
-                    != declared_sources.object_at(Path(path)).identity
-                ):
-                    raise PermissionError(
-                        "Email CA constructor source is no longer available"
-                    )
+                revision=self.configurations.permission_revision(execution.context_id),
+            ) as (target, route):
                 yield AdmittedEmailCertificate(
                     PreparedEmailCertificate(path, target, route.observation), route
                 )

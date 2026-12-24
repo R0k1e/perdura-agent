@@ -37,24 +37,27 @@ from perdura.contracts.public.context_creation import (
 from perdura.primitive.identities import ContextId, ModelId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreated,
     IdempotencyKey,
-)
-from perdura.sdk import (
-    ContextId as SdkContextId,
 )
 from pydantic import TypeAdapter
 from returns.result import Success
 
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
+from helpers.execution_path import NoNativeEquivalent
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_state,
     read_test_context_steps,
     read_test_contextdir_file,
     test_operator_http,
 )
 from helpers.queued_inference import (
+    NATIVE_REPORT_FILE_NAME,
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
     ScriptedTurn,
@@ -177,7 +180,7 @@ async def create_agent_context(
             approval=approval,
         )
         created = await client.contexts.create(
-            ServerContextCreateRequest(goal=task, spec=spec),
+            ServerContextCreateRequest(instructions=task, spec=spec),
             idempotency_key=IdempotencyKey(idempotency_key or f"run:{task}"),
         )
         assert isinstance(created, Success), created
@@ -214,8 +217,8 @@ async def execute_agent_program(
     inference: QueuedInferenceServer | None = None,
     configure_created: Callable[[ContextCreated], Awaitable[None]] | None = None,
     operator: httpx.AsyncClient | None = None,
-) -> ContextCompletionReport:
-    """Create one Context and read its public work-completion report.
+) -> RunOutcome:
+    """Create one Context and read how its work ended.
 
     ``sandbox`` is this run's filesystem boundary. full-access does not select
     non-interactive and does not install an all-object grant.
@@ -230,18 +233,12 @@ async def execute_agent_program(
         configure_created=configure_created,
         operator=operator,
     )
-    completed = await wait_for_context_completion(
-        client, SdkContextId(created.context_id)
-    )
-    assert isinstance(completed, Success), completed
-    report = completed.unwrap()
-    if (
-        report.execution_status.value not in {"idle", "waiting"}
-        or report.execution_error is not None
-    ):
+    report = (await wait_for_context_completion(client, created.context_id)).unwrap()
+    if report.status is RunOutcomeStatus.FAILED or report.state.record.paused:
         raise AssertionError(
             f"execute_agent_program: task={task!r} Context work failed; context_id={report.context_id} "
-            f"status={report.execution_status.value} error={report.execution_error!r}"
+            f"status={report.status.value} origin={report.failure_origin} "
+            f"error={report.error!r}"
         )
     return report
 
@@ -267,12 +264,12 @@ async def scripted_agent_host(
 
 async def tool_call_outcomes(
     store_root: Path,
-    result: ContextCompletionReport,
-) -> frozenset[tuple[str, str]]:
+    result: RunOutcome,
+) -> frozenset[tuple[str, str | None]]:
     """Project durable (tool name, status) pairs recorded by one Context."""
     steps = await read_test_context_steps(store_root, ContextId(result.context_id))
     return frozenset(
-        (tool.name, tool.status) for step in steps for tool in step.tool_calls
+        (tool.name, tool.outcome) for step in steps for tool in step.tool_calls
     )
 
 
@@ -334,22 +331,36 @@ async def read_written_json_object(
     context: str,
     step_index: int | None = None,
 ) -> JsonObject:
-    """Read the JSON object a Step wrote with `written_report_return`.
-
-    The Context's last Step by default, named by its number in the conversation.
-    The file is read through the public files API of a Host on the store.
-    """
-    if step_index is None:
-        steps = await read_test_context_steps(store_root, context_id)
-        index = int(steps[-1].step_seq)
-    else:
-        index = step_index
-    name = step_report_file_name(index)
+    """Read a live CodeRun report or an explicitly named retained Step report."""
+    name = NATIVE_REPORT_FILE_NAME
+    report = "the latest CodeRun"
+    if step_index is not None:
+        state = await read_test_context_state(store_root, context_id)
+        if not any(int(step.seq) == step_index for step in state.steps):
+            raise NoNativeEquivalent(
+                f"The report of Step {step_index}",
+                instead="only the latest CodeRun report is kept; read it without a number",
+            )
+        name = step_report_file_name(step_index)
+        report = f"retained Step {step_index}"
     try:
         content = await read_test_contextdir_file(store_root, context_id, name)
     except httpx.HTTPStatusError as error:
+        try:
+            state = await read_test_context_state(store_root, context_id)
+        except LookupError:
+            how = "its CodeRuns are not readable here"
+        else:
+            how = (
+                "; ".join(
+                    f"a CodeRun ended {ended.outcome.value}: {ended.traceback}"
+                    for ended in state.code_runs.settled
+                )
+                or "no CodeRun ended"
+            )
         raise AssertionError(
-            f"{context}: Step {index} wrote no report file {name!r}; "
+            f"{context}: {report} "
+            f"wrote no report file {name!r}; {how}; "
             f"status={error.response.status_code} response={error.response.text}"
         ) from error
     try:

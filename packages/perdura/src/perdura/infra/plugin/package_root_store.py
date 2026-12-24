@@ -37,6 +37,7 @@ from perdura.infra.runtime.instance_cache import (
     EntryVerifier,
     InstanceCache,
 )
+from perdura.kernel.core_plugins import CORE_PLUGINS
 from perdura.primitive.identities import PluginContentDigest, PluginName, PluginVersion
 
 PLUGIN_PACKAGES_AREA = "plugin-packages"
@@ -75,7 +76,10 @@ class PluginPackageRootStore:
         trusted_builtin: bool = False,
         workspace_authored: bool = False,
     ) -> tuple[PluginDeclarationDocument, PluginModulePackage]:
-        """Read or admit declarations while holding their source for this call."""
+        """Read or admit declarations while holding their source for this call.
+
+        A core Builtin's document is the shipped one and is never admitted.
+        """
 
         contents = read_plugin_package_contents(
             package.content, expected_digest=package.content_digest
@@ -97,6 +101,11 @@ class PluginPackageRootStore:
             )
             if app is not None:
                 return app, module_package
+            if trusted_builtin and package.manifest.name in CORE_PLUGINS:
+                return (
+                    self.declarations.shipped_declarations(package.content_digest),
+                    module_package,
+                )
             result = self.declarations.validate_declarations(
                 ValidationTarget(plugin_dir=root, available_plugins=available_plugins),
                 content_digest=package.content_digest,

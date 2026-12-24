@@ -1,5 +1,6 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { hasContextDetailOverlay } from "@/app/contextTarget";
 import { resolveProductUpdateDisplay } from "@/app/productUpdateDisplay";
 import { resolveBuiltinCenterPage } from "@/app/centerPages";
 import { DesktopRuntimeGate } from "@/app/DesktopRuntimeGate";
@@ -38,6 +39,7 @@ function WorkspaceShell() {
   const updateNoticeSent = useRef(false);
   const updateQuery = useProductUpdateSummary();
   const [hydrated, setHydrated] = useState(false);
+  const showingDetail = snapshot.preview !== null || hasContextDetailOverlay(snapshot.contextTarget, snapshot.contextFocus);
 
   useEffect(() => {
     const restore = () => {
@@ -59,10 +61,10 @@ function WorkspaceShell() {
   useEffect(() => { void page.preload(); }, [page]);
   useEffect(() => {
     const display = resolveProductUpdateDisplay(updateQuery.data);
-    if (updateNoticeSent.current || display?.startupNotice === null || display === null) return;
+    if (!hydrated || showingDetail || updateNoticeSent.current || display?.startupNotice === null || display === null) return;
     updateNoticeSent.current = true;
     pushNotice(display.startupNotice, "info");
-  }, [updateQuery.data, pushNotice]);
+  }, [hydrated, showingDetail, updateQuery.data, pushNotice]);
 
   return <>
     <NativeInteractionNotificationConnections />

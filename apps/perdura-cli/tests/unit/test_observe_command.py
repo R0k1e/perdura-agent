@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,26 +31,24 @@ from perdura.abi.runtime_diagnostics import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import BoundaryProblem, NotFoundBoundaryError
 from perdura.app.diagnostics_queries import DiagnosticsQueries
-from perdura.cli.commands.observe import (
+from perdura.cli.composition import observe_commands
+from perdura.cli.composition.observe_commands import (
     context_command,
     observe_app,
     trace_command,
     usage_command,
 )
-from perdura.cli.context import (
-    CliCompositionReference,
-    CliDependencies,
-    CliProviderDependencies,
-)
+from perdura.cli.context import CliDependencies, CliProviderDependencies
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
     InstanceLockHolder,
     instance_lock_path,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.infra.telemetry.trace_store import KernelTraceStore
+from perdura.infra.telemetry.runtime_diagnostics import (
+    RuntimeDiagnosticFileStore,
+    resolve_runtime_diagnostic_file_path,
+)
 from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
@@ -72,11 +69,11 @@ from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
     RunId,
-    StepId,
 )
 from returns.result import Failure
 from typer.testing import CliRunner
@@ -107,7 +104,7 @@ async def _commit_recorded_context_directory(
                             layer=AgentRole.PERSONAL,
                             operation_id=OperationId("personal-provision"),
                             title="Personal",
-                            goal="",
+                            instructions="",
                             initial_responsible=responsible_descriptor(parent),
                             initial_declarations=ContextDeclarations(),
                             parent_endpoint=None,
@@ -143,7 +140,7 @@ async def _commit_recorded_context_directory(
                         else AgentRole.WORKSPACE,
                         operation_id=OperationId("provision"),
                         title="Recorded Context",
-                        goal="",
+                        instructions="",
                         initial_responsible=responsible_descriptor(context_id),
                         initial_declarations=ContextDeclarations(),
                         parent_endpoint=responsible_descriptor(parent)
@@ -256,15 +253,9 @@ def test_recorded_observe_reads_while_execution_instance_is_owned(tmp_path, caps
     )
     anyio.run(_commit_recorded_context_directory, root, ContextProvisioningPhase.READY)
 
-    async def initialize_instance():
-        traces = KernelTraceStore(resolve_trace_database_path(root))
-        await traces.open()
-        await traces.close()
-
-    anyio.run(initialize_instance)
-    database = resolve_trace_database_path(root)
+    diagnostic_file = resolve_runtime_diagnostic_file_path(root)
     with closing(
-        SQLiteRuntimeDiagnosticStore(database, retention_max_records=10)
+        RuntimeDiagnosticFileStore(diagnostic_file, retention_max_records=10)
     ) as diagnostics:
         diagnostics.publish(
             RuntimeDiagnosticDraft(
@@ -273,19 +264,13 @@ def test_recorded_observe_reads_while_execution_instance_is_owned(tmp_path, caps
                 occurred_at=1,
                 summary="Recorded retry",
                 context_id=ContextId("recorded-context"),
-                run_id=RunId("recorded-run"),
+                inference_id=InferenceAddress("recorded-run"),
             )
         )
-    with (
-        InstanceLock(
-            path=instance_lock_path(root),
-            holder=InstanceLockHolder(
-                pid=os.getpid(), started_at=1, runtime_id="resident"
-            ),
-        ),
-        closing(sqlite3.connect(database)) as telemetry_writer,
+    with InstanceLock(
+        path=instance_lock_path(root),
+        holder=InstanceLockHolder(pid=os.getpid(), started_at=1, runtime_id="resident"),
     ):
-        telemetry_writer.execute("BEGIN IMMEDIATE")
         for command in ("usage", "context", "trace"):
             selector = ["--trace-id", "missing"] if command == "trace" else []
             assert (
@@ -306,7 +291,7 @@ def test_recorded_observe_reads_while_execution_instance_is_owned(tmp_path, caps
             if command == "context":
                 assert payload["context_id"] == "recorded-context"
             elif command == "usage":
-                assert payload["summary"]["step_count"] == 0
+                assert payload["summary"]["model_call_count"] == 0
             else:
                 assert payload == []
 
@@ -352,7 +337,7 @@ class Reads(LongContextObservabilityReads):
                 occurred_at=1,
                 summary="Inference retry",
                 context_id=LONG_CONTEXT_ID,
-                step_id=StepId("run-0:step-0"),
+                code_run_id="run-0:step-0",
                 provider="anthropic",
                 attempt=1,
                 delay_ms=1000,
@@ -360,14 +345,14 @@ class Reads(LongContextObservabilityReads):
         )
 
     async def usage(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
-        if context_id != LONG_CONTEXT_ID or run_id is not None:
+        if context_id != LONG_CONTEXT_ID or inference_id is not None:
             raise LookupError("Unknown usage owner")
         return UsageView(
             summary=UsageSummaryView(
-                step_count=1,
-                realized_hit_step_count=1,
+                model_call_count=1,
+                cache_hit_count=1,
                 total_input_tokens=1000,
                 total_cached_input_tokens=400,
                 total_uncached_input_tokens=600,
@@ -401,7 +386,9 @@ async def test_context_matches_the_direct_native_provider_totals() -> None:
     )
     direct = await services.provider.context_summary(LONG_CONTEXT_ID)
     assert result.usage.model_dump(mode="json") == direct.usage.model_dump(mode="json")
-    assert result.tools.model_dump(mode="json") == direct.tools.model_dump(mode="json")
+    assert result.operations.model_dump(mode="json") == direct.operations.model_dump(
+        mode="json"
+    )
 
 
 async def test_usage_preserves_the_provider_summary() -> None:
@@ -412,8 +399,8 @@ async def test_usage_preserves_the_provider_summary() -> None:
     )
     assert result.summary.model_dump(mode="json") == UsageView(
         summary=UsageSummaryView(
-            step_count=1,
-            realized_hit_step_count=1,
+            model_call_count=1,
+            cache_hit_count=1,
             total_input_tokens=1000,
             total_cached_input_tokens=400,
             total_uncached_input_tokens=600,
@@ -432,18 +419,6 @@ def _context_payload() -> JsonObject:
 _TEST_INSTANCE_ROOT = Path("/tmp/perdura-observe-test-instance")
 
 
-class _RecordedCompositions:
-    def __init__(self, scope):
-        self.scope = scope
-
-    def resolve[Composition](
-        self, reference: CliCompositionReference[Composition]
-    ) -> Composition:
-        if isinstance(self.scope, reference.interface):
-            return self.scope
-        raise AssertionError(f"Unexpected composition {reference}")
-
-
 class _UnusedApplicationFactory:
     def open(self, **kwargs):
         raise AssertionError("Recorded observation opened the execution Host")
@@ -452,7 +427,10 @@ class _UnusedApplicationFactory:
         raise AssertionError("Recorded observation opened the settings writer")
 
 
-def _cli_dependencies(factory: _RecordedServicesScope) -> CliDependencies:
+def _cli_dependencies(
+    monkeypatch: pytest.MonkeyPatch, factory: _RecordedServicesScope
+) -> CliDependencies:
+    monkeypatch.setattr(observe_commands, "open_recorded_diagnostics", factory)
     return CliDependencies(
         build_provider_dependencies=_unused_provider_dependencies,
         application_factory=_UnusedApplicationFactory(),
@@ -460,7 +438,6 @@ def _cli_dependencies(factory: _RecordedServicesScope) -> CliDependencies:
         instance_explicit=False,
         remote_client_factory=_UnusedRemoteClientFactory(),
         backend_server_state=build_local_only_backend_server_state(),
-        compositions=_RecordedCompositions(factory),
     )
 
 
@@ -490,10 +467,12 @@ class _RecordedServicesScope:
 
 
 @pytest.mark.asyncio
-async def test_open_and_dispatch_returns_the_recorded_context_view(capsys) -> None:
+async def test_open_and_dispatch_returns_the_recorded_context_view(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     services = _services()
     factory = _RecordedServicesScope(services)
-    dependencies = _cli_dependencies(factory)
+    dependencies = _cli_dependencies(monkeypatch, factory)
 
     exit_code = await anyio.to_thread.run_sync(
         lambda: context_command(
@@ -505,6 +484,7 @@ async def test_open_and_dispatch_returns_the_recorded_context_view(capsys) -> No
 
 
 def test_run_observability_query_prints_only_the_json_result_to_stdout(
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """`cli_output_contract`: stdout carries exactly one JSON result; no
@@ -512,7 +492,7 @@ def test_run_observability_query_prints_only_the_json_result_to_stdout(
 
     services = _services()
     factory = _RecordedServicesScope(services)
-    dependencies = _cli_dependencies(factory)
+    dependencies = _cli_dependencies(monkeypatch, factory)
 
     exit_code = context_command(
         _RootContext(dependencies), context_id=str(LONG_CONTEXT_ID)
@@ -526,6 +506,7 @@ def test_run_observability_query_prints_only_the_json_result_to_stdout(
 
 
 def test_run_observability_query_reports_failure_on_stderr_with_empty_stdout(
+    monkeypatch: pytest.MonkeyPatch,
     capsys,
 ) -> None:
     services = _services()
@@ -536,7 +517,7 @@ def test_run_observability_query_reports_failure_on_stderr_with_empty_stdout(
         )
     )
     dependencies = _cli_dependencies(
-        _RecordedServicesScope(Services(diagnostics, services.provider))
+        monkeypatch, _RecordedServicesScope(Services(diagnostics, services.provider))
     )
     exit_code = context_command(
         _RootContext(dependencies), context_id=str(LONG_CONTEXT_ID)
@@ -558,10 +539,11 @@ class _RootContext:
 
 
 def test_context_command_reads_the_context_totals(
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = _services()
-    dependencies = _cli_dependencies(_RecordedServicesScope(services))
+    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
 
     exit_code = context_command(
         _RootContext(dependencies),
@@ -574,10 +556,11 @@ def test_context_command_reads_the_context_totals(
 
 
 def test_usage_command_reads_the_context_totals(
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = _services()
-    dependencies = _cli_dependencies(_RecordedServicesScope(services))
+    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
 
     exit_code = usage_command(
         _RootContext(dependencies),
@@ -591,10 +574,11 @@ def test_usage_command_reads_the_context_totals(
 
 
 def test_trace_command_wires_trace_id_into_the_query(
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = _services()
-    dependencies = _cli_dependencies(_RecordedServicesScope(services))
+    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(services))
 
     exit_code = trace_command(
         _RootContext(dependencies),
@@ -606,12 +590,15 @@ def test_trace_command_wires_trace_id_into_the_query(
     printed = json.loads(capsys.readouterr().out)
     assert len(printed) == 1
     assert printed[0]["trace_id"] == "trace-recorded"
+    # A span an execution recorded as a Step reads as the CodeRun it was.
+    assert printed[0]["name"] == "code_run"
+    assert printed[0]["code_run_id"] == "step-0"
 
 
-def test_observe_cli_projects_context_usage_and_trace_without_execution_selectors() -> (
-    None
-):
-    dependencies = _cli_dependencies(_RecordedServicesScope(_services()))
+def test_observe_cli_projects_context_usage_and_trace_without_execution_selectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dependencies = _cli_dependencies(monkeypatch, _RecordedServicesScope(_services()))
     runner = CliRunner()
     for command, selection in (
         ("context", []),

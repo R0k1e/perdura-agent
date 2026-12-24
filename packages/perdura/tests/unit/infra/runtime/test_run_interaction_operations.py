@@ -1,6 +1,7 @@
 """Native interaction request admission normalizes user input at its boundary."""
 
 import pytest
+from helpers.communication_state import with_messages
 from helpers.long_context_history import long_context
 from helpers.native_run_communication import families, prepared_interaction
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
@@ -40,7 +41,8 @@ from perdura.kernel.communication.interaction_commands import (
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -84,7 +86,7 @@ async def test_confirmation_is_posted_with_exact_owner_and_answered_at_mint(
     tmp_path,
 ) -> None:
     context, _, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     settings = run.configuration.settings.model_copy(
         update={"interaction_mode": RunInteractionMode.NON_INTERACTIVE}
     )
@@ -139,9 +141,7 @@ async def test_interaction_refuses_another_context_even_in_shared_channel(
         }
     )
     context.state = context.state.model_copy(
-        update={
-            "communication": communication.model_copy(update={"messages": (alien,)})
-        }
+        update={"communication": with_messages(communication, (alien,))}
     )
     with pytest.raises(InteractionHandleError):
         await prepared_interaction(interactions, InteractionOperation.GET, posted)
@@ -174,7 +174,7 @@ async def test_unanswered_interaction_remains_pending_when_requesting_run_settle
         }
     )
     context.state = context.state.with_execution(
-        context.state.run(context.run_id).model_copy(update={"phase": phase}),
+        run_by_id(context.state, context.run_id).model_copy(update={"phase": phase}),
         step=current_step,
     )
     lifecycle = await prepared_interaction(
@@ -185,7 +185,7 @@ async def test_unanswered_interaction_remains_pending_when_requesting_run_settle
 
 async def test_noninteractive_choice_still_requires_an_actual_user_answer(tmp_path):
     context, _, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={
@@ -426,7 +426,7 @@ def _missing_requirement(path: str = "/srv/external-target.txt"):
 def _remember_allow_once(context, request_id, grants):
     card = next(
         message
-        for message in context.state.communication.messages
+        for message in context.state.communication.all_messages()
         if message.message_id == request_id
         and isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
@@ -476,7 +476,7 @@ async def test_missing_authority_fails_immediately_and_reuses_one_pending_reques
     context, _, interactions = families(tmp_path)
     before = tuple(
         message.message_id
-        for message in context.state.communication.messages
+        for message in context.state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
     )
     first = await _missing(interactions)
@@ -487,7 +487,7 @@ async def test_missing_authority_fails_immediately_and_reuses_one_pending_reques
         sum(
             isinstance(message.content, InteractionRequestContent)
             and message.message_id not in before
-            for message in context.state.communication.messages
+            for message in context.state.communication.all_messages()
         )
         == 1
     )
@@ -507,8 +507,8 @@ async def test_one_uncovered_vector_has_one_card_and_one_answer_grants_each_targ
     assert len(set(refused.value.request_message_ids)) == 1
     request_id = refused.value.request_message_ids[0]
     await _approval_answer(context, request_id, ApprovalDecision.APPROVE)
-    grants = GoalApprovalGrants()
-    with bind_allow_once_goal(
+    grants = HostApprovalGrants()
+    with bind_approval_grants(
         grants, str(context.context_id), context.state.record.permission_goal_epoch
     ):
         _remember_allow_once(context, request_id, grants)
@@ -519,7 +519,7 @@ async def test_one_uncovered_vector_has_one_card_and_one_answer_grants_each_targ
         assert context.state.record.declarations.permissions.rules == ()
         cards = [
             message
-            for message in context.state.communication.messages
+            for message in context.state.communication.all_messages()
             if isinstance(message.content, InteractionRequestContent)
             and isinstance(message.content.request, ApprovalRequest)
         ]
@@ -542,7 +542,7 @@ async def test_overlapping_vectors_reuse_pending_pairs_without_duplicate_cards(
     assert refused.value.request_message_ids[1] != retained
     cards = [
         message.content.request
-        for message in context.state.communication.messages
+        for message in context.state.communication.all_messages()
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
@@ -567,7 +567,7 @@ async def test_overlapping_vectors_reuse_pending_pairs_without_duplicate_cards(
 
 async def test_never_refuses_without_a_pending_approval(tmp_path):
     context, _, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={
@@ -584,14 +584,14 @@ async def test_never_refuses_without_a_pending_approval(tmp_path):
             }
         )
     )
-    before = context.state.communication.messages
+    before = context.state.communication.all_messages()
     with pytest.raises(PermissionDeniedError):
         await interactions.require_permissions(
             (_missing_requirement(),), reason="Use external target"
         )
     [card] = [
         item
-        for item in context.state.communication.messages
+        for item in context.state.communication.all_messages()
         if item not in before and isinstance(item.content, InteractionRequestContent)
     ]
     assert isinstance(card.content.request, ApprovalRequest)
@@ -605,12 +605,12 @@ async def test_declining_is_final_for_the_object_and_level_in_this_goal(tmp_path
     await _approval_answer(context, first, ApprovalDecision.DENY)
     assert context.state.record.declarations.permissions.rules == ()
     context.operation_id = OperationId("later-effect")
-    before = context.state.communication.messages
+    before = context.state.communication.all_messages()
     with pytest.raises(PermissionDeniedError):
         await interactions.require_permissions(
             (_missing_requirement(),), reason="Use the exact external target"
         )
-    assert context.state.communication.messages == before
+    assert context.state.communication.all_messages() == before
     context.state = end_task_rules(context.state)
     assert await _missing(interactions) != first
 
@@ -619,8 +619,8 @@ async def test_allow_once_permits_a_repeat_without_a_stored_rule(tmp_path):
     context, _, interactions = families(tmp_path)
     request = await _missing(interactions)
     await _approval_answer(context, request, ApprovalDecision.APPROVE)
-    grants = GoalApprovalGrants()
-    with bind_allow_once_goal(
+    grants = HostApprovalGrants()
+    with bind_approval_grants(
         grants, str(context.context_id), context.state.record.permission_goal_epoch
     ):
         _remember_allow_once(context, request, grants)
@@ -667,7 +667,7 @@ async def test_noninteractive_account_use_still_needs_the_real_operator_answer(
     tmp_path,
 ):
     context, _, interactions = families(tmp_path)
-    run = context.state.run(context.run_id)
+    run = run_by_id(context.state, context.run_id)
     context.state = context.state.with_execution(
         run.model_copy(
             update={

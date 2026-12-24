@@ -5,8 +5,6 @@ from __future__ import annotations
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.conversation import RunCommunicationOrigin
-from perdura.kernel.context.execution_input import carry_pending_input
-from perdura.kernel.context.goal_reopening import reopen_goal
 from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.definition_publication_names import RUN_ADMITTED
@@ -16,7 +14,6 @@ from perdura.kernel.resource.messages import (
     resource_removed_name,
 )
 from perdura.kernel.resource.models import ResourceScope
-from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId, EndpointId, MessageId, RunId
 from pydantic import BaseModel, ConfigDict
@@ -108,14 +105,5 @@ def reduce_context_message(state: BaseModel, message: Message) -> BaseModel:
                 ),
             ),
         )
-        if is_idle_maintenance(admitted.run.invocation):
-            return admitted_context
-        if (
-            admitted.run.invocation.communication_origin is not None
-            or admitted.run.invocation.wake_message_id is not None
-        ):
-            admitted_context = admitted_context.model_copy(
-                update={"record": reopen_goal(admitted_context.record)}
-            )
-        return carry_pending_input(admitted_context, admitted.run.invocation.run_id)
+        return admitted_context
     raise ValueError(f"Context reducer does not own this fact: {message.meta.name}")

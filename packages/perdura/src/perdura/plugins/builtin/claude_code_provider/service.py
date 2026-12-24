@@ -1,20 +1,30 @@
 """Claude Code subscription inference through the Anthropic Messages API (OAuth)."""
 
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Protocol, TypeGuard, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 import anyio
 import httpx
 from anyio.to_thread import run_sync
 from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.json import JsonObject, validate_json_object_projection
+from perdura.abi.json import (
+    JsonObject,
+    JsonValue,
+    is_string_object_dict,
+    validate_json_object_projection,
+)
 from perdura.abi.notice.message_transform import AgentContentBlockKind
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
+from perdura.abi.plugin.media import MediaBoundaryError
+from perdura.abi.plugin.media_capabilities import MediaCapabilityRegistry
+from perdura.abi.plugin.media_models import MediaPlanningContext
+from perdura.abi.plugin.media_planner import MediaPresentationPlanner
 from perdura.abi.plugin.native_calls import (
     NO_NATIVE_CALLS,
     NativeCallPart,
@@ -26,13 +36,10 @@ from perdura.abi.plugin.native_calls import (
 from perdura.abi.plugin.output_cap import resolve_reply_output_tokens
 from perdura.abi.plugin.provider import (
     CREDENTIAL_REJECTED_STATUS_CODES,
-    NATIVE_TOOL_CHOICE_POLICY_KEY,
     AnthropicCacheBoundaryKind,
     LLMMessage,
     ModelCompletion,
     ModelReasoningContinuity,
-    NativeToolChoicePolicy,
-    PromptCacheDirective,
     ProviderAttempt,
     ProviderError,
     ProviderErrorCategory,
@@ -64,11 +71,36 @@ from perdura.plugins.builtin.claude_code_provider.credentials import (
     claude_code_system_blocks,
 )
 from perdura.plugins.builtin.claude_code_provider.identity import CLAUDE_CODE_PROVIDER
-from perdura.plugins.media_renderer import prepare_media_bytes
+from perdura.plugins.builtin.claude_code_provider.metadata import METADATA
+from perdura.plugins.media_renderer import (
+    media_input_ref,
+    prepare_media_bytes,
+    render_presentation_artifacts,
+    selects_the_whole_pdf,
+)
 from perdura.plugins.network_httpx import host_configured_client
 from perdura.plugins.provider_http import (
     read_replacement_credentials,
     retry_after_seconds,
+)
+from perdura.plugins.provider_inference import (
+    PROVIDER_ERROR_CATEGORY,
+    cause_type,
+    close_stream,
+    provider_error,
+    read_function_tool,
+    read_stream_event,
+    refused_request_text,
+    refused_status_code,
+    reported_count,
+    require_bound_model,
+    reread_login,
+    stop_sequence_list,
+    stream_timeout_context,
+    sum_reported,
+    take_prompt_cache_directive,
+    take_tool_choice_policy,
+    truncate_at_first_stop,
 )
 from perdura.primitive.identities import ContextId, RunId, StepId
 from returns.result import Failure, Result, Success
@@ -129,25 +161,13 @@ class _ClaudeCodeRequestNotSent(Exception):
         self.cause = cause
 
 
-# Anthropic stream-error type -> (category, code). Capacity failures are retried
-# by RetryWrappedLLMService (is_retryable_inference_error); unrecognized types
-# stay a non-retryable RESPONSE failure. This is the single authority mapping the
-# provider vocabulary onto the domain error taxonomy.
-_ANTHROPIC_STREAM_ERROR_CLASSIFICATION: dict[
-    str, tuple[ProviderErrorCategory, ProviderErrorCode]
-] = {
-    "overloaded_error": (
-        ProviderErrorCategory.CAPACITY,
-        ProviderErrorCode.UNAVAILABLE,
-    ),
-    "rate_limit_error": (
-        ProviderErrorCategory.CAPACITY,
-        ProviderErrorCode.RATE_LIMITED,
-    ),
-    "api_error": (
-        ProviderErrorCategory.CAPACITY,
-        ProviderErrorCode.UNAVAILABLE,
-    ),
+# The one mapping of the provider's stream-error types onto failure codes. The
+# capacity codes are retried by RetryWrappedLLMService; an unrecognized type is
+# a non-retryable INVALID_RESPONSE.
+_ANTHROPIC_STREAM_ERROR_CODES: dict[str, ProviderErrorCode] = {
+    "overloaded_error": ProviderErrorCode.UNAVAILABLE,
+    "rate_limit_error": ProviderErrorCode.RATE_LIMITED,
+    "api_error": ProviderErrorCode.UNAVAILABLE,
 }
 
 
@@ -191,7 +211,7 @@ def _apply_anthropic_event(
 
     if event_type == "error":
         upstream = event.get("error")
-        upstream_map = upstream if _is_object_map(upstream) else {}
+        upstream_map = upstream if is_string_object_dict(upstream) else {}
         accumulator.stream_error = _classify_anthropic_stream_error(
             model_config,
             upstream_type=_string_field(upstream_map, "type"),
@@ -201,21 +221,21 @@ def _apply_anthropic_event(
 
     if event_type == "message_start":
         message = event.get("message")
-        if _is_object_map(message):
+        if is_string_object_dict(message):
             usage = message.get("usage")
-            if _is_object_map(usage):
-                accumulator.input_tokens = _optional_int_field(usage, "input_tokens")
-                accumulator.cached_input_tokens = _optional_int_field(
+            if is_string_object_dict(usage):
+                accumulator.input_tokens = reported_count(usage, "input_tokens")
+                accumulator.cached_input_tokens = reported_count(
                     usage, "cache_read_input_tokens"
                 )
-                accumulator.cache_write_input_tokens = _optional_int_field(
+                accumulator.cache_write_input_tokens = reported_count(
                     usage, "cache_creation_input_tokens"
                 )
         return
 
     if event_type == "content_block_delta":
         delta = event.get("delta")
-        if _is_object_map(delta):
+        if is_string_object_dict(delta):
             delta_type = _string_field(delta, "type")
             if delta_type == "text_delta":
                 text = _string_field(delta, "text")
@@ -262,7 +282,11 @@ def _apply_anthropic_event(
     if event_type == "content_block_start":
         raw_index = event.get("index")
         block = event.get("content_block")
-        if isinstance(raw_index, int) and raw_index >= 0 and _is_object_map(block):
+        if (
+            isinstance(raw_index, int)
+            and raw_index >= 0
+            and is_string_object_dict(block)
+        ):
             if block.get("type") in {"thinking", "redacted_thinking"}:
                 accumulator.thinking_blocks[raw_index] = (
                     validate_json_object_projection(
@@ -282,13 +306,13 @@ def _apply_anthropic_event(
 
     if event_type == "message_delta":
         delta = event.get("delta")
-        if _is_object_map(delta):
+        if is_string_object_dict(delta):
             stop_reason = _string_field(delta, "stop_reason")
             if stop_reason:
                 accumulator.finish_reason = stop_reason
         usage = event.get("usage")
-        if _is_object_map(usage):
-            accumulator.output_tokens = _optional_int_field(usage, "output_tokens")
+        if is_string_object_dict(usage):
+            accumulator.output_tokens = reported_count(usage, "output_tokens")
 
 
 def _events_from_message_body(body: dict[str, object]) -> list[dict[str, object]]:
@@ -306,7 +330,7 @@ def _events_from_message_body(body: dict[str, object]) -> list[dict[str, object]
     content = body.get("content")
     if isinstance(content, list):
         for block in content:
-            if not _is_object_map(block):
+            if not is_string_object_dict(block):
                 continue
             block_type = block.get("type")
             if block_type == "text":
@@ -337,14 +361,11 @@ def _events_from_message_body(body: dict[str, object]) -> list[dict[str, object]
                         },
                     }
                 )
-    output_tokens = (
-        _optional_int_field(usage, "output_tokens") if _is_object_map(usage) else None
-    )
     events.append(
         {
             "type": "message_delta",
             "delta": {"stop_reason": body.get("stop_reason") or ""},
-            "usage": {"output_tokens": output_tokens},
+            "usage": {"output_tokens": reported_count(usage, "output_tokens")},
         }
     )
     return events
@@ -411,6 +432,34 @@ class HttpxClaudeCodeMessagesClient:
     def __init__(self, egress: HostConfiguredEgressFactory) -> None:
         self._egress = egress
 
+    def _client(
+        self, access_token: str, accept: str, timeout: float | None
+    ) -> AbstractAsyncContextManager[httpx.AsyncClient]:
+        return host_configured_client(
+            self._egress,
+            ANTHROPIC_MESSAGES_URL,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "anthropic-version": ANTHROPIC_API_VERSION,
+                "anthropic-beta": ANTHROPIC_OAUTH_BETA,
+                "Content-Type": "application/json",
+                "Accept": accept,
+                **claude_code_fingerprint_headers(),
+            },
+            timeout_seconds=timeout,
+        )
+
+    @staticmethod
+    async def _raise_refusal(response: httpx.Response) -> None:
+        if response.status_code >= 400:
+            body = await response.aread()
+            raise httpx.HTTPStatusError(
+                "Anthropic Messages API request failed: "
+                f"status={response.status_code} body={body[:2000]!r}",
+                request=response.request,
+                response=response,
+            )
+
     async def stream_events(
         self,
         *,
@@ -418,33 +467,13 @@ class HttpxClaudeCodeMessagesClient:
         payload: dict[str, object],
         timeout: float | None,
     ) -> AsyncIterator[dict[str, object]]:
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "anthropic-version": ANTHROPIC_API_VERSION,
-            "anthropic-beta": ANTHROPIC_OAUTH_BETA,
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-            **claude_code_fingerprint_headers(),
-        }
-        async with host_configured_client(
-            self._egress,
-            ANTHROPIC_MESSAGES_URL,
-            headers=headers,
-            timeout_seconds=timeout,
-        ) as client:
+        async with self._client(access_token, "text/event-stream", timeout) as client:
             async with client.stream(
                 "POST", ANTHROPIC_MESSAGES_URL, json=payload
             ) as response:
-                if response.status_code >= 400:
-                    body = await response.aread()
-                    raise httpx.HTTPStatusError(
-                        "Anthropic Messages API request failed: "
-                        f"status={response.status_code} body={body[:2000]!r}",
-                        request=response.request,
-                        response=response,
-                    )
+                await self._raise_refusal(response)
                 async for line in response.aiter_lines():
-                    event = _parse_sse_data_line(line)
+                    event = read_stream_event(line)
                     if event is not None:
                         yield event
 
@@ -455,31 +484,11 @@ class HttpxClaudeCodeMessagesClient:
         payload: dict[str, object],
         timeout: float | None,
     ) -> dict[str, object]:
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "anthropic-version": ANTHROPIC_API_VERSION,
-            "anthropic-beta": ANTHROPIC_OAUTH_BETA,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            **claude_code_fingerprint_headers(),
-        }
-        async with host_configured_client(
-            self._egress,
-            ANTHROPIC_MESSAGES_URL,
-            headers=headers,
-            timeout_seconds=timeout,
-        ) as client:
+        async with self._client(access_token, "application/json", timeout) as client:
             response = await client.post(
                 ANTHROPIC_MESSAGES_URL, json=payload, timeout=timeout
             )
-            if response.status_code >= 400:
-                body = await response.aread()
-                raise httpx.HTTPStatusError(
-                    "Anthropic Messages API request failed: "
-                    f"status={response.status_code} body={body[:2000]!r}",
-                    request=response.request,
-                    response=response,
-                )
+            await self._raise_refusal(response)
             data = response.json()
             if not isinstance(data, dict):
                 raise RuntimeError(
@@ -539,35 +548,14 @@ class ClaudeCodeSubscriptionService:
         # use for them and is never called with them directly (retry.py never
         # forwards them to the wrapped service it decorates).
         del temperature, context_id, run_id, step_id
-        if model_name and model_name != self.model_name:
-            raise ValueError(
-                "ClaudeCodeSubscriptionService.complete: model_name does not match "
-                f"the service's bound model; bound={self.model_name!r} "
-                f"requested={model_name!r}"
-            )
+        require_bound_model(
+            "ClaudeCodeSubscriptionService.complete",
+            bound=self.model_name,
+            requested=model_name,
+        )
         kwargs = dict(request_kwargs or {})
-        raw_tool_choice_policy = kwargs.pop(NATIVE_TOOL_CHOICE_POLICY_KEY, None)
-        if raw_tool_choice_policy is not None and not isinstance(
-            raw_tool_choice_policy, NativeToolChoicePolicy
-        ):
-            raise ValueError(
-                "Claude Code native tool-choice policy must be a "
-                "NativeToolChoicePolicy; "
-                f"actual={type(raw_tool_choice_policy).__name__}"
-            )
-        if "prompt_cache_key" in kwargs:
-            raise ValueError(
-                "Claude Code prompt_cache_key is provider-owned and cannot be "
-                "supplied by the caller; pass PromptCacheDirective instead."
-            )
-        raw_cache_directive = kwargs.get("prompt_cache_directive")
-        if raw_cache_directive is not None and not isinstance(
-            raw_cache_directive, PromptCacheDirective
-        ):
-            raise ValueError(
-                "Claude Code prompt_cache_directive must be PromptCacheDirective; "
-                f"actual={type(raw_cache_directive).__name__}"
-            )
+        tool_choice_policy = take_tool_choice_policy(kwargs, provider="Claude Code")
+        cache_directive = take_prompt_cache_directive(kwargs, provider="Claude Code")
         # The direct Claude Code OAuth route uses the Anthropic Messages
         # protocol. Realizing any cache_control marker requires this exact
         # configured route's own recorded live proof
@@ -584,13 +572,13 @@ class ClaudeCodeSubscriptionService:
         # ordinary inference available and omits cache wire metadata, exactly as before
         # this capability existed.
         if (
-            raw_cache_directive is not None
+            cache_directive is not None
             and self.model_config.anthropic_cache_markers_proven
         ):
             # A verifiable fingerprint mismatch is a caller contract defect.
             messages = apply_anthropic_prompt_cache_directive(
                 messages,
-                raw_cache_directive,
+                cache_directive,
                 routing_one_hour=self.model_config.args.get("routing_cache_ttl")
                 == "1h",
                 realize=frozenset(
@@ -602,15 +590,13 @@ class ClaudeCodeSubscriptionService:
                     }
                 ),
             )
-        del raw_cache_directive
         stop_value = kwargs.get("stop")
         try:
-            stop_sequences = _string_list_value(stop_value)
+            stop_sequences = stop_sequence_list(stop_value, provider="Claude Code")
         except ValueError:
             return Failure(
                 _claude_code_error(
                     self.model_config,
-                    category=ProviderErrorCategory.CONFIGURATION,
                     code=ProviderErrorCode.INVALID_CONFIGURATION,
                     summary="Invalid Claude Code stop configuration",
                     context={"stop_type": type(stop_value).__name__},
@@ -627,7 +613,6 @@ class ClaudeCodeSubscriptionService:
             return Failure(
                 _claude_code_error(
                     self.model_config,
-                    category=ProviderErrorCategory.AUTHENTICATION,
                     code=ProviderErrorCode.AUTHENTICATION_FAILED,
                     summary="Claude Code local auth is unavailable",
                     context={"details": str(exc)},
@@ -649,14 +634,13 @@ class ClaudeCodeSubscriptionService:
                     effort=self.model_config.reasoning_effort,
                     stream=self.model_config.stream,
                     tools=_anthropic_tools(kwargs.get("tools")),
-                    tool_choice=anthropic_messages_tool_choice(raw_tool_choice_policy),
+                    tool_choice=anthropic_messages_tool_choice(tool_choice_policy),
                 )
             )
         except Exception as exc:
             return Failure(
                 _claude_code_error(
                     self.model_config,
-                    category=ProviderErrorCategory.CONFIGURATION,
                     code=ProviderErrorCode.INVALID_CONFIGURATION,
                     summary="Invalid Claude Code request payload",
                     context={"details": str(exc)},
@@ -706,15 +690,9 @@ class ClaudeCodeSubscriptionService:
                 await run_sync(self._credentials.invalidate, access_token)
                 if prior_attempts:
                     return Failure(error)
-                renewed = None
-                with anyio.move_on_after(
-                    deadline.transport_timeout_seconds(anyio.current_time())
-                ):
-                    renewed = await run_sync(
-                        self._resolve_replacement_token,
-                        access_token,
-                        abandon_on_cancel=True,
-                    )
+                renewed = await reread_login(
+                    partial(self._resolve_replacement_token, access_token), deadline
+                )
                 if renewed is None:
                     return Failure(error)
                 prior_attempts = error.calls()
@@ -723,9 +701,7 @@ class ClaudeCodeSubscriptionService:
             else:
                 break
 
-        content, matched_stop = _truncate_at_first_stop(
-            response.content, stop_sequences
-        )
+        content, matched_stop = truncate_at_first_stop(response.content, stop_sequences)
         finish_reason = "stop" if matched_stop else response.finish_reason
 
         logger.debug(
@@ -768,37 +744,19 @@ class ClaudeCodeSubscriptionService:
         if isinstance(exc, _ClaudeCodeStreamError):
             return exc.error
         if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
-            # `exc.context` is present exactly when `exc` is a
-            # `ProviderStreamIdleTimeout` the shared idle-liveness helper
-            # raised (`provider_stream_liveness.py`); it carries the
-            # guardrail's own `timeout_owner="transport"`/
-            # `transport_phase="idle"`/`timeout_seconds`, which take
-            # precedence over this branch's own defaults below. A plain
-            # `TimeoutError`/`httpx.TimeoutException` from the outer
-            # absolute-deadline backstop carries no `.context`, so
-            # `timeout_owner` falls back to `"operation_deadline"`.
-            timeout_context: dict[str, str | float] = {
-                "timeout_reason": "response_stream",
-                "cause_type": f"{type(exc).__module__}.{type(exc).__name__}",
-                "details": str(exc),
-            }
-            timeout_context.update(getattr(exc, "context", {}))
-            timeout_context.setdefault("timeout_owner", "operation_deadline")
             return _claude_code_error(
                 self.model_config,
-                category=ProviderErrorCategory.TRANSPORT,
                 code=ProviderErrorCode.TIMEOUT,
                 summary="Anthropic Messages API request timed out",
-                context=timeout_context,
+                context=stream_timeout_context(exc, details=str(exc)),
             )
         if isinstance(exc, httpx.TransportError):
             return _claude_code_error(
                 self.model_config,
-                category=ProviderErrorCategory.TRANSPORT,
                 code=ProviderErrorCode.TRANSPORT_FAILED,
                 summary="Anthropic Messages API transport error",
                 context={
-                    "cause_type": f"{type(exc).__module__}.{type(exc).__name__}",
+                    "cause_type": cause_type(exc),
                     "details": str(exc),
                 },
             )
@@ -807,7 +765,6 @@ class ClaudeCodeSubscriptionService:
             if status_code in CREDENTIAL_REJECTED_STATUS_CODES:
                 return _claude_code_error(
                     self.model_config,
-                    category=ProviderErrorCategory.AUTHENTICATION,
                     code=ProviderErrorCode.AUTHENTICATION_FAILED,
                     summary=(
                         "Claude Code subscription login was rejected and is "
@@ -815,37 +772,15 @@ class ClaudeCodeSubscriptionService:
                     ),
                     context={"status": status_code, "details": str(exc)},
                 )
-            try:
-                response_text = exc.response.text
-            except httpx.ResponseNotRead:
-                response_text = ""
+            response_text = _response_text(exc.response)
             if _is_context_overflow_message(response_text):
-                category, code = (
-                    ProviderErrorCategory.RESPONSE,
-                    ProviderErrorCode.CONTEXT_OVERFLOW,
-                )
+                code = ProviderErrorCode.CONTEXT_OVERFLOW
             elif _is_outdated_client_refusal(response_text):
-                category, code = (
-                    ProviderErrorCategory.CONFIGURATION,
-                    ProviderErrorCode.CLIENT_OUTDATED,
-                )
-            elif status_code == 429:
-                category, code = (
-                    ProviderErrorCategory.CAPACITY,
-                    ProviderErrorCode.RATE_LIMITED,
-                )
-            elif status_code == 408 or status_code >= 500:
-                category, code = (
-                    ProviderErrorCategory.CAPACITY,
-                    ProviderErrorCode.UNAVAILABLE,
-                )
+                code = ProviderErrorCode.CLIENT_OUTDATED
             else:
-                category, code = (
-                    ProviderErrorCategory.CONFIGURATION,
-                    ProviderErrorCode.INVALID_CONFIGURATION,
-                )
-            context: dict[str, str | float] = {"status": status_code}
-            if category is ProviderErrorCategory.CAPACITY:
+                code = refused_status_code(status_code)
+            context: dict[str, JsonValue] = {"status": status_code}
+            if PROVIDER_ERROR_CATEGORY[code] is ProviderErrorCategory.CAPACITY:
                 retry_delay = retry_after_seconds(
                     exc.response.headers.get("retry-after")
                 )
@@ -853,7 +788,6 @@ class ClaudeCodeSubscriptionService:
                     context["retry_after_seconds"] = retry_delay
             return _claude_code_error(
                 self.model_config,
-                category=category,
                 code=code,
                 summary="Anthropic Messages API request failed",
                 context=context,
@@ -861,18 +795,16 @@ class ClaudeCodeSubscriptionService:
         if isinstance(exc, RuntimeError):
             return _claude_code_error(
                 self.model_config,
-                category=ProviderErrorCategory.TRANSPORT,
                 code=ProviderErrorCode.TRANSPORT_FAILED,
                 summary="Anthropic Messages API request failed",
                 context={"details": str(exc)},
             )
         return _claude_code_error(
             self.model_config,
-            category=ProviderErrorCategory.RESPONSE,
             code=ProviderErrorCode.INVALID_RESPONSE,
             summary="Anthropic Messages API stream could not be assembled",
             context={
-                "cause_type": f"{type(exc).__module__}.{type(exc).__name__}",
+                "cause_type": cause_type(exc),
                 "details": str(exc),
                 **(
                     {"response_shape": exc.shape.value}
@@ -891,11 +823,7 @@ class ClaudeCodeSubscriptionService:
         stream_idle_timeout_seconds: float,
     ) -> ClaudeCodeResponse:
         accumulator = _AnthropicMessageAccumulator()
-        timeout = deadline.transport_timeout_seconds(anyio.current_time())
-        if timeout is not None and timeout <= 0.0:
-            raise _ClaudeCodeRequestNotSent(
-                TimeoutError("Claude Code operation deadline expired")
-            )
+        timeout = _request_timeout(deadline)
         stream = self._http_client.stream_events(
             access_token=access_token,
             payload=payload,
@@ -931,7 +859,7 @@ class ClaudeCodeSubscriptionService:
                 raise
             raise _ClaudeCodeStartedStreamFailure(exc, measured) from exc
         finally:
-            await _close_claude_code_stream(stream)
+            await close_stream(stream)
 
     async def _send_response(
         self,
@@ -947,11 +875,7 @@ class ClaudeCodeSubscriptionService:
         (`_apply_anthropic_event`) a handful of synthetic events built from
         the single JSON body, rather than from an accumulated SSE stream.
         """
-        timeout = deadline.transport_timeout_seconds(anyio.current_time())
-        if timeout is not None and timeout <= 0.0:
-            raise _ClaudeCodeRequestNotSent(
-                TimeoutError("Claude Code operation deadline expired")
-            )
+        timeout = _request_timeout(deadline)
         if not isinstance(self._http_client, ClaudeCodeMessagesRequestClient):
             raise _ClaudeCodeRequestNotSent(
                 ValueError(
@@ -1017,12 +941,12 @@ class ClaudeCodeSubscriptionService:
         # Anthropic reports ordinary input, cache reads and cache creation
         # separately. Only observed components contribute to the input total;
         # a call with no measurements retains None.
-        total_input_tokens = _sum_optional(
+        total_input_tokens = sum_reported(
             accumulator.input_tokens,
             accumulator.cached_input_tokens,
             accumulator.cache_write_input_tokens,
         )
-        total_tokens = _sum_optional(total_input_tokens, accumulator.output_tokens)
+        total_tokens = sum_reported(total_input_tokens, accumulator.output_tokens)
         # A subscription call is not itemised by the provider, so the cost is
         # what these tokens would have cost at the configured prices.
         return estimate_usage_cost(
@@ -1037,8 +961,13 @@ class ClaudeCodeSubscriptionService:
         )
 
 
-class ClaudeCodeAuthResolutionError(RuntimeError):
-    """Raised when local Claude Code auth cannot be resolved."""
+def _request_timeout(deadline: LocalDeadline) -> float | None:
+    timeout = deadline.transport_timeout_seconds(anyio.current_time())
+    if timeout is not None and timeout <= 0.0:
+        raise _ClaudeCodeRequestNotSent(
+            TimeoutError("Claude Code operation deadline expired")
+        )
+    return timeout
 
 
 def _build_anthropic_payload(
@@ -1130,7 +1059,7 @@ def _anthropic_tool_use(call: dict[str, object]) -> dict[str, object]:
 
     function = call.get("function")
     call_id = call.get("id")
-    if not _is_object_map(function) or not isinstance(call_id, str):
+    if not is_string_object_dict(function) or not isinstance(call_id, str):
         raise ValueError(
             "ClaudeCodeSubscriptionService._build_anthropic_payload: a replayed "
             f"call needs an id and a function object; call={call!r}"
@@ -1143,7 +1072,7 @@ def _anthropic_tool_use(call: dict[str, object]) -> dict[str, object]:
             f"call needs a name and JSON arguments; call={call!r}"
         )
     parsed = json.loads(arguments)
-    if not _is_object_map(parsed):
+    if not is_string_object_dict(parsed):
         raise ValueError(
             "ClaudeCodeSubscriptionService._build_anthropic_payload: a replayed "
             f"call's arguments must be a JSON object; call={call!r}"
@@ -1180,43 +1109,17 @@ def _anthropic_tools(raw_tools: object) -> list[dict[str, object]] | None:
         raise ValueError("Anthropic request tools must be a list")
     tools: list[dict[str, object]] = []
     for index, raw_tool in enumerate(raw_tools):
-        if not isinstance(raw_tool, dict):
-            raise ValueError(f"Anthropic request tools[{index}] must be an object")
-        if raw_tool.get("type") != "function":
-            raise ValueError(
-                f"Anthropic request tools[{index}] must have type='function'"
-            )
-        name = raw_tool.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"Anthropic request tools[{index}] needs a name")
-        parameters = raw_tool.get("parameters")
-        if not isinstance(parameters, dict):
-            raise ValueError(
-                f"Anthropic request tools[{index}] needs object parameters"
-            )
+        name, description, parameters = read_function_tool(
+            raw_tool, location=f"Anthropic request tools[{index}]"
+        )
         tools.append(
             {
-                "name": name.strip(),
-                "description": str(raw_tool.get("description") or ""),
+                "name": name,
+                "description": description,
                 "input_schema": parameters,
             }
         )
     return tools
-
-
-def _parse_sse_data_line(line: str) -> dict[str, object] | None:
-    if not line.startswith("data:"):
-        return None
-    data_str = line[5:].strip()
-    if not data_str or data_str == "[DONE]":
-        return None
-    try:
-        parsed = json.loads(data_str)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    return {str(k): v for k, v in parsed.items()}
 
 
 def _auth_file_path(model_config: ProviderModelConfig) -> Path | None:
@@ -1224,6 +1127,40 @@ def _auth_file_path(model_config: ProviderModelConfig) -> Path | None:
     if configured is None:
         return None
     return Path(configured).expanduser()
+
+
+_MEDIA_REGISTRY = MediaCapabilityRegistry.from_capabilities(
+    CLAUDE_CODE_PROVIDER, METADATA.capabilities[0].media_capabilities
+)
+
+
+def _base64_block(kind: str, media_type: object, path: str) -> dict[str, object]:
+    return {
+        "type": kind,
+        "source": {
+            "type": "base64",
+            "media_type": media_type,
+            "data": prepare_media_bytes(path).base64,
+        },
+    }
+
+
+def _anthropic_document(block: dict[str, object]) -> dict[str, object]:
+    """The planned pages of one PDF as a single Messages ``document`` block.
+
+    The planner selects the shown page alone, so a long file does not use up
+    the pages one request may hold.
+    """
+    plan = MediaPresentationPlanner(_MEDIA_REGISTRY).plan(
+        media_input_ref(block),
+        MediaPlanningContext(provider=CLAUDE_CODE_PROVIDER, model=""),
+    )
+    path = (
+        plan.source.path
+        if selects_the_whole_pdf(plan)
+        else render_presentation_artifacts(plan)[0].path
+    )
+    return _base64_block("document", "application/pdf", path)
 
 
 def _anthropic_media_ref(block: dict[str, object]) -> dict[str, object]:
@@ -1235,14 +1172,14 @@ def _anthropic_media_ref(block: dict[str, object]) -> dict[str, object]:
         "image/gif",
         "image/webp",
     ) and isinstance(path, str):
-        return {
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": media_type,
-                "data": prepare_media_bytes(path).base64,
-            },
-        }
+        return _base64_block("image", media_type, path)
+    if media_type == "application/pdf":
+        try:
+            return _anthropic_document(block)
+        except (MediaBoundaryError, OSError) as exc:
+            # The model is told below, so a PDF that cannot be prepared does
+            # not end every later request of a conversation that shows it.
+            logger.warning("[LLM/ClaudeCode] PDF not attached: {}", exc)
     filename = block.get("filename", "Attachment")
     return {"type": "text", "text": f"[{filename}: media unavailable for this request]"}
 
@@ -1260,21 +1197,15 @@ def _format_message_content(
         block_type = block.get("type")
         if block_type == "text" and isinstance(block.get("text"), str):
             blocks.append(block)
-        elif block_type in ("image", "document", AgentContentBlockKind.MEDIA_REF):
-            # Images and documents belong to user turns (including tool results).
-            if role == "assistant":
-                continue
-            blocks.append(
-                _anthropic_media_ref(block)
-                if block_type == AgentContentBlockKind.MEDIA_REF
-                else block
-            )
+        elif role != "assistant" and block_type == AgentContentBlockKind.MEDIA_REF:
+            blocks.append(_anthropic_media_ref(block))
+        elif role != "assistant" and block_type in ("image", "document"):
+            blocks.append(block)
         else:
-            blocks.append(
-                {
-                    "type": "text",
-                    "text": json.dumps(block, ensure_ascii=False, default=str),
-                }
+            # Leaving it out would have the model answer a conversation it was
+            # not shown. The Kernel writes no such block.
+            raise ValueError(
+                f"Anthropic {role} content cannot carry this {block_type!r} block"
             )
     return blocks
 
@@ -1297,53 +1228,22 @@ def _anthropic_call_parts(
     ]
 
 
-def _truncate_at_first_stop(
-    content: str, stop_sequences: Sequence[str]
-) -> tuple[str, bool]:
-    first_index: int | None = None
-    for stop in stop_sequences:
-        if not stop:
-            continue
-        index = content.find(stop)
-        if index == -1:
-            continue
-        if first_index is None or index < first_index:
-            first_index = index
-    if first_index is None:
-        return content, False
-    return content[:first_index], True
-
-
-def _string_list_value(value: object) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return [item for item in value if isinstance(item, str)]
-    raise ValueError("Invalid Claude Code stop value: expected string or list[str]")
-
-
 def _claude_code_error(
     model_config: ProviderModelConfig,
     *,
-    category: ProviderErrorCategory,
     code: ProviderErrorCode,
     summary: str,
-    context: dict[str, str | float],
+    context: Mapping[str, JsonValue],
     provider_called: bool = True,
 ) -> ProviderError:
-    return ProviderError(
-        category=category,
-        code=code,
-        summary=summary,
+    return provider_error(
+        code,
+        summary,
+        provider=CLAUDE_CODE_PROVIDER,
+        model=model_config.model_name,
         location=_COMPLETE_LOCATION,
+        context=context,
         provider_called=provider_called,
-        context={
-            "provider": CLAUDE_CODE_PROVIDER,
-            "model": model_config.model_name,
-            **context,
-        },
     )
 
 
@@ -1383,17 +1283,8 @@ def _stating_the_upstream_answer(
             credentials=carried,
         )
     elif isinstance(exc, httpx.HTTPStatusError):
-        try:
-            response_text = exc.response.text
-        except httpx.ResponseNotRead:
-            response_text = ""
-        try:
-            body = error_body(json.loads(response_text))
-        except ValueError:
-            body = None
-        upstream = upstream_error_text(
-            body=body,
-            text=response_text,
+        upstream = refused_request_text(
+            _response_text(exc.response),
             error_type=type(exc).__name__,
             credentials=carried,
             status=exc.response.status_code,
@@ -1403,6 +1294,13 @@ def _stating_the_upstream_answer(
     return error.model_copy(
         update={"context": {**error.context, UPSTREAM_ERROR_KEY: upstream.as_details()}}
     )
+
+
+def _response_text(response: httpx.Response) -> str:
+    try:
+        return response.text
+    except httpx.ResponseNotRead:
+        return ""
 
 
 _CONTEXT_OVERFLOW_MESSAGE_MARKERS = (
@@ -1455,18 +1353,13 @@ def _classify_anthropic_stream_error(
     if upstream_type == "invalid_request_error" and _is_context_overflow_message(
         upstream_message
     ):
-        category, code = (
-            ProviderErrorCategory.RESPONSE,
-            ProviderErrorCode.CONTEXT_OVERFLOW,
-        )
+        code = ProviderErrorCode.CONTEXT_OVERFLOW
     else:
-        category, code = _ANTHROPIC_STREAM_ERROR_CLASSIFICATION.get(
-            upstream_type,
-            (ProviderErrorCategory.RESPONSE, ProviderErrorCode.INVALID_RESPONSE),
+        code = _ANTHROPIC_STREAM_ERROR_CODES.get(
+            upstream_type, ProviderErrorCode.INVALID_RESPONSE
         )
     return _claude_code_error(
         model_config,
-        category=category,
         code=code,
         summary=f"Anthropic Messages API streamed a terminal error: {upstream_type}",
         context={
@@ -1476,60 +1369,11 @@ def _classify_anthropic_stream_error(
     )
 
 
-async def _close_claude_code_stream(
-    stream: AsyncIterator[dict[str, object]],
-) -> None:
-    """Close the SSE stream on early exit so the httpx connection is released.
-
-    Breaking out of the consumer loop leaves the async generator suspended at its
-    yield, holding the httpx client open until finalization. Closing it here,
-    shielded from cancellation, releases the connection deterministically.
-    """
-    if isinstance(stream, AsyncGenerator):
-        with anyio.CancelScope(shield=True):
-            await stream.aclose()
-
-
 def _string_field(payload: dict[str, object], key: str) -> str:
     value = payload.get(key)
     if isinstance(value, str):
         return value
     return ""
-
-
-def _optional_int_field(value: dict[str, object], key: str) -> int | None:
-    """A count the provider actually reported, or None when it did not.
-
-    A missing, non-numeric, or boolean field stays None rather than reading
-    as zero: this backs every `UsageMetrics` token field the Anthropic
-    Messages API reports, which must never fabricate a count the provider
-    never sent (USAGE-AUTH-002), mirroring
-    `perdura.plugins.builtin.litellm.service._usage_value`.
-    """
-    raw_value = value.get(key)
-    if isinstance(raw_value, bool):
-        return None
-    if isinstance(raw_value, int):
-        return raw_value
-    if isinstance(raw_value, float) and raw_value.is_integer():
-        return int(raw_value)
-    return None
-
-
-def _sum_optional(*values: int | None) -> int | None:
-    """Sum the components that were reported, or None when none of them were.
-
-    Mirrors `perdura.kernel.execution.usage._sum_optional`: a missing component
-    contributes nothing to a real total, but a total assembled from zero
-    observed components is None -- distinct from a real zero
-    (USAGE-AUTH-005).
-    """
-    present = tuple(value for value in values if value is not None)
-    return sum(present) if present else None
-
-
-def _is_object_map(value: object) -> TypeGuard[dict[str, object]]:
-    return isinstance(value, dict) and all(isinstance(key, str) for key in value)
 
 
 def _optional_string_arg(model_config: ProviderModelConfig, key: str) -> str | None:
@@ -1548,14 +1392,10 @@ __all__ = [
     "ANTHROPIC_OAUTH_BETA",
     "CLAUDE_CODE_PROVIDER",
     "ClaudeCodeAuthFileTokenProvider",
-    "ClaudeCodeAuthResolutionError",
     "ClaudeCodeMessagesClient",
     "ClaudeCodeMessagesRequestClient",
     "ClaudeCodeResponse",
     "ClaudeCodeSubscriptionService",
     "ClaudeCodeTokenProvider",
     "HttpxClaudeCodeMessagesClient",
-    "_auth_file_path",
-    "_build_anthropic_payload",
-    "_parse_sse_data_line",
 ]

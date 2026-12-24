@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import NamedTuple
+
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.queries import (
     CommunicationQueryError,
@@ -13,6 +16,7 @@ from perdura.kernel.communication.read_index import (
     communication_index,
 )
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.communication.stored_messages import ReplyEdge
 from perdura.primitive.identities import ChannelId, MessageId
 from pydantic import BaseModel, ConfigDict
 
@@ -35,17 +39,8 @@ def reply_thread_for_channel(
     *,
     limit: int,
     cursor: MessageId | None = None,
-    retained_message_ids: frozenset[MessageId] | None = None,
 ) -> CommunicationReplyThreadPage:
-    """Resolve one anchor to its root and recursively page its descendants.
-
-    ``retained_message_ids`` of ``None`` is the unfiltered thread. A set
-    refuses an anchor outside it without returning a body. An anchor inside
-    the set uses the earliest retained ancestor as the visible root and pages
-    only that root's retained descendants. A cursor that belongs to the full
-    thread and is outside the set is an admitted-window error, not an
-    outside-thread error, and the error does not include a message body.
-    """
+    """Resolve one anchor to its root and recursively page its descendants."""
 
     current = _state(state)
     _require_channel(current, channel_id)
@@ -67,46 +62,10 @@ def reply_thread_for_channel(
             f"channel_id={channel_id!r} anchor={anchor!r} "
             f"anchor_channel_id={selected.channel_id!r}"
         )
-    full_thread_ids: frozenset[MessageId] | None = None
-    if retained_message_ids is None:
-        root = _reply_root(selected, index=index, channel_id=channel_id)
-        descendants = _reply_descendants(root, index, channel_id=channel_id)
-    else:
-        if anchor not in retained_message_ids:
-            raise CommunicationQueryError(
-                "reply_thread_for_channel: anchor Message is outside the admitted "
-                f"window; channel_id={channel_id!r} anchor={anchor!r}"
-            )
-        canonical_root = _reply_root(selected, index=index, channel_id=channel_id)
-        full_descendants = _reply_descendants(
-            canonical_root, index, channel_id=channel_id
-        )
-        full_thread_ids = frozenset(
-            {
-                canonical_root.message_id,
-                *(message.message_id for message in full_descendants),
-            }
-        )
-        root = _earliest_retained_ancestor(
-            selected, index=index, retained_message_ids=retained_message_ids
-        )
-        descendants = tuple(
-            message
-            for message in _reply_descendants(root, index, channel_id=channel_id)
-            if message.message_id in retained_message_ids
-        )
+    root = _reply_root(selected, index=index, channel_id=channel_id)
+    descendants = _reply_descendants(root, index, channel_id=channel_id)
     start = 0
     if cursor is not None:
-        if (
-            full_thread_ids is not None
-            and retained_message_ids is not None
-            and cursor in full_thread_ids
-            and cursor not in retained_message_ids
-        ):
-            raise CommunicationQueryError(
-                "reply_thread_for_channel: cursor Message is outside the admitted "
-                f"window; channel_id={channel_id!r} anchor={anchor!r} cursor={cursor!r}"
-            )
         try:
             start = next(
                 index + 1
@@ -142,35 +101,12 @@ def reply_descendant_counts(
         return dict(held)
     counts: dict[MessageId, int] = {}
     for position in index.channel_positions(channel_id):
-        message = current.messages[position]
+        message = current.all_messages()[position]
         root = _reply_root(message, index=index, channel_id=channel_id)
         if root.message_id == message.message_id:
             continue
         counts[root.message_id] = counts.get(root.message_id, 0) + 1
     return dict(index.hold_reply_counts(channel_id, counts))
-
-
-def _earliest_retained_ancestor(
-    selected: PostedCommunicationMessage,
-    *,
-    index: CommunicationReadIndex,
-    retained_message_ids: frozenset[MessageId],
-) -> PostedCommunicationMessage:
-    """The earliest retained ancestor of an anchor the set already contains.
-
-    A parent outside the set stops the walk. Siblings under that parent stay
-    on the canonical thread and are not folded under this visible root.
-    """
-
-    visible = selected
-    current = selected
-    while current.reply_to is not None and current.reply_to in retained_message_ids:
-        parent = index.message(current.reply_to)
-        if parent is None:
-            break
-        visible = parent
-        current = parent
-    return visible
 
 
 def _reply_root(
@@ -235,8 +171,98 @@ def _reply_descendants(
     return tuple(descendants)
 
 
+def stored_reply_counts(edges: Iterable[ReplyEdge]) -> dict[MessageId, int]:
+    """`reply_descendant_counts` from one Channel's stored reply edges.
+
+    A Message that is no edge's source replies to nothing: it is a root.
+    """
+
+    replies = tuple(edges)
+    parents = {edge.message_id: edge.reply_to for edge in replies}
+    counts: dict[MessageId, int] = {}
+    for edge in replies:
+        root = _stored_root(edge.message_id, parents)
+        counts[root] = counts.get(root, 0) + 1
+    return counts
+
+
+class StoredReplyThread(NamedTuple):
+    """The identities of one reply-thread page, read from stored reply edges."""
+
+    root: MessageId
+    replies: tuple[MessageId, ...]
+    has_more: bool
+    next_cursor: MessageId | None
+
+
+def stored_reply_thread(
+    edges: Iterable[ReplyEdge],
+    anchor: MessageId,
+    *,
+    limit: int,
+    cursor: MessageId | None = None,
+) -> StoredReplyThread:
+    """`reply_thread_for_channel` over one Channel's stored reply edges.
+
+    The anchor must be a Message of the Channel; its caller checks that.
+    """
+
+    if limit < 1:
+        raise CommunicationQueryError(
+            f"reply_thread_for_channel: limit must be positive; limit={limit}"
+        )
+    replies = tuple(edges)
+    parents = {edge.message_id: edge.reply_to for edge in replies}
+    root = _stored_root(anchor, parents)
+    children: dict[MessageId, list[ReplyEdge]] = {}
+    for edge in replies:
+        children.setdefault(edge.reply_to, []).append(edge)
+    descendants: list[ReplyEdge] = []
+    pending = [root]
+    while pending:
+        for child in children.get(pending.pop(0), ()):
+            descendants.append(child)
+            pending.append(child.message_id)
+    ordered = tuple(edge.message_id for edge in sorted(descendants))
+    start = 0
+    if cursor is not None:
+        if cursor not in ordered:
+            raise CommunicationQueryError(
+                "reply_thread_for_channel: cursor is outside this reply thread; "
+                f"anchor={anchor!r} cursor={cursor!r}"
+            )
+        start = ordered.index(cursor) + 1
+    selected = ordered[start : start + limit]
+    has_more = start + len(selected) < len(ordered)
+    return StoredReplyThread(
+        root=root,
+        replies=selected,
+        has_more=has_more,
+        next_cursor=selected[-1] if has_more else None,
+    )
+
+
+def _stored_root(
+    message_id: MessageId, parents: dict[MessageId, MessageId]
+) -> MessageId:
+    current = message_id
+    visited: set[MessageId] = set()
+    while current in parents:
+        if current in visited:
+            raise CommunicationQueryError(
+                "reply_thread_for_channel: reply ancestry contains a cycle; "
+                f"message_id={current!r}"
+            )
+        visited.add(current)
+        current = parents[current]
+    return current
+
+
 __all__ = [
     "CommunicationReplyThreadPage",
+    "StoredReplyThread",
     "reply_descendant_counts",
     "reply_thread_for_channel",
+    "stored_reply_counts",
+    "stored_reply_thread",
 ]

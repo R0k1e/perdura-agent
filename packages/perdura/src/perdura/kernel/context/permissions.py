@@ -25,6 +25,7 @@ from perdura.abi.execution.sandbox_policy import (
     path_is_temporary,
     protected_path_roots,
 )
+from perdura.abi.plugin.interaction_protocol import ApprovalDecision
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
@@ -43,6 +44,7 @@ from perdura.abi.plugin.permission import (
     PermissionObject,
     PermissionRequirement,
     PluginBindingPermissionObject,
+    PythonEnvironmentPermissionObject,
     is_person_answered_object,
 )
 from perdura.kernel.context.authorization import (
@@ -65,39 +67,40 @@ _allow_once: ContextVar[tuple[AlwaysAllowEntry, ...]] = ContextVar(
 
 
 @dataclass
-class _GoalGrants:
+class _ContextGrants:
     goal_epoch: int
-    task: tuple[AlwaysAllowEntry, ...] = ()
+    # Workspace answers given on this Host, read at once; the Context records
+    # the same grants durably.
+    workspace: tuple[AlwaysAllowEntry, ...] = ()
     # Allow once answers not yet taken by a call, by their card.
     once: dict[str, tuple[AlwaysAllowEntry, ...]] = field(default_factory=dict)
     # Cards whose Allow once a call took. A later copy of the answer is ignored.
     spent: set[str] = field(default_factory=set)
     # Allow once grants a Step took, read by every later call of that Step.
     taken: dict[str, list[AlwaysAllowEntry]] = field(default_factory=dict)
-    # Allow once grants a subscription's registration took, read by every
-    # observation and action of that subscription while the goal lasts.
-    subscriptions: dict[str, list[AlwaysAllowEntry]] = field(default_factory=dict)
 
 
-class GoalApprovalGrants:
-    """Temporary approvals owned by one Host, never by the process.
+class HostApprovalGrants:
+    """Approvals one Host holds in memory, never the process.
 
-    A task grant holds for the Context's current goal. An Allow once grant
-    waits for the one call that takes it, and then holds for that call's
-    Step, or for the subscription the call registers until the subscription
-    ends or the goal does. A newer goal retires the prior goal's grants. A late answer or read of an older goal cannot revive its
-    authority or clear the newer goal.
+    An Allow once grant waits for the one call that takes it, and then holds
+    for that call's Step. A file watch the call registers records what it
+    took for itself. A workspace
+    answer given on this Host is held here too, so calls read it before they
+    read the Context's snapshot again; the Context records it durably. A
+    newer epoch retires the prior epoch's grants. A late answer or read of an
+    older epoch cannot revive its authority or clear the newer epoch.
     """
 
     def __init__(self) -> None:
-        self._contexts: dict[str, _GoalGrants] = {}
+        self._contexts: dict[str, _ContextGrants] = {}
 
-    def _current(self, context_id: str, goal_epoch: int) -> _GoalGrants | None:
+    def _current(self, context_id: str, goal_epoch: int) -> _ContextGrants | None:
         current = self._contexts.get(context_id)
         if current is not None and current.goal_epoch == goal_epoch:
             return current
         if current is None or current.goal_epoch < goal_epoch:
-            fresh = _GoalGrants(goal_epoch)
+            fresh = _ContextGrants(goal_epoch)
             self._contexts[context_id] = fresh
             return fresh
         return None
@@ -106,7 +109,7 @@ class GoalApprovalGrants:
         self, context_id: str, goal_epoch: int
     ) -> tuple[AlwaysAllowEntry, ...]:
         current = self._current(context_id, goal_epoch)
-        return () if current is None else current.task
+        return () if current is None else current.workspace
 
     def grant(
         self,
@@ -117,7 +120,7 @@ class GoalApprovalGrants:
         current = self._current(context_id, goal_epoch)
         if current is None:
             return
-        current.task = tuple(dict.fromkeys((*current.task, *entries)))
+        current.workspace = tuple(dict.fromkeys((*current.workspace, *entries)))
 
     def grant_once(
         self,
@@ -150,40 +153,6 @@ class GoalApprovalGrants:
             return []
         return current.taken.setdefault(holder, [])
 
-    def held_by_subscription(
-        self, context_id: str, goal_epoch: int, subscription_id: str
-    ) -> list[AlwaysAllowEntry]:
-        """The Allow once grants a subscription's registration took."""
-        current = self._current(context_id, goal_epoch)
-        if current is None:
-            return []
-        return current.subscriptions.setdefault(subscription_id, [])
-
-    def hold_for_subscription(
-        self,
-        context_id: str,
-        goal_epoch: int,
-        subscription_id: str,
-        entries: tuple[AlwaysAllowEntry, ...],
-    ) -> None:
-        """Hold an Allow once answered on a card that subscription raised."""
-        held = self.held_by_subscription(context_id, goal_epoch, subscription_id)
-        held.extend(entry for entry in entries if entry not in held)
-
-    def subscription_entries(
-        self, context_id: str, goal_epoch: int, subscription_id: str
-    ) -> tuple[AlwaysAllowEntry, ...]:
-        """What one subscription's observation or action may use: the task
-        grants and the Allow once grants its registration took."""
-        current = self._current(context_id, goal_epoch)
-        if current is None:
-            return ()
-        return tuple(
-            dict.fromkeys(
-                (*current.task, *current.subscriptions.get(subscription_id, ()))
-            )
-        )
-
     def unspent_once(
         self, context_id: str, goal_epoch: int
     ) -> tuple[tuple[str, tuple[AlwaysAllowEntry, ...]], ...]:
@@ -192,39 +161,38 @@ class GoalApprovalGrants:
 
 
 def record_answer_grants(
-    grants: GoalApprovalGrants,
+    grants: HostApprovalGrants,
     context_id: str,
     goal_epoch: int,
     *,
     message_id: str,
-    once: bool,
+    decision: ApprovalDecision,
     entries: tuple[AlwaysAllowEntry, ...],
-    subscription: str | None = None,
 ) -> None:
     """Hold one answered card's sandbox grants on this Host.
 
-    Allow once waits for the one call that takes it; on a card a
-    subscription raised, that subscription holds it for its later firings in
-    this goal. A task or always answer holds for the current goal.
+    Allow once waits for the one call that takes it. A workspace answer is
+    held for the current epoch; the Context records it durably as well. An
+    answer for good is an entry in Settings, and removing it there ends it.
     """
 
-    if once and subscription is not None:
-        grants.hold_for_subscription(context_id, goal_epoch, subscription, entries)
-    elif once:
+    if decision is ApprovalDecision.APPROVE:
         grants.grant_once(context_id, goal_epoch, message_id, entries)
-    else:
+    elif decision is ApprovalDecision.TASK:
         grants.grant(context_id, goal_epoch, entries)
 
 
 @dataclass(frozen=True)
-class _GoalApprovalScope:
-    grants: GoalApprovalGrants
+class _ApprovalScope:
+    grants: HostApprovalGrants
     context_id: str
     goal_epoch: int
+    # The workspace grants the Context's snapshot held when the call bound.
+    workspace: tuple[AlwaysAllowEntry, ...]
     # Allow once grants this call, or its Step, took; every later check of
     # it reads them, and no other call or Step does.
     taken: list[AlwaysAllowEntry]
-    # The same grants, held for the subscription this call registers.
+    # The same grants, for the file watch this call registers to record.
     held: list[AlwaysAllowEntry] | None = None
 
     def take(self, entries: tuple[AlwaysAllowEntry, ...]) -> None:
@@ -233,8 +201,8 @@ class _GoalApprovalScope:
                 holder.extend(entry for entry in entries if entry not in holder)
 
 
-_goal_approval_scope: ContextVar[_GoalApprovalScope | None] = ContextVar(
-    "perdura_goal_approval_scope", default=None
+_approval_scope: ContextVar[_ApprovalScope | None] = ContextVar(
+    "perdura_approval_scope", default=None
 )
 
 
@@ -338,7 +306,7 @@ def note_allow_once(
 
     ``spent`` names those cards, so the same answer cannot admit a later call.
     """
-    scope = _goal_approval_scope.get()
+    scope = _approval_scope.get()
     if scope is not None:
         for message_id in spent:
             scope.grants.take_once(scope.context_id, scope.goal_epoch, message_id)
@@ -348,11 +316,11 @@ def note_allow_once(
         _allow_once.set((*_allow_once.get(), *entries))
 
 
-def note_task_grants(entries: tuple[AlwaysAllowEntry, ...]) -> None:
-    """Admit this Context's current task within the scopes a person chose."""
+def note_workspace_grants(entries: tuple[AlwaysAllowEntry, ...]) -> None:
+    """Admit this Context's later calls within the scopes a person chose."""
     if not entries:
         return
-    scope = _goal_approval_scope.get()
+    scope = _approval_scope.get()
     if scope is not None:
         scope.grants.grant(scope.context_id, scope.goal_epoch, entries)
         return
@@ -360,10 +328,11 @@ def note_task_grants(entries: tuple[AlwaysAllowEntry, ...]) -> None:
 
 
 def current_allow_once() -> tuple[AlwaysAllowEntry, ...]:
-    """The task grants and the Allow once grants this call already took."""
-    scope = _goal_approval_scope.get()
+    """The workspace grants and the Allow once grants this call already took."""
+    scope = _approval_scope.get()
     if scope is not None:
         return (
+            *scope.workspace,
             *scope.grants.entries_for(scope.context_id, scope.goal_epoch),
             *scope.taken,
             *(scope.held or ()),
@@ -371,9 +340,16 @@ def current_allow_once() -> tuple[AlwaysAllowEntry, ...]:
     return _allow_once.get()
 
 
+def registration_allow_once() -> tuple[AlwaysAllowEntry, ...]:
+    """The Allow once grants the calling registration took for its watch."""
+
+    scope = _approval_scope.get()
+    return () if scope is None or scope.held is None else tuple(scope.held)
+
+
 def _take_allow_once(item: AlwaysAllowEntry) -> bool:
     """Spend one unspent Allow once that covers this item for this call."""
-    scope = _goal_approval_scope.get()
+    scope = _approval_scope.get()
     if scope is None:
         return False
     for message_id, entries in scope.grants.unspent_once(
@@ -388,43 +364,38 @@ def _take_allow_once(item: AlwaysAllowEntry) -> bool:
 
 
 @contextmanager
-def bind_allow_once_goal(
-    grants: GoalApprovalGrants,
+def bind_approval_grants(
+    grants: HostApprovalGrants,
     context_id: str,
     goal_epoch: int,
     *,
+    workspace: tuple[AlwaysAllowEntry, ...] = (),
     step: str | None = None,
-    subscription: str | None = None,
-    reads_subscription: str | None = None,
+    registers_subscription: bool = False,
 ) -> Iterator[None]:
-    """Project this Host's current task approvals into one call.
+    """Project this Context's workspace grants and this Host's Allow once
+    answers into one call.
 
+    ``workspace`` is the workspace grants the Context's snapshot holds; a
+    workspace answer this Host records while the call runs is read too.
     An Allow once a call takes is read by every later check of that call.
     When the call names its Step, the Step's later calls read it too: one
     Python action such as a file write reaches the Host as several calls.
-    When the call registers a subscription, the subscription holds it for
-    its observations and actions until it ends or the goal does. A call one
-    subscription makes, such as a scheduled command's firing, reads what
-    that subscription holds and holds nothing it takes. No other Step and
-    no other binding reads it.
+    When the call registers a subscription, a file watch records what this
+    one call took, and its card names that coverage. No other Step and no
+    other binding reads it.
     """
     grants.entries_for(context_id, goal_epoch)
     taken = [] if step is None else grants.taken_by(context_id, goal_epoch, step)
-    held = (
-        list(grants.held_by_subscription(context_id, goal_epoch, reads_subscription))
-        if subscription is None and reads_subscription is not None
-        else None
-        if subscription is None
-        else grants.held_by_subscription(context_id, goal_epoch, subscription)
-    )
+    held: list[AlwaysAllowEntry] | None = [] if registers_subscription else None
     token = _allow_once.set(())
-    scope_token = _goal_approval_scope.set(
-        _GoalApprovalScope(grants, context_id, goal_epoch, taken, held)
+    scope_token = _approval_scope.set(
+        _ApprovalScope(grants, context_id, goal_epoch, workspace, taken, held)
     )
     try:
         yield
     finally:
-        _goal_approval_scope.reset(scope_token)
+        _approval_scope.reset(scope_token)
         _allow_once.reset(token)
 
 
@@ -646,6 +617,15 @@ def classify_escalation(
         if requirement.level is PermissionLevel.READ_WRITE:
             return EscalationKind.PLUGIN_CHANGE
         return None
+    if isinstance(target, PythonEnvironmentPermissionObject):
+        # A read-only sandbox reads its packages; installing or removing one
+        # writes outside it.
+        if (
+            requirement.level is PermissionLevel.READ_WRITE
+            and lineage.sandbox is SandboxMode.READ_ONLY
+        ):
+            return EscalationKind.WRITE_OUTSIDE
+        return None
     if isinstance(target, NetworkEndpointPermissionObject):
         if lineage.network:
             return None
@@ -788,8 +768,8 @@ def resolve_context_permissions(
     """Allow what the sandbox allows. A leaving is missing or denied.
 
     ``goal_epoch`` and ``refusal_aliases`` stay in the signature so callers
-    keep one call. Grants are the instance always-allow list plus Allow once
-    entries for this task. Permission rules are not a sandbox authority.
+    keep one call. Grants are the instance always-allow list plus the Context's
+    workspace grants and the Allow once entries this call took. Permission rules are not a sandbox authority.
     An account or counterpart is a separate authorization object. A positive
     grant of that exact object, or the requesting Context's current
     authenticated setup of that same object, authorizes it. An explicit

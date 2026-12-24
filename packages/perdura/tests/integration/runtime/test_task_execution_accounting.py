@@ -12,17 +12,25 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.context_execution import read_responsible, responsible_descriptor
-from helpers.native_active_run import start_native_run
-from helpers.native_external_runs import NativeExternalRuns, native_external_runs
+from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.native_external_runs import NativeExternalRuns, historical_external_runs
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
-from perdura.abi.context import ContextExecutionStatus, ContextGoalStatus
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     StepOperationOrigin,
     SyscallRequest,
@@ -39,31 +47,17 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.abi.observability import StepUsageObservationView
 from perdura.abi.plugin.provider import CostBasis, ModelCompletion, UsageMetrics
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.application_boundary import (
-    BoundaryCallContext,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-)
-from perdura.app.context_completion import goal_family
-from perdura.app.context_step_queries import ContextStepQueries
-from perdura.contracts.context_goal import ContextGoalErrorCode
-from perdura.contracts.dashboard.steps import DashboardRunStepView
-from perdura.contracts.public.context_completion import ContextCompletionReport
+from perdura.app.code_run_facts import inference_code_runs
+from perdura.app.code_run_views import code_run_view
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunView
 from perdura.contracts.public.context_creation import ContextCreated
-from perdura.infra.diagnostics.observability_measurements import build_step_observations
-from perdura.infra.runtime.context_step_reads import LocalContextStepReads
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
-from perdura.kernel.context.goal import (
-    ContextGoalCreator,
-    ContextGoalReturned,
-    ContextGoalSignature,
-)
 from perdura.kernel.context.models import ContextDeclarations
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     AgentPromptSnapshot,
@@ -82,12 +76,14 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
     StepTextOutput,
 )
-from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
+from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.step_prompt_record import (
     derive_step_prompt_record,
     recorded_definition_segment,
 )
+from perdura.kernel.execution.usage import job_spend
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.run.commands import (
     RecordStepExit,
@@ -95,23 +91,15 @@ from perdura.kernel.run.commands import (
     RunFail,
     RunReturn,
     RunWait,
-    StartStep,
 )
-from perdura.kernel.run.definitions import RECORD_STEP_EXIT, START_STEP
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.inbox_lane import (
-    next_step_wake_message_ids,
-    pending_inbox_ids_for_mode,
-    pending_lane_from,
-)
-from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_SUCCESS,
     RecordSyscallExecutionStarted,
     RecordSyscallSuccess,
 )
-from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.kernel.syscall.step_decision_command import (
     RECORD_STEP_DECISION_REQUEST,
     RecordStepDecisionRequest,
@@ -125,7 +113,6 @@ from perdura.primitive.identities import (
     ModelId,
     OccurredAt,
     OperationId,
-    RequestId,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -174,7 +161,7 @@ async def _new_owner(
     response = await opened.client.post(
         "/api/v1/contexts",
         headers={"Idempotency-Key": key},
-        json={"goal": key, "spec": {"model_id": "model", "mcp_servers": []}},
+        json={"instructions": key, "spec": {"model_id": "model", "mcp_servers": []}},
     )
     assert response.status_code == 200, response.text
     started = ContextCreated.model_validate(response.json())
@@ -239,19 +226,8 @@ async def _contained_owner(
             or parent_state.record.layer is AgentRole.CHILD
             else AgentRole.WORKSPACE,
             operation_id=OperationId(f"create-{key}"),
-            goal_signature=ContextGoalSignature(
-                return_contract=python_value_ref(f"contract:{key}"),
-                return_contract_excerpt="str",
-                creator=ContextGoalCreator(
-                    context_id=parent.context_id,
-                    execution_id=parent.run_id,
-                    operation_id=OperationId(f"create-{key}"),
-                )
-                if delegated
-                else None,
-            ),
             title="Contained owner",
-            goal="Independent invocation",
+            instructions="Independent invocation",
             initial_responsible=responsible_descriptor(context_id),
             initial_declarations=ContextDeclarations(),
             parent_endpoint=read_responsible(parent_state),
@@ -260,15 +236,59 @@ async def _contained_owner(
     return await _admit(opened, context_id, f"execution-{key}")
 
 
+async def start_native_run(opened, context_id, run_id, *, started_at=4):
+    """Start this file's admitted Run and its first Step, as Step accounting reads."""
+
+    start_id = CommandId(f"{run_id}:start")
+    await opened.commands.submit(
+        context_id,
+        Command(
+            command_id=start_id,
+            name=START_RUN,
+            data=StartRun(
+                context_id=context_id,
+                run_id=run_id,
+                message_id=MessageId(f"{run_id}:started"),
+                occurred_at=OccurredAt(started_at),
+                source=_source(),
+                opening_facts=RunOpeningFacts(),
+                opening_brief_message_ids=opening_brief_message_ids(start_id),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    state = await opened.contexts.snapshot(context_id)
+    run = run_by_id(state, run_id)
+    step_id = StepId(f"{run_id}:active-step")
+    await opened.commands.submit(
+        context_id,
+        Command(
+            command_id=CommandId(f"{run_id}:step-start"),
+            name=START_STEP,
+            data=StartStep(
+                context_id=context_id,
+                run_id=run_id,
+                step_id=step_id,
+                seq=state.next_step_seq(),
+                attempt=run.attempt,
+                inbox_message_ids=(),
+                wake_message_ids=(),
+                message_id=MessageId(f"{run_id}:step-started"),
+                occurred_at=OccurredAt(started_at + 1),
+                source=_source(),
+            ),
+        ),
+        deadline=actor_test_deadline(),
+    )
+    return step_id
+
+
 async def _next_step(opened: NativeExternalRuns, run: _Run) -> StepId:
     state = await opened.contexts.snapshot(run.context_id)
-    record = state.run(run.run_id)
+    record = run_by_id(state, run.run_id)
     assert record.attempt is not None
     index = state.next_step_seq()
     step_id = StepId(f"{run.context_id}:{run.run_id}:step:{index}")
-    lane = pending_lane_from(
-        opened.contexts.artifacts_for(run.context_id).message_definitions
-    )
     await _submit(
         opened,
         run,
@@ -280,15 +300,8 @@ async def _next_step(opened: NativeExternalRuns, run: _Run) -> StepId:
             step_id=step_id,
             seq=index,
             attempt=record.attempt,
-            inbox_message_ids=pending_inbox_ids_for_mode(
-                state, record, StepMode.NORMAL, lane
-            ),
-            wake_message_ids=next_step_wake_message_ids(
-                state,
-                record,
-                lane,
-                opened.contexts.artifacts_for(run.context_id).message_definitions,
-            ),
+            inbox_message_ids=(),
+            wake_message_ids=(),
             message_id=MessageId(f"started:{step_id}"),
             occurred_at=OccurredAt(100 + int(index) * 100),
             source=_source(),
@@ -362,7 +375,7 @@ async def _inference(
                 name=MODEL_INFER_SYSCALL,
                 result_authority=MessageAuthority.RUNTIME,
                 arguments={
-                    "parser_version": PARSER_VERSION,
+                    "parser_version": "execute-python-tool-v1",
                     "driver": LlmDriverSpec(
                         model_id=ModelId("model"), description="Account actual call"
                     ).model_dump(mode="json"),
@@ -462,49 +475,37 @@ def _return(run: _Run) -> RunReturn:
     return RunReturn(value=python_value_ref(f"{run.context_id}:{run.run_id}"))
 
 
-async def _result(opened: NativeExternalRuns, run: _Run) -> ContextCompletionReport:
-    response = await opened.client.get(f"/api/v1/contexts/{run.context_id}/completion")
-    assert response.status_code == 200, response.text
-    return ContextCompletionReport.model_validate(response.json())
+async def _result(opened: NativeExternalRuns, run: _Run) -> RunOutcome:
+    return run_outcome(await opened.contexts.snapshot(run.context_id))
 
 
-async def _no_memory(record: RunRecord) -> str | None:
-    del record
-    return None
+async def _usage(opened: NativeExternalRuns, run: _Run) -> UsageMetrics:
+    """What the Context's committed inference spent, as its summary reads it."""
+
+    state = await opened.contexts.snapshot(run.context_id)
+    return job_spend(state).usage
 
 
 async def _steps(
     opened: NativeExternalRuns, run: _Run
-) -> tuple[DashboardRunStepView, ...]:
-    service = ContextStepQueries(
-        LocalContextStepReads(
-            opened.reads,
-            contexts=opened.contexts,
-            configurations=opened.configurations,
-            memory_root=_no_memory,
-        )
+) -> tuple[DashboardCodeRunView, ...]:
+    state = await opened.contexts.snapshot(run.context_id)
+    return tuple(
+        code_run_view(state, fact) for fact in inference_code_runs(state, run.run_id)
     )
-    call = BoundaryCallContext(
-        request_id=RequestId("accounting-read"),
-        principal_id="operator",
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.DASHBOARD,
-        trace_context=BoundaryTraceContext(),
-    )
-    page = (await service.list_steps(call, run.context_id, run.run_id)).unwrap()
-    return page.items
 
 
-def _tokens(steps: tuple[DashboardRunStepView, ...]) -> tuple[int, int]:
-    return sum(step.input_tokens for step in steps), sum(
-        step.output_tokens for step in steps
+def _tokens(steps: tuple[DashboardCodeRunView, ...]) -> tuple[int, int]:
+    usages = [step.usage for step in steps if step.usage is not None]
+    return sum(usage.input_tokens for usage in usages), sum(
+        usage.output_tokens for usage in usages
     )
 
 
 async def test_step_totals_never_decrease_while_canonical_step_messages_fold(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         run = await _new_owner(opened, "count")
         state = await opened.contexts.snapshot(run.context_id)
         totals = [len(state.steps_of(run.run_id))]
@@ -525,7 +526,7 @@ async def test_step_totals_never_decrease_while_canonical_step_messages_fold(
 async def test_public_task_step_token_totals_never_decrease_across_reads(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         run = await _new_owner(opened, "tokens")
         totals = [_tokens(await _steps(opened, run))]
         step_id = await start_native_run(opened, run.context_id, run.run_id)
@@ -550,59 +551,41 @@ async def test_public_task_step_token_totals_never_decrease_across_reads(
         assert totals[4] == (60, 23)
         assert all(a <= c and b <= d for (a, b), (c, d) in pairwise(totals))
         views = await _steps(opened, run)
-        assert tuple(view.input_tokens for view in views[:3]) == (10, 20, 30)
-        assert views[3].input_tokens == 0
-        assert tuple(view.output_tokens for view in views[:3]) == (5, 7, 11)
-        assert views[3].output_tokens == 0
+        assert [
+            None
+            if view.usage is None
+            else (view.usage.input_tokens, view.usage.output_tokens)
+            for view in views
+        ] == [(10, 5), (20, 7), (30, 11), None]
         result = await _result(opened, run)
-        assert result.status is ContextGoalStatus.RETURNED
-        assert result.usage.input_tokens == 60
-        assert result.usage.output_tokens == 23
-        assert result.usage.total_tokens == 83
-        assert result.usage.cached_input_tokens == 0
-        assert result.usage.cache_write_input_tokens == 0
-        assert result.usage.uncached_input_tokens == 60
-        assert result.usage.cache_hit_rate == 0.0
-        assert result.usage.total_cost == pytest.approx(sum(costs))
-        assert result.usage.cost_basis is CostBasis.PRICE_TABLE
-        assert await _result(opened, run) == result
-        state = await opened.contexts.snapshot(run.context_id)
-        observations = build_step_observations(
-            context_id=run.context_id,
-            state=state,
-            run_id=str(run.run_id),
-            resolve_model_identity=lambda model: ("recorded-provider", model),
-            prompts={
-                step.step_id: assemble_recorded_prompt(step.step_id, state)
-                for step in state.steps_of(run.run_id)
-            },
-        )
-        measured = tuple(item.usage for item in observations[:3])
-        assert all(usage is not None for usage in measured)
-        for observed, expected_cost in zip(measured, costs, strict=True):
-            assert observed is not None
-            wire = StepUsageObservationView.model_validate_json(
-                observed.model_dump_json()
-            )
-            assert wire.total_cost == pytest.approx(expected_cost)
-            assert wire.cost_basis is CostBasis.PRICE_TABLE
-        assert observations[3].usage is None
+        assert result.status is RunOutcomeStatus.RETURNED
+        usage = await _usage(opened, run)
+        assert usage.input_tokens == 60
+        assert usage.output_tokens == 23
+        assert usage.total_tokens == 83
+        assert usage.cached_input_tokens == 0
+        assert usage.cache_write_input_tokens == 0
+        assert usage.uncached_input_tokens == 60
+        assert usage.cache_hit_rate == 0.0
+        assert usage.total_cost == pytest.approx(sum(costs))
+        assert usage.cost_basis is CostBasis.PRICE_TABLE
+        assert await _usage(opened, run) == usage
         zero = await _new_owner(opened, "reported-zero")
         zero_step = await start_native_run(opened, zero.context_id, zero.run_id)
         await _inference(opened, zero, zero_step, 0, 0)
         await _exit(opened, zero, zero_step, _return(zero))
-        zero_result = await _result(opened, zero)
-        assert zero_result.usage.input_tokens == 0
-        assert zero_result.usage.output_tokens == 0
-        assert zero_result.usage.total_tokens == 0
-        assert zero_result.usage.total_cost == 0
-        assert zero_result.usage.cost_basis is CostBasis.PRICE_TABLE
+        zero_usage = await _usage(opened, zero)
+        assert zero_usage.input_tokens == 0
+        assert zero_usage.output_tokens == 0
+        assert zero_usage.total_tokens == 0
+        assert zero_usage.total_cost == 0
+        assert zero_usage.cost_basis is CostBasis.PRICE_TABLE
 
 
-async def test_public_own_and_child_token_totals_compose_associatively(
+async def test_each_context_counts_only_its_own_token_totals(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         root = await _new_owner(opened, "root")
         first = await _contained_owner(opened, root, key="first-owner", delegated=True)
         second = await _contained_owner(
@@ -610,7 +593,6 @@ async def test_public_own_and_child_token_totals_compose_associatively(
         )
         unrelated = await _new_owner(opened, "unrelated")
         runs = (root, first, second)
-        results: list[ContextCompletionReport] = []
         for run, (inputs, outputs) in zip(
             runs, ((13, 3), (17, 5), (23, 9)), strict=True
         ):
@@ -634,44 +616,41 @@ async def test_public_own_and_child_token_totals_compose_associatively(
         )
         await _inference(opened, contained, contained_step, 107, 23)
         await _exit(opened, contained, contained_step, _return(contained))
-        for run in runs:
-            results.append(await _result(opened, run))
-        known_usage = []
-        for result in results:
-            input_tokens = result.usage.input_tokens
-            output_tokens = result.usage.output_tokens
-            assert input_tokens is not None
-            assert output_tokens is not None
-            known_usage.append((input_tokens, output_tokens))
-        aggregate = tuple(known_usage)
-        assert aggregate == ((156, 38), (143, 35), (126, 30))
-        assert aggregate[0] == (13 + aggregate[1][0], 3 + aggregate[1][1])
-        assert aggregate[1] == (17 + aggregate[2][0], 5 + aggregate[2][1])
+        usages = [await _usage(opened, run) for run in (*runs, contained, unrelated)]
+        # A Context counts its own Runs, the one that reused another Context's
+        # Run id included, and nothing a Context below it or beside it spent.
+        assert tuple((usage.input_tokens, usage.output_tokens) for usage in usages) == (
+            (13, 3),
+            (17, 5),
+            (23 + 103, 9 + 21),
+            (107, 23),
+            (101, 19),
+        )
         view_groups = [await _steps(opened, run) for run in runs]
         views = tuple(view for group in view_groups for view in group)
         identities = tuple(
-            (view.context_id, view.run_id, view.step_id) for view in views
+            (view.context_id, view.inference_id, view.code_run_id) for view in views
         )
         assert len(identities) == len(set(identities))
-        assert {(view.context_id, view.run_id) for view in views} == {
+        assert {(view.context_id, view.inference_id) for view in views} == {
             (run.context_id, run.run_id) for run in runs
         }
-        assert results[0].own_step_count == 1
-        assert results[0].step_count == 4
-        assert results[1].usage.input_tokens == 143
-        assert results[0].usage.total_cost == pytest.approx(
-            (156 * 2 + 38 * 4) / 1_000_000
+        assert (await _result(opened, root)).step_count == 1
+        assert (await _result(opened, second)).step_count == 2
+        assert usages[0].total_cost == pytest.approx((13 * 2 + 3 * 4) / 1_000_000)
+        assert usages[0].cost_basis is CostBasis.PRICE_TABLE
+        assert (
+            run_by_id(
+                await opened.contexts.snapshot(unrelated.context_id), unrelated.run_id
+            ).phase
+            is RunPhase.SUCCEEDED
         )
-        assert results[0].usage.cost_basis is CostBasis.PRICE_TABLE
-        assert (await opened.contexts.snapshot(unrelated.context_id)).run(
-            unrelated.run_id
-        ).phase is RunPhase.SUCCEEDED
 
 
 async def test_a_newly_created_task_does_not_inherit_another_tasks_transient_state(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         root = await _new_owner(opened, "failed")
         step_id = await start_native_run(opened, root.context_id, root.run_id)
         error = RunFailure(
@@ -688,7 +667,7 @@ async def test_a_newly_created_task_does_not_inherit_another_tasks_transient_sta
         )
         fresh = await _admit(opened, root.context_id, "fresh")
         state = await opened.contexts.snapshot(root.context_id)
-        failed, record = state.run(root.run_id), state.run(fresh.run_id)
+        failed, record = run_by_id(state, root.run_id), run_by_id(state, fresh.run_id)
         assert failed.phase is RunPhase.FAILED
         assert failed.error is not None
         assert record.phase is RunPhase.QUEUED
@@ -704,7 +683,7 @@ async def test_a_newly_created_task_does_not_inherit_another_tasks_transient_sta
 async def test_suspended_wait_state_remains_owned_by_its_own_task(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         root = await _new_owner(opened, "running")
         sibling = await _new_owner(opened, "waiting")
         await start_native_run(opened, root.context_id, root.run_id)
@@ -719,10 +698,10 @@ async def test_suspended_wait_state_remains_owned_by_its_own_task(
                 message_ids=(), reason=RunWaitReason(kind=RunWaitReasonKind.REQUESTED)
             ),
         )
-        waiting = (await opened.contexts.snapshot(sibling.context_id)).run(
-            sibling.run_id
+        waiting = run_by_id(
+            await opened.contexts.snapshot(sibling.context_id), sibling.run_id
         )
-        active = (await opened.contexts.snapshot(root.context_id)).run(root.run_id)
+        active = run_by_id(await opened.contexts.snapshot(root.context_id), root.run_id)
         assert waiting.phase is RunPhase.WAITING
         assert waiting.wait_reason is not None
         assert waiting.wait_reason.kind is RunWaitReasonKind.REQUESTED
@@ -736,39 +715,37 @@ async def test_suspended_wait_state_remains_owned_by_its_own_task(
 async def test_a_task_without_children_or_work_reports_valid_zero_totals(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(tmp_path) as opened:
+    async with historical_external_runs(tmp_path) as opened:
         run = await _new_owner(opened, "empty")
         state = await opened.contexts.snapshot(run.context_id)
         assert state.next_step_seq() == StepSeq(0)
         assert state.steps_of(run.run_id) == ()
         assert state.active_step(run.run_id) is None
-        assert goal_family((state,), run.context_id) == (state,)
-        record = state.run(run.run_id)
+        record = run_by_id(state, run.run_id)
         assert record.phase is RunPhase.QUEUED
         assert record.error is None
         result = await _result(opened, run)
-        assert result.status is ContextGoalStatus.PENDING
-        assert result.execution_status is ContextExecutionStatus.WORKING
-        assert result.own_step_count == result.step_count == 0
-        assert result.usage.input_tokens is None
-        assert result.usage.output_tokens is None
-        assert result.usage.total_tokens is None
-        assert result.usage.cached_input_tokens is None
-        assert result.usage.cache_write_input_tokens is None
-        assert result.usage.uncached_input_tokens is None
-        assert result.usage.cache_hit_rate is None
-        assert result.usage.total_cost == 0
-        assert result.usage.cost_basis is CostBasis.NONE
+        assert result.status is RunOutcomeStatus.PENDING
+        assert context_execution_status(state) is ContextExecutionStatus.WORKING
+        assert result.step_count == 0
+        usage = await _usage(opened, run)
+        assert usage.input_tokens is None
+        assert usage.output_tokens is None
+        assert usage.total_tokens is None
+        assert usage.cached_input_tokens is None
+        assert usage.cache_write_input_tokens is None
+        assert usage.uncached_input_tokens is None
+        assert usage.cache_hit_rate is None
+        assert usage.total_cost == 0
+        assert usage.cost_basis is CostBasis.NONE
 
 
 async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
     tmp_path: Path,
 ) -> None:
-    async with native_external_runs(
+    async with historical_external_runs(
         tmp_path,
-        execution_config=StepExecutionConfig(
-            runtime_operation_timeout_seconds=5, max_system_recovery_restarts=0
-        ),
+        execution_config=ExecutionConfig(runtime_operation_timeout_seconds=5),
     ) as opened:
         succeeded = await _new_owner(opened, "success")
         step_id = await start_native_run(opened, succeeded.context_id, succeeded.run_id)
@@ -777,8 +754,8 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
         )
         chosen_at = OccurredAt(float(started_step.started_at) + 35)
         await _exit(opened, succeeded, step_id, _return(succeeded), at=float(chosen_at))
-        record = (await opened.contexts.snapshot(succeeded.context_id)).run(
-            succeeded.run_id
+        record = run_by_id(
+            await opened.contexts.snapshot(succeeded.context_id), succeeded.run_id
         )
         success = await _result(opened, succeeded)
         assert record.phase is RunPhase.SUCCEEDED
@@ -787,13 +764,8 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
             step_id
         )
         assert terminal_step.terminal_at == chosen_at
-        assert success.status is ContextGoalStatus.RETURNED
+        assert success.status is RunOutcomeStatus.RETURNED
         assert success.error is None
-        goal = (
-            await opened.contexts.snapshot(succeeded.context_id)
-        ).record.goal_outcome
-        assert isinstance(goal, ContextGoalReturned)
-        assert goal.value == _return(succeeded).value
         assert record.error is None
         # The Host admits under its configured ceiling of no recovery.
         failed = await _new_owner(opened, "failure", system_recovery_ceiling=0)
@@ -810,18 +782,17 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
             failed_step,
             RunFail(error=error, origin=RunFailureClaimOrigin.SYSTEM_TERMINAL),
         )
-        failure_record = (await opened.contexts.snapshot(failed.context_id)).run(
-            failed.run_id
+        failure_record = run_by_id(
+            await opened.contexts.snapshot(failed.context_id), failed.run_id
         )
         assert failure_record.phase is RunPhase.FAILED
         failure = await _result(opened, failed)
-        # A final system failure records the goal failed with its cause.
-        assert failure.status is ContextGoalStatus.FAILED
-        assert failure.execution_status is ContextExecutionStatus.FAILED
-        assert failure.execution_error.code is ContextGoalErrorCode.INFRA_FAILURE
+        # A final system failure fails the Run with its cause.
+        assert failure.status is RunOutcomeStatus.FAILED
+        assert context_execution_status(failure.state) is ContextExecutionStatus.FAILED
         assert failure.output is None
         assert failure.error is not None
-        assert failure.error.code is ContextGoalErrorCode.INFRA_FAILURE
+        assert failure.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
         assert (
             failure_record.failure_claim_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
         )

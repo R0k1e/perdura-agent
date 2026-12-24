@@ -7,8 +7,8 @@ half a contract. A presentation now carries its visibility declaration as a
 required field, so the state those mechanisms guarded -- a Message registered
 for projection with no decision about who receives it -- cannot be built.
 
-The native Context change cases below prove the required declaration reaches
-the Run inbox through the Context's observation lane.
+The native Context change cases below prove the required declaration keeps
+a Context change out of the Inbox: it is told where it is shown.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import pytest
 from helpers.context_definitions import context_message_registry
 from helpers.declared_waker_fixtures import RUN_ID, state_with_active_step
+from helpers.inbox_eligibility import message_is_inbox_eligible
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -23,19 +24,12 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
     AgentVisibleMessageProjection,
     MessagePresentation,
     MessagePresentationRegistration,
-)
-from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
-    MessageVisibility,
-    OwnRunAudience,
-    WakeAlways,
 )
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
@@ -46,11 +40,10 @@ from perdura.kernel.context.change import (
     WorkChangeTransition,
 )
 from perdura.kernel.context.work.messages import WORK_CREATED
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_registry import (
-    DefinitionRegistryError,
     MessageDefinitionRegistry,
 )
-from perdura.kernel.run.inbox_projection import message_is_inbox_eligible
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -98,47 +91,14 @@ def test_a_registration_cannot_be_built_without_a_visibility_declaration() -> No
     assert missing_fields == {"visibility"}
 
 
-def test_a_presentation_cannot_be_registered_without_a_visibility_declaration() -> None:
+def test_a_visibility_cannot_be_registered_without_its_declaration() -> None:
     registry = MessageDefinitionRegistry()
 
     with pytest.raises(TypeError, match="visibility"):
-        registry.register_presentation(  # ty: ignore[missing-argument]
+        registry.register_visibility(  # ty: ignore[missing-argument]
             _UNDECLARED_NAME,
-            MessagePresentation(projector=_UndeclaredPresentation()),
             owner="test.undeclared-kind",
         )
-
-
-def test_a_declaration_naming_a_field_the_payload_lacks_is_refused_at_close() -> None:
-    """The one way a string field name could still be wrong.
-
-    An audience reads a payload attribute by name. Checking it where the
-    registry closes is what keeps a typo from becoming a `ValueError` inside a
-    Job command transaction the first time such a Message is committed.
-    """
-
-    registry = MessageDefinitionRegistry()
-    registry.register(
-        MessageDefinition(
-            name=_UNDECLARED_NAME,
-            scope=MessageScope.CONTEXT,
-            payload=_UndeclaredFact,
-            schema_version=SchemaVersion(1),
-            reducer=_no_state_authority,
-        )
-    )
-    registry.register_presentation(
-        _UNDECLARED_NAME,
-        MessagePresentation(projector=_UndeclaredPresentation()),
-        owner="test.undeclared-kind",
-        visibility=MessageVisibility(
-            audience=OwnRunAudience(field="task_id"),
-            wake=WakeAlways(),
-        ),
-    )
-
-    with pytest.raises(DefinitionRegistryError, match="does not have"):
-        registry.close()
 
 
 def _context_changed(
@@ -164,8 +124,8 @@ def _no_state_authority(state: BaseModel, message: Message) -> BaseModel:
     return state
 
 
-def test_a_context_change_is_visible_to_the_context_run() -> None:
-    """A Context mount change remains visible without waking the Run."""
+def test_a_context_change_is_no_input_of_its_context() -> None:
+    """A Context mount change is told where it is shown, not as an input."""
 
     definitions = context_message_registry()
     message = _context_changed(
@@ -176,18 +136,15 @@ def test_a_context_change_is_visible_to_the_context_run() -> None:
 
     eligible = message_is_inbox_eligible(
         started,
-        started.run(RUN_ID),
+        run_by_id(started, RUN_ID),
         SchemaVersion(1),
         message,
         definitions,
     )
 
-    assert eligible is True
-    assert isinstance(
-        definitions.resolve_visibility(CONTEXT_CHANGED).audience,
-        ContextBroadcastAudience,
-    )
-    assert definitions.has_presentation(CONTEXT_CHANGED)
+    assert eligible is False
+    assert definitions.resolve_visibility(CONTEXT_CHANGED).inbox is False
+    assert definitions.has_visibility(CONTEXT_CHANGED)
 
 
 def test_a_work_item_lifecycle_fact_is_not_eligible_for_another_context() -> None:
@@ -208,12 +165,12 @@ def test_a_work_item_lifecycle_fact_is_not_eligible_for_another_context() -> Non
 
     eligible = message_is_inbox_eligible(
         state,
-        state.run(RUN_ID),
+        run_by_id(state, RUN_ID),
         SchemaVersion(1),
         message,
         definitions,
     )
 
     assert eligible is False
-    # Work lifecycle facts reach the Run through the native Context change.
-    assert not definitions.has_presentation(WORK_CREATED)
+    # Work lifecycle facts reach the Context through the native Context change.
+    assert not definitions.has_visibility(WORK_CREATED)

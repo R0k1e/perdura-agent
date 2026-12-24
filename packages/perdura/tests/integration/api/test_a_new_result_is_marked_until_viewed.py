@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from perdura.abi.context import ContextLifecycle
 from perdura.contracts.dashboard.contexts import (
     DashboardAttentionView,
@@ -25,6 +32,11 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
     pytest.mark.contract_family("runtime.messaging"),
@@ -32,13 +44,12 @@ pytestmark = [
 
 _SUBMIT_RUN = execute_python_turn(
     "Submit one report.",
-    'tracked = await work.create(goal="Review evidence", refs=[me.context], '
+    'tracked = await work.create(goal="Review evidence", refs=[opening_request], '
     'done_when=["The review report is ready."])\n'
-    "await tracked.start()\n"
     '(me.agentdir / "report.md").write_text("Reviewed evidence")\n'
     'await tracked.complete(title="Review report", '
-    'files=[str(me.agentdir / "report.md")])\n'
-    "return True",
+    'files=[str(me.agentdir / "report.md")])\n' + return_expression("True"),
+    opening_reference=True,
 )
 
 
@@ -75,14 +86,14 @@ async def _mark(
 async def _completed_workspace(host: LaneHost, key: str, goal: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=goal,
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),
     )
     assert isinstance(created, Success), created
-    completed = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(completed, Success), completed
     return str(completed.unwrap().context_id)
@@ -110,6 +121,10 @@ async def _closed(host: LaneHost, workspace_id: str) -> DashboardWorkspaceLifecy
     return DashboardWorkspaceLifecycleView.model_validate(response.json())
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script submits a fixed WorkItem result and reads its version; it launches no process or dependency installation.",
+)
 async def test_a_result_is_unseen_until_its_version_is_viewed(
     host: LaneHost,
     lane_inference: QueuedInferenceServer,
@@ -117,14 +132,14 @@ async def test_a_result_is_unseen_until_its_version_is_viewed(
     lane_inference.load((_SUBMIT_RUN,))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Review the evidence.",
+            instructions="Review the evidence.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("new-result-is-marked-run"),
     )
     assert isinstance(created, Success), created
-    completed = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(completed, Success), completed
     context_id = ContextId(completed.unwrap().context_id)
@@ -161,6 +176,10 @@ async def test_a_result_is_unseen_until_its_version_is_viewed(
     assert unknown.status_code == 404, unknown.text
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script submits fixed WorkItem results for paging, search and archive reads; it launches no process or dependency installation.",
+)
 async def test_the_results_read_pages_searches_and_hides_archived_workspaces(
     host: LaneHost,
     lane_inference: QueuedInferenceServer,
@@ -199,6 +218,10 @@ async def test_the_results_read_pages_searches_and_hides_archived_workspaces(
     assert refused.status_code == 400, refused.text
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent script submits a fixed WorkItem result and reads or archives its workspace; it launches no process or dependency installation.",
+)
 async def test_a_reclaimed_workspace_stays_listed_until_a_person_archives_it(
     host: LaneHost,
     lane_inference: QueuedInferenceServer,
@@ -208,18 +231,26 @@ async def test_a_reclaimed_workspace_stays_listed_until_a_person_archives_it(
         host, "reclaimed-results-run", "Review the evidence, then let it rest."
     )
 
-    # Perdura reclaims the returned workspace once nothing uses it.
-    reclaimed = await _closed(host, workspace_id)
-    assert reclaimed.lifecycle is ContextLifecycle.CLOSED
+    if native_execution():
+        # A continuing workspace stays open after its last WorkItem settles.
+        response = await host.http.get(
+            f"/ui-api/v1/workspaces/{workspace_id}/lifecycle"
+        )
+        assert response.status_code == 200, response.text
+        lifecycle = DashboardWorkspaceLifecycleView.model_validate(response.json())
+        assert lifecycle.lifecycle is ContextLifecycle.OPEN
+    else:
+        lifecycle = await _closed(host, workspace_id)
+        assert lifecycle.lifecycle is ContextLifecycle.CLOSED
     detail = await host.http.get(f"/ui-api/v1/contexts/{workspace_id}")
     assert detail.status_code == 200, detail.text
-    assert detail.json()["reopens_on_message"] is True, detail.text
+    assert detail.json()["reopens_on_message"] is (not native_execution()), detail.text
     assert await _listed(host, workspace_id) == ["Review report"]
 
     archived = await host.http.post(
         f"/ui-api/v1/workspaces/{workspace_id}:archive",
         params={"wait_for_archived": "true"},
-        json={"expected_revision": reclaimed.revision},
+        json={"expected_revision": lifecycle.revision},
         headers={"Idempotency-Key": "archive-reclaimed-results"},
     )
     assert archived.status_code == 200, archived.text

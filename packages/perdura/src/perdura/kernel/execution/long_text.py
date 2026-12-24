@@ -41,15 +41,6 @@ def project_long_text_displays(value: JsonValue) -> JsonValue:
     return _map_markers(value, lambda marker: marker.long_text.display)
 
 
-def expand_long_text_for_measure(value: JsonValue) -> JsonValue:
-    """Replace each marker with a string of its total length for bound accounting."""
-
-    return _map_markers(
-        value,
-        lambda marker: "x" * marker.long_text.total_characters,
-    )
-
-
 def _map_markers(
     value: JsonValue,
     replace: Callable[[LongTextMarker], JsonValue],
@@ -67,7 +58,6 @@ def _map_markers(
 __all__ = [
     "LongTextMarker",
     "collect_long_text_refs",
-    "expand_long_text_for_measure",
     "parse_long_text_marker",
     "project_long_text_displays",
 ]

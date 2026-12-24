@@ -22,11 +22,10 @@ from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
-    read_test_context_step_context,
-    read_test_context_steps,
 )
 from helpers.queued_inference import (
     execute_python_turn,
+    return_expression,
     scripted_inference,
     written_report_return,
 )
@@ -34,12 +33,11 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import observed_once, read_written_json_object
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
-    StepOperationOrigin,
     SyscallName,
 )
 from perdura.abi.json import JsonObject, validate_json_object_projection
@@ -67,9 +65,7 @@ from perdura.contracts.dashboard.context_plugins import (
 )
 from perdura.contracts.dashboard.contexts import DashboardContextDetailView
 from perdura.infra.config.paths import (
-    instance_config_path,
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -79,9 +75,8 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     ScopedIMRuntimeSupervisor,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.sandbox_errors import SANDBOX_DEATH_STEP_ERROR_LOCATION
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.plugins.builtin.weixin.adapter import (
     DEFAULT_WEIXIN_BASE_URL,
     DEFAULT_WEIXIN_CDN_BASE_URL,
@@ -91,7 +86,7 @@ from perdura.plugins.builtin.weixin.adapter import (
 from perdura.plugins.builtin.weixin.permission_identity import (
     weixin_permission_identity,
 )
-from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
+from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import (
     ChannelId,
     Client,
@@ -142,55 +137,63 @@ _SETUP_SECRET_NAME = "plugin.weixin.context.main.token"  # pragma: allowlist sec
 
 _BEGIN_SETUP = execute_python_turn(
     "Start Weixin onboarding in this Context and wait for confirmation.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
-challenge = await setup_handle.get()
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
+challenge = await setup_handle
 setup_report = {
-    "handle_type": type(setup_handle).__name__,
+    "handle_type": type(await setup_handle.handle()).__name__,
     "session_id": setup_handle.session_id,
     "challenge_status": challenge["status"],
     "challenge_session_id": challenge["session_id"],
 }
 import json
 from pathlib import Path
-(Path(me.agentdir) / f"step-report-{me.step}.json").write_text(json.dumps(setup_report), encoding="utf-8")
-await suspend()""",
+(Path(me.agentdir) / "step-report-latest.json").write_text(json.dumps(setup_report), encoding="utf-8")
+"""
+    + return_expression(),
 )
 
-_BEGIN_SETUP_THEN_REBIND_PYTHON_RESIDENCY = execute_python_turn(
+_BEGIN_SETUP_THEN_END_PYTHON_RESIDENCY = execute_python_turn(
     "Start setup, record this Python residency, then end the sandbox process.",
     """import json
+import os
 import signal
 from pathlib import Path
 
-setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
-await setup_handle.get()
-residency_report = {"session_id": setup_handle.session_id}
-(Path(me.agentdir) / f"step-report-{me.step}.json").write_text(
+setup_handle = comms.weixin.setup.begin(name="main", scope="context")
+await setup_handle
+residency_report = {"session_id": setup_handle.session_id, "pid": os.getpid()}
+(Path(me.agentdir) / "step-report-latest.json").write_text(
     json.dumps(residency_report), encoding="utf-8"
 )
 signal.raise_signal(signal.SIGABRT)""",
 )
 
-_REBOUND_RESIDENCY_SUSPEND = execute_python_turn(
+_SETUP_LEFT_PENDING = "The setup waits for the scan."
+
+_REPLACED_RESIDENCY_REPORT = execute_python_turn(
     "Confirm the replacement Python residency and leave setup pending.",
     """import json
+import os
 from pathlib import Path
 
-residency_report = {"step": me.step}
-(Path(me.agentdir) / f"step-report-{me.step}.json").write_text(
-    json.dumps(residency_report), encoding="utf-8"
-)
-await suspend()""",
+report_path = Path(me.agentdir) / "step-report-latest.json"
+# A write follows a read of the file's current content.
+report_path.read_text(encoding="utf-8")
+residency_report = {"pid": os.getpid()}
+report_path.write_text(json.dumps(residency_report), encoding="utf-8")
+"""
+    + return_expression(),
 )
 
 _REFRESH_SETUP = execute_python_turn(
     "Refresh the expired Weixin setup using its Context-owned setup resource.",
-    """refresh_handle = await comms.weixin.setup.refresh(
+    """refresh_handle = comms.weixin.setup.refresh(
     session_id=setup_handle.session_id
 )
-refresh_challenge = await refresh_handle.get()
-refresh_settlement = await refresh_handle.settle()
-await suspend()""",
+refresh_challenge = await refresh_handle
+refresh_settlement = refresh_handle.settle()
+"""
+    + return_expression(),
 )
 
 _REFUSE_INSTANCE_SETUP = execute_python_turn(
@@ -211,7 +214,7 @@ else:
 
 _HOLD_FOREIGN_CONTEXT = execute_python_turn(
     "Keep a separate Context open for the cross-Context authority check.",
-    "await suspend()",
+    return_expression(),
 )
 
 
@@ -323,13 +326,11 @@ def _source_step_has_ended(snapshot: ContextState, lifecycle: OperationRecord) -
     source = snapshot.operations.get(OperationId(source_id))
     if source is None or source.request.name != SyscallName("im.setup.begin"):
         return False
-    if not isinstance(source.origin, StepOperationOrigin):
+    if not isinstance(source.origin, CodeRunOperationOrigin):
         return False
     return any(
-        step.step_id == source.origin.step_id
-        and step.run_id == source.run_id
-        and step.terminal is not None
-        for step in snapshot.steps
+        item.claim.claim_id == source.origin.claim_message_id
+        for item in snapshot.code_runs.settled
     )
 
 
@@ -349,7 +350,7 @@ async def _create_native_setup_context(
 ) -> ContextCreated:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -364,28 +365,28 @@ async def _create_native_setup_context(
 
 async def _wait_for_initial_execution(
     state: HostServerState, created: ContextCreated
-) -> RunId:
-    snapshot = await wait_for_context_state(
+) -> None:
+    """Wait for the first inference to be admitted."""
+
+    await wait_for_context_state(
         state,
         context_id=created.context_id,
-        predicate=lambda current: bool(current.runs),
-        what="the initial execution admitted for Context creation",
+        predicate=lambda current: bool(current.code_runs.admissions),
+        what="the initial inference admitted for Context creation",
     )
-    return snapshot.runs[0].invocation.run_id
 
 
 async def _wait_for_setup_source_step_end(state, started):
-    run_id = await _wait_for_initial_execution(state, started)
+    await _wait_for_initial_execution(state, started)
     return await wait_for_context_state(
         state,
         context_id=started.context_id,
         predicate=lambda observed: (
-            observed.run(run_id).phase in SETTLED_RUN_PHASES
+            observed.code_runs.active_inference() is None
             and (lifecycle := _lifecycle_operation_or_none(observed)) is not None
             and _source_step_has_ended(observed, lifecycle)
         ),
-        what="the setup source Step to end while its Run waits",
-        run_id=run_id,
+        what="the setup source code to end while its lifecycle waits",
     )
 
 
@@ -443,7 +444,7 @@ async def _start_pending_native_setup(
     except TimeoutError as error:
         snapshot = state.services.runtime.resident_state(ContextId(started.context_id))
         raise AssertionError(
-            "native setup did not reach its waiting source-Step state within "
+            "native setup did not reach its waiting source-code state within "
             f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s; "
             f"{describe_context_progress(snapshot)}"
         ) from error
@@ -504,9 +505,7 @@ def _leave_native_setup_pending_in_host_process(
                         task="Set up my Weixin account across a Host crash.",
                         idempotency_key="run:crash-native-context-im-setup",
                     )
-                    initial_execution_id = await _wait_for_initial_execution(
-                        state, started
-                    )
+                    await _wait_for_initial_execution(state, started)
                     await asyncio.wait_for(
                         signals.waiting_for_confirmation.wait(),
                         timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
@@ -517,7 +516,7 @@ def _leave_native_setup_pending_in_host_process(
                     assert _source_step_has_ended(snapshot, lifecycle)
                     hold_host_at_cut(
                         connection,
-                        f"{started.context_id}\n{initial_execution_id!s}\n".encode(),
+                        f"{started.context_id}\n".encode(),
                     )
         finally:
             monkeypatch.undo()
@@ -616,7 +615,7 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Set up my Weixin account.",
+                        instructions="Set up my Weixin account.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -627,7 +626,7 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                 )
                 assert isinstance(started_result, Success), started_result
                 started = started_result.unwrap()
-                initial_execution_id = await _wait_for_initial_execution(state, started)
+                await _wait_for_initial_execution(state, started)
                 context_id = ContextId(started.context_id)
                 try:
                     async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -648,29 +647,26 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                             state,
                             context_id=started.context_id,
                             predicate=lambda observed: (
-                                observed.run(initial_execution_id).phase
-                                is RunPhase.WAITING
+                                observed.code_runs.active_inference() is None
                                 and (
                                     lifecycle := _lifecycle_operation_or_none(observed)
                                 )
                                 is not None
                                 and _source_step_has_ended(observed, lifecycle)
                             ),
-                            what="the admitted setup source Step to end while its Run waits",
-                            run_id=initial_execution_id,
+                            what="the admitted setup source code to end while its lifecycle waits",
                         )
                 except TimeoutError as error:
                     snapshot = state.services.runtime.resident_state(
                         ContextId(started.context_id)
                     )
                     raise AssertionError(
-                        "setup source Step did not end with the Run waiting within "
+                        "setup source code did not end with its lifecycle waiting within "
                         f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s; "
                         f"{describe_context_progress(snapshot)}"
                     ) from error
                 lifecycle = _lifecycle_operation(snapshot)
                 assert lifecycle.phase is OperationPhase.EXECUTING
-                assert lifecycle.run_id == initial_execution_id
                 assert lifecycle.context_id == context_id
                 assert lifecycle.request.arguments["session_id"]
                 raw_source_id = lifecycle.request.arguments["source_operation_id"]
@@ -679,17 +675,8 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                 source = snapshot.operations.require(source_id)
                 assert source.request.name == SyscallName("im.setup.begin")
                 assert source.context_id == context_id
-                assert source.run_id == initial_execution_id
-                assert isinstance(source.origin, StepOperationOrigin)
-                source_step = next(
-                    step
-                    for step in snapshot.steps
-                    if step.step_id == source.origin.step_id
-                )
-                assert source_step.context_id == context_id
-                assert source_step.run_id == initial_execution_id
-                assert source_step.attempt == snapshot.run(initial_execution_id).attempt
-                assert source_step.terminal is not None
+                assert isinstance(source.origin, CodeRunOperationOrigin)
+                assert _source_step_has_ended(snapshot, lifecycle)
 
                 report = await read_written_json_object(
                     store_root, context_id, context="native Context IM setup challenge"
@@ -718,7 +705,6 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                             ).phase
                             is OperationPhase.SETTLED,
                             what="the IM setup lifecycle to commit its profile continuation",
-                            run_id=initial_execution_id,
                         )
                 except TimeoutError as error:
                     snapshot = state.services.runtime.resident_state(
@@ -774,7 +760,6 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                 assert admission.verified_revisions is not None
                 assert admission.verified_revisions[0].revision == binding.revision
                 secret_backend = SecretOperationBackend(
-                    instance_secrets_operations_path(store_root),
                     LocalSecretBackend(
                         instance_secrets_dir(store_root) / "secrets.json"
                     ),
@@ -836,17 +821,13 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
 ) -> None:
     store_root = tmp_path / "settings-and-residency-native-context-im-setup"
     store_root.mkdir(parents=True)
-    instance_config_path(store_root).write_text(
-        "runtime:\n  step_execution:\n    max_system_recovery_restarts: 0\n",
-        encoding="utf-8",
-    )
     async with scripted_inference(
         store_root,
         monkeypatch,
         (
-            _BEGIN_SETUP_THEN_REBIND_PYTHON_RESIDENCY,
-            _REBOUND_RESIDENCY_SUSPEND,
-            _REBOUND_RESIDENCY_SUSPEND,
+            _BEGIN_SETUP_THEN_END_PYTHON_RESIDENCY,
+            _SETUP_LEFT_PENDING,
+            _REPLACED_RESIDENCY_REPORT,
         ),
     ):
         app = create_test_http_app(store_root)
@@ -866,27 +847,31 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
                     ),
                     idempotency_key="run:settings-residency-native-im-setup",
                 )
-                initial_execution_id = await _wait_for_initial_execution(state, started)
-                run_id = initial_execution_id
+                await _wait_for_initial_execution(state, started)
                 lifecycle = _lifecycle_operation(pending)
-                assert lifecycle.phase is OperationPhase.EXECUTING
+                assert lifecycle.phase is OperationPhase.EXECUTING, (
+                    lifecycle.outcome,
+                    lifecycle.error and str(lifecycle.error.code),
+                    lifecycle.error and lifecycle.error.developer.summary,
+                )
                 source = pending.operations.require(
                     OperationId(lifecycle.request.arguments["source_operation_id"])
                 )
-                assert isinstance(source.origin, StepOperationOrigin)
-                source_step = pending.step(source.origin.step_id)
-                assert source_step.terminal is not None
-                assert source_step.attempt == pending.run(run_id).attempt == 1
+                assert isinstance(source.origin, CodeRunOperationOrigin)
+                (source_code,) = (
+                    item
+                    for item in pending.code_runs.settled
+                    if item.claim.claim_id == source.origin.claim_message_id
+                )
+                # The code that began the setup ended with its sandbox process.
+                assert source_code.outcome is not CodeRunOutcome.SUCCEEDED
 
                 before_residency = await read_written_json_object(
                     store_root,
                     ContextId(started.context_id),
                     context="Python residency before sandbox loss",
-                    step_index=0,
                 )
-                frozen_execution = pending.run(run_id)
-                assert frozen_execution.phase is RunPhase.WAITING
-                assert len(pending.steps) == 2
+                settled_before = len(pending.code_runs.settled)
                 wake = await client.channels.send_message(
                     PublicContextId(started.context_id),
                     ChannelId(started.channel_id),
@@ -899,31 +884,20 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
                 replacement = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda current: len(current.steps) == 3
-                    and current.runs[-1].phase is RunPhase.WAITING,
-                    what="the fresh execution parking after sandbox loss",
+                    predicate=lambda current: len(current.code_runs.settled)
+                    > settled_before
+                    and current.code_runs.active_inference() is None,
+                    what="fresh code to run after sandbox loss",
                 )
-                assert replacement.run(run_id) == frozen_execution
-                assert replacement.runs[-1].invocation.run_id != run_id
+                assert _lifecycle_operation(replacement).phase is (
+                    OperationPhase.EXECUTING
+                )
                 after_residency = await read_written_json_object(
                     store_root,
                     ContextId(started.context_id),
                     context="Python residency after sandbox replacement",
-                    step_index=1,
                 )
-                assert source_step.terminal.error is not None
-                assert (
-                    source_step.terminal.error.location
-                    == SANDBOX_DEATH_STEP_ERROR_LOCATION
-                )
-                assert after_residency["step"] == int(source_step.seq) + 1
-                fresh_residency = await read_written_json_object(
-                    store_root,
-                    ContextId(started.context_id),
-                    context="Python residency in the fresh execution",
-                    step_index=2,
-                )
-                assert fresh_residency["step"] == int(source_step.seq) + 2
+                assert after_residency["pid"] != before_residency["pid"]
                 assert (
                     before_residency["session_id"]
                     == lifecycle.request.arguments["session_id"]
@@ -966,7 +940,6 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
                             "the pending setup to commit after unrelated settings "
                             "and fresh execution after Python residency loss"
                         ),
-                        run_id=run_id,
                     )
                     session_status_response = await dashboard.get(
                         "/ui-api/v1/plugins/weixin/im/sessions/"
@@ -981,9 +954,7 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
                 assert final_lifecycle.outcome is OperationOutcome.SUCCEEDED, (
                     session_status["message"]
                 )
-                assert final_lifecycle.run_id == run_id
                 assert _source_step_has_ended(committed, final_lifecycle)
-                assert committed.run(run_id).attempt == source_step.attempt == 1
                 assert controlled_qr_login.start_count == 1
 
 
@@ -1056,7 +1027,7 @@ async def test_native_setup_begin_uses_its_owned_setup_resource(
                         idempotency_key="run:approval-free-native-context-im-setup",
                     ),
                 )
-                initial_execution_id = await _wait_for_initial_execution(state, started)
+                await _wait_for_initial_execution(state, started)
                 assert controlled_qr_login.start_count == 0
                 await _await_setup_test_stage(
                     "provider_waiting_for_confirmation",
@@ -1068,6 +1039,7 @@ async def test_native_setup_begin_uses_its_owned_setup_resource(
                 lifecycle = _lifecycle_operation(source_ended)
                 assert lifecycle.phase is OperationPhase.EXECUTING
                 assert _source_step_has_ended(source_ended, lifecycle)
+                inferences_before = len(source_ended.code_runs.admissions)
                 controlled_qr_login.credentials = WeixinQRCredentials(
                     account_id="weixin-account-approval-free",
                     token="approval-free-weixin-secret",
@@ -1085,38 +1057,13 @@ async def test_native_setup_begin_uses_its_owned_setup_resource(
                             is not None
                             and candidate.phase is OperationPhase.SETTLED
                         ),
-                        what="the approval-free setup effect to commit after its Step ended",
-                        run_id=initial_execution_id,
+                        what="the approval-free setup effect to commit after its source code ended",
                     ),
                 )
                 lifecycle = _lifecycle_operation(committed)
                 assert lifecycle.outcome is OperationOutcome.SUCCEEDED
                 assert len(_lifecycle_operations(committed)) == 1
                 assert controlled_qr_login.start_count == 1
-                step_views = await _await_setup_test_stage(
-                    "read_run_steps",
-                    read_test_context_steps(store_root, ContextId(started.context_id)),
-                )
-                lifecycle_ready_notices = []
-                for step_view in step_views:
-                    step_context = await _await_setup_test_stage(
-                        "read_step_context",
-                        read_test_context_step_context(
-                            store_root,
-                            ContextId(started.context_id),
-                            StepId(step_view.step_id),
-                        ),
-                    )
-                    assert step_context.mailbox_items is not None
-                    lifecycle_ready_notices.extend(
-                        item
-                        for item in step_context.mailbox_items
-                        if str(item.message.meta.name) == "handle.ready"
-                        and isinstance(item.message.data, dict)
-                        and item.message.data.get("operation_id")
-                        == str(lifecycle.operation_id)
-                    )
-                assert lifecycle_ready_notices == []
                 approval_messages = await _await_setup_test_stage(
                     "list_approval_messages",
                     client.channels.list_messages(
@@ -1159,6 +1106,15 @@ async def test_native_setup_begin_uses_its_owned_setup_resource(
                     "activations_finished", activations_finished.wait()
                 )
                 assert len(connected_adapters) == 1
+                # The setup's end has no awaiter, so it wakes no inference.
+                assert (
+                    len(
+                        state.services.runtime.resident_state(
+                            ContextId(started.context_id)
+                        ).code_runs.admissions
+                    )
+                    == inferences_before
+                )
                 try:
                     async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         closed = await client.workspaces.archive(
@@ -1256,8 +1212,7 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     task="Refresh an expired Weixin setup and preserve another profile.",
                     idempotency_key="run:refresh-peer-receipt-native-context-im-setup",
                 )
-                initial_execution_id = await _wait_for_initial_execution(state, started)
-                run_id = initial_execution_id
+                await _wait_for_initial_execution(state, started)
                 first_lifecycle = _lifecycle_operation(pending)
                 session_id = str(first_lifecycle.request.arguments["session_id"])
                 config_path = (
@@ -1309,7 +1264,6 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                             is OperationPhase.SETTLED
                         ),
                         what="the first IM setup lifecycle to expire",
-                        run_id=run_id,
                     )
                     first_lifecycle = _lifecycle_operations(expired)[0]
                     assert first_lifecycle.outcome is OperationOutcome.TIMED_OUT
@@ -1337,11 +1291,10 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                             len(_lifecycle_operations(observed)) == 2
                             and _lifecycle_operations(observed)[1].phase
                             is OperationPhase.EXECUTING
-                            and len(observed.runs) >= 2
-                            and observed.runs[-1].phase is RunPhase.WAITING
+                            and len(observed.code_runs.settled) >= 2
+                            and observed.code_runs.active_inference() is None
                         ),
-                        what="a new lifecycle admitted from the refresh source Step",
-                        run_id=run_id,
+                        what="a new lifecycle admitted from the refresh source code",
                     )
                     first_lifecycle, refresh_lifecycle = _lifecycle_operations(
                         refreshed
@@ -1351,7 +1304,6 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                             refresh_lifecycle.request.arguments["source_operation_id"]
                         )
                     )
-                    assert refresh_lifecycle.run_id != run_id
                     assert refresh_source.request.name == SyscallName(
                         "im.setup.refresh"
                     )
@@ -1362,7 +1314,6 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                         refresh_lifecycle.operation_id != first_lifecycle.operation_id
                     )
                     assert first_lifecycle.outcome is OperationOutcome.TIMED_OUT
-                    assert refreshed.run(run_id).attempt == 1
                     assert controlled_qr_login.start_count == 2
                     refresh_approval_messages = await client.channels.list_messages(
                         PublicContextId(started.context_id),
@@ -1384,7 +1335,7 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     inference.enqueue_response(
                         execute_python_turn(
                             "Read the refreshed setup session's final state.",
-                            "refresh_final = await refresh_settlement.get()\n"
+                            "refresh_final = await refresh_settlement\n"
                             "refresh_report = {'status': refresh_final['status']}\n"
                             + written_report_return("refresh_report"),
                         )
@@ -1405,17 +1356,29 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                             is OperationPhase.SETTLED
                         ),
                         what="the refreshed lifecycle to commit its profile",
-                        run_id=run_id,
                     )
                     first_lifecycle, final_lifecycle = _lifecycle_operations(committed)
                     assert first_lifecycle.outcome is OperationOutcome.TIMED_OUT
                     assert final_lifecycle.outcome is OperationOutcome.SUCCEEDED
                     assert final_lifecycle.terminal_message_id is not None
+                    # A Handle's end does not wake the Agent; a message asks it
+                    # to read the settlement.
+                    read = await client.channels.send_message(
+                        PublicContextId(started.context_id),
+                        ChannelId(started.channel_id),
+                        MessageRequest(message="Read the refreshed setup."),
+                        idempotency_key=IdempotencyKey(
+                            "message:read-refreshed-native-im-setup"
+                        ),
+                    )
+                    assert isinstance(read, Success), read
                     await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda observed: observed.record.goal_outcome
-                        is not None,
+                        predicate=lambda observed: (
+                            len(observed.code_runs.settled) >= 3
+                            and observed.code_runs.active_inference() is None
+                        ),
                         what="the refreshed settlement Handle to be read",
                     )
                     refresh_report = await read_written_json_object(
@@ -1519,17 +1482,15 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     task="Wait in a separate Context used for authority verification.",
                     idempotency_key="run:foreign-context-for-im-setup-check",
                 )
-                foreign_execution_id = await _wait_for_initial_execution(
-                    state, foreign_context
-                )
+                await _wait_for_initial_execution(state, foreign_context)
                 foreign_state = await wait_for_context_state(
                     state,
                     context_id=foreign_context.context_id,
                     predicate=lambda observed: (
-                        observed.run(foreign_execution_id).phase is RunPhase.WAITING
+                        bool(observed.code_runs.settled)
+                        and observed.code_runs.active_inference() is None
                     ),
-                    what="the separate Context to suspend without completing its goal",
-                    run_id=foreign_execution_id,
+                    what="the separate Context to end its inference and stay open",
                 )
                 await inference.await_script_consumed()
                 assert ContextId(foreign_context.context_id) != ContextId(
@@ -1539,7 +1500,6 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     foreign_context.context_id
                 )
                 assert foreign_state.record.lifecycle is ContextLifecycle.OPEN
-                assert foreign_state.record.goal_outcome is None
                 foreign_context_args = (
                     ContextId(foreign_context.context_id),
                     *replay_args[1:],
@@ -1576,7 +1536,7 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Set up my Weixin account, then cancel this Run.",
+                        instructions="Set up my Weixin account, then cancel this Run.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -1589,9 +1549,8 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                 )
                 assert isinstance(started_result, Success), started_result
                 started = started_result.unwrap()
-                initial_execution_id = await _wait_for_initial_execution(state, started)
+                await _wait_for_initial_execution(state, started)
                 context_id = ContextId(started.context_id)
-                run_id = initial_execution_id
                 try:
                     async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await controlled_qr_login.waiting_for_confirmation.wait()
@@ -1609,7 +1568,7 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                             state,
                             context_id=str(context_id),
                             predicate=lambda observed: (
-                                observed.run(run_id).phase is RunPhase.WAITING
+                                observed.code_runs.active_inference() is None
                                 and (
                                     lifecycle := _lifecycle_operation_or_none(observed)
                                 )
@@ -1617,15 +1576,14 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                                 and _source_step_has_ended(observed, lifecycle)
                             ),
                             what=(
-                                "the setup source Step to end while its Run waits "
-                                "for provider confirmation"
+                                "the setup source code to end while its lifecycle "
+                                "waits for provider confirmation"
                             ),
-                            run_id=run_id,
                         )
                 except TimeoutError as error:
                     snapshot = state.services.runtime.resident_state(context_id)
                     raise AssertionError(
-                        "setup source Step did not end with the Run waiting within "
+                        "setup source code did not end with its lifecycle waiting within "
                         f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s; "
                         f"{describe_context_progress(snapshot)}"
                     ) from error
@@ -1674,7 +1632,6 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                                 "the closed Context and its setup lifecycle to reach "
                                 "terminal outcomes"
                             ),
-                            run_id=run_id,
                         )
                 except TimeoutError as error:
                     snapshot = state.services.runtime.resident_state(context_id)
@@ -1726,8 +1683,7 @@ async def test_native_context_setup_close_and_commit_race_is_serialized(
                     task="Race Context cancellation against provider completion.",
                     idempotency_key="run:race-native-context-im-setup",
                 )
-                initial_execution_id = await _wait_for_initial_execution(state, started)
-                run_id = initial_execution_id
+                await _wait_for_initial_execution(state, started)
                 assert _lifecycle_operation(pending).phase is OperationPhase.EXECUTING
                 assert _context_secret_binding(pending, _SETUP_SECRET_NAME) is None
 
@@ -1779,7 +1735,6 @@ async def test_native_context_setup_close_and_commit_race_is_serialized(
                         and lifecycle.phase is OperationPhase.SETTLED
                     ),
                     what="the cancellation and provider completion race to settle",
-                    run_id=run_id,
                 )
                 lifecycle = _lifecycle_operation(terminal)
                 if close_was_stale:
@@ -1831,7 +1786,7 @@ async def test_native_context_setup_refuses_instance_scope_before_provider_start
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Try to set up an Instance-owned Weixin profile.",
+                        instructions="Try to set up an Instance-owned Weixin profile.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -1844,14 +1799,13 @@ async def test_native_context_setup_refuses_instance_scope_before_provider_start
                 )
                 assert isinstance(started_result, Success), started_result
                 started = started_result.unwrap()
-                initial_execution_id = await _wait_for_initial_execution(state, started)
+                await _wait_for_initial_execution(state, started)
                 snapshot = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda observed: observed.run(initial_execution_id).phase
-                    in SETTLED_RUN_PHASES,
-                    what="the Run to report refusal of Instance-owned IM setup",
-                    run_id=initial_execution_id,
+                    predicate=lambda observed: bool(observed.code_runs.settled)
+                    and observed.code_runs.active_inference() is None,
+                    what="the code to report refusal of Instance-owned IM setup",
                 )
                 await inference.await_script_consumed()
 
@@ -1892,8 +1846,7 @@ async def test_context_close_releases_pending_setup_before_late_credentials(
                     task="Set up my Weixin account, then close this Context.",
                     idempotency_key="run:close-context-native-im-setup",
                 )
-                initial_execution_id = await _wait_for_initial_execution(state, started)
-                run_id = initial_execution_id
+                await _wait_for_initial_execution(state, started)
                 assert _lifecycle_operation(snapshot).phase is OperationPhase.EXECUTING
 
                 closed = await client.workspaces.archive(
@@ -1925,7 +1878,6 @@ async def test_context_close_releases_pending_setup_before_late_credentials(
                         and lifecycle.phase is OperationPhase.SETTLED
                     ),
                     what="Context release to settle the setup lifecycle",
-                    run_id=run_id,
                 )
                 assert _lifecycle_operation(settled).outcome in {
                     OperationOutcome.CANCELLED,
@@ -1962,8 +1914,7 @@ async def test_provider_expiry_settles_native_context_setup_as_timed_out(
                     task="Set up my Weixin account after its QR expires.",
                     idempotency_key="run:expire-native-context-im-setup",
                 )
-                initial_execution_id = await _wait_for_initial_execution(state, started)
-                run_id = initial_execution_id
+                await _wait_for_initial_execution(state, started)
                 assert _lifecycle_operation(snapshot).phase is OperationPhase.EXECUTING
 
                 # A provider expiry is a terminal session state, while expiry of
@@ -1982,7 +1933,6 @@ async def test_provider_expiry_settles_native_context_setup_as_timed_out(
                                 and lifecycle.phase is OperationPhase.SETTLED
                             ),
                             what="provider QR expiry to settle the setup lifecycle",
-                            run_id=run_id,
                         )
                 except TimeoutError as error:
                     current = state.services.runtime.resident_state(
@@ -2011,7 +1961,7 @@ async def test_provider_expiry_settles_native_context_setup_as_timed_out(
 
 
 @pytest.mark.anyio
-async def test_restart_recovers_pending_native_context_setup_as_outcome_unknown(
+async def test_restart_ends_a_pending_native_context_setup_with_its_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "restarted-native-context-im-setup"
@@ -2019,13 +1969,12 @@ async def test_restart_recovers_pending_native_context_setup_as_outcome_unknown(
         evidence = await kill_host_at_cut(
             _leave_native_setup_pending_in_host_process, store_root, "pending-setup"
         )
-        context_id_text, run_id_text = evidence.decode().splitlines()
+        (context_id_text,) = evidence.decode().splitlines()
 
         restarted_app = create_test_http_app(store_root)
         async with restarted_app.router.lifespan_context(restarted_app):
             restarted_state = host_server_state(restarted_app)
             restarted_transport = httpx.ASGITransport(app=restarted_app)
-            run_id = RunId(run_id_text)
             async with httpx.AsyncClient(
                 transport=restarted_transport,
                 base_url="http://perdura.test",
@@ -2048,7 +1997,6 @@ async def test_restart_recovers_pending_native_context_setup_as_outcome_unknown(
                             and lifecycle.phase is OperationPhase.SETTLED
                         ),
                         what="startup recovery to settle the pending setup lifecycle",
-                        run_id=run_id,
                     )
             except TimeoutError as error:
                 current = restarted_state.services.runtime.resident_state(
@@ -2061,7 +2009,11 @@ async def test_restart_recovers_pending_native_context_setup_as_outcome_unknown(
                 ) from error
 
             lifecycle = _lifecycle_operation(recovered)
-            assert lifecycle.outcome is OperationOutcome.OUTCOME_UNKNOWN
+            # The account was never saved, so the next start ends the setup
+            # with the restart as its cause, to be set up again.
+            assert lifecycle.outcome is OperationOutcome.FAILED, lifecycle.error
+            assert lifecycle.error is not None
+            assert str(lifecycle.error.code) == "im_setup_host_restarted"
             assert lifecycle.phase is OperationPhase.SETTLED
             async with httpx.AsyncClient(
                 transport=restarted_transport,
@@ -2230,10 +2182,7 @@ async def _revocations_observation(
                         task=f"Set up my Weixin account while its {scenario} changes.",
                         idempotency_key=f"run:{scenario}-native-im-setup",
                     )
-                    initial_execution_id = await _wait_for_initial_execution(
-                        state, started
-                    )
-                    run_id = initial_execution_id
+                    await _wait_for_initial_execution(state, started)
                     revoked = await revoke(dashboard, started.context_id)
                     signals.credentials = WeixinQRCredentials(
                         account_id=f"weixin-account-{scenario}",
@@ -2251,7 +2200,6 @@ async def _revocations_observation(
                             and lifecycle.phase is OperationPhase.SETTLED
                         ),
                         what=f"the {scenario} revocation to settle the setup lifecycle",
-                        run_id=run_id,
                     )
                     lifecycle = _lifecycle_operation(settled)
                     stored_weixin_config = next(
@@ -2416,8 +2364,7 @@ async def test_pending_setup_lifecycle_expires_without_a_settlement_handle(
                     task="Leave an IM setup pending without requesting settlement.",
                     idempotency_key="run:deadline-native-im-setup",
                 )
-                initial_execution_id = await _wait_for_initial_execution(state, started)
-                run_id = initial_execution_id
+                await _wait_for_initial_execution(state, started)
                 pending_lifecycle = _lifecycle_operation(pending)
                 assert pending_lifecycle.phase in {
                     OperationPhase.EXECUTING,
@@ -2432,7 +2379,7 @@ async def test_pending_setup_lifecycle_expires_without_a_settlement_handle(
                     await asyncio.sleep(0.01)
                 assert timeout_calls, (
                     "the lifecycle watcher must establish its deadline after the "
-                    "source Step returns, even without a settle Handle"
+                    "source code returns, even without a settle Handle"
                 )
 
                 try:
@@ -2446,7 +2393,6 @@ async def test_pending_setup_lifecycle_expires_without_a_settlement_handle(
                                 and lifecycle.phase is OperationPhase.SETTLED
                             ),
                             what="the provider-expiry-based setup lifecycle deadline",
-                            run_id=run_id,
                         )
                 except TimeoutError as error:
                     current = state.services.runtime.resident_state(

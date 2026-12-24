@@ -1,15 +1,13 @@
 """A Host stop during a provider retry leaves the work for the next start.
 
-An acceptance run stopped the Host while a recurring workspace's Run waited to
-ask a model provider that answered HTTP 503 again. The stop was recorded as
-the Run's failure, named as an unreachable provider, and the workspace held
-every later firing until Try again. The stop now leaves that Step interrupted:
-the next start recovers it, the same Run continues the work once the provider
-answers, and the timer keeps firing. Recovery recorded that Run as an
-environment failure and logged an ERROR, though nothing had run; the Run now
-continues without failing and the Step reads as interrupted. The stop is not
-reported as an inference failure. A Run that does exhaust its retries against
-a 503 records the provider as unavailable.
+An acceptance run stopped the Host while a recurring workspace's inference
+waited to ask a model provider that answered HTTP 503 again. The stop was
+recorded as the inference's failure, named as an unreachable provider, and the
+workspace held every later firing until Try again. The stop now leaves the
+inference open: the next start continues the same inference once the provider
+answers, and the timer keeps firing. Nothing fails and no ERROR is logged. The
+stop is not reported as an inference failure. An inference that does exhaust
+its retries against a 503 records the provider as unavailable.
 """
 
 from __future__ import annotations
@@ -23,7 +21,11 @@ from typing import TYPE_CHECKING
 
 import anyio
 import pytest
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_settings import set_instance_settings
@@ -41,17 +43,14 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
 )
-from perdura.contracts.dashboard.activity import DashboardWorkActivityFilter
-from perdura.contracts.dashboard.steps import DashboardStepResultStatus
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
+from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import StepTerminalKind
-from perdura.kernel.execution.step_interruption import StepFailureOrigin
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import ContextId, MessageId, OccurredAt
+from perdura.primitive.identities import MessageId, OccurredAt
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -67,13 +66,13 @@ _OVERLOADED = ProviderRefusal(
     status=503,
     body={"error": {"message": "The model is overloaded.", "type": "overloaded"}},
 )
-_PARK = execute_python_turn("Wait for the next tick.", "await suspend()")
+_PARK = execute_python_turn("Wait for the next tick.", PARK_PROGRAM)
 
 
 async def _create(host: LaneHost, goal: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=goal,
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(goal.replace(" ", "-")),
@@ -111,12 +110,33 @@ def _tick(state: ContextState) -> EventSubscriptionRecord:
     return record
 
 
+def _reading(state: ContextState, firing: MessageId) -> InferenceAdmission | None:
+    """The inference that took the firing as its input."""
+
+    return next(
+        (
+            admission
+            for admission in state.code_runs.admissions
+            if admission.origin.input_message_id == firing
+        ),
+        None,
+    )
+
+
 def _completed_with(state: ContextState, firing: MessageId) -> bool:
-    return any(
-        firing in step.inbox_message_ids
-        and step.terminal is not None
-        and step.terminal.kind is StepTerminalKind.COMPLETED
-        for step in state.current_steps
+    """The firing's inference ran its code and ended, and nothing runs since."""
+
+    admission = _reading(state, firing)
+    return (
+        admission is not None
+        and admission.lifecycle is not None
+        and admission.lifecycle.phase.value == RunPhase.SUCCEEDED.value
+        and any(
+            record.inference_id == admission.origin.operation_id
+            and record.settled_message_id is not None
+            for record in state.code_runs.records
+        )
+        and parked(state)
     )
 
 
@@ -142,45 +162,17 @@ def _logged_errors() -> Iterator[list[tuple[str, str]]]:
         logger.remove(sink_id)
 
 
-async def _assert_step_reads_interrupted(
-    host: LaneHost, context_id: str, step: StepProjection
-) -> None:
-    """The Step reads as interrupted, never as code that raised an error."""
-
-    view = await _read(
-        host,
-        f"/ui-api/v1/contexts/{context_id}/runs/{step.run_id}/steps/{step.step_id}",
-    )
-    assert view["status"] == DashboardStepResultStatus.INTERRUPTED.value
-    activity = await _read(
-        host,
-        f"/ui-api/v1/contexts/{context_id}/activity"
-        f"?filter={DashboardWorkActivityFilter.STEPS.value}&limit=1000",
-    )
-    items = activity["items"]
-    assert isinstance(items, list)
-    terminals = [
-        item["terminal"]
-        for item in items
-        if item.get("step_id") == step.step_id and item.get("terminal") is not None
-    ]
-    assert terminals
-    assert all(terminal["interrupted"] is True for terminal in terminals)
-
-
 async def _assert_nothing_failed(host: LaneHost, context_id: str) -> None:
     progress = await _progress(host, context_id)
-    assert progress["attention_run_id"] is None
-    assert progress["firings_held_until"] is None
-    runs = progress["runs"]
+    assert progress["attention_inference_id"] is None
+    runs = progress["inferences"]
     assert isinstance(runs, list)
     assert all(run["phase"] != RunPhase.FAILED.value for run in runs)
     assert all(run.get("failure_cause") is None for run in runs)
     listed = await _listed(host, context_id)
-    assert listed["failed_run_count"] == 0
-    assert listed["firings_held_until"] is None
+    assert listed["failed_inference_count"] == 0
     attention = await _read(host, "/ui-api/v1/attention")
-    assert attention["failed_runs"] == []
+    assert attention["failed_inferences"] == []
 
 
 async def test_a_stop_during_a_provider_retry_resumes_the_run_and_keeps_the_timer(
@@ -226,9 +218,7 @@ async def test_a_stop_during_a_provider_retry_resumes_the_run_and_keeps_the_time
         "Tick every hour and park.",
         "await events.subscribe(\n"
         "    source=events.source.timer.every(3600.0, max_fires=10),\n"
-        '    action=events.action.msg(text="tick"),\n'
-        ")\n"
-        "await suspend()",
+        ")\n" + PARK_PROGRAM,
     )
     # The first firing's request is refused as overloaded; the wait before the
     # next attempt is long enough for the Host to stop inside it. The provider
@@ -259,9 +249,8 @@ async def _stop_during_retry_and_restart(
                 server,
                 context_id=context_id,
                 predicate=lambda state: bool(state.events.subscriptions)
-                and bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the registering Run to park with its timer",
+                and parked(state),
+                what="the registering inference to park with its timer",
             )
             await fire_next(host, context_id)
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -278,14 +267,21 @@ async def _stop_during_retry_and_restart(
             retrying = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: _tick(state).last_fired_message_id is not None
-                and state.runs[-1].phase is RunPhase.RUNNING,
-                what="the first firing's Run to wait on its provider",
+                predicate=lambda state: (
+                    (firing := _tick(state).last_fired_message_id) is not None
+                    and (active := state.code_runs.active_inference()) is not None
+                    and active == _reading(state, firing)
+                ),
+                what="the first firing's inference to wait on its provider",
             )
             first_firing = _tick(retrying).last_fired_message_id
             assert first_firing is not None
-            waiting_step = retrying.active_step(retrying.runs[-1].invocation.run_id)
-            assert waiting_step is not None
+            waiting = retrying.code_runs.active_inference()
+            assert waiting is not None
+            # No model call answered, so nothing of the firing's code began.
+            assert not retrying.code_runs.turns_for_inference(
+                waiting.origin.operation_id
+            )
             # The provider's refusal was logged; from here on only the stop
             # and the restart act, and neither is an error.
             errors_before_stop = len(errors)
@@ -294,7 +290,7 @@ async def _stop_during_retry_and_restart(
         stopped_request = [
             diagnostic.code
             for diagnostic in published
-            if diagnostic.step_id == waiting_step.step_id
+            if diagnostic.operation_id == waiting.origin.operation_id
         ]
         assert RuntimeDiagnosticCode.INFERENCE_RETRY in stopped_request
         assert RuntimeDiagnosticCode.INFERENCE_FAILED not in stopped_request
@@ -304,31 +300,24 @@ async def _stop_during_retry_and_restart(
             resumed = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: _completed_with(state, first_firing)
-                and state.runs[-1].phase is RunPhase.WAITING,
+                predicate=lambda state: _completed_with(state, first_firing),
                 what="the interrupted firing's work to complete after the restart",
             )
-            history = await server.services.runtime.snapshot(ContextId(context_id))
-            interrupted = history.step(waiting_step.step_id).terminal
-            assert interrupted is not None
-            assert interrupted.failure_origin is StepFailureOrigin.RUNTIME_INTERRUPTED
-            assert interrupted.interruption is not None
-            assert interrupted.interruption.execution.code_began is False
-            # The interrupted Run itself continued: a fresh Step of it did the
-            # firing's work, and no Run failed or awaits a replacement.
-            interrupted_run = resumed.run(waiting_step.run_id)
-            assert interrupted_run.phase is RunPhase.WAITING
-            assert interrupted_run.error is None
-            assert interrupted_run.failure_claim_origin is None
-            assert any(
-                step.run_id == waiting_step.run_id
-                and step.step_id != waiting_step.step_id
-                and first_firing in step.inbox_message_ids
-                for step in resumed.current_steps
+            # The interrupted inference itself continued: it read the firing,
+            # ran its code and ended, and no inference failed or awaits a
+            # replacement.
+            continued = _reading(resumed, first_firing)
+            assert continued is not None
+            assert continued.origin.operation_id == waiting.origin.operation_id
+            assert not any(
+                admission.continued_from == waiting.origin.operation_id
+                for admission in resumed.code_runs.admissions
             )
-            assert all(run.phase is not RunPhase.FAILED for run in resumed.runs)
+            assert all(
+                fact.phase is not RunPhase.FAILED
+                for fact in inference_read_facts(resumed)
+            )
             await _assert_nothing_failed(host, context_id)
-            await _assert_step_reads_interrupted(host, context_id, waiting_step)
             assert errors[errors_before_stop:] == []
 
             await fire_next(host, context_id)
@@ -343,8 +332,7 @@ async def _stop_during_retry_and_restart(
             await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: _completed_with(state, second_firing)
-                and state.runs[-1].phase is RunPhase.WAITING,
+                predicate=lambda state: _completed_with(state, second_firing),
                 what="the second firing to run without Try again",
             )
             await _assert_nothing_failed(host, context_id)
@@ -368,11 +356,11 @@ async def test_a_provider_answering_503_until_retries_run_out_is_unavailable(
             failed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.FAILED,
-                what="the Run to fail once its retries run out",
+                predicate=lambda state: bool(facts := inference_read_facts(state))
+                and facts[-1].phase is RunPhase.FAILED,
+                what="the inference to fail once its retries run out",
             )
-            error = failed.runs[-1].error
+            error = inference_read_facts(failed)[-1].error
             assert error is not None
             assert error.model_failure is not None
             assert error.model_failure.code is ProviderErrorCode.UNAVAILABLE
@@ -380,7 +368,7 @@ async def test_a_provider_answering_503_until_retries_run_out_is_unavailable(
             assert error.model_failure.attempts == 2
             assert error.model_failure.status == 503
             progress = await _progress(host, context_id)
-            runs = progress["runs"]
+            runs = progress["inferences"]
             assert isinstance(runs, list)
             assert runs[0]["failure_cause"] == "model_request_failed"
             model_failure = runs[0]["model_failure"]

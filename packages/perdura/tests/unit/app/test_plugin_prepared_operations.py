@@ -116,7 +116,7 @@ def fixture(tmp_path: Path, level: PermissionLevel | None):
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Owner",
-                goal="",
+                instructions="",
                 declarations=ContextDeclarations(
                     permissions=PermissionConfiguration(rules=rules)
                 ),

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.context_definitions import context_commands
+from helpers.context_definitions import historical_context_commands as context_commands
 from helpers.long_context_history import long_context
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
@@ -21,7 +21,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.message_log.codec import StoredRow, decode_stored_message
-from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkState
@@ -48,6 +48,7 @@ from perdura.kernel.execution.step_interruption import (
     StepInterruptionEvidence,
 )
 from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -180,7 +181,7 @@ def _decide(
     definition = next(
         item
         for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
+            ExecutionConfig(runtime_operation_timeout_seconds=5)
         )
         if str(item.name) == name
     )
@@ -312,7 +313,7 @@ def test_a_succeeded_execution_cannot_be_settled_again() -> None:
         }
     )
     succeeded = _reduce_batch(state, _decide(command, state))
-    assert succeeded.run(_RUN_ID).phase is RunPhase.SUCCEEDED
+    assert run_by_id(succeeded, _RUN_ID).phase is RunPhase.SUCCEEDED
 
     assert succeeded.step(_STEP_ID).terminal is not None
     with pytest.raises(ValueError, match="active Step"):
@@ -353,7 +354,7 @@ def test_run_failure_interrupting_an_open_step_carries_neither_fact() -> None:
     assert retained is not None
     assert retained.execution_result is None
     assert retained.namespace_manifest_sha256 is None
-    assert reduced.run(_RUN_ID).phase is RunPhase.FAILED
+    assert run_by_id(reduced, _RUN_ID).phase is RunPhase.FAILED
     assert reduced.namespace_head is None
 
 
@@ -424,7 +425,7 @@ def test_native_error_fact_without_optional_execution_evidence_validates() -> No
     assert decoded.terminal.namespace_manifest_sha256 is None
     registry = _closed_registry()
     assert registry.resolve_current(STEP_EXIT_RECORDED).schema_version == SchemaVersion(
-        1
+        2
     )
     assert (
         registry.decode_payload(STEP_EXIT_RECORDED, SchemaVersion(1), payload)

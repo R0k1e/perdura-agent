@@ -12,7 +12,7 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.diagnostics.attention import build_attention_view
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, InferenceAddress, RunId
 
 _HOST_RUN = "application-current"
 
@@ -31,7 +31,7 @@ class Reads:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="Inspect",
+                instructions="Inspect",
             ),
         )
 
@@ -42,8 +42,8 @@ async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step(
         RuntimeDiagnosticRecord(
             diagnostic_id=f"diagnostic-{owner}",
             context_id=ContextId(owner),
-            run_id=RunId("same-run"),
-            step_id=StepId("same-step"),
+            inference_id=InferenceAddress("same-run"),
+            code_run_id="same-step",
             severity=RuntimeDiagnosticSeverity.ERROR,
             code=RuntimeDiagnosticCode.INFERENCE_FAILED,
             occurred_at=1,
@@ -55,10 +55,15 @@ async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step(
         Reads(), host_runtime_id=_HOST_RUN, diagnostics=records, limit=20
     )
     assert {
-        (item.context_id, item.run_id, item.latest_step_id, item.latest_step_seq)
+        (
+            item.context_id,
+            item.inference_id,
+            item.latest_code_run_id,
+            item.latest_code_run_number,
+        )
         for item in view
     } == {
-        (ContextId(owner), RunId("same-run"), StepId("same-step"), None)
+        (ContextId(owner), RunId("same-run"), "same-step", None)
         for owner in ("one", "two", "temporarily-unavailable")
     }
     assert all(item.occurrence_count == 1 for item in view)
@@ -88,7 +93,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
         RuntimeDiagnosticRecord(
             diagnostic_id=key,
             context_id=owner,
-            run_id=run,
+            inference_id=None if run is None else InferenceAddress(str(run)),
             severity=RuntimeDiagnosticSeverity.ERROR,
             code=code,
             occurred_at=1,
@@ -118,7 +123,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
     view = await build_attention_view(
         UnavailableReads(), host_runtime_id=_HOST_RUN, diagnostics=records, limit=20
     )
-    assert {(item.context_id, item.run_id, item.subject) for item in view} == {
+    assert {(item.context_id, item.inference_id, item.subject) for item in view} == {
         (ContextId("one"), None, RuntimeDiagnosticCode.CONTEXT_OWNER_FAILED.value),
         (ContextId("one"), None, ContextUnavailableCause.OWNER_FAILED.value),
         (
@@ -134,7 +139,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
         limit=20,
         context_id=ContextId("one"),
     )
-    assert {(item.kind, item.context_id, item.run_id) for item in scoped} == {
+    assert {(item.kind, item.context_id, item.inference_id) for item in scoped} == {
         (AttentionKind.DIAGNOSTIC, ContextId("one"), None),
         (AttentionKind.CONTEXT_UNAVAILABLE, ContextId("one"), None),
     }
@@ -146,7 +151,7 @@ async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
             diagnostics=records,
             limit=20,
             context_id=ContextId("one"),
-            run_id=RunId("old-run"),
+            inference_id=InferenceAddress("old-run"),
         )
         == ()
     )

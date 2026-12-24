@@ -37,7 +37,7 @@ from perdura.infra.plugin.message_definition_package import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
-    SQLiteRuntimeDiagnosticStore,
+    RuntimeDiagnosticFileStore,
 )
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.context.models import ContextDeclarations
@@ -85,7 +85,7 @@ async def provision(opened: NativeExternalRuns, owner: ContextId) -> None:
             layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
             operation_id=OperationId(f"provision:{owner}"),
             title=str(owner),
-            goal="Owner isolation",
+            instructions="Owner isolation",
             initial_declarations=ContextDeclarations(),
             initial_responsible=responsible_descriptor(owner),
             parent_endpoint=responsible_descriptor(parent),
@@ -361,13 +361,13 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
 ) -> None:
     owner, sibling = ContextId("cancelled-opening"), ContextId("startup-sibling")
     diagnostics: list[RuntimeDiagnosticDraft] = []
-    original_publish = SQLiteRuntimeDiagnosticStore.publish
+    original_publish = RuntimeDiagnosticFileStore.publish
 
     def capture(sink, diagnostic):
         diagnostics.append(diagnostic)
         original_publish(sink, diagnostic)
 
-    monkeypatch.setattr(SQLiteRuntimeDiagnosticStore, "publish", capture)
+    monkeypatch.setattr(RuntimeDiagnosticFileStore, "publish", capture)
     original_load = PinnedPluginMessageDefinitionPublicationLoader.load_current
 
     async def cancel_owner_opening(loader, state):
@@ -478,7 +478,7 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
                 ]
                 assert len(groups) == 1
                 assert groups[0]["context_id"] == owner
-                assert groups[0]["run_id"] is None
+                assert groups[0]["inference_id"] is None
             sibling = await host.http.get("/ui-api/v1/personal-context")
             assert sibling.status_code == 200, sibling.text
             with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
@@ -486,9 +486,9 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
             still_unavailable = await host.http.get(path)
             assert still_unavailable.status_code == 503, still_unavailable.text
             personal = sibling.json()["context_id"]
-            completion = await host.http.get(f"/api/v1/contexts/{personal}/completion")
-            assert completion.status_code == 200, completion.text
-            assert completion.json()["context_id"] == personal
+            scheduling = await host.http.get(f"/api/v1/contexts/{personal}/state")
+            assert scheduling.status_code == 200, scheduling.text
+            assert scheduling.json()["context_id"] == personal
             assert (
                 len(
                     [

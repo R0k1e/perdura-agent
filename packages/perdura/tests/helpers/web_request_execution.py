@@ -58,10 +58,10 @@ from perdura.infra.plugin.context_package_materialization import (
 )
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.admission import admit_run
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.resolution import (
     ContextLineage,
@@ -75,26 +75,13 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
-from perdura.kernel.execution.opening_brief import opening_brief_message_ids
-from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.messaging.message_log import CommandCommitReceipt, PositionedMessage
-from perdura.kernel.run.commands import (
-    CancelRun,
-    RecordStepExit,
-    RunContinue,
-    StartRun,
-    StartStep,
-)
-from perdura.kernel.run.definitions import (
-    CANCEL_RUN,
-    RECORD_STEP_EXIT,
-    START_RUN,
-    START_STEP,
-)
-from perdura.kernel.run.inbox_lane import pending_inbox_ids
+from perdura.kernel.run.commands import CancelRun, RecordStepExit, RunContinue
+from perdura.kernel.run.definitions import CANCEL_RUN
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -121,7 +108,19 @@ from pydantic import TypeAdapter
 
 from helpers.builtin_plugins import builtin_implementations, builtin_registry
 from helpers.context_execution import read_responsible
-from helpers.native_filesystem_views import acquired_native_filesystem_view
+from helpers.historical_step_commands import (
+    RECORD_STEP_EXIT,
+    START_RUN,
+    START_STEP,
+    RunOpeningFacts,
+    StartRun,
+    StartStep,
+    opening_brief_message_ids,
+)
+from helpers.native_filesystem_views import (
+    HeldViewLookup,
+    acquired_native_filesystem_view,
+)
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.network_egress import TransportBackedEgress
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
@@ -309,7 +308,7 @@ class WebRequestExecution:
             component_id=RuntimeComponentId("test:web-next-call"),
         )
         if successor:
-            run = self.boundary.state.run(run_id)
+            run = run_by_id(self.boundary.state, run_id)
             await self.boundary.family.submit(
                 Command(
                     command_id=CommandId("web-fixture-finish-step"),
@@ -345,7 +344,7 @@ class WebRequestExecution:
                     ),
                 )
             )
-            assert self.boundary.state.run(run_id).phase in SETTLED_RUN_PHASES
+            assert run_by_id(self.boundary.state, run_id).phase in SETTLED_RUN_PHASES
             state = self.boundary.state
             lineage = ContextLineage(nodes=(state.record,))
             run_id = RunId(f"{run_id}:successor")
@@ -381,7 +380,7 @@ class WebRequestExecution:
                 )
             )
             state = self.boundary.state
-            run = state.run(run_id)
+            run = run_by_id(state, run_id)
             step_id = StepId(f"{run_id}:step")
             await self.boundary.family.submit(
                 Command(
@@ -393,7 +392,8 @@ class WebRequestExecution:
                         step_id=step_id,
                         seq=state.next_step_seq(),
                         attempt=run.attempt,
-                        inbox_message_ids=pending_inbox_ids(state, run),
+                        # No Run is given inputs any more.
+                        inbox_message_ids=(),
                         message_id=MessageId("web-fixture-step-started"),
                         occurred_at=OccurredAt(15),
                         source=source,
@@ -439,8 +439,8 @@ class WebRequestExecution:
         )
         executor = replace(
             previous,
-            run_id=run_id,
-            step_id=step_id,
+            origin_run_id=run_id,
+            origin_step_id=step_id,
             operation_id=operation_id,
             operation_origin=origin,
         )
@@ -550,16 +550,13 @@ async def web_request_execution(
             name=name,
         )
         command_id = CommandId("web-fixture-secret-" + name)
-        selected = executor.secret_backend.set(command_id, key, value)
-        executor.secret_backend.mark_committed(command_id)
-        if selected.revision is None:
-            raise ValueError("Fixture secret operation has no committed revision")
+        revision = executor.secret_backend.set(command_id, key, value)
         identity = derive_secret_binding_id(command_id, SecretName(name))
         records.append(
             InstanceSecretBinding(
                 name=SecretName(name),
                 binding_identity=identity,
-                revision=selected.revision,
+                revision=revision,
             )
         )
         bindings[name] = SecretBindingMetadata(
@@ -610,15 +607,17 @@ async def web_request_execution(
     def reject_process_launch(current: CurrentFilePolicy) -> ExecutionFilesystemPlan:
         raise AssertionError("Web transfer fixture cannot launch a process")
 
-    views = NativeFilesystemViews()
     async with acquired_native_filesystem_view(
         bindings=projection.source_bindings(LOCAL_INSTANCE_ID, resolve=Path.resolve),
         ownership=projection.ownership(LOCAL_INSTANCE_ID, resolve=Path.resolve),
         instance_id=LOCAL_INSTANCE_ID,
         context_id=executor.context_id,
         run_id=executor.run_id,
-        views=views,
-    ):
+        code_runs=True,
+    ) as view:
+        sources = view.code_run_sources
+        if sources is None:
+            raise ValueError("Web fixture requires the source its CodeRun holds")
         ctx = LiveStepKernelContext(
             context_id=executor.context_id,
             workspace_context_id=None,
@@ -631,16 +630,14 @@ async def web_request_execution(
             workdir=root,
             private_root=private,
             filesystem_projection=projection,
-            filesystem_views=views,
+            filesystem_views=HeldViewLookup(view),
             file_policy_resolver=policy,
             execution_profile_resolver=reject_process_launch,
             runtime_root=root / "runtime",
             environment_root=root / "environment",
             media_inputs_root=root / "media",
             shared_dir=None,
-            settings=boundary.state.run(executor.run_id).configuration.settings,
-            input_resource_ids=(),
-            readonly_resource_roots=(),
+            settings=run_by_id(boundary.state, executor.run_id).configuration.settings,
             effective_sandbox_profile=executor.services.sandbox_profile,
             process_boundary=SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
@@ -673,20 +670,22 @@ async def web_request_execution(
             registration = next(item for item in driver.ops() if item.name == operation)
             if registration.prepare is None:
                 raise ValueError("Registered Web request has no preparation")
-            prepared = await registration.prepare(arguments, ctx)
-            peer = WebRequestExecution(
-                boundary,
-                ctx,
-                driver,
-                prepared,
-                tool_name=operation,
-                arguments=arguments,
-            )
-            if grant_prepared:
-                peer.grant(*prepared.requirements)
-            if requirements:
-                peer.grant(*requirements)
-            yield peer
+            # A download retains its directory while the calling CodeRun lives.
+            with sources.held_for(CodeRunId("web-fixture-code-run")):
+                prepared = await registration.prepare(arguments, ctx)
+                peer = WebRequestExecution(
+                    boundary,
+                    ctx,
+                    driver,
+                    prepared,
+                    tool_name=operation,
+                    arguments=arguments,
+                )
+                if grant_prepared:
+                    peer.grant(*prepared.requirements)
+                if requirements:
+                    peer.grant(*requirements)
+                yield peer
         finally:
             try:
                 if prepared is not None:

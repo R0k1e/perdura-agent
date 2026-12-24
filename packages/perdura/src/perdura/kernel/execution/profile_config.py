@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -16,10 +15,6 @@ class OTelExporterType(StrEnum):
     OTLP = "otlp"
     CONSOLE = "console"
     NONE = "none"
-
-
-class StrategyKind(StrEnum):
-    REACT = "react"
 
 
 class RetryConfig(BaseModel):
@@ -88,29 +83,6 @@ class ModelConfig(BaseModel):
         return provider
 
 
-def model_streams_completion(
-    models: Mapping[str, ModelConfig],
-    *,
-    model_id: str | None,
-    default_model_id: str,
-) -> bool:
-    """Whether this Step's model streams, defaulting to the shipped ``True``.
-
-    A missing model id or an unknown id is treated as streaming: that is the
-    production default, and it is the conservative choice for the decision
-    mint (idle-only rather than a total wall clock that would kill a
-    healthy stream).
-    """
-
-    resolved = (model_id or default_model_id).strip()
-    if not resolved:
-        return True
-    model = models.get(resolved)
-    if model is None:
-        return True
-    return model.stream
-
-
 class SystemRuntimeConfig(Protocol):
     @property
     def default_model_id(self) -> str: ...
@@ -123,9 +95,6 @@ class SystemRuntimeConfig(Protocol):
 
     @property
     def models(self) -> dict[str, ModelConfig]: ...
-
-    @property
-    def strategy_kind(self) -> StrategyKind: ...
 
     @property
     def context_budget_measured_factor(self) -> float: ...
@@ -144,9 +113,6 @@ class SystemRuntimeConfig(Protocol):
 
     @property
     def user_timezone(self) -> str | None: ...
-
-    @property
-    def provider_app_config(self) -> dict[str, dict[str, object]]: ...
 
     @property
     def public_base_url(self) -> str: ...

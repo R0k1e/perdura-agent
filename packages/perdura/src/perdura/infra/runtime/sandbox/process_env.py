@@ -19,8 +19,6 @@ from perdura.abi.execution.process_environment import (
     PERDURA_BOOT_REQUESTED_AT_NS_ENV,
     PERDURA_PATCH_CONFIG_PATH_ENV,
     PERDURA_RUNTIME_IDENTITY_ENV,
-    PERDURA_ZMQ_CMD_ADDR_ENV,
-    PERDURA_ZMQ_EVT_ADDR_ENV,
     PROXY_ENVIRONMENT_NAMES,
     SANDBOX_TEMPORARY_DIRECTORY,
     HostExecutionPolicy,
@@ -144,6 +142,30 @@ def _released_proxy_environment(
     return {name: host[name] for name in PROXY_ENVIRONMENT_NAMES if name in host}
 
 
+def file_boundary_config(profile: SandboxProfile | None) -> dict[str, object]:
+    """What the in-process file check needs of one profile."""
+
+    applied = SandboxProfile(profile_id="none") if profile is None else profile
+    return {
+        # A read-only runtime path is readable at every boundary; this is the
+        # in-process one's view of it.
+        "file_grants": [item.model_dump(mode="json") for item in applied.file_grants],
+        "file_refusals": [
+            item.model_dump(mode="json") for item in applied.file_refusals
+        ],
+        "file_protected_write_roots": list(applied.file_protected_write_roots),
+        "file_read_roots": [*applied.file_read_roots, *applied.read_only_paths],
+        "runtime_ro_paths": list(applied.read_only_paths),
+        "file_write_roots": list(applied.file_write_roots),
+        "file_excluded_roots": list(applied.file_excluded_roots),
+        "file_scoped_roots": list(applied.file_scoped_roots),
+        "process_home": None
+        if applied.process_home is None
+        else applied.process_home.model_dump(mode="json"),
+        "file_scoped_grants": list(applied.file_scoped_grants),
+    }
+
+
 def build_patch_config(
     *,
     workdir: Path,
@@ -153,7 +175,6 @@ def build_patch_config(
     media_inputs_root: Path,
     security_config: SecurityConfig,
     compute_ceilings: SandboxComputeCeilings,
-    high_water_mark: int,
     builtin_module_specs: tuple[BuiltinModuleSpec, ...],
     top_level_tool_specs: tuple[ToolClassSpec, ...],
     sandbox_ctx_setter_spec: CallableBindingSpec | None,
@@ -177,50 +198,7 @@ def build_patch_config(
         "process_boundary_guarantees": list(process_boundary_guarantees),
         "sandbox_mode": sandbox_mode.value,
         "isolation_released": isolation_released,
-        # A read-only runtime path is readable at every boundary; this is the
-        # in-process one's view of it.
-        "file_grants": []
-        if sandbox_profile is None
-        else [item.model_dump(mode="json") for item in sandbox_profile.file_grants],
-        "file_refusals": []
-        if sandbox_profile is None
-        else [item.model_dump(mode="json") for item in sandbox_profile.file_refusals],
-        "file_protected_write_roots": []
-        if sandbox_profile is None
-        else list(sandbox_profile.file_protected_write_roots),
-        "file_read_roots": (
-            [*sandbox_profile.file_read_roots, *sandbox_profile.read_only_paths]
-            if sandbox_profile is not None
-            else []
-        ),
-        "runtime_ro_paths": (
-            list(sandbox_profile.read_only_paths) if sandbox_profile is not None else []
-        ),
-        "file_write_roots": (
-            list(sandbox_profile.file_write_roots)
-            if sandbox_profile is not None
-            else []
-        ),
-        "file_excluded_roots": (
-            list(sandbox_profile.file_excluded_roots)
-            if sandbox_profile is not None
-            else []
-        ),
-        "file_scoped_roots": (
-            list(sandbox_profile.file_scoped_roots)
-            if sandbox_profile is not None
-            else []
-        ),
-        "process_home": (
-            None
-            if sandbox_profile is None or sandbox_profile.process_home is None
-            else sandbox_profile.process_home.model_dump(mode="json")
-        ),
-        "file_scoped_grants": (
-            list(sandbox_profile.file_scoped_grants)
-            if sandbox_profile is not None
-            else []
-        ),
+        **file_boundary_config(sandbox_profile),
         "process_mode": (
             ProcessMode.ALLOW if isolation_released else ProcessMode.DENY
         ).value,
@@ -230,13 +208,10 @@ def build_patch_config(
             else None
         ),
         "max_var_value_len": security_config.max_var_value_len,
-        "high_water_mark": high_water_mark,
-        "sandbox_silence_timeout": security_config.sandbox_silence_timeout,
         "rlimit_fsize_mb": security_config.rlimit_fsize_mb,
         "rlimit_nofile": security_config.rlimit_nofile,
         "rlimit_as_mb": compute_ceilings.rlimit_as_mb,
         "rlimit_cpu_seconds": compute_ceilings.rlimit_cpu_seconds,
-        "entropy_pool_bytes": security_config.entropy_pool_bytes,
         "write_capture_threshold_bytes": security_config.write_capture_threshold_bytes,
         "builtin_module_specs": [
             spec.model_dump(mode="json") for spec in builtin_module_specs
@@ -249,12 +224,8 @@ def build_patch_config(
             if sandbox_ctx_setter_spec is not None
             else None
         ),
-        "step_timeout": security_config.step_timeout,
         "variable_memory_hard_limit_bytes": security_config.variable_memory_hard_limit_bytes,
         "variable_memory_top_n": security_config.variable_memory_top_n,
-        "variable_memory_estimate_max_depth": security_config.variable_memory_estimate_max_depth,
-        "variable_memory_estimate_max_nodes": security_config.variable_memory_estimate_max_nodes,
-        "variable_memory_full_recompute_interval_steps": security_config.variable_memory_full_recompute_interval_steps,
         "context_id": str(context_id),
         "run_id": None if run_id is None else str(run_id),
         "timezone_name": timezone_name,
@@ -276,7 +247,7 @@ def write_patch_config_file(
     The bootstrap runs under the Host's uid on every platform: a Linux Task
     namespace keeps the Host's uid for it and bwrap only maps that uid to the
     ordinary uid inside the sandbox. ``mkstemp`` creates the file 0600 for that
-    uid, so no other account reads the IPC capability it carries.
+    uid, so no other account reads it.
     """
     resolved_path = patch_config_path.parent.resolve() / patch_config_path.name
     make_directories(resolved_path.parent)
@@ -298,8 +269,6 @@ def build_sandbox_env(
     host_environment: HostExecutionSnapshot,
     host_execution: HostExecutionPolicy,
     task_dotenv: CapturedTaskDotenv,
-    cmd_addr: str,
-    evt_addr: str,
     patch_config_path: Path,
     runtime_identity: str,
     blob_namespace: str,
@@ -327,8 +296,6 @@ def build_sandbox_env(
     runtime[PERDURA_LOG_LEVEL_ENV] = normalize_log_level(
         host_environment.mapping().get(PERDURA_LOG_LEVEL_ENV)
     ).value
-    runtime[PERDURA_ZMQ_CMD_ADDR_ENV] = cmd_addr
-    runtime[PERDURA_ZMQ_EVT_ADDR_ENV] = evt_addr
     runtime[PERDURA_PATCH_CONFIG_PATH_ENV] = str(patch_config_path.resolve())
     runtime[PERDURA_RUNTIME_IDENTITY_ENV] = runtime_identity
     runtime[PERDURA_BLOB_NAMESPACE_ENV] = blob_namespace

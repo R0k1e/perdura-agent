@@ -159,7 +159,7 @@ class ReadPort:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Read",
+                instructions="Read",
             ),
             work=self.work,
         )

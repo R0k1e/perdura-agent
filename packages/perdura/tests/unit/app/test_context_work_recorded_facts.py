@@ -5,7 +5,6 @@ from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_cont
 from helpers.long_context_reads import LongContextStepReads, call_context
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -19,32 +18,21 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.tool.handle_ready import CodeHandleIdentity, ContextGoalIdentity
 from perdura.abi.tool.results import ToolCallRecord
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
-from perdura.contracts.dashboard.contexts import DashboardMessageWorkWaitView
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunView
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.work.models import (
     WorkItemRecord,
     WorkPhase,
     WorkRef,
     WorkState,
-    WorkWaitRegistration,
-)
-from perdura.kernel.context.work.wait import (
-    DeadlineWorkWait,
-    MessageMatch,
-    MessageWorkWait,
-    OperationWorkWait,
-    WorkWait,
-    awaited_handle_wait,
 )
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.execution.step_prompt_state import StepPromptState
 from perdura.primitive.identities import (
     ChannelId,
-    ContextId,
     MessageId,
     OccurredAt,
     OperationId,
@@ -115,7 +103,7 @@ def _history() -> LongContext:
             "started_at": OccurredAt(30),
             "execution": None,
             "wake_message_ids": (),
-            "inbox_message_ids": (base.communication.messages[0].message_id,),
+            "inbox_message_ids": (base.communication.all_messages()[0].message_id,),
         }
     )
     execution = StepExecutionRecord(
@@ -147,7 +135,7 @@ def _history() -> LongContext:
     )
     creator = creator.model_copy(update={"execution": None})
     reviser = reviser.model_copy(update={"execution": execution})
-    posted = base.communication.messages[0]
+    posted = base.communication.all_messages()[0]
     endpoints = tuple(
         endpoint.model_copy(
             update={
@@ -240,6 +228,14 @@ def _history() -> LongContext:
     return LongContext(state=state, log=fixture.log)
 
 
+def _changes(code_run: DashboardCodeRunView, work_item_id: WorkItemId) -> list[str]:
+    return [
+        change.transition.value
+        for change in code_run.work_item_transitions
+        if change.work_item_id == work_item_id
+    ]
+
+
 def _queries(fixture: LongContext) -> ContextDashboardQueries:
     reads = LongContextStepReads(fixture)
 
@@ -259,26 +255,20 @@ async def test_work_detail_orders_actual_activity_across_runs_and_items() -> Non
     second = await queries.work_item(call_context(), LONG_CONTEXT_ID, OTHER_WORK_ID)
     assert [
         (
-            activity.run_id,
-            activity.step_id,
-            activity.step_seq,
-            tuple(item.value for item in activity.transitions),
+            code_run.inference_id,
+            code_run.code_run_id,
+            code_run.number,
+            _changes(code_run, WORK_ID),
         )
-        for activity in work.activity_steps
+        for code_run in work.code_runs
     ] == [
-        (RunId("run-0"), StepId("z-creator"), 0, ("created", "started")),
-        (RunId("run-1"), StepId("a-reviser"), 2, ("revised",)),
-    ]
-    assert [reference.step_id for reference in work.steps] == [
-        StepId("z-creator"),
-        StepId("a-reviser"),
+        ("run-0", "z-creator", 0, ["created", "started"]),
+        ("run-1", "a-reviser", 2, ["revised"]),
     ]
     assert [
-        (activity.step_id, tuple(item.value for item in activity.transitions))
-        for activity in second.activity_steps
-    ] == [(StepId("a-reviser"), ("created",))]
-    assert work.activity_steps[0].canonical_code is None
-    assert work.activity_steps[1].canonical_code == "report = publish(report)"
+        (code_run.code_run_id, _changes(code_run, OTHER_WORK_ID))
+        for code_run in second.code_runs
+    ] == [("a-reviser", ["created"])]
     assert await queries.work_item(call_context(), LONG_CONTEXT_ID, WORK_ID) == work
 
 
@@ -289,78 +279,21 @@ async def test_work_detail_resolves_evidence_and_bounds_only_unresolved_display(
     fixture = _history()
     detail = await _queries(fixture).work_item(call_context(), LONG_CONTEXT_ID, WORK_ID)
     resolved, unresolved = detail.evidence
-    assert resolved.message_id == fixture.state.communication.messages[0].message_id
+    assert (
+        resolved.message_id == fixture.state.communication.all_messages()[0].message_id
+    )
     assert resolved.sender == "Ada"
-    content = fixture.state.communication.messages[0].content
+    content = fixture.state.communication.all_messages()[0].content
     assert isinstance(content, TextMessageContent)
     assert resolved.preview == content.text
-    assert resolved.channel_id == fixture.state.communication.messages[0].channel_id
+    assert (
+        resolved.channel_id == fixture.state.communication.all_messages()[0].channel_id
+    )
     assert unresolved.message_id == UNRESOLVED_ID
     assert unresolved.preview is None
     assert unresolved.sender is None
     assert len(unresolved.ref) <= 256
     assert unresolved.ref.startswith("unresolved:")
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["none", "deadline", "message", "operation"])
-async def test_work_detail_keeps_exact_wait_registration_and_all_targets(
-    kind: str,
-) -> None:
-    fixture = _history()
-    wait: WorkWait
-    if kind == "deadline":
-        wait = DeadlineWorkWait(due_at=OccurredAt(500))
-    elif kind == "message":
-        wait = MessageWorkWait(
-            matches=(
-                MessageMatch(
-                    reply_to=MessageId("reply-one"),
-                    awaited_identity=ContextGoalIdentity(
-                        context_id=LONG_CONTEXT_ID,
-                    ),
-                ),
-                MessageMatch(
-                    cel_condition=CelCondition(expression="message.data.ready == true"),
-                    awaited_identity=ContextGoalIdentity(
-                        context_id=ContextId("other-context"),
-                    ),
-                ),
-            ),
-            deadline_at=OccurredAt(400),
-        )
-    else:
-        wait = OperationWorkWait(
-            operation_ids=(OperationId("op-one"), OperationId("op-two")),
-            deadline_at=OccurredAt(350),
-        )
-    registration = (
-        None
-        if kind == "none"
-        else WorkWaitRegistration(
-            run_id=RunId("run-1"),
-            registration_id=MessageId("registered-wait"),
-            wait=wait,
-            condition_failure_reported=True,
-        )
-    )
-    item = fixture.state.work.items[0].model_copy(update={"active_wait": registration})
-    state = fixture.state.model_copy(
-        update={"work": WorkState(items=(item, fixture.state.work.items[1]))}
-    )
-    detail = await _queries(LongContext(state=state, log=fixture.log)).work_item(
-        call_context(), LONG_CONTEXT_ID, WORK_ID
-    )
-    if registration is None:
-        assert detail.wait is None
-    else:
-        assert detail.wait is not None
-        assert detail.wait.run_id == registration.run_id
-        assert detail.wait.registration_id == registration.registration_id
-        assert detail.wait.condition_failure_reported
-        assert detail.wait.wait.model_dump(mode="json") == registration.wait.model_dump(
-            mode="json"
-        )
 
 
 @pytest.mark.anyio
@@ -438,64 +371,16 @@ async def test_failed_unsettled_and_foreign_run_operations_do_not_claim_activity
     detail = await _queries(LongContext(state=state, log=fixture.log)).work_item(
         call_context(), LONG_CONTEXT_ID, WORK_ID
     )
-    assert [step.step_id for step in detail.steps] == [
-        StepId("z-creator"),
-        StepId("a-reviser"),
+    assert [code_run.code_run_id for code_run in detail.code_runs] == [
+        "z-creator",
+        "a-reviser",
     ]
-    assert [activity.step_id for activity in detail.activity_steps] == [
-        StepId("z-creator"),
-        StepId("a-reviser"),
-    ]
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "identity",
-    (
-        pytest.param(None, id="no-named-handle"),
-        pytest.param(
-            CodeHandleIdentity(code_id="code-7", name="build"), id="code-handle"
-        ),
-    ),
-)
-async def test_registered_wait_without_a_run_preserves_its_actual_target(
-    identity: CodeHandleIdentity | None,
-) -> None:
-    fixture = _history()
-    operation_id = OperationId("code:build:operation-7")
-    wait = awaited_handle_wait(((operation_id, identity),))
-    registration = WorkWaitRegistration(
-        run_id=RunId("run-1"),
-        registration_id=MessageId("work:review:wait"),
-        wait=wait,
-    )
-    item = fixture.state.work.items[0].model_copy(update={"active_wait": registration})
-    state = fixture.state.model_copy(
-        update={"work": WorkState(items=(item, fixture.state.work.items[1]))}
-    )
-    registered = await _queries(LongContext(state=state, log=fixture.log)).work_item(
-        call_context(), LONG_CONTEXT_ID, WORK_ID
-    )
-    absent = await _queries(fixture).work_item(call_context(), LONG_CONTEXT_ID, WORK_ID)
-    assert absent.wait is None
-    assert registered.wait is not None
-    assert registered.wait.run_id == registration.run_id
-    assert registered.wait.registration_id == registration.registration_id
-    projected = registered.wait.wait
-    assert isinstance(projected, DashboardMessageWorkWaitView)
-    assert len(projected.matches) == 1
-    match = projected.matches[0]
-    assert match.awaited_identity == identity
-    assert not isinstance(match.awaited_identity, ContextGoalIdentity)
-    assert match.cel_condition == wait.matches[0].cel_condition
-    assert match.cel_condition is not None
-    assert str(operation_id) in match.cel_condition.expression
 
 
 @pytest.mark.anyio
 async def test_work_evidence_keeps_creation_citations_in_recorded_order() -> None:
     fixture = _history()
-    messages = fixture.state.communication.messages
+    messages = fixture.state.communication.all_messages()
     refs = (
         WorkRef(message_id=messages[1].message_id),
         WorkRef(message_id=messages[0].message_id),

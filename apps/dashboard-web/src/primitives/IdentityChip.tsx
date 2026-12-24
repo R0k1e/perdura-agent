@@ -10,26 +10,16 @@ import { shortId } from "@/infra/shortId";
 // reads as one system and is never clipped by the rail/center overflow; "Copied" stays
 // a transient chip-text swap.
 export function IdentityChip({
-  copyable = true,
   value,
 }: {
-  copyable?: boolean;
   value: string;
 }) {
   const { copied, copy } = useCopyToClipboard();
-  const classes = "chip chip--soft chip--mono identity-chip";
-  if (!copyable) {
-    return (
-      <span className={classes} {...tooltip(value)}>
-        {shortId(value)}
-      </span>
-    );
-  }
 
   return (
     <Button
       variant="row"
-      className={classes}
+      className="chip chip--soft chip--mono identity-chip"
       onClick={() => copy(value)}
       {...tooltip(value)}
     >

@@ -16,7 +16,6 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from perdura import __main__ as cli_entrypoint
 from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
-from perdura.cli import app as cli
 from perdura.cli.composition import update as cli_update
 from perdura.cli.version_switch import SourceCheckout
 from perdura.contracts.update_surface import ProductUpdateStatus
@@ -26,9 +25,8 @@ from perdura.infra.setup.playwright_runtime_probe import (
     PlaywrightProbeStatus,
     SubprocessPlaywrightRuntimeProbe,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.sqlite_span_exporter import SQLiteSpanExporter
-from perdura.primitive.identities import ContextId, RunId
+from perdura.infra.telemetry.span_file import JsonlSpanExporter, resolve_span_file_path
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -38,21 +36,17 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 def test_global_diagnose_retains_host_and_context_spans(tmp_path, capsys):
     instance = tmp_path / "instance"
-    instance.mkdir()
+    (instance / "_instance").mkdir(parents=True)
     provider = TracerProvider()
     provider.add_span_processor(
-        SimpleSpanProcessor(
-            SQLiteSpanExporter(
-                resolve_trace_database_path(instance), retention_max_traces=10
-            )
-        )
+        SimpleSpanProcessor(JsonlSpanExporter(resolve_span_file_path(instance)))
     )
     tracer = provider.get_tracer("walkthrough")
     for name, attributes in (
         ("host.start", {}),
         (
-            "context.step",
-            {"perdura.context_id": "context-1", "perdura.run_id": "run-1"},
+            "context.inference",
+            {"perdura.context_id": "context-1", "perdura.inference_id": "inference-1"},
         ),
     ):
         with tracer.start_as_current_span(name, attributes=attributes):
@@ -69,11 +63,11 @@ def test_global_diagnose_retains_host_and_context_spans(tmp_path, capsys):
     with ZipFile(output) as archive:
         spans = [json.loads(line) for line in archive.read("spans.jsonl").splitlines()]
     by_name = {span["name"]: span for span in spans}
-    assert set(by_name) == {"host.start", "context.step"}
+    assert set(by_name) == {"host.start", "context.inference"}
     assert by_name["host.start"]["context_id"] is None
-    assert by_name["host.start"]["run_id"] is None
-    assert by_name["context.step"]["context_id"] == ContextId("context-1")
-    assert by_name["context.step"]["run_id"] == RunId("run-1")
+    assert by_name["host.start"]["inference_id"] is None
+    assert by_name["context.inference"]["context_id"] == ContextId("context-1")
+    assert by_name["context.inference"]["inference_id"] == "inference-1"
 
 
 @pytest.mark.parametrize(
@@ -102,7 +96,7 @@ def test_update_without_consent_is_structured_cancellation(
     monkeypatch.setattr(
         cli_update, "build_cli_product_update_summary", lambda **kwargs: summary
     )
-    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: plan)
+    monkeypatch.setattr(cli_update, "resolve_cli_update_plan", lambda: plan)
     stdin = io.StringIO(answer)
     monkeypatch.setattr(stdin, "isatty", lambda: interactive)
     monkeypatch.setattr("sys.stdin", stdin)
@@ -190,7 +184,7 @@ def _plan(tmp_path, repo, *, pull_moves, marker):
     installer = repo / "scripts" / "install.sh"
     installer.parent.mkdir()
     installer.write_text(f"touch {shlex.quote(str(marker))}\n")
-    return cli.CliUpdatePlan(
+    return cli_update.CliUpdatePlan(
         label="test-update",
         summary="Test update",
         checkout=SourceCheckout(root=repo, git=str(git), bash=bash),
@@ -221,7 +215,7 @@ def test_an_interactive_update_runs_by_default_and_does_not_reinstall_a_current_
     monkeypatch.setattr(
         cli_update, "build_cli_product_update_summary", lambda **kwargs: summary
     )
-    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: plan)
+    monkeypatch.setattr(cli_update, "resolve_cli_update_plan", lambda: plan)
     stdin = io.StringIO("\n")
     monkeypatch.setattr(stdin, "isatty", lambda: True)
     monkeypatch.setattr("sys.stdin", stdin)

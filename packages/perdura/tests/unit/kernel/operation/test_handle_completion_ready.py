@@ -12,7 +12,7 @@ import pytest
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     StepOperationOrigin,
@@ -23,11 +23,11 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
     HandleReady,
     McpCallIdentity,
+    WebDownloadIdentity,
 )
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
@@ -93,6 +93,28 @@ def _error(*, expected: bool) -> SyscallError:
     )
 
 
+def test_code_run_handle_terminal_preserves_failure_without_opening_inference() -> None:
+    error = _error(expected=True)
+    command = handle_completion_command(
+        HandleCompletionWithError(
+            operation_id=OperationId("download-operation"),
+            identity=WebDownloadIdentity(
+                download_id="download", url="https://download.test/file"
+            ),
+            operation="web.download",
+            status=OperationOutcome.FAILED,
+            error=error,
+        ),
+        context_id=ContextId("context-1"),
+        owner_run_id=None,
+        command_id=CommandId("command-1"),
+        occurred_at=OccurredAt(1.0),
+    )
+    assert isinstance(command.data, RecordSyscallFailure)
+    assert command.data.error == error
+    assert command.data.visible_name is None
+
+
 def test_the_ready_notice_states_the_sentence_a_failure_stated() -> None:
     ready = _ready_of(_error(expected=True))
 
@@ -117,9 +139,7 @@ def _operation(context_id: ContextId, run_id: RunId | None) -> OperationRecord:
         operation_id=OperationId("same-operation"),
         origin=StepOperationOrigin(step_id=StepId("step"))
         if run_id is not None
-        else EventOperationOrigin(
-            subscription_id=SubscriptionId("timer"), fired_message_id=MessageId("fired")
-        ),
+        else CodeRunOperationOrigin(claim_message_id=MessageId("claim")),
         request=SyscallRequest(
             name=SyscallName("mcp.call"),
             result_authority=MessageAuthority.RUNTIME,

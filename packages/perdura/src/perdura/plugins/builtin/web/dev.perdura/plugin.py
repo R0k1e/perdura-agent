@@ -21,7 +21,6 @@ from perdura.abi.tool.specification import ModuleTier
 from perdura.plugins.builtin.web.docs import (
     get_module_docs,
     get_module_shape_docs,
-    get_module_taught_passages,
 )
 from perdura.plugins.builtin.web.driver import (
     WebDownloadDriver,
@@ -64,7 +63,6 @@ def register(ctx: PluginContext) -> None:
         module_docs=get_module_docs(),
         tier=ModuleTier.STANDARD,
         module_shape_docs=get_module_shape_docs(),
-        taught_passages=get_module_taught_passages(),
         kernel_op_registrars=(
             kernel_registrar_document(
                 PluginCallableReference(

@@ -6,8 +6,7 @@ AGENTS.md entry is introduced by its resolved source name (`context:AGENTS.md`),
 activated Skill by `skill: <name>`; in a CHANGES segment a Skill entry that
 was not present before carries `# now active` on its header. This module is
 the sole authority for that framing -- `build_data_plane_sections` renders
-through it and the state-segment diff (`agent_prompt_state_form`) reads it back
--- so an entry's identity (its source name, or `skill: <name>`) is one fact
+through it and the native inference facts read it back -- so an entry's identity (its source name, or `skill: <name>`) is one fact
 stated once.
 
 A retained turn records the section's rendered body, not its entries, so the diff

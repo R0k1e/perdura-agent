@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "personal-delegation-progress"
+
+[change.source]
+kind = "human_direction"
+summary = "Connect Personal requests, delegated WorkItem progress and receipts in one conversation."
+
+[change.contract]
+version = 1
+approved_base = "f19d7679e773143c8b5aae0e09433ac2f0c7c246" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The original Personal request shows the progress and receipt of the exact WorkItem in the receiving Workspace."
+acceptance = [
+  "Two requests delegated into one Workspace show separate progress before final text arrives.",
+  "Refresh and reconnect preserve association and observe subsequent WorkItem changes.",
+  "An authorized cancellation targets the chosen WorkItem and leaves its sibling running.",
+  "The request row links to the existing Work Plan and Receipt views on desktop and compact layouts.",
+]
+
+[change.contract.autonomy]
+allowed = ["Reuse canonical Mailbox handoffs and WorkItem state to implement the projection, access checks, narrow cancellation and Dashboard routes.", "Validate against an isolated Host and deliver the verified result to the async runtime test branch."]
+requires_confirmation = ["Merge the runtime redesign into the release branch after independent owner trial."]
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized linking delegation, parent-visible progress and receipts, and delivering product improvements for review."
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Unify WorkItem attribution, project the live relationship on the Personal request, connect the existing Dashboard routes and verify scoped cancellation."

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from enum import StrEnum, unique
 from functools import cached_property
 from typing import Annotated, Self
@@ -150,6 +151,12 @@ class DeliveryRecord(BaseModel):
     provider_receipt: ProviderReceipt | None = None
     last_error: DeliveryError | None = None
     abandon_reason: DeliveryAbandonReason | None = None
+    # When the notice of this send's failure arrived as the Context's input,
+    # and whether a consumer has taken that input in since.
+    abandoned_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    failure_read: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _validate_phase_evidence(self) -> Self:
@@ -273,6 +280,57 @@ class DeliveryState(BaseModel):
                 f"delivery_id={delivery_id!r}"
             )
         return record
+
+    def _place(self, delivery_id: DeliveryId) -> int:
+        return bisect_left(
+            self.deliveries, str(delivery_id), key=lambda item: str(item.delivery_id)
+        )
+
+    def with_added(self, record: DeliveryRecord) -> DeliveryState:
+        """This state with one new delivery at its canonical place.
+
+        Only the new record is checked: the others kept the order and
+        uniqueness this state was built with.
+        """
+
+        place = self._place(record.delivery_id)
+        if (
+            place < len(self.deliveries)
+            and self.deliveries[place].delivery_id == record.delivery_id
+        ):
+            raise ValueError(
+                "DeliveryState.with_added: delivery already exists; "
+                f"delivery_id={record.delivery_id!r}"
+            )
+        return DeliveryState.model_construct(
+            deliveries=(
+                *self.deliveries[:place],
+                record,
+                *self.deliveries[place:],
+            ),
+            circuit_breakers=self.circuit_breakers,
+        )
+
+    def with_replaced(self, record: DeliveryRecord) -> DeliveryState:
+        """This state with one delivery's record replaced in place."""
+
+        place = self._place(record.delivery_id)
+        if (
+            place == len(self.deliveries)
+            or self.deliveries[place].delivery_id != record.delivery_id
+        ):
+            raise KeyError(
+                "DeliveryState.with_replaced: delivery does not exist; "
+                f"delivery_id={record.delivery_id!r}"
+            )
+        return DeliveryState.model_construct(
+            deliveries=(
+                *self.deliveries[:place],
+                record,
+                *self.deliveries[place + 1 :],
+            ),
+            circuit_breakers=self.circuit_breakers,
+        )
 
     def circuit_breaker(self, provider: str) -> CircuitBreakerRecord:
         existing = next(
