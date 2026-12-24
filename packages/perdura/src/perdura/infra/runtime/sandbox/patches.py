@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
 from typing import (
-    Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     BinaryIO,
     ClassVar,
     Final,
@@ -1742,7 +1742,7 @@ def _install_interception_patches(
 
 def install_patches(
     cfg: _PatchConfig, ctx: SandboxProcessContext
-) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     """Apply sandbox runtime patches to the sandbox subprocess.
 
     The write interception layer -- path confinement, write/read capture, and
@@ -1808,8 +1808,8 @@ def install_pdeathsig() -> None:
     sandboxes running indefinitely — they hold file locks, consume memory, and
     may continue making external API calls with no one listening.
 
-    Called at the very start of _async_main(), before ZMQ connections are
-    established, so there is no window during which the parent can die and the
+    Called at the very start of _async_main(), before the channel is
+    opened, so there is no window during which the parent can die and the
     sandbox keeps running uninitialised.
 
     How the kernel is asked belongs to `perdura.infra.process.parent_death`,
@@ -1905,10 +1905,10 @@ def _resource_limit(patch_cfg: dict[str, object], key: str) -> float:
 
 def install_rlimits(
     patch_cfg: _PatchConfig,
-) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     """Apply OS-level resource limits to the current process (sandbox subprocess).
 
-    Called before ZMQ connection and install_patches so limits are in place
+    Called before the channel opens and before install_patches so limits are in place
     before any agent code or library initialisation runs.
     Zero values mean no limit is applied for that resource.
     No-op on Windows where the ``resource`` module is unavailable.

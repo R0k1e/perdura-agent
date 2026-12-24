@@ -34,7 +34,6 @@ from perdura.infra.runtime.sandbox.bootstrap_view import (
     bootstrap_view_channel,
     receive_bootstrap_view,
 )
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 
 
 @pytest.mark.skipif(
@@ -81,9 +80,7 @@ print(f"{payload}|{target}|{','.join(str(fd) for fd in visible)}")
 
 
 @pytest.mark.anyio
-async def test_process_broker_launches_after_zmq_without_blocking_the_host_loop() -> (
-    None
-):
+async def test_process_broker_launches_without_blocking_the_host_loop() -> None:
     heartbeat_count = 0
     heartbeat_stop = asyncio.Event()
 
@@ -95,8 +92,6 @@ async def test_process_broker_launches_after_zmq_without_blocking_the_host_loop(
 
     async with ProcessBroker.running() as broker:
         registry = ProcessRegistry(broker)
-        hub = ZMQHub()
-        await hub.ensure_started()
         heartbeat_task = asyncio.create_task(heartbeat())
         try:
             process = await registry.spawn(
@@ -111,7 +106,6 @@ async def test_process_broker_launches_after_zmq_without_blocking_the_host_loop(
         finally:
             heartbeat_stop.set()
             await heartbeat_task
-            await hub.stop()
 
     assert output.returncode == 0
     assert output.stdout == b"broker-ready\n"
@@ -453,7 +447,7 @@ remaining_sockets = [fd for fd in range(64)
                      and stat.S_ISSOCK(os.fstat(fd).st_mode)]
 print(repr((open_sockets, remaining_sockets)), file=sys.stderr)
 """
-    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     receiver.settimeout(RUNTIME_OBSERVATION_BUDGET_SECONDS)
     received: list[int] = []
     try:
@@ -496,7 +490,7 @@ print(repr((open_sockets, remaining_sockets)), file=sys.stderr)
 async def test_private_bootstrap_export_does_not_enable_arbitrary_stdout_descriptors() -> (
     None
 ):
-    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         async with ProcessBroker.running() as broker:
             registry = ProcessRegistry(broker)

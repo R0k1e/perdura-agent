@@ -163,7 +163,7 @@ def test_sandbox_collector_uses_native_runtime_artifacts_without_a_workdir_row(
             "task_id": runtime_identity,
             "backend": "seatbelt",
             "lifecycle_state": "awaiting_connection",
-            "expected_condition": "ROUTER receives one ZMQ CONNECTED before the deadline",
+            "expected_condition": "the sandbox process connects before the deadline",
             "observed_condition": "deadline expired while child remained alive",
             "connection_deadline_seconds": 30.0,
             "cleanup_deadline_seconds": 5.0,

@@ -466,13 +466,13 @@ class ProcessBroker:
         inherited_descriptors: tuple[int, ...],
         view_export: socket.socket,
     ) -> BrokerSpawnedProcess:
-        """Give only the immutable bootstrap a private descriptor-return stream."""
+        """Give only the immutable bootstrap its private channel to the Host."""
         if (
             view_export.family != socket.AF_UNIX
-            or view_export.type != socket.SOCK_DGRAM
+            or view_export.type != socket.SOCK_STREAM
         ):
             raise ValueError(
-                "Bootstrap view export requires a private Unix datagram socket"
+                "Bootstrap view export requires a private Unix stream socket"
             )
         descriptor = view_export.fileno()
         if descriptor < 0 or descriptor in inherited_descriptors:

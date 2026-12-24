@@ -643,8 +643,6 @@ async def test_full_access_widens_the_child_profile(
         python_runtime_source=_host_runtime_source(),
         workdir=tmp_path,
         chdir=None,
-        cmd_addr="tcp://127.0.0.1:1",
-        evt_addr="tcp://127.0.0.1:2",
         runtime_identity="runtime-1",
         runtime_artifacts_root=tmp_path / "runtime" / "artifacts",
         process_boundary=resolve_boundary_for_mode(None, SandboxMode.FULL_ACCESS),
@@ -703,8 +701,6 @@ async def test_only_the_python_launch_can_write_its_current_residency_dump(
             python_runtime_source=_host_runtime_source(),
             workdir=tmp_path / "workspace",
             chdir=None,
-            cmd_addr="tcp://127.0.0.1:1",
-            evt_addr="tcp://127.0.0.1:2",
             runtime_identity=identity,
             runtime_artifacts_root=artifacts,
             process_boundary=ResolvedProcessBoundary(
@@ -893,7 +889,7 @@ async def test_isolated_entry_exports_before_task_startup_and_preserves_late_edi
         "assert Path(" + repr(str(marker)) + ").read_text() == '0'\n"
         "assert Path(" + repr(str(pth_marker)) + ").read_text() == '0'\n"
     )
-    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     receiver.settimeout(RUNTIME_OBSERVATION_BUDGET_SECONDS)
     descriptors: list[int] = []
     try:

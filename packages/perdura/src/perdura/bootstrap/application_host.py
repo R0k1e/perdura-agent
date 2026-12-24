@@ -319,7 +319,6 @@ from perdura.infra.runtime.sandbox.process_home import (
     ProcessHomeRegistry,
 )
 from perdura.infra.runtime.sandbox.spare_sandbox import SpareSandboxProcesses
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.infra.runtime.sandbox_mode import (
     host_sandbox_mode,
     record_host_sandbox_mode,
@@ -337,7 +336,6 @@ from perdura.infra.runtime.stop_budget import (
     HOST_STOP_ESCALATION_RESERVE_SECONDS,
     HOST_STOP_INTERPRETER_EXIT_CEILING_SECONDS,
     HOST_STOP_PROCESS_HOME_CEILING_SECONDS,
-    HOST_STOP_ZMQ_CEILING_SECONDS,
 )
 from perdura.infra.runtime.tree_discard import TreeDiscard
 from perdura.infra.setup.playwright_runtime_probe import (
@@ -979,11 +977,6 @@ async def _open_validated_application_services_with_process_broker(
         builtin_plugin_packages
     )
     plugin_asset_grants = SignedPluginAssetGrantAuthority.create()
-    zmq_hub = ZMQHub(
-        high_water_mark=effective_security.sandbox_zmq_hwm,
-        silence_timeout=effective_security.sandbox_silence_timeout,
-    )
-    await zmq_hub.ensure_started()
     spare_processes = SpareSandboxProcesses(
         registry=process_registry,
         capacity=effective_security.sandbox_spare_processes,
@@ -1017,7 +1010,6 @@ async def _open_validated_application_services_with_process_broker(
                 root_lease=root_lease,
                 shutdown_deadline=shutdown_deadline,
                 shutdown_clock=shutdown_clock,
-                zmq_hub=zmq_hub,
                 spare_processes=spare_processes,
                 process_registry=process_registry,
                 process_broker=process_broker,
@@ -1090,7 +1082,6 @@ async def _open_validated_application_services_with_process_broker(
                     host_environment=host_environment,
                     process_boundary=process_boundary,
                     process_home_registry=process_home_registry,
-                    zmq_hub=zmq_hub,
                     spare_processes=spare_processes,
                     upstream_proxy=task_egress_upstream_proxy,
                     task_session_network_route_resolver=task_session_network_route_resolver,
@@ -1215,7 +1206,6 @@ async def _close_host_runtime_services(
     root_lease: InstanceRootLease | None = None,
     shutdown_deadline: float,
     shutdown_clock: ShutdownClock | None,
-    zmq_hub: ZMQHub,
     spare_processes: SpareSandboxProcesses,
     process_registry: ProcessRegistry,
     process_broker: ProcessBroker,
@@ -1247,7 +1237,6 @@ async def _close_host_runtime_services(
             )
             before_release = ShutdownDebtRecord(
                 processes=process_broker.snapshot_release_identities(),
-                hub_sockets=zmq_hub.unreleased_sockets(),
                 entries=process_home_registry.unreleased_namespaces(),
             )
             # Written ahead of the bounded release on this thread: it spends
@@ -1260,44 +1249,33 @@ async def _close_host_runtime_services(
                 )
         finally:
             try:
-                with move_on_after(
-                    min(
-                        HOST_STOP_ZMQ_CEILING_SECONDS,
-                        _remaining_seconds(deadline_at),
-                    ),
-                    shield=True,
-                ):
-                    await zmq_hub.stop()
+                process_grace = min(
+                    HOST_STOP_ESCALATION_RESERVE_SECONDS,
+                    _remaining_seconds(deadline_at),
+                )
+                with move_on_after(process_grace, shield=True):
+                    await process_registry.shutdown_all(grace_s=process_grace)
             finally:
                 try:
-                    process_grace = min(
-                        HOST_STOP_ESCALATION_RESERVE_SECONDS,
-                        _remaining_seconds(deadline_at),
-                    )
-                    with move_on_after(process_grace, shield=True):
-                        await process_registry.shutdown_all(grace_s=process_grace)
-                finally:
-                    try:
-                        # Broker close escalates even when its waiting budget is exhausted.
-                        with CancelScope(shield=True):
-                            await process_broker.aclose(
-                                timeout=min(
-                                    HOST_STOP_BROKER_CEILING_SECONDS,
-                                    _remaining_seconds(deadline_at),
-                                )
-                            )
-                    finally:
-                        with move_on_after(
-                            min(
-                                HOST_STOP_PROCESS_HOME_CEILING_SECONDS,
+                    # Broker close escalates even when its waiting budget is exhausted.
+                    with CancelScope(shield=True):
+                        await process_broker.aclose(
+                            timeout=min(
+                                HOST_STOP_BROKER_CEILING_SECONDS,
                                 _remaining_seconds(deadline_at),
-                            ),
-                            shield=True,
-                        ):
-                            await process_home_registry.aclose()
+                            )
+                        )
+                finally:
+                    with move_on_after(
+                        min(
+                            HOST_STOP_PROCESS_HOME_CEILING_SECONDS,
+                            _remaining_seconds(deadline_at),
+                        ),
+                        shield=True,
+                    ):
+                        await process_home_registry.aclose()
         report = ShutdownDebtRecord(
             processes=process_broker.unreleased_identities(),
-            hub_sockets=zmq_hub.unreleased_sockets(),
             entries=process_home_registry.unreleased_namespaces(),
         )
         # Confirmed release clears the statement; what stayed is restated.
@@ -1624,7 +1602,6 @@ async def _open_instance_runtime_capabilities(
     host_environment: HostExecutionSnapshot,
     process_boundary: ResolvedProcessBoundary,
     process_home_registry: ProcessHomeRegistry,
-    zmq_hub: ZMQHub,
     spare_processes: SpareSandboxProcesses,
     upstream_proxy: TaskEgressUpstreamProxy | None,
     task_session_network_route_resolver: SessionNetworkRouteResolver,
@@ -1810,7 +1787,6 @@ async def _open_instance_runtime_capabilities(
                     process_boundary=process_boundary,
                     process_registry=process_registry,
                     process_home_registry=process_home_registry,
-                    zmq_hub=zmq_hub,
                     spare_processes=spare_processes,
                     upstream_proxy=upstream_proxy,
                     task_session_network_route_resolver=task_session_network_route_resolver,

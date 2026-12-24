@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import queue
 import secrets
 import threading
 from collections import deque
@@ -39,6 +38,7 @@ from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
 from perdura.abi.tool.effect import ToolEffect
 from perdura.infra.runtime.sandbox.read_capture import capture_file_read
+from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelWriter
 from perdura.infra.runtime.sandbox.step_verdict import RecordedStepVerdict
 from perdura.infra.runtime.sandbox.syscall_bus import (
     send_tool_outcome_report as _dispatch_tool_outcome_report,
@@ -283,20 +283,17 @@ class SandboxSubprocessResources:
 
     patch: dict[
         str, Any
-    ]  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ]  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     workdir: str
     context_id: ContextId
     run_id: RunId | None
     runtime_identity: str
-    ipc_capability: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     blob_namespace: str = field(default_factory=lambda: secrets.token_urlsafe(16))
     private_root: str = ""
     runtime_artifacts_root: str = ""
     media_inputs_root: str = ""
 
-    cmd_dealer_socket: Any = None
-    pub_socket: Any = None
-    write_queue: queue.SimpleQueue[list[bytes] | None] | None = None
+    channel_writer: SandboxChannelWriter | None = None
     pending_syscalls: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
     # The owner of every running CodeRun, created on the first CodeRun.
     code_run_host: object | None = None
@@ -413,8 +410,8 @@ class SandboxProcessContext(SandboxSubprocessResources):
 
     def write_msg(
         self, msg: dict[str, Any]
-    ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-        """Enqueue a message for delivery to the parent process via ZMQ PUSH.
+    ) -> None:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
+        """Queue one message to the Host.
 
         Delegates to the syscall bus's dispatch (single authoritative
         implementation); exists as a bound method so kernel task-namespace

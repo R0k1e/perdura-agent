@@ -24,7 +24,6 @@ class SecurityConfig(BaseModel, frozen=True, extra="forbid"):
     variable_memory_full_recompute_interval_steps: int = Field(default=20, ge=1)
     step_timeout: float = Field(default=300.0, ge=0)
     sandbox_silence_timeout: float = Field(default=30.0, gt=0)
-    sandbox_zmq_hwm: int = Field(default=1000, ge=1)
     sandbox_spare_processes: int = Field(default=1, ge=0)
     rlimit_fsize_mb: float = Field(default=500.0, ge=0)
     rlimit_nofile: int = Field(default=512, ge=0)
@@ -44,6 +43,15 @@ class SecurityConfig(BaseModel, frozen=True, extra="forbid"):
     approval: ApprovalPolicy = ApprovalPolicy.ON_REQUEST
     network: bool = True
     migrated_permissions: bool = Field(default=False, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_queue_length(cls, value: object) -> object:
+        """A file written before each sandbox had its own channel still loads."""
+
+        if not isinstance(value, dict):
+            return value
+        return {name: item for name, item in value.items() if name != "sandbox_zmq_hwm"}
 
     @model_validator(mode="before")
     @classmethod

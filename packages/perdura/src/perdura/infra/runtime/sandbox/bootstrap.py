@@ -1,26 +1,25 @@
 """SandboxProcess bootstrap — entry point for the isolated Python subprocess.
 
-Protocol (DEALER/ROUTER + PUSH/PULL):
+Protocol, one JSON object per frame of `sandbox_channel`:
 
-  Commands ← main process (DEALER socket, identity=task_id, connects to ROUTER):
+  Commands from the Host:
     {"type": "code_run_start", "token": "...", "code": "..."}
     {"type": "syscall_result", "operation_id": "operation-2", "kind": "succeeded", ...}
     {"type": "load_tools", "tools": [...], "_seq": "..."}
     {"type": "unload_tools", "names": [...], "_seq": "..."}
 
-  Events → main process (PUSH socket, connects to PULL, two-frame multipart):
-    [task_id_bytes, {"type": "code_run_result", "token": "...", ...}]
-    [task_id_bytes, {"type": "syscall_request", "operation_id": "operation-2", ...}]
-    [task_id_bytes, {"type": "load_ok", "_seq": "..."}]
-    [task_id_bytes, {"type": "unload_ok", "_seq": "..."}]
+  Events to the Host:
+    {"type": "code_run_result", "token": "...", ...}
+    {"type": "syscall_request", "operation_id": "operation-2", ...}
+    {"type": "load_ok", "_seq": "..."}
+    {"type": "unload_ok", "_seq": "..."}
 
 Startup:
-  Parent sets env vars PERDURA_ZMQ_CMD_PORT, PERDURA_ZMQ_EVT_PORT,
-  PERDURA_PATCH_CONFIG_PATH (JSON file path), PERDURA_TASK_ID before spawning.
-  Subprocess connects PUSH to PULL (evt_port),
-  connects DEALER (identity=task_id) to ROUTER (cmd_port),
-  sends {"type": "zmq_connected"} via DEALER so ROUTER learns the identity,
-  initializes the runtime, sends {"type": "sandbox_ready"}, then enters main loop.
+  The isolated bootstrap exports its view over the private socketpair it
+  inherited and passes that socket's descriptor as this module's one argument.
+  This process reports {"type": "sandbox_connected"}, initializes the runtime,
+  reports {"type": "sandbox_ready"}, then enters its main loop. The Host's
+  closed end ends that loop and this process.
 """
 
 from __future__ import annotations
@@ -34,9 +33,8 @@ import importlib
 import inspect
 import json
 import os
-import queue as _stdlib_queue
+import socket
 import sys
-import threading as _threading
 import time
 import types as _types
 from collections.abc import Awaitable, Callable, Mapping
@@ -45,13 +43,11 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import (
-    Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     ClassVar,
     NoReturn,
 )
 
-import zmq
-import zmq.asyncio as zmq_asyncio
 from loguru import logger
 from perdura.abi.execution.namespace import VariableMemoryItem
 from perdura.abi.execution.process_boundary import (
@@ -101,8 +97,6 @@ from perdura.infra.config.host_environment import (
     PERDURA_BOOT_REQUESTED_AT_NS_ENV,
     PERDURA_PATCH_CONFIG_PATH_ENV,
     PERDURA_RUNTIME_IDENTITY_ENV,
-    PERDURA_ZMQ_CMD_ADDR_ENV,
-    PERDURA_ZMQ_EVT_ADDR_ENV,
 )
 from perdura.infra.runtime.sandbox.agent_step_refusal import (
     NotAvailableInCode,
@@ -151,10 +145,15 @@ from perdura.infra.runtime.sandbox.process_state import (
 from perdura.infra.runtime.sandbox.python_value import (
     materialize_python_arguments,
 )
+from perdura.infra.runtime.sandbox.sandbox_channel import (
+    SANDBOX_CONNECTED,
+    SANDBOX_READY,
+    SandboxChannelWriter,
+    read_frame,
+)
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
 )
-from perdura.infra.runtime.sandbox.zmq_heartbeat import heartbeat_for
 from perdura.kernel.execution.handle_introspection import (
     handle_lifecycle_kind,
     is_handle_value,
@@ -687,7 +686,7 @@ class TaskExecutionNamespace(dict):
         self._kernel_ns: dict[str, Any] = kernel_ns if kernel_ns is not None else {}
         self._module_changes: list[
             dict[str, Any]
-        ] = []  # Type-boundary rationale: module/function change dicts cross ZMQ sandbox boundary; schema defined by sandbox protocol
+        ] = []  # Type-boundary rationale: module/function change dicts cross the sandbox boundary; schema defined by sandbox protocol
         self._current_step: int = 0
         self._var_step: dict[str, int] = {}
         # The Step that last recorded an assignment to this name or an access
@@ -1845,7 +1844,7 @@ def build_system_namespace(
     ],  # Type-boundary rationale: tool spec/object from runtime plugin; schema defined by each plugin
     module_groups: dict[
         str, list[Any]
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 ) -> dict[str, Any]:
     """Build the sandbox-lifetime system namespace template.
 
@@ -1891,33 +1890,23 @@ def build_system_namespace(
     return system_ns
 
 
-async def _zmq_reader_coro(
+async def _read_commands(
+    reader: asyncio.StreamReader,
     ctx: SandboxProcessContext,
     ns: TaskExecutionNamespace,
     tool_maps: ToolMaps,
 ) -> None:
-    """Read JSON messages from ZMQ DEALER socket and dispatch.
+    """Dispatch the Host's messages until it closes the channel.
 
     exec commands are spawned as tasks so that the reader loop can continue
     receiving messages (e.g. syscall_result) while user code is executing.
     All other messages are handled inline (they are short synchronous operations
     or future resolutions).
     """
-    if ctx.cmd_dealer_socket is None:
-        raise RuntimeError("ctx.cmd_dealer_socket is None in _zmq_reader")
     loop = asyncio.get_running_loop()
-    while True:
+    while (payload := await read_frame(reader)) is not None:
         try:
-            frames = await ctx.cmd_dealer_socket.recv_multipart()
-        except asyncio.CancelledError:
-            break
-        except Exception as exc:
-            logger.error(f"[bootstrap] ZMQ reader crashed: {type(exc).__name__}: {exc}")
-            break
-        if not frames:
-            continue
-        try:
-            msg = json.loads(frames[0])
+            msg = json.loads(payload)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             # The command may be the Step the Host is waiting on, and its
             # sequence cannot be read. Ending the process is the one report
@@ -1925,10 +1914,10 @@ async def _zmq_reader_coro(
             # Step deadline as a timeout.
             logger.error(
                 f"[bootstrap] unreadable command frame, stopping: {exc} "
-                f"raw={frames[0][:200]!r}"
+                f"raw={payload[:200]!r}"
             )
             raise
-        logger.debug(f"[bootstrap] zmq recv type={msg.get('type')!r}")
+        logger.debug(f"[bootstrap] recv type={msg.get('type')!r}")
         dispatch_command(msg, ctx, ns, tool_maps, loop)
 
 
@@ -2017,7 +2006,7 @@ def _drop_dangerous_capabilities() -> None:
 
 
 def _install_namespaces() -> None:
-    """Apply process-level security hardening after ZMQ connections are established.
+    """Apply process-level security hardening after the channel is open.
 
     Network and PID namespace isolation belong to the process-launch bwrap
     boundary. This bootstrap-side step only drops dangerous Linux capabilities
@@ -2026,28 +2015,23 @@ def _install_namespaces() -> None:
     _drop_dangerous_capabilities()
 
 
-def _read_bootstrap_env() -> tuple[str, str, dict[str, Any], str, int]:
-    cmd_addr = os.environ[PERDURA_ZMQ_CMD_ADDR_ENV]
-    evt_addr = os.environ[PERDURA_ZMQ_EVT_ADDR_ENV]
+def _read_bootstrap_env() -> tuple[dict[str, Any], str, int]:
     patch_config_path = Path(os.environ[PERDURA_PATCH_CONFIG_PATH_ENV]).resolve()
     runtime_identity = os.environ[PERDURA_RUNTIME_IDENTITY_ENV]
     if not runtime_identity.strip():
-        raise ValueError("Sandbox routing identity must be nonempty")
+        raise ValueError("Sandbox runtime identity must be nonempty")
     requested_at_ns_raw = os.environ.get(PERDURA_BOOT_REQUESTED_AT_NS_ENV, "0")
     requested_at_ns = int(requested_at_ns_raw) if requested_at_ns_raw.isdigit() else 0
     cfg_msg = json.loads(patch_config_path.read_text(encoding="utf-8"))
     if not isinstance(cfg_msg, dict):
         raise ValueError("Sandbox configuration must be an object")
-    ipc_capability = cfg_msg.get("ipc_capability")
-    if not isinstance(ipc_capability, str) or not ipc_capability:
-        raise ValueError("Sandbox configuration requires a private IPC capability")
     context_id = cfg_msg["context_id"]
     run_id = cfg_msg["run_id"]
     if not isinstance(context_id, str) or not context_id.strip():
         raise ValueError("Sandbox configuration requires its actual Context identity")
     if run_id is not None and (not isinstance(run_id, str) or not run_id.strip()):
         raise ValueError("Sandbox Run identity must be nonempty or explicitly absent")
-    return cmd_addr, evt_addr, cfg_msg, runtime_identity, requested_at_ns
+    return cfg_msg, runtime_identity, requested_at_ns
 
 
 def _bootstrap_timing_ns(requested_at_ns: int) -> tuple[float, float, float]:
@@ -2090,127 +2074,6 @@ def _build_bootstrap_boot_logger() -> Callable[[str], None]:
     return _boot
 
 
-def _spawn_writer_thread(
-    evt_push: zmq.Socket,
-) -> tuple[_stdlib_queue.SimpleQueue[list[bytes] | None], _threading.Thread]:
-    write_queue: _stdlib_queue.SimpleQueue[list[bytes] | None] = (
-        _stdlib_queue.SimpleQueue()
-    )
-    writer_thread = _threading.Thread(
-        target=_zmq_writer_loop,
-        args=(evt_push, write_queue),
-        daemon=True,
-        name="SandboxZMQWriter",
-    )
-    writer_thread.start()
-    return write_queue, writer_thread
-
-
-def _zmq_writer_loop(
-    sock: zmq.Socket, q: _stdlib_queue.SimpleQueue[list[bytes] | None]
-) -> None:
-    while True:
-        item = q.get()
-        if item is None:
-            break
-        sock.send_multipart(item)
-
-
-def _bootstrap_ipc(
-    runtime_identity: str,
-    cmd_addr: str,
-    evt_addr: str,
-    cfg_msg: dict[str, Any],
-    ctx: SandboxProcessContext,
-) -> tuple[
-    float,
-    float,
-    zmq_asyncio.Socket,
-    _stdlib_queue.SimpleQueue[list[bytes] | None],
-    _threading.Thread,
-]:
-    hwm = int(cfg_msg.get("high_water_mark", 1000))
-    heartbeat = heartbeat_for(float(cfg_msg["sandbox_silence_timeout"]))
-    zmq_init_started_at = time.monotonic()
-    sync_zmq_ctx = zmq.Context()
-    evt_push = sync_zmq_ctx.socket(zmq.PUSH)
-    evt_push.setsockopt(zmq.SNDHWM, hwm)
-    evt_push.connect(evt_addr)
-
-    async_zmq_ctx = zmq_asyncio.Context()
-    cmd_dealer = async_zmq_ctx.socket(zmq.DEALER)
-    cmd_dealer.setsockopt(zmq.SNDHWM, hwm)
-    cmd_dealer.setsockopt(zmq.RCVHWM, hwm)
-    cmd_dealer.setsockopt(zmq.IDENTITY, ctx.ipc_capability.encode())
-    # Answered by libzmq's I/O thread, which is why the host can still tell a
-    # sandbox that is merely busy from one that has stopped: this loop is
-    # blocked inline in `dispatch_command` for the whole of a large namespace
-    # dump, and the heartbeat is not.
-    cmd_dealer.setsockopt(zmq.HEARTBEAT_IVL, heartbeat.interval_ms)
-    cmd_dealer.setsockopt(zmq.HEARTBEAT_TIMEOUT, heartbeat.timeout_ms)
-    zmq_init_ms = (time.monotonic() - zmq_init_started_at) * 1000.0
-
-    dealer_connect_started_at = time.monotonic()
-    cmd_dealer.connect(cmd_addr)
-    dealer_connect_ms = (time.monotonic() - dealer_connect_started_at) * 1000.0
-
-    ctx.pub_socket = evt_push
-    ctx.cmd_dealer_socket = cmd_dealer
-
-    write_queue, writer_thread = _spawn_writer_thread(evt_push)
-    ctx.write_queue = write_queue
-
-    return (
-        zmq_init_ms,
-        dealer_connect_ms,
-        cmd_dealer,
-        write_queue,
-        writer_thread,
-    )
-
-
-async def _send_bootstrap_connected(
-    *,
-    cmd_dealer: zmq_asyncio.Socket,
-    write_queue: _stdlib_queue.SimpleQueue[list[bytes] | None],
-    runtime_identity: str,
-    bootstrap_entry_ms: float,
-    pre_main_ms: float,
-    module_import_ms: float,
-    zmq_init_ms: float,
-    dealer_connect_ms: float,
-) -> None:
-    connection_payload = json.dumps(
-        {
-            "type": "zmq_connected",
-            "bootstrap_entry_ms": bootstrap_entry_ms,
-            "pre_main_ms": pre_main_ms,
-            "module_import_ms": module_import_ms,
-            "zmq_init_ms": zmq_init_ms,
-            "dealer_connect_ms": dealer_connect_ms,
-            "connected_send_ms": 0.0,
-        },
-        ensure_ascii=False,
-    ).encode()
-    await cmd_dealer.send_multipart([connection_payload])
-
-
-async def _send_bootstrap_ready(
-    *,
-    cmd_dealer: zmq_asyncio.Socket,
-    landlock_outcome: LandlockApplicationOutcome,
-) -> None:
-    ready_payload = json.dumps(
-        {
-            "type": "sandbox_ready",
-            "ready_send_ms": 0.0,
-            "landlock_outcome": landlock_outcome.value,
-        },
-        ensure_ascii=False,
-    ).encode()
-    await cmd_dealer.send_multipart([ready_payload])
-
-
 def _run_bootstrap_step[BootstrapStepResult](
     label: str,
     boot: Callable[[str], None],
@@ -2223,13 +2086,11 @@ def _run_bootstrap_step[BootstrapStepResult](
         raise
 
 
-async def _async_main() -> None:
+async def _async_main(endpoint: socket.socket) -> None:
     # Install die-with-parent before anything else so the sandbox is guaranteed
     # to exit if the kernel process dies, even during initialisation.
     install_pdeathsig()
-    cmd_addr, evt_addr, cfg_msg, runtime_identity, requested_at_ns = (
-        _read_bootstrap_env()
-    )
+    cfg_msg, runtime_identity, requested_at_ns = _read_bootstrap_env()
 
     # Apply OS-level resource limits first, before any library initialisation.
     install_rlimits(cfg_msg)
@@ -2239,7 +2100,6 @@ async def _async_main() -> None:
         workdir=".",
         private_root=".",
         runtime_identity=runtime_identity,
-        ipc_capability=cfg_msg["ipc_capability"],
         blob_namespace=os.environ[PERDURA_BLOB_NAMESPACE_ENV],
         context_id=ContextId(cfg_msg["context_id"]),
         run_id=None if cfg_msg["run_id"] is None else RunId(cfg_msg["run_id"]),
@@ -2248,36 +2108,21 @@ async def _async_main() -> None:
     bootstrap_entry_ms, pre_main_ms, module_import_ms = _bootstrap_timing_ns(
         requested_at_ns
     )
-    (
-        zmq_init_ms,
-        dealer_connect_ms,
-        cmd_dealer,
-        write_queue,
-        writer_thread,
-    ) = _bootstrap_ipc(
-        runtime_identity=runtime_identity,
-        cmd_addr=cmd_addr,
-        evt_addr=evt_addr,
-        cfg_msg=cfg_msg,
-        ctx=ctx,
-    )
+    channel_writer = SandboxChannelWriter(endpoint)
+    ctx.channel_writer = channel_writer
+    reader, transport = await asyncio.open_unix_connection(sock=endpoint)
 
     _boot = _build_bootstrap_boot_logger()
-    await _send_bootstrap_connected(
-        cmd_dealer=cmd_dealer,
-        write_queue=write_queue,
-        runtime_identity=runtime_identity,
-        bootstrap_entry_ms=bootstrap_entry_ms,
-        pre_main_ms=pre_main_ms,
-        module_import_ms=module_import_ms,
-        zmq_init_ms=zmq_init_ms,
-        dealer_connect_ms=dealer_connect_ms,
+    ctx.write_msg(
+        {
+            "type": SANDBOX_CONNECTED,
+            "bootstrap_entry_ms": bootstrap_entry_ms,
+            "pre_main_ms": pre_main_ms,
+            "module_import_ms": module_import_ms,
+        }
     )
+    _boot("sandbox_connected sent")
 
-    _boot("zmq_connected sent")
-
-    # Enter namespace isolation after ZMQ connections are established so the
-    # already-connected sockets keep working while new outbound connections are blocked.
     _run_bootstrap_step("_install_namespaces", _boot, _install_namespaces)
     _boot("namespaces installed")
 
@@ -2353,23 +2198,24 @@ async def _async_main() -> None:
     ctx.namespace_ref = ns
     tool_maps = build_tool_maps(tools)
 
-    await _send_bootstrap_ready(
-        cmd_dealer=cmd_dealer,
-        landlock_outcome=LandlockApplicationOutcome.NOT_APPLICABLE,
+    ctx.write_msg(
+        {
+            "type": SANDBOX_READY,
+            "landlock_outcome": LandlockApplicationOutcome.NOT_APPLICABLE.value,
+        }
     )
     _boot("sandbox_ready sent")
-    _boot("entering zmq reader loop")
 
-    await _zmq_reader_coro(ctx, ns, tool_maps)
+    await _read_commands(reader, ctx, ns, tool_maps)
 
-    # Signal the ZMQ writer thread to flush and exit cleanly.
-    write_queue.put(None)
-    writer_thread.join(timeout=2.0)
+    channel_writer.close(timeout=2.0)
+    transport.close()
 
 
 def main() -> None:
     configure_sandbox_process_logging()
-    asyncio.run(_async_main())
+    # The isolated bootstrap passed the descriptor; Task code sees no argument.
+    asyncio.run(_async_main(socket.socket(fileno=int(sys.argv.pop()))))
 
 
 if __name__ == "__main__":

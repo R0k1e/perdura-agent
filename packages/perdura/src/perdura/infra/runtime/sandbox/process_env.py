@@ -19,8 +19,6 @@ from perdura.abi.execution.process_environment import (
     PERDURA_BOOT_REQUESTED_AT_NS_ENV,
     PERDURA_PATCH_CONFIG_PATH_ENV,
     PERDURA_RUNTIME_IDENTITY_ENV,
-    PERDURA_ZMQ_CMD_ADDR_ENV,
-    PERDURA_ZMQ_EVT_ADDR_ENV,
     PROXY_ENVIRONMENT_NAMES,
     SANDBOX_TEMPORARY_DIRECTORY,
     HostExecutionPolicy,
@@ -177,7 +175,6 @@ def build_patch_config(
     media_inputs_root: Path,
     security_config: SecurityConfig,
     compute_ceilings: SandboxComputeCeilings,
-    high_water_mark: int,
     builtin_module_specs: tuple[BuiltinModuleSpec, ...],
     top_level_tool_specs: tuple[ToolClassSpec, ...],
     sandbox_ctx_setter_spec: CallableBindingSpec | None,
@@ -211,8 +208,6 @@ def build_patch_config(
             else None
         ),
         "max_var_value_len": security_config.max_var_value_len,
-        "high_water_mark": high_water_mark,
-        "sandbox_silence_timeout": security_config.sandbox_silence_timeout,
         "rlimit_fsize_mb": security_config.rlimit_fsize_mb,
         "rlimit_nofile": security_config.rlimit_nofile,
         "rlimit_as_mb": compute_ceilings.rlimit_as_mb,
@@ -256,7 +251,7 @@ def write_patch_config_file(
     The bootstrap runs under the Host's uid on every platform: a Linux Task
     namespace keeps the Host's uid for it and bwrap only maps that uid to the
     ordinary uid inside the sandbox. ``mkstemp`` creates the file 0600 for that
-    uid, so no other account reads the IPC capability it carries.
+    uid, so no other account reads it.
     """
     resolved_path = patch_config_path.parent.resolve() / patch_config_path.name
     make_directories(resolved_path.parent)
@@ -278,8 +273,6 @@ def build_sandbox_env(
     host_environment: HostExecutionSnapshot,
     host_execution: HostExecutionPolicy,
     task_dotenv: CapturedTaskDotenv,
-    cmd_addr: str,
-    evt_addr: str,
     patch_config_path: Path,
     runtime_identity: str,
     blob_namespace: str,
@@ -307,8 +300,6 @@ def build_sandbox_env(
     runtime[PERDURA_LOG_LEVEL_ENV] = normalize_log_level(
         host_environment.mapping().get(PERDURA_LOG_LEVEL_ENV)
     ).value
-    runtime[PERDURA_ZMQ_CMD_ADDR_ENV] = cmd_addr
-    runtime[PERDURA_ZMQ_EVT_ADDR_ENV] = evt_addr
     runtime[PERDURA_PATCH_CONFIG_PATH_ENV] = str(patch_config_path.resolve())
     runtime[PERDURA_RUNTIME_IDENTITY_ENV] = runtime_identity
     runtime[PERDURA_BLOB_NAMESPACE_ENV] = blob_namespace

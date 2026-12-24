@@ -65,7 +65,7 @@ def read_final_bootstrap_config(
 def _unresolved_mapping(path: Path) -> dict[str, object]:
     loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
     mapping = _string_mapping(loaded, path=path)
-    _normalize_execution_keys(mapping, path=path)
+    _normalize_historical_keys(mapping, path=path)
     return mapping
 
 
@@ -82,8 +82,8 @@ def _rename_key(
     mapping[new] = mapping.pop(old)
 
 
-def _normalize_execution_keys(mapping: dict[str, object], *, path: Path) -> None:
-    """Translate historical execution keys in each source before overlay merge."""
+def _normalize_historical_keys(mapping: dict[str, object], *, path: Path) -> None:
+    """Translate or drop historical keys in each source before overlay merge."""
     runtime = mapping.get("runtime")
     if not isinstance(runtime, Mapping):
         return
@@ -99,6 +99,12 @@ def _normalize_execution_keys(mapping: dict[str, object], *, path: Path) -> None
                 settings, old=old, new=new, prefix="runtime.execution", path=path
             )
         config["execution"] = settings
+    security = config.get("security")
+    if isinstance(security, Mapping):
+        # The queue length of the transport every sandbox once shared.
+        config["security"] = {
+            name: item for name, item in security.items() if name != "sandbox_zmq_hwm"
+        }
     mapping["runtime"] = config
 
 

@@ -81,6 +81,18 @@ def process_identity_still_alive(identity: ProcessIdentity) -> bool:
         return True
 
 
+def process_identity_is_stopped(identity: ProcessIdentity) -> bool:
+    """Whether a signal holds the exact process this identity names stopped."""
+    try:
+        process = psutil.Process(identity.pid)
+        return (
+            _process_birth_time(process) == identity.create_time
+            and process.status() == psutil.STATUS_STOPPED
+        )
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return False
+
+
 async def wait_for_process_identity_exit(identity: ProcessIdentity) -> None:
     """Join an acquired process identity through the kernel's exit event."""
     if not process_identity_still_alive(identity):
@@ -154,6 +166,7 @@ async def wait_for_process_identity_exit(identity: ProcessIdentity) -> None:
 __all__ = [
     "ProcessIdentity",
     "capture_process_identity",
+    "process_identity_is_stopped",
     "process_identity_still_alive",
     "wait_for_process_identity_exit",
 ]

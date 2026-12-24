@@ -53,6 +53,10 @@ class SandboxCrashError(RuntimeError):
         self.execution = execution
 
 
+class SandboxUnreachable(SandboxCrashError):
+    """The sandbox process exists but was held stopped, so the Host ended it."""
+
+
 class SandboxComputeCeilingExceeded(SandboxCrashError):
     """The Step consumed a compute ceiling the Host installed around it.
 
@@ -288,6 +292,7 @@ __all__ = [
     "SandboxComputeCeilingExceeded",
     "SandboxCrashError",
     "SandboxExecDeadlineExceeded",
+    "SandboxUnreachable",
     "TaskEnvironmentUnavailable",
     "WorkspaceFolderMissing",
     "error_category",

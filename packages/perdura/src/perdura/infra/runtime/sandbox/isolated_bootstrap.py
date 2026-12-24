@@ -28,8 +28,12 @@ SPARE_BIND = b"perdura-spare-bind-1"
 SPARE_UNBOUND_EXIT_CODE = 79
 
 
-def export_initial_view() -> None:
-    """Return kernel descriptors over the spawn owner's one-shot stdout socket.
+def export_initial_view() -> int:
+    """Return kernel descriptors over the spawn owner's private stdout socket.
+
+    The acknowledged socket becomes this process's channel to its Host. It
+    leaves standard output for a descriptor no started program inherits, and
+    that descriptor is the result.
 
     A root-only observation is not a Linux namespace or a Seatbelt policy
     proof. The Host must validate its expected platform and immutable binding
@@ -49,7 +53,7 @@ def export_initial_view() -> None:
             )
         )
         with socket.socket(fileno=1) as channel:
-            if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_DGRAM:
+            if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_STREAM:
                 raise RuntimeError(
                     "Bootstrap view export has no private spawn endpoint"
                 )
@@ -60,10 +64,11 @@ def export_initial_view() -> None:
             )
             if sent != len(payload) or channel.recv(1) != VIEW_EXPORT_ACK:
                 raise RuntimeError("Bootstrap view export was not acknowledged")
+            return os.dup(1)
     finally:
         for descriptor in descriptors:
             os.close(descriptor)
-        # Never leave the private startup endpoint available to Task code.
+        # What Task code prints never reaches the channel.
         null = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
         try:
             os.dup2(null, 1, inheritable=True)
@@ -226,7 +231,7 @@ def main() -> None:
         raise ValueError("Trusted bootstrap requires its actual sealed runtime root")
     sealed_runtime = sys.argv[1]
     if not spare:
-        export_initial_view()
+        channel = export_initial_view()
     # This root was selected and verified by the Host's sealed runtime owner.
     # Its pth metadata is part of that immutable runtime, not the Task venv.
     sys.path.insert(0, sealed_runtime)
@@ -239,8 +244,8 @@ def main() -> None:
         raise SystemExit(RUNTIME_UNIMPORTABLE_EXIT_CODE)
     if spare:
         bind_spare()
-        export_initial_view()
-    sys.argv = [BOOTSTRAP_MODULE]
+        channel = export_initial_view()
+    sys.argv = [BOOTSTRAP_MODULE, str(channel)]
     runpy.run_module(BOOTSTRAP_MODULE, run_name="__main__", alter_sys=True)
 
 

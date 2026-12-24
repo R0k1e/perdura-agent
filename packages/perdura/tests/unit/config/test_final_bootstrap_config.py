@@ -21,7 +21,11 @@ from perdura.infra.config.bootstrap_reader import (
     read_final_bootstrap_config,
     read_merged_final_bootstrap_config,
 )
-from perdura.kernel.config import RuntimeConfig, default_syscall_limits
+from perdura.kernel.config import (
+    RuntimeConfig,
+    SecurityConfig,
+    default_syscall_limits,
+)
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from pydantic import ValidationError
 
@@ -227,6 +231,27 @@ def test_legacy_execution_keys_and_interpolations_read_as_canonical(
         assert dumped["execution"]["settlement_timeout_seconds"] == 9
     assert read_final_bootstrap_config(path, providers=_provider_registry()) == config
     assert path.read_bytes() == before
+
+
+def test_the_removed_shared_queue_length_is_ignored(tmp_path: Path) -> None:
+    """An older file still sets a length for the transport all sandboxes shared."""
+
+    path = tmp_path / "config.yml"
+    path.write_text(
+        "runtime:\n"
+        "  execution:\n"
+        "    runtime_operation_timeout_seconds: 45\n"
+        "  security:\n"
+        "    sandbox_zmq_hwm: 1000\n"
+        "    sandbox_silence_timeout: 12.5\n",
+        encoding="utf-8",
+    )
+
+    config = read_final_bootstrap_config(path, providers=_provider_registry())
+
+    assert config.runtime.security.sandbox_silence_timeout == 12.5
+    stored = config.runtime.security.model_dump() | {"sandbox_zmq_hwm": 1000}
+    assert SecurityConfig.model_validate(stored) == config.runtime.security
 
 
 @pytest.mark.parametrize(

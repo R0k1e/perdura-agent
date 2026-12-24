@@ -1,6 +1,6 @@
 """The settings-command composition: one Instance settings Command, no resident runtime.
 
-It never spawns a process, starts the ZMQ hub, probes the OS sandbox,
+It never spawns a process, probes the OS sandbox,
 or opens Task execution.
 """
 
@@ -365,7 +365,7 @@ async def open_settings_command(
     the normal Command->Message append pipeline
     (``_open_validated_instance_lifecycle`` with
     ``resident_capabilities=False``) — the real consistency guarantees. It
-    never spawns ``ProcessBroker``'s OS subprocess, never starts ``ZMQHub``,
+    never spawns ``ProcessBroker``'s OS subprocess,
     never probes OS sandbox capabilities (``ProcessBoundaryResolver``), never
     loads the full builtin-plugin/driver graph, and never performs Job
     recovery/quarantine, Instance-scope Plugin binding convergence,

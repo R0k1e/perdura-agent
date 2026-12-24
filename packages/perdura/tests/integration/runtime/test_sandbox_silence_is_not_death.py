@@ -3,11 +3,11 @@
 Every test here drives the real public run API against a real instance, a real
 inference peer, a real SQLite Context MessageLog and a real sandbox subprocess. The
 defect under reproduction lives at exactly the boundary a double would replace:
-the host's ZMQ command channel to a subprocess that is running but not
+the host's command channel to a subprocess that is running but not
 answering. A fake sandbox answers instantly or not at all, and the state under
 test is neither.
 
-The sandbox dispatches every control command except ``exec`` inline on its ZMQ
+The sandbox dispatches every control command except ``exec`` inline on its
 reader loop, so a command whose cost scales with what the Agent accumulated
 holds the loop that would answer for it. The two scenarios here are the two
 sides of that silence: one sandbox is busy and will answer, the other is stopped
@@ -71,8 +71,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 # How long a sandbox may be silent, set through the Instance security setting
 # production reads (`runtime.security.sandbox_silence_timeout`). The same figure
 # bounds the boot handshake, so it stays above what a loaded machine needs to
-# launch and connect a sandbox, and the libzmq heartbeat both ends derive from
-# it still has three intervals inside it.
+# launch and connect a sandbox.
 _SILENCE_BOUND_SECONDS = 5.0
 
 # How long the Agent's accumulated value takes to serialise inside the sandbox.
@@ -100,7 +99,7 @@ _SANDBOX_BOOTSTRAP_MODULE = "perdura.infra.runtime.sandbox.bootstrap"
 # because a value large enough to take this long is also large enough to make
 # the test a memory measurement. The cost is CPU, not a wait: the sandbox spins
 # on the release marker, which is what a long computation looks like from the
-# host's side of the ZMQ channel.
+# host's side of the channel.
 _ACCUMULATE_A_VALUE_THAT_IS_SLOW_TO_SERIALIZE = execute_python_turn(
     "Accumulating a value whose serialization outlasts the silence bound.",
     f"""from pathlib import Path
@@ -124,8 +123,8 @@ accumulated = SlowToSerialize()
 )
 
 # The same seam, from the other side: the sandbox stops itself mid-serialisation,
-# so the process exists and its ZMQ I/O thread stops answering. No wall clock
-# distinguishes this from the program above; only the transport does.
+# so the process exists and answers nothing. No wall clock distinguishes this
+# from the program above; only the operating system does.
 _STOP_THE_SANDBOX_WHILE_IT_SERIALIZES = execute_python_turn(
     "Stopping the sandbox in the middle of serializing its namespace.",
     """import os
@@ -408,12 +407,11 @@ async def test_a_sandbox_that_stops_answering_is_named_unreachable(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A sandbox whose transport stops is reported as unreachable, not as slow.
+    """A sandbox the system holds stopped is reported as unreachable, not as slow.
 
     The sandbox stops itself with ``SIGSTOP`` mid-serialisation, so the process
     still exists -- child liveness alone cannot tell this from the scenario
-    above -- while libzmq's I/O thread stops answering the heartbeat. The
-    failure must name the lost peer, because a report that names a timeout is
+    above. The failure must name the lost peer, because a report that names a timeout is
     the report that a merely slow sandbox would also have produced.
     """
 

@@ -112,12 +112,12 @@ def _is_user_defined_function(value: object) -> bool:
 def sync_fn_registrations(
     ns: dict[
         str, Any
-    ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     ctx: SandboxProcessContext,
     tool_maps: ToolMaps,
 ) -> list[
     dict[str, Any]
-]:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+]:  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     """Diff user-defined functions in ns against their previous registration.
 
     For each newly defined plain function: register its signature metadata for the
@@ -127,7 +127,7 @@ def sync_fn_registrations(
     own functions directly and without await (``result = f(x)``), so ns[name] must
     stay the original callable. The signature string is derived from the callable
     by _format_function_signature; the kernel never dispatches user-defined
-    functions through ns, module tools go through the ZMQ syscall mechanism.
+    functions through ns, module tools go through the syscall mechanism.
 
     For each previously registered function that is no longer in ns: unregister it.
     Returns a list of change dicts:
@@ -160,7 +160,7 @@ def sync_fn_registrations(
     removed = tool_maps._registered_fns - still_present
     changes: list[
         dict[str, Any]
-    ] = []  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    ] = []  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
     current_source_code = getattr(ctx, "_current_source_code", None)
     for name in removed:
         tool_maps.registered_names.discard(name)

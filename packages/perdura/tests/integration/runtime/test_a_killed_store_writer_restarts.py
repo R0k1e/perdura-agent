@@ -314,7 +314,7 @@ def _reply_operation(root: Path, operation_id: str) -> NativeOperationRecord | N
 def _reply_writer(root: Path, connection: Connection, cut: str) -> None:
     send = process_ipc.send
 
-    async def send_at_cut(process, message, *, deadline):
+    def send_at_cut(process, message):
         operation = (
             _reply_operation(root, str(message["operation_id"]))
             if message["type"] == "syscall_result"
@@ -327,10 +327,10 @@ def _reply_writer(root: Path, connection: Connection, cut: str) -> None:
             evidence = operation.model_dump_json().encode()
             if cut == "before-send":
                 hold_host_at_cut(connection, evidence)
-            await send(process, message, deadline=deadline)
+            send(process, message)
             hold_host_at_cut(connection, evidence)
         else:
-            await send(process, message, deadline=deadline)
+            send(process, message)
 
     async def run() -> None:
         with pytest.MonkeyPatch.context() as monkeypatch:

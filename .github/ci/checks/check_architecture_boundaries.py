@@ -414,7 +414,7 @@ ANY_BOUNDARY_INVENTORY = {
         "runtime-schema",
     ),
     "packages/perdura-abi/src/perdura/abi/execution/sandbox.py": (
-        6,
+        2,
         "external-protocol",
     ),
     "packages/perdura-abi/src/perdura/abi/notice/message.py": (1, "runtime-schema"),
@@ -436,11 +436,11 @@ ANY_BOUNDARY_INVENTORY = {
         "third-party",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py": (
-        17,
+        16,
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap_commands.py": (
-        25,
+        24,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_flow.py": (
@@ -457,7 +457,7 @@ ANY_BOUNDARY_INVENTORY = {
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py": (5, "third-party"),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process.py": (
-        26,
+        25,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_env.py": (
@@ -469,7 +469,11 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py": (
-        13,
+        11,
+        "external-protocol",
+    ),
+    "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py": (
+        5,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/step_verdict.py": (
@@ -477,10 +481,6 @@ ANY_BOUNDARY_INVENTORY = {
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/syscall_bus.py": (
-        10,
-        "external-protocol",
-    ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py": (
         10,
         "external-protocol",
     ),

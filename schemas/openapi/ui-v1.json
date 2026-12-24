@@ -22201,7 +22201,7 @@
           "process_lifecycle",
           "python_confinement",
           "resource_limits",
-          "zmq_handshake_timeout",
+          "handshake_timeout",
           "filesystem_isolation",
           "private_tmp",
           "user_namespace",

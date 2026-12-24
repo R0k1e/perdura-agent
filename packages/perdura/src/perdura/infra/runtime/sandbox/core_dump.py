@@ -3,7 +3,7 @@
 Everything here runs while the process is dying, so nothing here may raise: a
 writer that fails while handling a crash replaces a diagnosable death with an
 undiagnosable one. The dump is written to the Task's runtime root rather than
-sent over the ZMQ bus, because the bus may be exactly what failed.
+sent over the sandbox's channel, because the channel may be exactly what failed.
 """
 
 from __future__ import annotations
