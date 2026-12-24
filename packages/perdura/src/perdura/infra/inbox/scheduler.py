@@ -508,7 +508,7 @@ class ContextLanes:
         if state.record.context_id != self.context_id:
             raise ValueError("Context state belongs to another Context")
         if (
-            isinstance(state, CurrentContextState)
+            not state.holds_whole_history
             and state.code_runs.active_inference() is not None
         ):
             return await self._snapshot()
@@ -679,7 +679,7 @@ class ContextLanes:
                 ),
             )
         )
-        return await self._contexts.current(self.context_id)
+        return await self._supervised_state()
 
     async def _dispatch_context_inference(
         self,

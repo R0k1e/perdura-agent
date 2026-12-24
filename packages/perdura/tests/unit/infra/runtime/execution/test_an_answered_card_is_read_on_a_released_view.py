@@ -68,7 +68,10 @@ from perdura.kernel.communication.queries import (
     pending_permission_request,
 )
 from perdura.kernel.context.held_messages import RECENT_MESSAGES_PER_CHANNEL
-from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
+from perdura.kernel.context.history_not_loaded import (
+    ContextHistoryNotLoaded,
+    MessageNotLoaded,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import (
     ActorStateRecordValue,
@@ -366,8 +369,10 @@ async def test_a_send_accepted_before_the_timeout_reads_on_a_released_view(
         tmp_path, ApprovalDecision.APPROVE, _FOLDER, _sent_by_the_call
     )
     sent = _sent_by_the_call(card)
-    assert released.communication.stores_message(sent.message_id)
     assert not released.communication.holds_message(sent.message_id)
+    # Only the store knows the send the released view no longer holds.
+    with pytest.raises(MessageNotLoaded):
+        released.communication.stores_message(sent.message_id)
     boundary.state = complete
     receipt = await executor.accepted_channel_send_result({})
     assert receipt is not None

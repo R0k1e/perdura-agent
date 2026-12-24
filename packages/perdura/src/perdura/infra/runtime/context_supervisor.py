@@ -480,7 +480,8 @@ class ContextSupervisor:
         """Current state, without loading history the owner has not loaded.
 
         It is a `CurrentContextState` until a read or a Command loads the
-        history, and the complete state afterwards.
+        history: a Command loads it with only the held Messages, a read of
+        every Message the complete state.
         """
         return (await self._owner(self._entry(context_id))).state
 

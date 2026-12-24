@@ -293,7 +293,9 @@ class ActorCurrentStateRoot(BaseModel):
 class ActorStatePartialPartition(BaseModel):
     """A partition of which a read left some records unread on purpose.
 
-    `record_keys` are the keys of all its records, in stored order.
+    `record_keys` are the keys of all its records, in stored order, for a
+    partition whose readers find a record by its position. A partition whose
+    records the store finds by key itself, such as the Messages, names none.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -316,6 +318,9 @@ class ActorCurrentStateMaterialization(BaseModel):
     # Derived from the Context message log when its legacy revision partition
     # is absent. This value is not part of the persisted Actor root.
     context_goal_revision: int = Field(default=0, ge=0)
+    # The (Context, Step) origins of every Message of a Context whose Messages
+    # were read in part, from its Message index; None for any other read.
+    message_posting_steps: tuple[tuple[str, str], ...] | None = None
 
     def records_for_partition(
         self, partition: ActorStatePartition

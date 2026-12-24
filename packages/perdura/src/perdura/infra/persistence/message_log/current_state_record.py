@@ -66,6 +66,7 @@ from perdura.primitive.identities import LogPosition, OperationId
 from perdura.primitive.json import canonical_json
 
 from .held_messages import MESSAGE_PARTITION, StoreMessageCatalog
+from .message_index import POSTING_STEPS_QUERY
 from .payload_bytes import decode_payload_bytes
 from .prompt_reference import is_prompt_reference, resolve_prompt_reference
 from .record_payload import unpack_record_payload
@@ -440,20 +441,30 @@ def read_current_state_on(
             sorted(
                 (
                     *partial_partitions,
+                    # The store's Message index finds any other Message by
+                    # id, so the read names none of the keys it did not read.
                     ActorStatePartialPartition(
-                        partition=MESSAGE_PARTITION,
-                        record_keys=_stored_keys(
-                            connection, MESSAGE_PARTITION, declared[MESSAGE_PARTITION]
-                        ),
+                        partition=MESSAGE_PARTITION, record_keys=()
                     ),
                 ),
                 key=lambda partial: partial.partition.value,
             )
         )
+    posting_steps = (
+        tuple(
+            sorted(
+                (str(context), str(step))
+                for context, step in connection.execute(POSTING_STEPS_QUERY)
+            )
+        )
+        if holding and MESSAGE_PARTITION in declared
+        else None
+    )
     return ActorCurrentStateMaterialization(
         root=root,
         records=records,
         partial_partitions=partial_partitions,
+        message_posting_steps=posting_steps,
         omitted_partitions=tuple(
             partition for partition in omitted_partitions if partition in declared
         ),
