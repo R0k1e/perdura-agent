@@ -50,6 +50,17 @@ def run_position(state: ContextState, run_id: RunId) -> int | None:
     return state.execution_index().runs.get(run_id)
 
 
+def run_unless_converted(state: ContextState, run_id: RunId) -> RunRecord | None:
+    """The Run, or None when the upgrade made it an Inference, which has ended.
+
+    Raises when the Context has neither.
+    """
+
+    if state.code_runs.admission_for_legacy_run(run_id) is not None:
+        return None
+    return run_by_id(state, run_id)
+
+
 def run_by_id(state: ContextState, run_id: RunId) -> RunRecord:
     position = run_position(state, run_id)
     if position is None:
@@ -104,4 +115,5 @@ __all__ = [
     "run_for_operation",
     "run_names",
     "run_position",
+    "run_unless_converted",
 ]

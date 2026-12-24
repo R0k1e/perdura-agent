@@ -58,6 +58,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.events.source_failure import (
     SourceHandling,
     SourceIdentity,
@@ -816,13 +817,23 @@ async def _filled_delivery_content(
     else:
         if origin.context_id != context_id:
             raise RuntimeError("Secret delivery cannot substitute its source Context")
-        run = run_by_id(state, origin.run_id)
-        step = legacy_steps.step_by_id(state, origin.step_id)
-        if step.run_id != run.invocation.run_id or step.context_id != context_id:
-            raise RuntimeError(
-                "Secret delivery provenance does not belong to its canonical Run"
-            )
-        run_id = origin.run_id
+        converted = state.code_runs.record(CodeRunId(str(origin.step_id)))
+        if converted is not None:
+            # The upgrade made the released Step a CodeRun of its Context;
+            # the Context's own secrets fill what it sent.
+            if converted.run_id != origin.run_id:
+                raise RuntimeError(
+                    "Secret delivery provenance does not belong to its canonical Run"
+                )
+            run_id = None
+        else:
+            run = run_by_id(state, origin.run_id)
+            step = legacy_steps.step_by_id(state, origin.step_id)
+            if step.run_id != run.invocation.run_id or step.context_id != context_id:
+                raise RuntimeError(
+                    "Secret delivery provenance does not belong to its canonical Run"
+                )
+            run_id = origin.run_id
     resolver = await secret_resolvers(state, run_id)
     sent: JsonObject = {"text": content.text}
     filled = fill_secret_leaves(

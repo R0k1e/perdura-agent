@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
@@ -70,6 +70,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceTurnRecord,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.inference_admission import (
     INFERENCE_TERMINATED,
     TERMINATE_INFERENCE,
@@ -77,6 +78,7 @@ from perdura.kernel.context.inference_admission import (
     TerminateInference,
 )
 from perdura.kernel.context.message_migrations import context_message_version
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.partitions.code_run import (
     CONTEXT_CODE_RUN_ARCHIVE,
     CONTEXT_CODE_RUN_RECORD,
@@ -86,9 +88,12 @@ from perdura.kernel.context.partitions.inference import (
     CONTEXT_INFERENCE_ADMISSION,
     CONTEXT_INFERENCE_TURN,
 )
+from perdura.kernel.context.partitions.metadata import CONTEXT_METADATA
 from perdura.kernel.context.partitions.operation import CONTEXT_CURRENT_OPERATION
 from perdura.kernel.context.partitions.operation_history import CONTEXT_OPERATION
+from perdura.kernel.context.partitions.subscription import CONTEXT_EVENT_SUBSCRIPTION
 from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.messaging.actor_state_contracts import ActorStatePartitionContract
 from perdura.kernel.messaging.command import Command, default_fingerprint_projector
 from perdura.kernel.messaging.command_registry import hash_command_fingerprint
 from perdura.kernel.messaging.idempotency import (
@@ -112,6 +117,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    RunId,
     RuntimeComponentId,
 )
 from perdura.primitive.json import JsonObject, JsonValue
@@ -993,6 +999,23 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
             },
             position=position,
         )
+    inference_of = {
+        item.origin.run_id: item.origin.operation_id
+        for item in work.admissions
+        if item.origin.run_id is not None
+    }
+    _rewrite_typed(
+        connection,
+        CONTEXT_EVENT_SUBSCRIPTION,
+        lambda record: _subscribed_by_context(record, inference_of),
+        position=position,
+    )
+    _rewrite_typed(
+        connection,
+        CONTEXT_METADATA,
+        lambda record: _control_of_inference(record, inference_of),
+        position=position,
+    )
     connection.executemany(
         "DELETE FROM actor_state_record WHERE partition = ? AND record_key = ?",
         [
@@ -1006,6 +1029,74 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
     )
     # The merged legacy partition stays in the catalog, empty or not.
     _recount(connection, _LEGACY, required=True)
+
+
+def _subscribed_by_context(
+    record: EventSubscriptionRecord, inference_of: Mapping[RunId, OperationId]
+) -> EventSubscriptionRecord:
+    """A subscription a released Run registered, as the Context's own.
+
+    The Run is an ended Inference now; the subscription goes on observing the
+    Context's folders, as one code registers does.
+    """
+
+    subscription = record.subscription
+    if subscription.registered_by_run_id not in inference_of:
+        return record
+    return record.model_copy(
+        update={
+            "subscription": subscription.model_copy(
+                update={"registered_by_run_id": None}
+            )
+        }
+    )
+
+
+def _control_of_inference(
+    record: ContextMetadata, inference_of: Mapping[RunId, OperationId]
+) -> ContextMetadata:
+    """A pause or cancel a person asked of a Run, aimed at its Inference."""
+
+    run_id = record.control_execution_id
+    if run_id is None or run_id not in inference_of:
+        return record
+    return record.model_copy(
+        update={
+            "control_execution_id": None,
+            "control_inference_id": inference_of[run_id],
+        }
+    )
+
+
+def _rewrite_typed[PayloadT: BaseModel](
+    connection: sqlite3.Connection,
+    contract: ActorStatePartitionContract[PayloadT],
+    rewrite: Callable[[PayloadT], PayloadT],
+    *,
+    position: int,
+) -> None:
+    """Rewrite each record of a kind's retired partition that changes."""
+
+    partition = stored_under(contract)
+    for key, stored in connection.execute(
+        "SELECT record_key, payload_json FROM actor_state_record WHERE partition = ?",
+        (partition,),
+    ).fetchall():
+        before = contract.decode_payload(unpack_record_payload(stored))
+        after = rewrite(before)
+        if after is before:
+            continue
+        text, digest = captured_payload(after)
+        connection.execute(
+            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ?, "
+            "last_changed_position = ? WHERE partition = ? AND record_key = ?",
+            (pack_record_payload(text), digest, position, partition, key),
+        )
+        connection.execute(
+            "UPDATE actor_state_partition SET last_changed_position = "
+            "max(last_changed_position, ?) WHERE partition = ?",
+            (position, partition),
+        )
 
 
 def _append_settlements(

@@ -47,7 +47,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.legacy.runs import run_by_id
+from perdura.kernel.legacy.runs import run_unless_converted
 from perdura.kernel.legacy.steps import StepProjectionFacts
 from perdura.kernel.messaging.message_log import (
     CommandCommitReceipt,
@@ -318,7 +318,7 @@ class LocalOperatorContextReads:
                 owner = await self.snapshot(call, content.context_id)
                 owners[content.context_id] = owner
             if content.run_id is not None:
-                run_by_id(owner, content.run_id)
+                run_unless_converted(owner, content.run_id)
             if (
                 owner.record.lifecycle is ContextLifecycle.OPEN
                 and approval_still_applies(owner, content, message.message_id)

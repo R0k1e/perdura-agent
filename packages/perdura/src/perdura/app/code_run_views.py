@@ -234,6 +234,18 @@ def _step_writers(
                 ),
                 None if step.execution is None else step.execution.intent_summary,
             )
+        elif identity is not None and (
+            record := state.code_runs.record(CodeRunId(str(identity)))
+        ):
+            # A Step a released build ran is a CodeRun of its Context now.
+            writers[str(identity)] = (
+                DashboardCodeRunRef(
+                    context_id=state.record.context_id,
+                    inference_id=code_run_public_execution_id(record),
+                    code_run_id=DashboardCodeRunId(str(identity)),
+                ),
+                None,
+            )
     return writers
 
 

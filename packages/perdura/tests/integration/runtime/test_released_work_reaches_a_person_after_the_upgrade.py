@@ -1,0 +1,145 @@
+"""What a released build left waiting reaches the person after the upgrade.
+
+The released v0.1.4 Host was stopped while a Task waited for a person: once
+for the approval of a command, once paused with the message it was working
+on. The stores upgrade when the Host opens them. The card no longer waits,
+and an answer to it is refused, since the Task that asked has ended; the
+Agent still answers the next message with what that Task did. The paused
+Agent resumes when the person resumes it, and reads the message it held.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from helpers.conversation_runs import post_directed_message
+from helpers.host_context_observation import (
+    latest_inference_phase,
+    parked,
+    wait_for_context_state,
+)
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.queued_inference import scripted_inference
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+
+_RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
+_ASKED = "Add up the ledger."
+
+
+def _released(tmp_path: Path, scenario: str) -> tuple[Path, ContextId]:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / scenario / "instance", root)
+    identities = json.loads((_RELEASED / scenario / "identities.json").read_text())
+    return root, ContextId(identities["context_id"])
+
+
+def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
+    return tuple(
+        item for item in state.code_runs.admissions if item.lifecycle is not None
+    )
+
+
+def _phase(admission: InferenceAdmission) -> InferencePhase | None:
+    return None if admission.lifecycle is None else admission.lifecycle.phase
+
+
+def _reads(request: dict[str, object], text: str) -> bool:
+    return text in json.dumps(request, ensure_ascii=False)
+
+
+async def test_a_card_a_released_task_left_waiting_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context = _released(tmp_path, "awaiting_approval")
+    async with scripted_inference(root, monkeypatch, ["Here."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            opened = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=parked,
+                what="the upgraded Agent to open",
+            )
+            (released,) = _inferences(opened)
+            assert _phase(released) is InferencePhase.FAILED
+            (card,) = (
+                message
+                for message in opened.communication.messages
+                if isinstance(message.content, InteractionRequestContent)
+            )
+            attention = await host.http.get("/ui-api/v1/attention")
+            assert attention.status_code == 200, attention.text
+            assert attention.json()["pending_requests"] == []
+            answer = await host.http.post(
+                f"/api/v1/contexts/{context}/channels/messages/respond",
+                json={
+                    "channel_id": str(card.channel_id),
+                    "reply_to_message_id": str(card.message_id),
+                    "response": {"intent": "approval", "decision": "for_task"},
+                },
+                headers=headers("answer-released-card", "answer-released-card"),
+            )
+            assert answer.status_code == 409, answer.text
+            assert inference.request_count == 0
+            await post_directed_message(host, context, "What happened?")
+            answered = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: len(_inferences(state)) == 2 and parked(state),
+                what="the Agent to answer the next message",
+            )
+    assert latest_inference_phase(answered) is RunPhase.SUCCEEDED
+    (request,) = inference.received_payloads
+    assert _reads(request, "What happened?")
+    assert _reads(request, "Mark the ledger.")
+
+
+async def test_a_paused_task_resumes_with_the_message_it_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context = _released(tmp_path, "killed_pause")
+    async with scripted_inference(root, monkeypatch, ["Done."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            opened = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=parked,
+                what="the upgraded Agent to open",
+            )
+            (released,) = _inferences(opened)
+            assert _phase(released) is InferencePhase.PAUSED
+            assert opened.record.paused
+            shown = await host.http.get(f"/ui-api/v1/contexts/{context}/state")
+            assert shown.status_code == 200, shown.text
+            assert shown.json()["status"] == "paused"
+            assert inference.request_count == 0
+            resumed = await host.http.post(
+                f"/ui-api/v1/contexts/{context}:resume",
+                json={"expected_revision": shown.json()["control_revision"]},
+                headers=headers("resume-released", "resume-released"),
+            )
+            assert resumed.status_code == 200, resumed.text
+            continued = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: len(_inferences(state)) == 2 and parked(state),
+                what="the resumed Agent to answer",
+            )
+    assert not continued.record.paused
+    _, after = _inferences(continued)
+    assert after.continued_from == released.origin.operation_id
+    assert _phase(after) is InferencePhase.SUCCEEDED
+    (request,) = inference.received_payloads
+    assert _reads(request, _ASKED)
+    assert not continued.inbox.entries

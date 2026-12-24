@@ -60,6 +60,7 @@ from perdura.kernel.legacy.runs import (
     open_runs,
     run_by_id,
     run_position,
+    run_unless_converted,
 )
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -408,8 +409,10 @@ def conversation_candidate_runs(
             and isinstance(request.content, InteractionRequestContent)
             and request.content.run_id is not None
         ):
-            owner = run_by_id(state, request.content.run_id)
-            if owner.phase in {
+            owner = run_unless_converted(state, request.content.run_id)
+            # A card of a released Run the upgrade ended reaches the Agent
+            # natively.
+            if owner is not None and owner.phase in {
                 RunPhase.QUEUED,
                 RunPhase.RUNNING,
                 RunPhase.PAUSING,
