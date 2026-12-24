@@ -89,8 +89,12 @@ async def _read(
     return await context.actor.read_inference_configuration(inference_id)
 
 
-def _queries(context: AgingContext) -> ContextDashboardQueries:
-    reads = LongContextStepReads(LongContext(state=context.state, log={}))
+async def _queries(context: AgingContext) -> ContextDashboardQueries:
+    # A Dashboard query reads the complete state, as the Host's snapshot gives
+    # it; its configurations stay unread until a query asks for one.
+    reads = LongContextStepReads(
+        LongContext(state=await context.actor.complete_state(), log={})
+    )
 
     def clock() -> OccurredAt:
         return OccurredAt(1000)
@@ -162,7 +166,7 @@ async def test_a_query_reads_the_configuration_of_the_one_inference_it_asks_for(
 
         monkeypatch.setattr(StoredRunConfiguration, "hydrate", counted)
         asked = _digest(context, ended[2])
-        detail = await _queries(context).inference(
+        detail = await (await _queries(context)).inference(
             call_context(), CONTEXT_ID, InferenceAddress(str(ended[2]))
         )
         assert detail.configuration.settings.default_model_id == _model(2)
@@ -194,7 +198,7 @@ async def test_a_lost_configuration_of_an_ended_inference_fails_only_its_own_rea
     _on_store(tmp_path, "UPDATE history_check SET definitions_sha256 = ?", "f" * 64)
 
     async with open_aging_context(tmp_path, reopen=True) as context:
-        queries = _queries(context)
+        queries = await _queries(context)
         with pytest.raises(StoredRunConfigurationInvalid) as failed:
             await queries.inference(
                 call_context(), CONTEXT_ID, InferenceAddress(str(ended[lost]))

@@ -266,10 +266,11 @@ def _source_messages(
 ) -> set[MessageId]:
     """The messages of a channel that these inputs brought."""
 
+    # An input names the Message it carries after it settles too.
     return {
-        item.source_message_id
+        source
         for identity in inputs
-        if (item := conversation_input(state, identity)) is not None
+        if (source := state.inbox.source_of(identity)) is not None
     }
 
 
