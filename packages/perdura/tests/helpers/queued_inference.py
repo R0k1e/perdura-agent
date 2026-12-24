@@ -651,14 +651,16 @@ def _describe_last_message(payload: object) -> str:
 
 
 def _input_text(payload: object) -> str:
-    """What the inference behind a request was asked to work on, JSON-escaped.
+    """What a request asks the model to answer, JSON-escaped.
 
     That is the `[Input]` of the newest user message carrying one, which later
     requests of the same inference repeat ahead of their results, followed by
     what that input names: the entry of each Message it gives by id, and the
     instructions when the Context has just opened. The rest of the history is
-    left out: it shows earlier inputs and what arrived since. A request with no
-    `[Input]` asks with its newest user message.
+    left out: it shows earlier inputs and what arrived since. A later request
+    also carries the tool results it newly asks about, and not the code that
+    produced them. A request with no `[Input]` asks with its newest user
+    message.
     """
 
     asked = _user_texts(payload)
@@ -666,8 +668,33 @@ def _input_text(payload: object) -> str:
         _, marker, woken_by = text.rpartition("[Input]\n")
         if marker:
             named = _named_entries("\n\n".join(asked), woken_by)
-            return json.dumps("\n\n".join((woken_by, *named)), ensure_ascii=False)
+            answered = (woken_by, *named, *_new_results(payload))
+            return json.dumps("\n\n".join(answered), ensure_ascii=False)
     return json.dumps(asked[-1] if asked else "", ensure_ascii=False)
+
+
+def _new_results(payload: object) -> list[str]:
+    """The tool results a request ends with, which no answer has seen yet."""
+
+    if not isinstance(payload, dict):
+        return []
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        messages = payload.get("input")
+    if not isinstance(messages, list):
+        return []
+    results: list[str] = []
+    for message in reversed(messages):
+        if not isinstance(message, dict):
+            break
+        if message.get("role") == "tool":
+            result = message.get("content")
+        elif message.get("type") == "function_call_output":
+            result = message.get("output")
+        else:
+            break
+        results.append(result if isinstance(result, str) else json.dumps(result))
+    return results[::-1]
 
 
 def _user_texts(payload: object) -> list[str]:
