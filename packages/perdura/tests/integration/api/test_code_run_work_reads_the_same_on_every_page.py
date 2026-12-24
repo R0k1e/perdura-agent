@@ -101,7 +101,6 @@ async def test_every_page_of_a_delivered_task_agrees_on_its_code_runs(
         # What the sandbox writes to hand over a displayed value is no Operation.
         assert [row["name"] for row in _rows(sales["operations"])] == [
             "work.create",
-            "work.item.start",
         ], [
             row["args_excerpt"]
             for row in _rows(sales["operations"])

@@ -2,7 +2,7 @@
 
 Through a real Host and a scripted model: `work.create` starts the WorkItem,
 so `complete` follows with no `start`; a value longer than one line is shown
-whole, indented, in the next request; and every request offers the code tool
+whole, one item per line, in the next request; and every request offers the code tool
 for one call per answer.
 """
 
@@ -31,7 +31,8 @@ _TURNS = (
     ),
     execute_python_turn(
         "Complete the work.",
-        "after = await item.complete()\n" + return_expression("after['phase']"),
+        "after = await item.complete()\nphase = after['phase']\n"
+        + return_expression("phase"),
     ),
 )
 
@@ -84,5 +85,5 @@ async def test_work_completes_without_start_and_a_long_value_is_read_whole(
         for settled in _tool_results(payloads[1])
         if isinstance(settled.get("value"), str)
     ]
-    assert value.startswith('[\n  {\n    "n": 0')
-    assert f'"row {_ROWS - 1}"' in value
+    assert value.startswith("[{'n': 0, 'label': 'row 0'},\n {'n': 1")
+    assert f"'row {_ROWS - 1}'" in value

@@ -233,10 +233,10 @@ def _handle_row_pairs(handle: AgentDataPlaneHandleObservation) -> list[str]:
     pairs: list[str] = []
     operation = handle.operation
     if operation is not None:
-        status = _operation_status(operation)
+        pairs.append(f"status={_operation_status(operation)}")
+        # Only a settled result nobody awaited yet is worth a word.
         if operation.outcome is not None and not operation.read:
-            status += ", result not awaited"
-        pairs.append(status)
+            pairs.append("result=unread")
         if operation.deadline_seconds is not None:
             pairs.append(f"deadline={operation.deadline_seconds}s")
     details = handle.state.details

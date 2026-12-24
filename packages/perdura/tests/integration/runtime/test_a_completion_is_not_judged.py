@@ -351,7 +351,7 @@ async def test_completing_a_work_item_returns_its_state_and_asks_nobody(
     assert completions[plain_item] == 1
     # Every Work fact this Job holds is one the WorkItem lifecycle mints.
     work_facts = frozenset(name for name, _ in facts)
-    assert work_facts == {"work.created", "work.started", "work.completed"}
+    assert work_facts == {"work.created", "work.completed"}
 
 
 @pytest.mark.anyio

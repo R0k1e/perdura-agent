@@ -341,7 +341,6 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     changes = [row for row in rows if row["kind"] == "work_change"]
     assert [row["message_name"] for row in changes] == [
         "work.completed",
-        "work.started",
         "work.created",
     ]
     step = next(row for row in rows if row["kind"] == "code_run")
@@ -363,7 +362,6 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     assert dynamics.status_code == 200, dynamics.text
     assert [row["kind"] for row in dynamics.json()["items"]] == [
         "inference_returned",
-        "work_change",
         "work_change",
         "work_change",
         "creation",

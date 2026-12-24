@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import json
+import pprint
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -14,6 +14,8 @@ VALUE_EXCERPT_CHARS = 400
 # What a CodeRun's last expression shows the Agent: the stdout budget, so a
 # value is read as fully as printed output is.
 RESULT_TEXT_CHARS = 4_000
+# A repr up to this long stays on one line.
+_ONE_LINE_CHARS = 160
 VARIABLES_TABLE_COLUMN_LIMIT = 8
 
 
@@ -316,24 +318,25 @@ def build_value_excerpt(value: object, max_len: int) -> str:
 def build_result_text(value: object, max_len: int = RESULT_TEXT_CHARS) -> str:
     """The value a CodeRun's last expression returned, as the Agent reads it.
 
-    Text is shown as itself and JSON-shaped data indented; anything else is
-    its bounded value text. A longer value keeps its start and one omission
-    line.
+    A value whose repr fits one line reads as that repr. A longer text is
+    shown as itself and a longer list, tuple or dict as its repr laid out one
+    item per line; anything else is its bounded value text. A value past the
+    budget keeps its start and one omission line.
     """
 
     try:
         projected = _agent_json_secret_refs(value)
-    except _ObjectIntrospectionFailed:
+        full = repr(projected)
+    except Exception:
         return f"<{type(value).__name__}>"
-    if isinstance(projected, str):
+    if len(full) <= _ONE_LINE_CHARS:
+        text = _bounded_value_text(value, max_len)
+    elif isinstance(projected, str):
         text = projected
-    elif isinstance(projected, Mapping | list | tuple) and not (
+    elif isinstance(projected, dict | list | tuple) and not (
         _is_flat_handle_container(projected) and _iter_handle_values(projected)
     ):
-        try:
-            text = json.dumps(projected, indent=2, ensure_ascii=False)
-        except (TypeError, ValueError):
-            text = _bounded_value_text(value, max_len)
+        text = pprint.pformat(projected, width=_ONE_LINE_CHARS, sort_dicts=False)
     else:
         text = _bounded_value_text(value, max_len)
     return fold_text(
