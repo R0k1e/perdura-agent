@@ -492,8 +492,8 @@ inference. A cap there needs a recorded live acceptance first.
   `invalid_configuration`, naming both hosts. A redirect within the host is
   followed. The check reads the request's own address, so an environment proxy
   is unaffected. The `aiohttp_openai` route does not use `httpx` and is refused.
-  A model without a key is refused too, instead of taking one from the
-  environment.
+  The same check refuses a request that carries a key when the model has none,
+  since LiteLLM took it from the environment.
 - **Server-side web search** is a provider capability. When a provider declares
   `search_executor` on its `ProviderCapability`, the web plugin runs it through
   the `ProviderSearchExecutor` contract in `perdura.abi.plugin.provider_search`,

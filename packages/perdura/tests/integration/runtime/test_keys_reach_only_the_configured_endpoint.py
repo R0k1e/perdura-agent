@@ -408,6 +408,7 @@ async def test_a_model_without_a_key_takes_none_from_the_environment(
     assert error.code is ProviderErrorCode.INVALID_CONFIGURATION
     assert error.provider_called is False
     assert "API key" in error.summary
+    assert _KEY not in error.model_dump_json()
     assert server.received == []
 
 

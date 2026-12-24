@@ -119,7 +119,7 @@ from perdura.plugins.builtin.litellm.credentials import (
 from perdura.plugins.builtin.litellm.discovery import resolve_litellm_provider_runtime
 from perdura.plugins.builtin.litellm.endpoint import (
     ConfiguredEndpoint,
-    RequestLeavesEndpoint,
+    RequestLeavesConfiguration,
     require_a_checked_route,
 )
 from perdura.plugins.builtin.litellm.response_shape import (
@@ -1951,7 +1951,7 @@ class LiteLLMService:
         so every item of the kind is demoted for this one request and nothing
         is reported.
         """
-        if isinstance(error, RequestLeavesEndpoint):
+        if isinstance(error, RequestLeavesConfiguration):
             return None
         # The one classification of a deterministic rejection is
         # `provider_error_from_exception`: INVALID_CONFIGURATION is a client
@@ -2076,14 +2076,6 @@ class LiteLLMService:
                 timeout,
             )
 
-        # An unusable API base fails here, before anything is sent.
-        ConfiguredEndpoint(configured_api_base(self.model_config))
-        require_a_checked_route(self.inference_args)
-        if not litellm_request_credentials(self.api_key, self.inference_args):
-            raise ValueError(
-                "This model has no API key. Set its API key. A key found in the "
-                "environment is not used, because it may belong to another provider."
-            )
         if completion_kwargs.get("tools"):
             _require_a_route_that_carries_tools(completion_kwargs)
             completion_kwargs["allowed_openai_params"] = _allowing_tools(
@@ -2499,7 +2491,7 @@ class LiteLLMService:
         """One provider request on this service's protocol and streaming mode."""
         measured = _AttemptUsage()
         try:
-            with ConfiguredEndpoint(configured_api_base(self.model_config)).held():
+            with self._endpoint().held():
                 if self.use_responses_api:
                     return await self._run_responses_attempt(
                         completion_kwargs,
@@ -2540,6 +2532,17 @@ class LiteLLMService:
         )
         return Failure(error)
 
+    def _endpoint(self) -> ConfiguredEndpoint:
+        """The one endpoint this model's requests may reach, and with whose key."""
+
+        require_a_checked_route(self.inference_args)
+        return ConfiguredEndpoint(
+            configured_api_base(self.model_config),
+            has_key=bool(
+                litellm_request_credentials(self.api_key, self.inference_args)
+            ),
+        )
+
     async def _prepare_generation_kwargs(
         self,
         messages: list[LLMMessage],
@@ -2553,6 +2556,7 @@ class LiteLLMService:
         completion_kwargs: dict[str, LiteLLMBoundaryValue] | None = None
         if timeout is None or timeout > 0.0:
             try:
+                self._endpoint()  # An unusable configuration fails here.
                 completion_kwargs = await run_sync(
                     partial(
                         self._build_generation_kwargs,

@@ -52,7 +52,7 @@ from perdura.plugins.builtin.litellm.credentials import litellm_request_credenti
 from perdura.plugins.builtin.litellm.discovery import resolve_litellm_provider_runtime
 from perdura.plugins.builtin.litellm.endpoint import (
     ConfiguredEndpoint,
-    RequestLeavesEndpoint,
+    RequestLeavesConfiguration,
 )
 from perdura.plugins.builtin.litellm.sdk import litellm
 from perdura.plugins.builtin.litellm.stream_owner import (
@@ -132,9 +132,9 @@ def _on_the_configured_endpoint(
         )
     )
     try:
-        with ConfiguredEndpoint(api_base).held():
+        with ConfiguredEndpoint(api_base, has_key=True).held():
             yield
-    except RequestLeavesEndpoint as error:
+    except RequestLeavesConfiguration as error:
         raise ProviderSearchError(str(error), retryable=False) from error
 
 
