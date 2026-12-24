@@ -70,7 +70,6 @@ def _minimal_spec_data(**overrides: object) -> dict[str, object]:
         dependencies = CliDependencies(
             build_provider_dependencies=MagicMock(),
             application_factory=Factory(),
-            compositions=MagicMock(),
             store_root=Path(directory),
             instance_explicit=False,
             remote_client_factory=MagicMock(),

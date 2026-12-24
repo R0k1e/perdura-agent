@@ -186,7 +186,17 @@ class _Channels:
 
 @pytest.fixture
 def client():
-    return SimpleNamespace(contexts=_Contexts(), channels=_Channels())
+    contexts, channels = _Contexts(), _Channels()
+    return SimpleNamespace(
+        contexts=contexts,
+        channels=channels,
+        start=contexts.start,
+        attach=contexts.attach,
+        state=contexts.state,
+        cancel=contexts.cancel,
+        send_message=channels.send_message,
+        open_stream=channels.open_stream,
+    )
 
 
 async def _run(client, lines, *, signals=False, output=None):

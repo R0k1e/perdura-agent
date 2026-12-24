@@ -2638,7 +2638,6 @@ dependencies = [
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
     { name = "returns" },
-    { name = "transitions" },
     { name = "typer" },
 ]
 
@@ -2650,7 +2649,6 @@ requires-dist = [
     { name = "perdura-sdk", editable = "packages/perdura-sdk" },
     { name = "pydantic", specifier = ">=2.12.4" },
     { name = "returns", specifier = ">=0.26.0" },
-    { name = "transitions", specifier = ">=0.9.3" },
     { name = "typer", specifier = ">=0.26.0" },
 ]
 

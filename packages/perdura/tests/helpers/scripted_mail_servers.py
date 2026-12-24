@@ -90,8 +90,8 @@ class TlsMaterial:
         return context
 
 
-def create_tls_material(root: Path, host: str) -> TlsMaterial:
-    """Issue a private CA and one server certificate valid for ``host``."""
+def create_tls_material(root: Path, *hosts: str) -> TlsMaterial:
+    """Issue a private CA and one server certificate valid for ``hosts``."""
 
     root.mkdir(parents=True, exist_ok=True)
     now = datetime.now(UTC)
@@ -129,19 +129,21 @@ def create_tls_material(root: Path, host: str) -> TlsMaterial:
         .sign(ca_key, hashes.SHA256())
     )
     server_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    try:
-        alt_name: x509.GeneralName = x509.IPAddress(ipaddress.ip_address(host))
-    except ValueError:
-        alt_name = x509.DNSName(host)
+    alt_names: list[x509.GeneralName] = []
+    for host in hosts:
+        try:
+            alt_names.append(x509.IPAddress(ipaddress.ip_address(host)))
+        except ValueError:
+            alt_names.append(x509.DNSName(host))
     server_cert = (
         x509.CertificateBuilder()
-        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]))
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hosts[0])]))
         .issuer_name(ca_cert.subject)
         .public_key(server_key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([alt_name]), critical=False)
+        .add_extension(x509.SubjectAlternativeName(alt_names), critical=False)
         .add_extension(
             x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
             critical=False,

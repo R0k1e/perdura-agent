@@ -1475,6 +1475,9 @@ class RecordedSandboxSyscallDispatcher:
         again. ``later`` keeps an Allow once for the Step's next call when
         this one cannot continue; one a call of code asked for ends with that
         call. The entries cannot authorize an account.
+
+        An answer for good, and a card that another grant settled, restore
+        nothing: the grants in force admit the call, or it asks again.
         """
 
         authorization = operation.authorization
@@ -1501,11 +1504,10 @@ class RecordedSandboxSyscallDispatcher:
                 and isinstance(response.content.response, ApprovalResponse)
                 else None
             )
-            if answer is None:
-                if authorization.state is OperationAuthorizationState.GRANTED:
-                    once.extend(body.always_allow)
-                continue
-            if answer.decision is ApprovalDecision.DENY:
+            if answer is None or answer.decision not in {
+                ApprovalDecision.APPROVE,
+                ApprovalDecision.TASK,
+            }:
                 continue
             entries = body.sandbox_entries_for(answer)
             if later:
@@ -1518,7 +1520,7 @@ class RecordedSandboxSyscallDispatcher:
                     str(self._context_id),
                     body.goal_epoch,
                     message_id=str(message_id),
-                    once=answer.decision is ApprovalDecision.APPROVE,
+                    decision=answer.decision,
                     entries=entries,
                 )
                 continue

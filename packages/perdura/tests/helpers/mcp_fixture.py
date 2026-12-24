@@ -69,13 +69,16 @@ async def running_mcp_fixture(
     headers: list[str | None] | None = None,
     *,
     wrap: Callable[[ASGIApp], ASGIApp] | None = None,
+    sse: bool = False,
 ) -> AsyncIterator[str]:
+    """Serve `mcp` over Streamable HTTP, or over the older SSE transport."""
+
     mcp.settings.json_response = True
-    app = mcp.streamable_http_app()
+    app = mcp.sse_app() if sse else mcp.streamable_http_app()
     served = app if headers is None else _AuthRecordingApp(app, headers)
     if wrap is not None:
         served = wrap(served)
-    async with _serving(served) as url:
+    async with _serving(served, "sse" if sse else "mcp") as url:
         yield url
 
 
@@ -90,18 +93,21 @@ async def running_unauthorized_http_server(
 
 
 @asynccontextmanager
-async def _serving(served: ASGIApp) -> AsyncIterator[str]:
+async def _serving(served: ASGIApp, path: str = "mcp") -> AsyncIterator[str]:
     ready = anyio.Event()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(128)
         port = listener.getsockname()[1]
-        server = _McpServer(uvicorn.Config(served, log_level="critical"), ready)
+        server = _McpServer(
+            uvicorn.Config(served, log_level="critical", timeout_graceful_shutdown=1),
+            ready,
+        )
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(server.serve, [listener])
             try:
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await ready.wait()
-                yield f"http://127.0.0.1:{port}/mcp"
+                yield f"http://127.0.0.1:{port}/{path}"
             finally:
                 server.should_exit = True

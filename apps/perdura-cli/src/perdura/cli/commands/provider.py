@@ -4,26 +4,26 @@ import json
 import os
 import sys
 from functools import partial
-from uuid import uuid4
 
 import anyio
 import typer
 from perdura.abi.plugin.provider import ReasoningEffort
 from perdura.app.application_boundary import (
-    BoundaryCallContext,
     BoundaryError,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    InternalBoundaryError,
-    MutationCallContext,
 )
 from perdura.app.provider_configuration import ProviderSetRequest
-from perdura.cli.context import CliDependencies, CliProviderDependencies
+from perdura.cli.context import (
+    CliDependencies,
+    CliProviderDependencies,
+    cli_dependencies,
+)
+from perdura.cli.local_call import (
+    boundary_error_message,
+    local_mutation_context,
+)
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.contracts.config.models import ModelEntryPatch
 from perdura.contracts.dashboard.setup import ProviderTestRequest
-from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import PrincipalId, RequestId
 from pydantic import TypeAdapter
 from returns.result import Failure
 
@@ -102,13 +102,6 @@ ARGS_OPTION = typer.Option(
 )
 
 
-def _dependencies(context: typer.Context) -> CliDependencies:
-    dependencies = context.find_root().obj
-    if not isinstance(dependencies, CliDependencies):
-        raise RuntimeError("provider CLI dependencies are unavailable")
-    return dependencies
-
-
 def _read_api_key(api_key_env: str | None, api_key_stdin: bool) -> str | None:
     if api_key_env is not None:
         value = os.environ.get(api_key_env, "").strip()
@@ -134,33 +127,14 @@ def _print_error(exc: ValueError) -> int:
 
 
 def _print_boundary_error(error: BoundaryError) -> int:
-    message = (
-        error.message
-        if isinstance(error, InternalBoundaryError)
-        else error.problem.message
-    )
     print(
-        json.dumps({"error": error.kind.value, "message": message}, indent=2),
+        json.dumps(
+            {"error": error.kind.value, "message": boundary_error_message(error)},
+            indent=2,
+        ),
         file=protocol_stdout(),
     )
     return 2
-
-
-def _query_call_context() -> BoundaryCallContext:
-    return BoundaryCallContext(
-        request_id=RequestId(uuid4().hex),
-        principal_id=PrincipalId("local-cli"),
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.LOCAL_CLI,
-        trace_context=BoundaryTraceContext(),
-    )
-
-
-def _mutation_call_context() -> MutationCallContext:
-    return MutationCallContext(
-        call=_query_call_context(),
-        idempotency_key=IdempotencyKey(uuid4().hex),
-    )
 
 
 def run_provider_list(dependencies: CliProviderDependencies) -> int:
@@ -263,7 +237,7 @@ async def _run_provider_set(
             store_root=dependencies.store_root,
         ) as services:
             result = await services.provider_configuration.set_provider(
-                _mutation_call_context(),
+                local_mutation_context(),
                 request,
             )
     except ValueError as exc:
@@ -388,7 +362,7 @@ def run_provider_test(
 @provider_app.command("list")
 def provider_list_command(context: typer.Context) -> int:
     """List configured inference providers and models."""
-    with _dependencies(context).build_provider_dependencies() as dependencies:
+    with cli_dependencies(context).build_provider_dependencies() as dependencies:
         return run_provider_list(dependencies)
 
 
@@ -426,7 +400,7 @@ def provider_set_command(
         input_price_per_1m=input_price_per_1m,
         output_price_per_1m=output_price_per_1m,
         args=args,
-        dependencies=_dependencies(context),
+        dependencies=cli_dependencies(context),
     )
 
 
@@ -448,7 +422,7 @@ def provider_test_command(
 
     With neither --protocol nor --model, test the configured default model.
     """
-    with _dependencies(context).build_provider_dependencies() as dependencies:
+    with cli_dependencies(context).build_provider_dependencies() as dependencies:
         return run_provider_test(
             protocol=protocol,
             model=model,
