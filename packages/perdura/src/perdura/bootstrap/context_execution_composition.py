@@ -200,7 +200,7 @@ def compose_context_scheduler(
         admission=admission,
         configurations=context_configurations,
         code_runtime_factory=code_runtime_factory,
-        code_work=code_runtime_factory.downloads,
+        code_work=code_runtime_factory,
         continue_code_calls=code_runtime_factory.continue_calls,
         execute_inference=ContextCodeInferenceExecutor(
             configurations=context_configurations,

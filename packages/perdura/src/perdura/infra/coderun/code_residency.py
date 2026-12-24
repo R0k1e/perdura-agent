@@ -1,8 +1,8 @@
 """Open the independent Context Python residency with the Host's sandbox policy."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
-from dataclasses import dataclass, replace
+from contextlib import AbstractContextManager, asynccontextmanager
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from secrets import token_hex
@@ -17,10 +17,8 @@ from perdura.abi.execution.context_operations import (
     ContextSendRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.effect_deadline import (
-    bind_effect_barrier,
-)
 from perdura.abi.execution.expected_failure import expected_syscall_error
+from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.sandbox import SandboxProfile
@@ -29,7 +27,6 @@ from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationAuthorization,
-    OperationOrigin,
     OperationPhase,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
@@ -141,6 +138,10 @@ from perdura.infra.runtime.context_submission_files import (
     PreparedPublicationFile,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.infra.runtime.effects.driver_call import DriverCall
+from perdura.infra.runtime.effects.outcomes import normalize_vfs_error
+from perdura.infra.runtime.effects.runner import ContextEffects
+from perdura.infra.runtime.effects.running import RunningEffects
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     mcp_servers_connected_ahead,
@@ -156,17 +157,8 @@ from perdura.infra.runtime.execution.pre_effect_authorization import (
 from perdura.infra.runtime.execution.process_environment_preparation import (
     capture_startup_task_dotenv,
 )
-from perdura.infra.runtime.execution.python_value_syscall import (
-    IdentitySandboxSyscallArgumentNormalizer,
-)
 from perdura.infra.runtime.execution.recorded_runtime_factory import (
     recorded_handle_authorities,
-)
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    BoundVfsSyscallExecutor,
-    RecordedSandboxSyscallDispatcher,
-    normalize_vfs_error,
-    step_operation_origin,
 )
 from perdura.infra.runtime.execution.run_owned_operation_factory import (
     CodeRunOperations,
@@ -303,7 +295,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     PluginName,
-    StepId,
     WorkItemId,
 )
 from perdura.primitive.object_identity import ObjectKind, is_short_object_id
@@ -401,10 +392,6 @@ class WorkCompletionRequest(BaseModel):
 class WorkCancelRequest(WorkCompletionRequest):
     result: WorkCancellationOutcome = WorkCancellationOutcome.ABANDONED
     note: str | None = None
-
-
-async def _already_started() -> None:
-    """The entry of a wait, which its recorder already marked."""
 
 
 def _authorization(
@@ -683,6 +670,7 @@ class ContextCodeEffects:
     publications: PublicationFiles
     conversations: ContextConversationDispatcher
     downloads: IVFSDispatcher
+    running: RunningEffects
     network: TaskEgressAuthority
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
@@ -694,15 +682,6 @@ class ContextCodeEffects:
     # The flags of the code whose call is being executed.
     security: RequestFlags = NO_REQUEST_FLAGS
 
-    def crosses_effect_barrier(self, name: str) -> bool:
-        """A driver checks permissions first, then marks entry.
-
-        A wait is under way from its record on: what it waits for is its own
-        even when the Host stops before the driver is reached.
-        """
-
-        return name not in _ANSWERED_HERE and name not in WAIT_ONLY_SYSCALLS
-
     async def _file_policy(self, state: ContextState) -> CurrentFilePolicy:
         """This Context's current policy under the flags of the calling code."""
 
@@ -711,17 +690,14 @@ class ContextCodeEffects:
             self.security,
         )
 
-    async def execute(
+    async def __call__(
         self,
         request: SyscallRequest,
         *,
         operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-        step_index: int | None = None,
+        origin: CodeRunOperationOrigin,
+        entry: EffectEntry,
     ) -> RecordedSyscallOutcome:
-        del step_index
         state = await self.runtime.contexts.snapshot(self.context_id)
         operation = state.operations.require(operation_id)
         effects = replace(self, security=code_call_security(state, operation))
@@ -729,12 +705,17 @@ class ContextCodeEffects:
             if request.based_on:
                 effects = await effects._resting_on(request, operation_id)
             if request.name in _ANSWERED_HERE:
-                outcome = await effects._perform(
-                    request, operation_id, origin, deadline
-                )
+                await entry.start(None)
+                outcome = await effects._perform(request, operation_id, origin)
             else:
+                driven: EffectEntry | None = entry
+                if request.name in WAIT_ONLY_SYSCALLS:
+                    # What a wait waits for is its own: it begins before the
+                    # driver, and its driver has nothing more to start.
+                    await entry.start(None)
+                    driven = None
                 outcome = await effects._through_drivers(
-                    request, operation_id, origin, step_id, deadline
+                    request, operation_id, origin, driven
                 )
         except SourceRefused as refusal:
             return RecordedSyscallFailure(error=refusal.error)
@@ -769,18 +750,20 @@ class ContextCodeEffects:
         )
         return {**_work_item_value(item), "active_subscriptions": []}
 
+    async def _cancel_handle_work(self, operation_id: OperationId) -> bool:
+        if not self.running.owns(self.context_id, operation_id):
+            return False
+        return await self.running.cancel(operation_id)
+
     async def _through_drivers(
         self,
         request: SyscallRequest,
         operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
+        origin: CodeRunOperationOrigin,
+        entry: EffectEntry | None,
     ) -> RecordedSyscallOutcome:
-        """Carry the call out as a Step's call is: by the driver of its name."""
+        """Carry the call out by the driver of its name."""
 
-        if not isinstance(origin, CodeRunOperationOrigin):
-            raise PermissionError("A call of code requires its current CodeRun")
         runtime = self.runtime
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(self.context_id)
@@ -811,6 +794,7 @@ class ContextCodeEffects:
                 operations.services,
                 submission_files=_CodeSubmissionFiles(self.publications, policy),
                 cancel_delegated=self._cancel_delegated,
+                cancel_handle_work=self._cancel_handle_work,
             ),
         )
         with self.publications.call_files() as files:
@@ -836,26 +820,13 @@ class ContextCodeEffects:
                 network=call_network(
                     runtime, self.context_id, self.network, operations, operation_id
                 ),
-                deadline=deadline,
+                deadline=LocalDeadline.idle_only(),
             )
-            with (
-                nullcontext()
-                if self.crosses_effect_barrier(request.name)
-                else bind_effect_barrier(_already_started)
-            ):
-                return await BoundVfsSyscallExecutor(
-                    dispatcher=self._dispatcher(state, request, selected),
-                    context_factory=lambda **_call: context,
-                    callable_documentation=(
-                        selected.registry.resolve_callable_documentation
-                    ),
-                ).execute(
-                    request,
-                    operation_id=operation_id,
-                    origin=origin,
-                    step_id=step_id,
-                    deadline=deadline,
-                )
+            return await DriverCall(
+                self._dispatcher(state, request, selected),
+                context,
+                selected.registry.resolve_callable_documentation,
+            ).run(request, operation_id=operation_id, entry=entry)
 
     def _require_available(
         self,
@@ -945,8 +916,7 @@ class ContextCodeEffects:
         self,
         request: SyscallRequest,
         operation_id: OperationId,
-        origin: OperationOrigin,
-        deadline: LocalDeadline,
+        origin: CodeRunOperationOrigin,
     ) -> RecordedSyscallOutcome:
         if request.name == AWAIT_MESSAGE_REPLY:
             try:
@@ -954,12 +924,8 @@ class ContextCodeEffects:
                 anchor = (
                     arguments.get("message_id") if isinstance(arguments, dict) else None
                 )
-                if not isinstance(origin, CodeRunOperationOrigin) or not isinstance(
-                    anchor, str
-                ):
-                    raise PermissionError(
-                        "Reply waiting requires a CodeRun and a message id"
-                    )
+                if not isinstance(anchor, str):
+                    raise PermissionError("Reply waiting requires a message id")
                 result = await self._await_message_reply(
                     MessageId(anchor), origin, operation_id
                 )
@@ -972,8 +938,6 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(result=SyscallResult(value=result))
         if request.name == OBJECT_GET:
             try:
-                if not isinstance(origin, CodeRunOperationOrigin):
-                    raise PermissionError("me.get requires a CodeRun claim")
                 lookup = ObjectGetRequest.model_validate(request.arguments)
                 resolved = await self._get_object(lookup, origin, operation_id)
             except (
@@ -1002,8 +966,6 @@ class ContextCodeEffects:
             )
         if request.name in {CONTEXT_READ, MAINTAIN}:
             try:
-                if not isinstance(origin, CodeRunOperationOrigin):
-                    raise PermissionError("me.context requires a CodeRun claim")
                 if request.name == CONTEXT_READ:
                     value = await self._read_context(origin, operation_id)
                 else:
@@ -1015,7 +977,7 @@ class ContextCodeEffects:
                     if not isinstance(reason, str) or not reason.strip():
                         raise ValueError("me.maintain(reason) takes a reason")
                     value = await self._request_maintenance(
-                        reason, origin, operation_id, deadline
+                        reason, origin, operation_id
                     )
             except (PermissionError, ValueError) as refusal:
                 return RecordedSyscallFailure(
@@ -1026,8 +988,6 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
         if request.name == _AWAIT_COMPLETION:
             try:
-                if not isinstance(origin, CodeRunOperationOrigin):
-                    raise PermissionError("WorkItem waiting requires a CodeRun claim")
                 target = WorkCompletionRequest.model_validate(request.arguments)
                 value = await self._await_work_completion(target, origin, operation_id)
             except (PermissionDeniedError, ValidationError) as refusal:
@@ -1352,7 +1312,6 @@ class ContextCodeEffects:
         reason: str,
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
-        deadline: LocalDeadline,
     ) -> JsonObject:
         runtime = self.runtime
         async with runtime.coordinator.hold():
@@ -1367,7 +1326,7 @@ class ContextCodeEffects:
             request_id=request_id,
             reason=reason,
             occurred_at=runtime.clock(),
-            deadline=deadline,
+            deadline=LocalDeadline.idle_only(),
         )
         return {"requested": True, "reason": reason.strip()}
 
@@ -1772,6 +1731,7 @@ class ContextCodeRuntimeFactory:
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
     downloads: CodeRunDownloads
+    running: RunningEffects = field(default_factory=RunningEffects)
 
     async def workspace_routes(
         self, personal_id: ContextId
@@ -1810,13 +1770,14 @@ class ContextCodeRuntimeFactory:
         ).registry
         downloads = await self.downloads.open_context(context_id)
         for operation in waiting:
-            await self._dispatcher(
+            await self._effects(
                 ContextCodeEffects(
                     runtime,
                     context_id,
                     files,
                     self.conversations,
                     downloads,
+                    self.running,
                     files.network,
                     self.capabilities,
                     self.creation,
@@ -1832,33 +1793,34 @@ class ContextCodeRuntimeFactory:
                 values,
             ).continue_pre_effect_authorization(operation.operation_id)
 
-    def _dispatcher(
+    def _effects(
         self,
         effects: ContextCodeEffects,
         registry: PluginRegistry,
         values: FilesystemPythonValueRepository,
-    ) -> RecordedSandboxSyscallDispatcher:
-        """The recorded calls of this Context's code, whether or not it still runs."""
+    ) -> ContextEffects:
+        """The calls of this Context's code, whether or not it still runs."""
 
         runtime = self.runtime
-        return RecordedSandboxSyscallDispatcher(
-            approval_grants=runtime.approval_grants,
+        return ContextEffects(
             context_id=effects.context_id,
-            run_id=None,
-            access=runtime.contexts,
-            executor=effects,
-            argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
-            visible_tool_owner=lambda tool_name: (
-                registry.resolve_visible_tool_result_owner(tool_name)
-            ),
-            result_authority=registry.resolve_callable_result_authority,
-            secret_parameters=registry.resolve_syscall_secret_parameters,
-            callable_documentation=registry.resolve_callable_documentation,
-            hook_registry=registry.hook_registry,
+            contexts=runtime.contexts,
+            running=self.running,
+            carry_out=effects,
+            registry=registry,
+            grants=runtime.approval_grants,
+            values=values,
             clock=runtime.clock,
-            origin_resolver=step_operation_origin,
-            value_repository=values,
         )
+
+    def owns(self, context_id: ContextId, operation_id: OperationId) -> bool:
+        return self.running.owns(context_id, operation_id) or self.downloads.owns(
+            context_id, operation_id
+        )
+
+    async def release_context(self, context_id: ContextId) -> None:
+        await self.running.release_context(context_id)
+        await self.downloads.release_context(context_id)
 
     def _call_operations(
         self,
@@ -2053,13 +2015,14 @@ class ContextCodeRuntimeFactory:
         )
 
         process.set_syscall_handler(
-            self._dispatcher(
+            self._effects(
                 ContextCodeEffects(
                     runtime,
                     owner,
                     ManagedPublicationFileSource(process, filesystem),
                     self.conversations,
                     downloads,
+                    self.running,
                     network,
                     self.capabilities,
                     self.creation,

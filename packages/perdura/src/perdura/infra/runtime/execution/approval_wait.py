@@ -1,13 +1,10 @@
 """Wait for posted sandbox-leaving cards without holding Context admission."""
 
-import math
 from collections.abc import Awaitable, Callable
 
 import anyio
-from perdura.abi.execution.effect_deadline import step_stop_remaining_seconds
 from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, boundary_refusal
-from perdura.abi.execution.syscall_budget import RESERVE_SECONDS
 from perdura.abi.execution.syscall_wait import bound_code_end
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
@@ -22,7 +19,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     PermissionUnavailableError,
     PermissionUnavailableReason,
-    PermissionWaitDeferredError,
 )
 from perdura.abi.plugin.permission_presentation import (
     permission_level_label,
@@ -130,89 +126,69 @@ async def finish_posted_approvals(
         ],
     ] = {}
     comments: list[str] = []
-    remaining = step_stop_remaining_seconds()
-    # A call made by a Step's code waits on behalf of code that the Step's own
-    # compute deadline stops. The wait ends the syscall reserve before that
-    # deadline, which covers settling the call, answering the sandbox and the
-    # Step's exit, so the Step ends as waiting instead of being stopped. The
-    # card stays pending.
-    stop_waiting = (
-        None
-        if remaining is None
-        else anyio.current_time() + max(0.0, remaining - RESERVE_SECONDS)
-    )
-    with anyio.CancelScope(
-        deadline=math.inf if stop_waiting is None else stop_waiting
-    ) as bound:
-        while pending:
-            if provider_stop_marked():
-                raise AuthorizationWaitSuspended(
-                    "host stop suspended the authorization wait before a decision"
+    while pending:
+        if provider_stop_marked():
+            raise AuthorizationWaitSuspended(
+                "host stop suspended the authorization wait before a decision"
+            )
+        async with coordinator.hold():
+            state = await snapshot()
+            try:
+                validate_source(state)
+            except CodeRunCancelled as error:
+                raise _suspended_with_its_code() from error
+            except (ContextCommandRefused, ContextAccessDenied) as error:
+                raise PermissionUnavailableError(
+                    requirements,
+                    disclosure=disclosure,
+                    reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
+                ) from error
+            for message_id in tuple(pending):
+                response = interaction_response_for(state.communication, message_id)
+                covered = (
+                    answered_for_the_goal(state, message_id)
+                    if response is None
+                    else None
                 )
-            async with coordinator.hold():
-                state = await snapshot()
-                try:
-                    validate_source(state)
-                except CodeRunCancelled as error:
-                    raise _suspended_with_its_code() from error
-                except (ContextCommandRefused, ContextAccessDenied) as error:
-                    raise PermissionUnavailableError(
-                        requirements,
-                        disclosure=disclosure,
-                        reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
-                    ) from error
-                for message_id in tuple(pending):
-                    response = interaction_response_for(state.communication, message_id)
-                    covered = (
-                        answered_for_the_goal(state, message_id)
-                        if response is None
-                        else None
-                    )
-                    if covered is not None:
-                        answered[message_id] = (ApprovalDecision.APPROVE, None, covered)
-                        pending.discard(message_id)
-                        continue
-                    if response is None or not isinstance(
-                        response.content, InteractionResponseContent
-                    ):
-                        continue
-                    body = response.content.response
-                    if not isinstance(body, ApprovalResponse):
-                        continue
-                    posted = message_by_id(state.communication, message_id)
-                    entries: tuple[AlwaysAllowEntry, ...] = ()
-                    if (
-                        posted is not None
-                        and isinstance(posted.content, InteractionRequestContent)
-                        and isinstance(posted.content.request, ApprovalRequest)
-                    ):
-                        request = posted.content.request
-                        entries = (
-                            request.always_allow
-                            if body.decision is ApprovalDecision.DENY
-                            else request.sandbox_entries_for(body)
-                        )
-                    answered[message_id] = (body.decision, body.termination, entries)
-                    if body.decision is ApprovalDecision.DENY and body.comment.strip():
-                        comments.append(body.comment.strip())
+                if covered is not None:
+                    answered[message_id] = (ApprovalDecision.APPROVE, None, covered)
                     pending.discard(message_id)
-                if any(
-                    decision is ApprovalDecision.DENY
-                    for decision, _termination, _entries in answered.values()
+                    continue
+                if response is None or not isinstance(
+                    response.content, InteractionResponseContent
                 ):
-                    break
-            if pending:
-                # Read last: a Context that closed or works under another goal
-                # ends the call, and an answer already given is taken.
-                if _code_has_ended():
-                    raise _suspended_with_its_code()
-                await _receive_or_stop(subscription)
-    if bound.cancelled_caught:
-        raise PermissionWaitDeferredError(
-            requirements,
-            disclosure=disclosure,
-            refusal="The wait for this authorization ended before a decision.",
-        )
+                    continue
+                body = response.content.response
+                if not isinstance(body, ApprovalResponse):
+                    continue
+                posted = message_by_id(state.communication, message_id)
+                entries: tuple[AlwaysAllowEntry, ...] = ()
+                if (
+                    posted is not None
+                    and isinstance(posted.content, InteractionRequestContent)
+                    and isinstance(posted.content.request, ApprovalRequest)
+                ):
+                    request = posted.content.request
+                    entries = (
+                        request.always_allow
+                        if body.decision is ApprovalDecision.DENY
+                        else request.sandbox_entries_for(body)
+                    )
+                answered[message_id] = (body.decision, body.termination, entries)
+                if body.decision is ApprovalDecision.DENY and body.comment.strip():
+                    comments.append(body.comment.strip())
+                pending.discard(message_id)
+            if any(
+                decision is ApprovalDecision.DENY
+                for decision, _termination, _entries in answered.values()
+            ):
+                break
+        if pending:
+            # Read last: a Context that closed or works under another goal
+            # ends the call, and an answer already given is taken.
+            if _code_has_ended():
+                raise _suspended_with_its_code()
+            await _receive_or_stop(subscription)
     if provider_stop_marked():
         raise AuthorizationWaitSuspended(
             "host stop suspended the authorization wait before its decision was applied"

@@ -11,9 +11,11 @@ capability and resolves nothing itself.
 from collections.abc import Awaitable, Callable
 from typing import NoReturn, Protocol
 
-from perdura.abi.execution.effect_deadline import pause_effect_deadline
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.syscall import OperationAuthorizationState
+from perdura.abi.execution.syscall_budget import (
+    outside_the_syscall_ceiling_for_a_person,
+)
 from perdura.abi.execution.verified_route import (
     AdmissionLease,
     GrantedObject,
@@ -112,7 +114,7 @@ async def grant_with_approval[Granted](
                     pending_requirements = pending.requirements
                     pending_disclosure = pending.disclosure
                     await note(message_ids, OperationAuthorizationState.AWAITING)
-            with pause_effect_deadline():
+            with outside_the_syscall_ceiling_for_a_person():
                 await finish_posted_approvals(
                     coordinator=coordinator,
                     snapshot=snapshot,

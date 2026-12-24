@@ -27,7 +27,7 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.syscall.commands import (
-    RECORD_SOURCE_READS,
+    RECORD_OPERATION,
     RECORD_SYSCALL_AUTHORIZATION,
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -36,7 +36,7 @@ from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RECORD_SYSCALL_SUCCESS,
     RECORD_SYSCALL_TIMED_OUT,
-    RecordSourceReads,
+    RecordOperation,
     RecordSyscallAuthorization,
     RecordSyscallCancelled,
     RecordSyscallExecutionStarted,
@@ -49,13 +49,14 @@ from perdura.kernel.syscall.commands import (
     decide_record_cancelled,
     decide_record_execution_started,
     decide_record_failure,
+    decide_record_operation,
     decide_record_outcome_unknown,
     decide_record_request,
-    decide_record_source_reads,
     decide_record_success,
     decide_record_timed_out,
 )
 from perdura.kernel.syscall.messages import (
+    CALL_END_MESSAGE_NAMES,
     SYSCALL_AUTHORIZATION_NOTED,
     SYSCALL_CANCELLED,
     SYSCALL_EXECUTION_STARTED,
@@ -167,13 +168,12 @@ class _Decision:
                     command, state
                 ),
             )
-        if isinstance(command, RecordSourceReads):
-            return decide_record_source_reads(
+        if isinstance(command, RecordOperation):
+            return decide_record_operation(
                 command,
                 selected,
-                origin_is_active=self.dependencies.active_origin_validator(
-                    command.request, state
-                ),
+                origin_is_active=command.request is not None
+                and self.dependencies.active_origin_validator(command.request, state),
             )
         if isinstance(command, RecordSyscallSuccess):
             return decide_record_success(
@@ -465,9 +465,9 @@ def syscall_command_definitions(
     specifications = (
         (RECORD_SYSCALL_REQUEST, RecordSyscallRequest, (SYSCALL_REQUESTED,), None),
         (
-            RECORD_SOURCE_READS,
-            RecordSourceReads,
-            (SYSCALL_REQUESTED, SYSCALL_EXECUTION_STARTED, SYSCALL_SUCCEEDED),
+            RECORD_OPERATION,
+            RecordOperation,
+            (SYSCALL_REQUESTED, SYSCALL_EXECUTION_STARTED, *CALL_END_MESSAGE_NAMES),
             None,
         ),
         (

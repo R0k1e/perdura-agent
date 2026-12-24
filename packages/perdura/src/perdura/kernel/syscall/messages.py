@@ -144,6 +144,12 @@ class SyscallExecutionStarted(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     operation_id: OperationId
+    # The calling code gets a Handle and this work goes on after it, until this
+    # deadline. Any other call ends with its reply.
+    returned_handle: bool = Field(default=False, exclude_if=lambda value: not value)
+    deadline_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class SyscallAuthorizationNoted(BaseModel):
@@ -179,6 +185,10 @@ SETTLEMENT_OUTCOME_BY_MESSAGE: Mapping[MessageName, OperationOutcome] = {
     SYSCALL_OUTCOME_UNKNOWN: OperationOutcome.OUTCOME_UNKNOWN,
     SYSCALL_TIMED_OUT: OperationOutcome.TIMED_OUT,
     SYSCALL_CANCELLED: OperationOutcome.CANCELLED,
+}
+
+MESSAGE_BY_SETTLEMENT_OUTCOME: Mapping[OperationOutcome, MessageName] = {
+    outcome: name for name, outcome in SETTLEMENT_OUTCOME_BY_MESSAGE.items()
 }
 
 # Every Message that ends a recorded call.
@@ -262,6 +272,10 @@ def reduce_syscall_message(state: BaseModel, message: Message) -> NativeOperatio
             current.require(started.operation_id),
             OperationPhase.EXECUTING,
         )
+        if started.returned_handle:
+            executing = executing.model_copy(
+                update={"returned_handle": True, "deadline_at": started.deadline_at}
+            )
         return current.replace(executing)
     if message.meta.name == SYSCALL_SUCCEEDED:
         succeeded = _payload(message, SyscallSucceeded)
@@ -446,6 +460,7 @@ def _payload[PayloadT: BaseModel](
 
 __all__ = [
     "CALL_END_MESSAGE_NAMES",
+    "MESSAGE_BY_SETTLEMENT_OUTCOME",
     "SYSCALL_AUTHORIZATION_NOTED",
     "SYSCALL_CANCELLED",
     "SYSCALL_EXECUTION_STARTED",

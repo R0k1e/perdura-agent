@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from threading import Lock
@@ -15,6 +15,7 @@ import anyio
 from anyio.to_thread import run_sync
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.handle_work import HandleWork, PreparedHandleWork
 from perdura.abi.execution.syscall import SyscallResult
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import Message
@@ -438,6 +439,14 @@ class DeferredRegistrar:
                     f"{declaration.name}"
                 )
             prepared = await callback(arguments, context)
+            if isinstance(prepared, PreparedHandleWork):
+                work = prepared
+
+                async def begin(ctx: StepKernelCtx) -> HandleWork:
+                    await self._open_scopes()
+                    return await work.begin(ctx)
+
+                return replace(work, begin=begin)
             return _ScopedPreparedEffect(prepared, self._open_scopes)
 
         return KernelOperationRegistration(
