@@ -143,6 +143,5 @@ def test_withdrawn_attribute_target_cannot_be_read_from_an_imported_page_class()
             assert device.serialize() == repeated.serialize()
             assert device.identity_data() == page.identity_data()
         context.sys_call.assert_not_called()
-        context.append_tool_call.assert_not_called()
     finally:
         set_sandbox_ctx(None)

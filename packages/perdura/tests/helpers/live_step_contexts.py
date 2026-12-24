@@ -3,17 +3,15 @@
 from collections.abc import Callable
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.run_owned_operations import RunOwnedOperationPort
 from perdura.abi.execution.syscall import OperationOrigin, SyscallRequest
-from perdura.infra.runtime.execution.live_step_context import (
-    LiveStepKernelContext,
-    RunOwnedOperationBuilder,
-)
+from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.primitive.identities import OperationId, StepId
 
 
 def live_step_contexts(
     *,
-    run_owned_operation_builder: RunOwnedOperationBuilder,
+    run_owned_operation_builder: Callable[..., RunOwnedOperationPort],
     **fields: object,
 ) -> Callable[..., LiveStepKernelContext]:
     """A fresh context per request over the same fixed capabilities."""

@@ -41,16 +41,6 @@ class ContextLogAdvanceSubscriptionFactory(Protocol):
     def __call__(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
 
 
-class ContextObserverSupervisorPort(Protocol):
-    async def start(self, context_id: ContextId) -> None: ...
-
-    async def stop(self, context_id: ContextId) -> None: ...
-
-    async def close(self) -> None: ...
-
-    def is_running(self, context_id: ContextId) -> bool: ...
-
-
 class OperationRecoveryCatchUp(Protocol):
     async def catch_up(self, context_id: ContextId) -> None: ...
 
@@ -604,7 +594,6 @@ __all__ = [
     "OBSERVER_RESTART_POLICY",
     "ContextLogAdvanceSubscriptionFactory",
     "ContextObserverSupervisor",
-    "ContextObserverSupervisorPort",
     "EventSourceBindingRuntimePort",
     "ObserverQuarantine",
     "ObserverRestartPolicy",

@@ -125,9 +125,6 @@ from perdura.kernel.context.lifecycle_commands import (
     lifecycle_command_definitions,
     lifecycle_message_definitions,
 )
-from perdura.kernel.context.maintenance_history import (
-    maintained_history_message,
-)
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
     context_message_version,
@@ -212,7 +209,6 @@ from perdura.kernel.context.workspace_grants import (
     workspace_grant_command_definitions,
     workspace_grant_message_definitions,
 )
-from perdura.kernel.context.workspace_handoff import workspace_handoff_message
 from perdura.kernel.delivery.definitions import (
     DeliveryCommandDependencies,
     DeliveryPolicyResolver,
@@ -1023,10 +1019,8 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         inference_termination_message_definition(),
         *context_editing_message_definitions(),
         carried_steps_message_definition(),
-        workspace_handoff_message(),
         *delegation_message_definitions(),
         *routing_message_definitions(),
-        maintained_history_message(),
         *schedule_message_definitions(reduce_context_schedule),
         context_changed_message_definition(reduce_context_observation),
         *plugin_message_definitions(),

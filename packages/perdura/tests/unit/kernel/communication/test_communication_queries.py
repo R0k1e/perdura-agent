@@ -57,9 +57,7 @@ from perdura.kernel.communication.queries import (
     channel_by_id,
     channel_summary,
     context_channels,
-    context_communication_summary,
     context_operator_channel,
-    latest_readable_message,
     members_for_channel,
     message_by_id,
     messages_for_channel,
@@ -505,28 +503,14 @@ def test_reply_thread_paginates_replies_and_rejects_foreign_cursor() -> None:
         )
 
 
-def test_latest_readable_and_summaries_derive_without_a_second_authority() -> None:
-    state, primary, secondary = _state()
-    reader = dashboard_endpoint_id("context-1")
-
-    assert latest_readable_message(state, primary, reader).message_id == MessageId(
-        "primary-3"
-    )
-    assert latest_readable_message(state, secondary, reader) is None
+def test_a_channel_summary_derives_from_the_state() -> None:
+    state, primary, _ = _state()
 
     primary_summary = channel_summary(state, primary)
     assert primary_summary is not None
     assert primary_summary.message_count == 3
     assert primary_summary.last_message_id == MessageId("primary-3")
     assert len(primary_summary.members) == 2
-
-    context_summary = context_communication_summary(state)
-    assert context_summary.channel_count == 2
-    assert context_summary.message_count == 4
-    assert context_summary.last_message_id == MessageId("primary-3")
-    assert tuple(
-        summary.channel.definition.channel_id for summary in context_summary.channels
-    ) == (primary, secondary)
 
 
 def test_unread_info_count_counts_unseen_non_request_messages_and_respects_cursor() -> (

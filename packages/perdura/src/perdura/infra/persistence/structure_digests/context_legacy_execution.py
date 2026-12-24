@@ -10,9 +10,6 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_LEGACY_EXECUTION: PersistedStructure(
         digest="686bc4c0b7df01b58a69c8f31ab10bb337f2a170b71b885d6b194ef2f0131a6f"  # pragma: allowlist secret
     ),
-    MessageName("context.maintenance.history_committed"): PersistedStructure(
-        digest="734d77f5af24c48131d48dbdd1c1735b2f69af67f074fdf9275c26357b5e0e43"  # pragma: allowlist secret
-    ),
     MessageName("context.steps_carried"): PersistedStructure(
         digest="dcbe42412f3c5c84e41b25c53e3eb1d4abaa432f6259f16266abf799ced6f468"  # pragma: allowlist secret
     ),

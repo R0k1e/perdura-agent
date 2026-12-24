@@ -65,7 +65,6 @@ from perdura.contracts.dashboard.context_plugins import (
 )
 from perdura.contracts.dashboard.contexts import DashboardContextDetailView
 from perdura.infra.config.paths import (
-    instance_config_path,
     instance_secrets_dir,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
@@ -822,10 +821,6 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
 ) -> None:
     store_root = tmp_path / "settings-and-residency-native-context-im-setup"
     store_root.mkdir(parents=True)
-    instance_config_path(store_root).write_text(
-        "runtime:\n  execution:\n    max_system_recovery_restarts: 0\n",
-        encoding="utf-8",
-    )
     async with scripted_inference(
         store_root,
         monkeypatch,

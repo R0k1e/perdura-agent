@@ -69,7 +69,6 @@ from perdura.infra.runtime.instance_cache import CacheArea
 from perdura.infra.runtime.process_scratch import ProcessScratch
 from perdura.infra.runtime.registration import (
     RuntimeDriverRegistry,
-    build_vfs_dispatcher,
 )
 from perdura.infra.runtime.sandbox.blob_store import reclaim_shared_blob_journals
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
@@ -97,6 +96,7 @@ from perdura.infra.setup.runtime_checks import record_host_sandbox_status
 from perdura.infra.telemetry.startup import try_active
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.operation.task_group_support import run_both
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 
 
 @contextmanager
@@ -324,7 +324,7 @@ async def prepare_host_process_services(
     await to_thread.run_sync(
         record_host_sandbox_status, paths.runtime_status_path, process_boundary
     )
-    dispatcher = build_vfs_dispatcher(bootstrap)
+    dispatcher = VFSDispatcher()
     driver_registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
     process_home_registry = ProcessHomeRegistry(process_registry)
     await reclaim_shutdown_debt(paths.instance_dir, reclaim_timeout=shutdown_deadline)

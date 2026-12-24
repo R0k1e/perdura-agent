@@ -128,9 +128,9 @@ class _GuardedInstanceCommands:
         )
 
 
-class InstanceRuntimeCapabilityFactory[
-    CapabilitiesT: InstanceRuntimeCapabilities = InstanceRuntimeCapabilities
-](Protocol):
+class InstanceRuntimeCapabilityFactory[CapabilitiesT = InstanceRuntimeCapabilities](
+    Protocol
+):
     """Open the exact live capabilities after InstanceLifecycle exists."""
 
     def __call__(
@@ -140,15 +140,13 @@ class InstanceRuntimeCapabilityFactory[
 
 
 @dataclass(frozen=True)
-class OpenedInstance[
-    CapabilitiesT: InstanceRuntimeCapabilities = InstanceRuntimeCapabilities
-]:
+class OpenedInstance[CapabilitiesT = InstanceRuntimeCapabilities]:
     lifecycle: InstanceLifecycle
     capabilities: CapabilitiesT
 
 
 @asynccontextmanager
-async def _hold_instance_capabilities[CapabilitiesT: InstanceRuntimeCapabilities](
+async def _hold_instance_capabilities[CapabilitiesT](
     lifecycle: InstanceLifecycle,
     factory: InstanceRuntimeCapabilityFactory[CapabilitiesT],
 ) -> AsyncIterator[CapabilitiesT]:
@@ -444,9 +442,7 @@ def new_change_setup_phase_command(
 
 
 @asynccontextmanager
-async def _open_validated_instance_lifecycle[
-    CapabilitiesT: InstanceRuntimeCapabilities
-](
+async def _open_validated_instance_lifecycle[CapabilitiesT](
     *,
     instance_root: Path,
     inspection: InstanceStoreInspection,
@@ -530,7 +526,7 @@ async def _open_validated_instance_lifecycle[
 
 
 @asynccontextmanager
-async def open_instance_lifecycle[CapabilitiesT: InstanceRuntimeCapabilities](
+async def open_instance_lifecycle[CapabilitiesT](
     *,
     instance_root: Path,
     holder: InstanceLockHolder,

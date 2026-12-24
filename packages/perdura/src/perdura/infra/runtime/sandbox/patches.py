@@ -412,10 +412,6 @@ def _init_patch_runtime(
         raise ValueError("Sandbox bootstrap RunId must be non-empty or None")
     ctx.context_id = ContextId(context_id)
     ctx.run_id = None if run_id is None else RunId(run_id)
-    raw_timeout = cfg["step_timeout"]
-    ctx.step_timeout = (
-        float(raw_timeout) if raw_timeout and float(raw_timeout) > 0 else None
-    )
     workdir_path = os.path.realpath(ctx.workdir)
     # Runtime-owned exceptions kept out of the profile: sys.path entries are
     # read-only importable, and the private tmp is read/write scratch. Writes

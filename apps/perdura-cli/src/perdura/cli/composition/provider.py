@@ -10,7 +10,6 @@ from perdura.app.config.derive import (
     project_inference_config,
     project_model_settings_view,
 )
-from perdura.app.config.provider_app_registry import ProviderAppConfigRegistry
 from perdura.app.config.service import ConfigService
 from perdura.app.provider_configuration_service import build_provider_list_result
 from perdura.cli.composition.state_snapshot import read_instance_state
@@ -70,12 +69,9 @@ def build_cli_provider_dependencies(
     paths: PerduraPaths,
 ) -> Iterator[CliProviderDependencies]:
     configure_host_sdk_environment()
-    providers = ProviderAppConfigRegistry()
-    providers.close()
     bootstrap_config = read_merged_final_bootstrap_config(
         default_base_config_path(),
         paths.config_path,
-        providers=providers,
     )
     # Rebuild the committed instance state once, at composition, from the
     # durable log. ConfigService calls this source per secret read from inside

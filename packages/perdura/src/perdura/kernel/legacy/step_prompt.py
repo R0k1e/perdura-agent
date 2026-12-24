@@ -224,17 +224,6 @@ def _state_prompt(
     return record, definition
 
 
-def state_assembles_prompt(step_id: StepId, state: ContextState) -> bool:
-    """Whether Job state alone assembles this Step's recorded prompt.
-
-    When it does, the prompt a reader resolves exists whatever the request
-    Message retained, so a reader that asks only whether one exists needs no
-    log read and no assembly.
-    """
-
-    return _state_prompt(step_id, state) is not None
-
-
 def state_prompt_namespace(
     step_id: StepId,
     state: ContextState,
@@ -379,6 +368,5 @@ __all__ = [
     "RecordedHistoryStep",
     "assemble_recorded_prompt",
     "recorded_run_history",
-    "state_assembles_prompt",
     "state_prompt_namespace",
 ]

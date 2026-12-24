@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.to_thread
@@ -77,10 +77,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import (
     BaseModel,
-    ConfigDict,
-    Field,
-    field_validator,
-    model_validator,
 )
 
 if TYPE_CHECKING:
@@ -152,127 +148,6 @@ def capture_unexpected_exit_diagnostic(
         host_load1=host_load1,
         host_mem_available_kb=_read_proc_meminfo_available_kb(),
     )
-
-
-class _ToolContractWire(BaseModel):
-    """Exact tool contract fields emitted by the sandbox peer."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    return_kind: str
-    result_emission: str
-    handle_type: str
-    gist: str = ""
-    method_name: str | None = None
-    # The declared effect the call's tool scope stamped on its Operations.
-    effect: ToolEffect | None = None
-
-    @field_validator("return_kind", "result_emission")
-    @classmethod
-    def _require_non_empty_contract_text(cls, value: str) -> str:
-        if value.strip() == "":
-            raise ValueError("tool contract text must be non-empty")
-        return value
-
-    @field_validator("method_name")
-    @classmethod
-    def _require_non_empty_method_name(cls, value: str | None) -> str | None:
-        if value is not None and value.strip() == "":
-            raise ValueError("tool contract method_name must be non-empty")
-        return value
-
-
-class _ToolArgumentsWire(BaseModel):
-    """Exact visible-tool invocation envelope emitted by the sandbox peer."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    positional: list[object] = Field(alias="args")
-    kwargs: dict[str, object]
-    contract: _ToolContractWire
-
-    @field_validator("positional", mode="before")
-    @classmethod
-    def _require_positional_list(cls, value: object) -> object:
-        if not isinstance(value, list):
-            raise ValueError("tool call args must be a list")
-        return value
-
-    @field_validator("contract", mode="before")
-    @classmethod
-    def _require_contract_object(cls, value: object) -> object:
-        if not isinstance(value, dict) or not all(
-            isinstance(key, str) for key in value
-        ):
-            raise ValueError("tool call contract must be an object with string keys")
-        return value
-
-    @field_validator("kwargs", mode="before")
-    @classmethod
-    def _require_string_keyword_names(cls, value: object) -> object:
-        if not isinstance(value, dict) or not all(
-            isinstance(key, str) for key in value
-        ):
-            raise ValueError("tool call kwargs must be an object with string keys")
-        return value
-
-
-class _ToolCallWire(BaseModel):
-    """Validated external ToolCallRecord wire payload."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    tool_name: str
-    invocation_key: str
-    parent_invocation_key: str | None
-    source_line: Annotated[int, Field(gt=0)] | None
-    args: _ToolArgumentsWire
-    result: object
-    duration_ms: float
-    error: str | None
-
-    @field_validator("args", mode="before")
-    @classmethod
-    def _require_arguments_object(cls, value: object) -> object:
-        if not isinstance(value, dict) or not all(
-            isinstance(key, str) for key in value
-        ):
-            raise ValueError("tool call args envelope must be an object")
-        return value
-
-    @field_validator("duration_ms", mode="before")
-    @classmethod
-    def _require_numeric_duration(cls, value: object) -> object:
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            raise ValueError("tool call duration_ms must be numeric")
-        return value
-
-    @field_validator("tool_name", "invocation_key")
-    @classmethod
-    def _require_non_empty_identity(cls, value: str) -> str:
-        if value.strip() == "":
-            raise ValueError("tool call identity must be non-empty")
-        return value
-
-    @field_validator("parent_invocation_key")
-    @classmethod
-    def _require_non_empty_optional_identity(cls, value: str | None) -> str | None:
-        if value is not None and value.strip() == "":
-            raise ValueError("optional tool call identity must be non-empty")
-        return value
-
-    @field_validator("error")
-    @classmethod
-    def _require_non_empty_error(cls, value: str | None) -> str | None:
-        if value is not None and value.strip() == "":
-            raise ValueError("tool call error must be non-empty when present")
-        return value
-
-    @model_validator(mode="after")
-    def _require_finite_duration(self) -> _ToolCallWire:
-        if not math.isfinite(self.duration_ms) or self.duration_ms < 0:
-            raise ValueError("tool call duration_ms must be finite and non-negative")
-        return self
 
 
 def _normalize_syscall_result_message(msg: dict[str, Any]) -> dict[str, Any]:

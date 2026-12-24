@@ -46,11 +46,9 @@ restart. Models and credentials belong in Dashboard settings, not this file.
 
 | Key | Use |
 | --- | --- |
-| `strategy_kind` | Agent strategy |
 | `runtime` | Execution, security, access and webhook limits |
 | `otel` | Optional telemetry exporter and endpoint |
 | `public_base_url` | External callback base URL |
-| `provider_app_config` | Static provider plugin settings |
 
 Unknown top-level keys prevent startup. The default sandbox and approval settings are:
 

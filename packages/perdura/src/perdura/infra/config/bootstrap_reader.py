@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import types
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Annotated, Union, get_args, get_origin
 
 import yaml
+from loguru import logger
 from omegaconf import OmegaConf
-from perdura.app.config.configuration_authority import validate_mapping_against_model
 from perdura.app.config.final_bootstrap import (
     FinalBootstrapConfig,
 )
-from perdura.app.config.provider_app_registry import ProviderAppConfigRegistry
 from perdura.infra.config.paths import PerduraPaths, default_base_config_path
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.execution.profile_config import OTelConfig
 from pydantic import BaseModel
+
+_REMOVED_KEYS = (
+    "strategy_kind",
+    "provider_app_config",
+    "runtime.syscall_limits",
+    "runtime.execution.max_system_recovery_restarts",
+    "runtime.execution.compute_stop_grace_seconds",
+    "runtime.execution.cancellation_escalation_seconds",
+    "runtime.security.variable_memory_estimate_max_depth",
+    "runtime.security.variable_memory_estimate_max_nodes",
+    "runtime.security.variable_memory_full_recompute_interval_steps",
+    "runtime.security.step_timeout",
+)
 
 _EXECUTION_KEY_RENAMES = (
     ("max_steps_without_progress", "max_code_runs_without_progress"),
@@ -42,11 +56,7 @@ def _string_mapping(value: object, *, path: Path) -> dict[str, object]:
     return result
 
 
-def read_final_bootstrap_config(
-    path: Path,
-    *,
-    providers: ProviderAppConfigRegistry,
-) -> FinalBootstrapConfig:
+def read_final_bootstrap_config(path: Path) -> FinalBootstrapConfig:
     """Validate one static config file with no repair, pruning, or writeback."""
 
     if not path.exists():
@@ -57,15 +67,15 @@ def read_final_bootstrap_config(
             "'runtime.execution.runtime_operation_timeout_seconds'"
         )
     unresolved = _unresolved_mapping(path)
-    _validate_unresolved_shape(unresolved, providers=providers)
-    raw_config = _resolve_mapping(unresolved, path=path)
-    return _validate_final_mapping(raw_config, providers=providers)
+    _validate_mapping_against_model(unresolved, model=FinalBootstrapConfig)
+    return FinalBootstrapConfig.model_validate(_resolve_mapping(unresolved, path=path))
 
 
 def _unresolved_mapping(path: Path) -> dict[str, object]:
     loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
     mapping = _string_mapping(loaded, path=path)
     _normalize_execution_keys(mapping, path=path)
+    _ignore_removed_keys(mapping, path=path)
     return mapping
 
 
@@ -100,6 +110,33 @@ def _normalize_execution_keys(mapping: dict[str, object], *, path: Path) -> None
             )
         config["execution"] = settings
     mapping["runtime"] = config
+
+
+def _ignore_removed_keys(mapping: dict[str, object], *, path: Path) -> None:
+    """Accept a key an earlier version read, and say it no longer does anything."""
+
+    ignored: list[str] = []
+    for dotted in _REMOVED_KEYS:
+        *parents, key = dotted.split(".")
+        section: dict[str, object] = mapping
+        for parent in parents:
+            child = section.get(parent)
+            if not isinstance(child, Mapping):
+                break
+            copied = _string_mapping(child, path=path)
+            section[parent] = copied
+            section = copied
+        else:
+            if key in section:
+                del section[key]
+                ignored.append(dotted)
+    if ignored:
+        logger.warning(
+            "bootstrap_reader: ignoring configuration keys that are no longer "
+            "used; path={!r} keys={!r}",
+            str(path),
+            tuple(ignored),
+        )
 
 
 def _references_old_execution_key(value: object) -> bool:
@@ -151,60 +188,93 @@ def _resolve_mapping(value: Mapping[str, object], *, path: Path) -> dict[str, ob
     return mapping
 
 
-def _validate_unresolved_shape(
-    raw_config: Mapping[str, object],
+def _unwrap_annotation(annotation: object) -> object:
+    resolved = annotation
+    while get_origin(resolved) is Annotated:
+        resolved = get_args(resolved)[0]
+    origin = get_origin(resolved)
+    if origin not in (Union, types.UnionType):
+        return resolved
+    non_none = tuple(item for item in get_args(resolved) if item is not type(None))
+    if len(non_none) != 1:
+        return resolved
+    return _unwrap_annotation(non_none[0])
+
+
+def _model_type(annotation: object) -> type[BaseModel] | None:
+    resolved = _unwrap_annotation(annotation)
+    if isinstance(resolved, type) and issubclass(resolved, BaseModel):
+        return resolved
+    return None
+
+
+def _validate_mapping_against_model(
+    value: object,
     *,
-    providers: ProviderAppConfigRegistry,
+    model: type[BaseModel],
+    prefix: tuple[str, ...] = (),
 ) -> None:
-    validate_mapping_against_model(raw_config, model=FinalBootstrapConfig)
-    raw_provider_config = raw_config.get("provider_app_config", {})
-    if not isinstance(raw_provider_config, Mapping):
+    if not isinstance(value, Mapping):
         return
-    definitions = {
-        definition.provider_id: definition for definition in providers.definitions
-    }
-    for raw_provider_id, raw_payload in raw_provider_config.items():
-        if not isinstance(raw_provider_id, str):
+    fields = model.model_fields
+    for raw_key, item in value.items():
+        if not isinstance(raw_key, str):
             raise ValueError(
-                "read_final_bootstrap_config: provider id must be a string; "
-                f"provider_id={raw_provider_id!r}"
+                "validate_mapping_against_model: configuration keys must be strings; "
+                f"path={'.'.join(prefix)!r} key={raw_key!r}"
             )
-        definition = definitions.get(raw_provider_id)
-        if definition is None:
+        path = (*prefix, raw_key)
+        field = fields.get(raw_key)
+        if field is None:
+            rendered_path = _first_unknown_leaf_path(path, item)
             raise ValueError(
-                "read_final_bootstrap_config: unknown provider; "
-                f"provider_id={raw_provider_id!r} "
-                f"available={tuple(sorted(definitions))!r}"
+                "validate_mapping_against_model: unknown configuration path; "
+                f"path={rendered_path!r}"
             )
-        validate_mapping_against_model(
-            raw_payload,
-            model=definition.payload_model,
-            prefix=("provider_app_config", raw_provider_id),
-        )
+        annotation = _unwrap_annotation(field.annotation)
+        nested_model = _model_type(annotation)
+        if nested_model is not None:
+            _validate_mapping_against_model(item, model=nested_model, prefix=path)
+            continue
+        origin = get_origin(annotation)
+        if origin in (dict, Mapping):
+            arguments = get_args(annotation)
+            value_annotation = arguments[1] if len(arguments) == 2 else object
+            value_model = _model_type(value_annotation)
+            if value_model is None or not isinstance(item, Mapping):
+                continue
+            for map_key, map_value in item.items():
+                _validate_mapping_against_model(
+                    map_value,
+                    model=value_model,
+                    prefix=(*path, str(map_key)),
+                )
+            continue
+        if origin not in (list, tuple, Sequence) or not isinstance(item, Sequence):
+            continue
+        arguments = get_args(annotation)
+        item_annotation = arguments[0] if arguments else object
+        item_model = _model_type(item_annotation)
+        if item_model is None:
+            continue
+        for index, sequence_item in enumerate(item):
+            _validate_mapping_against_model(
+                sequence_item,
+                model=item_model,
+                prefix=(*path, str(index)),
+            )
 
 
-def _validate_final_mapping(
-    raw_config: Mapping[str, object],
-    *,
-    providers: ProviderAppConfigRegistry,
-) -> FinalBootstrapConfig:
-    raw_provider_config = raw_config.get("provider_app_config", {})
-    validated_provider_config = providers.validate(raw_provider_config)
-    config_without_provider = {
-        key: item for key, item in raw_config.items() if key != "provider_app_config"
-    }
-    final_input = {
-        **config_without_provider,
-        "provider_app_config": validated_provider_config,
-    }
-    return FinalBootstrapConfig.model_validate(final_input)
+def _first_unknown_leaf_path(path: tuple[str, ...], value: object) -> str:
+    if not isinstance(value, Mapping) or not value:
+        return ".".join(path)
+    first_key, first_value = sorted(value.items(), key=lambda item: str(item[0]))[0]
+    return _first_unknown_leaf_path((*path, str(first_key)), first_value)
 
 
 def read_merged_final_bootstrap_config(
     base_path: Path,
     overlay_path: Path,
-    *,
-    providers: ProviderAppConfigRegistry,
 ) -> FinalBootstrapConfig:
     """Read and validate one immutable base plus optional instance overlay."""
 
@@ -218,16 +288,15 @@ def read_merged_final_bootstrap_config(
         resolve=False,
     )
     unresolved_mapping = _string_mapping(unresolved_merged, path=overlay_path)
-    _validate_unresolved_shape(unresolved_mapping, providers=providers)
+    _validate_mapping_against_model(unresolved_mapping, model=FinalBootstrapConfig)
     merged_mapping = _resolve_mapping(unresolved_mapping, path=overlay_path)
-    return _validate_final_mapping(merged_mapping, providers=providers)
+    return FinalBootstrapConfig.model_validate(merged_mapping)
 
 
 def resolve_final_bootstrap_config(
     config: BaseModel | None,
     *,
     paths: PerduraPaths,
-    providers: ProviderAppConfigRegistry,
 ) -> FinalBootstrapConfig:
     """Resolve the supported composition inputs into one immutable config."""
 
@@ -235,7 +304,6 @@ def resolve_final_bootstrap_config(
         return read_merged_final_bootstrap_config(
             default_base_config_path(),
             paths.config_path,
-            providers=providers,
         )
     if isinstance(config, FinalBootstrapConfig):
         return config

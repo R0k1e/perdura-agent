@@ -6,7 +6,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.kernel.execution import observation_render
-from perdura.kernel.execution.agent_prompt_mailbox_fold import render_gist
 from perdura.kernel.execution.observation_render import VARIABLES_TABLE_COLUMN_LIMIT
 from perdura.primitive import text as primitive_text
 from perdura.primitive.text import (
@@ -175,8 +174,6 @@ def test_a_view_mark_count_tracks_the_mailbox_bound(
     )
 
     assert after_mark.count == before_mark.count - 7
-    rendering = render_gist(payload, coordinate="me.mailbox[0][0]")
-    assert str(after_mark.count) in "\n".join(rendering.guide)
 
 
 def test_a_short_list_mark_count_tracks_the_column_bound(

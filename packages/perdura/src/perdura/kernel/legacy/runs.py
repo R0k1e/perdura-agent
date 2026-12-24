@@ -23,13 +23,6 @@ def retained_runs(state: ContextState) -> tuple[RunRecord, ...]:
     return state.runs
 
 
-def latest_run(state: ContextState) -> RunRecord | None:
-    """The Run admitted last, if the Context has any."""
-
-    runs = state.runs
-    return runs[-1] if runs else None
-
-
 def run_at(state: ContextState, position: int) -> RunRecord:
     """The Run at a position `run_position` answered."""
 
@@ -92,7 +85,6 @@ def recorded_name(state: ContextState, run_id: RunId) -> RunNameRecord | None:
 
 __all__ = [
     "conversation_origin_run",
-    "latest_run",
     "open_runs",
     "original_invocation",
     "recorded_name",

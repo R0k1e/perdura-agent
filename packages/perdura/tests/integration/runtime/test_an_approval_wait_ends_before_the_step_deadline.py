@@ -94,7 +94,6 @@ def _configure(instance: Path) -> None:
                 "runtime": {
                     "execution": {
                         "runtime_operation_timeout_seconds": _COMPUTE_DEADLINE_SECONDS,
-                        "compute_stop_grace_seconds": _STOP_GRACE_SECONDS,
                         "decision_phase_timeout_seconds": 60.0,
                     }
                 }
