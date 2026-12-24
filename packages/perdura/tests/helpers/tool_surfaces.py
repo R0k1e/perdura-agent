@@ -11,6 +11,7 @@ from perdura.app.plugin_host.tool_admission import (
     require_handle_class,
     validated_tool_class_spec,
 )
+from tests.helpers.handle_classes import held_handle_binding
 
 
 def register_tool_classes(
@@ -28,10 +29,15 @@ def register_tool_classes(
             tools=tuple(
                 validated_tool_class_spec(tool, module=module) for tool in tools
             ),
-            handles=tuple(handle_class_spec(handle) for handle in handles),
+            handles=tuple(
+                handle_class_spec(handle).model_copy(
+                    update={
+                        "binding": held_handle_binding(require_handle_class(handle))
+                    }
+                )
+                for handle in handles
+            ),
             module_docs=module_docs,
         ),
         owner=owner,
     )
-    for handle in handles:
-        registry.handle_classes.register_class(require_handle_class(handle))

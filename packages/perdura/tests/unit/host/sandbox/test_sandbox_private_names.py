@@ -26,11 +26,12 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
+from tests.helpers.handle_classes import hold_handle_class
 
-HANDLE_CLASS_REGISTRY.register_class(WorkItemHandle)
-HANDLE_CLASS_REGISTRY.register_class(AgentHandle)
-HANDLE_CLASS_REGISTRY.register_class(ChannelHandle)
-HANDLE_CLASS_REGISTRY.register_class(PackagesHandle)
+hold_handle_class(HANDLE_CLASS_REGISTRY, WorkItemHandle)
+hold_handle_class(HANDLE_CLASS_REGISTRY, AgentHandle)
+hold_handle_class(HANDLE_CLASS_REGISTRY, ChannelHandle)
+hold_handle_class(HANDLE_CLASS_REGISTRY, PackagesHandle)
 
 
 class _RuntimeModule:

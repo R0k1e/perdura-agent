@@ -45,6 +45,7 @@ from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import NamespaceHandleBinding
 from perdura.plugins.builtin.shell.driver import ShellDriver, ShellSessionHandle
 from perdura.primitive.identities import ContextId, OperationId, RunId
+from tests.helpers.handle_classes import hold_handle_class
 
 
 @pytest.fixture(autouse=True)
@@ -97,7 +98,7 @@ async def test_a_retained_shell_recovers_from_its_context_driver_without_acquisi
         module="shell",
     )
     handles = HandleClassRegistry()
-    handles.register_class(ShellSessionHandle)
+    hold_handle_class(handles, ShellSessionHandle)
     recovered = await plan_handle_recovery(
         (
             NamespaceHandleBinding(

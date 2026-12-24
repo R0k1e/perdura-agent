@@ -131,6 +131,7 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
+from tests.helpers.handle_classes import hold_handle_class
 
 _HANDLE_CLASSES = HandleClassRegistry()
 
@@ -143,7 +144,7 @@ _CONNECT_OPERATION_ID = OperationId("handle:email:job-recovery:connect-1")
 
 def _declare(*handle_classes: type) -> None:
     for handle_class in handle_classes:
-        _HANDLE_CLASSES.register_class(handle_class)
+        hold_handle_class(_HANDLE_CLASSES, handle_class)
 
 
 @pytest.fixture(autouse=True)

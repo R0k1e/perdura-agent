@@ -12,6 +12,7 @@ from perdura.plugins.builtin.im.im import IMConfiguredProfileHandle
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.primitive.identities import ContextId, EmailConnectionId
 from pydantic import ValidationError
+from tests.helpers.handle_classes import hold_handle_class
 
 
 def test_channel_capability_requires_its_actual_context_and_retains_reply_anchor():
@@ -89,7 +90,7 @@ def test_a_stored_channel_handle_of_a_retired_type_decodes_with_its_flags(
     stored_type: str, person_present: bool
 ) -> None:
     registry = HandleClassRegistry()
-    registry.register_class(ChannelHandle)
+    hold_handle_class(registry, ChannelHandle)
     decoded = registry.decode(
         stored_type,
         {

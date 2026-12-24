@@ -29,6 +29,7 @@ from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.primitives.package import PackagesHandle
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.primitive.identities import ContextId, RunId, StepId
+from tests.helpers.handle_classes import hold_handle_class
 
 _CONTEXT_ID = ContextId("context-handle-view")
 _RUN_ID = RunId("run-handle-view")
@@ -43,7 +44,7 @@ def _declared_handle_classes() -> None:
         WorkItemHandle,
         PackagesHandle,
     ):
-        HANDLE_CLASS_REGISTRY.register_class(handle_class)
+        hold_handle_class(HANDLE_CLASS_REGISTRY, handle_class)
 
 
 def _namespace(workdir: Path) -> TaskExecutionNamespace:

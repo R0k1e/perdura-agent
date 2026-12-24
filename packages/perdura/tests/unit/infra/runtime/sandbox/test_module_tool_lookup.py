@@ -19,6 +19,7 @@ from perdura.plugins.builtin.browser.browser import (
 from perdura.plugins.builtin.browser.browser_wait import BrowserWaitHandle
 from perdura.plugins.builtin.browser.input_devices import INPUT_HANDLE_CLASSES
 from perdura.plugins.builtin.browser.locator_handle import LocatorHandle
+from tests.helpers.handle_classes import hold_handle_class
 
 
 def _bare_module() -> Module:
@@ -80,7 +81,7 @@ def test_a_module_miss_can_name_an_attribute_produced_input_receiver() -> None:
         LocatorHandle,
         *INPUT_HANDLE_CLASSES,
     ):
-        HANDLE_CLASS_REGISTRY.register_class(cls)
+        hold_handle_class(HANDLE_CLASS_REGISTRY, cls)
     module = Module(
         ctx=object(),
         name="browser",

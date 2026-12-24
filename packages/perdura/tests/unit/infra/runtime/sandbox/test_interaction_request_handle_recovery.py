@@ -70,6 +70,7 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
+from tests.helpers.handle_classes import hold_handle_class
 
 _CONTEXT_ID = LONG_CONTEXT_ID
 _RUN_ID = RunId("run-0")
@@ -171,7 +172,7 @@ async def test_replacement_restores_the_intents_handle_without_dropping_values(
     tmp_path: Path,
     cancel_label: str | None,
 ) -> None:
-    HANDLE_CLASS_REGISTRY.register_class(ConfirmationRequestHandle)
+    hold_handle_class(HANDLE_CLASS_REGISTRY, ConfirmationRequestHandle)
     value_graph = dump_namespace({"proposal": {"path": "draft.html"}})
     generation = NamespaceGenerationPayload(
         availability=NamespaceGenerationAvailability.AVAILABLE,
@@ -252,7 +253,7 @@ async def test_replacement_retains_context_identity_and_unrelated_values(
     tmp_path: Path,
 ) -> None:
     for handle_class in (AgentHandle, ShellSessionHandle):
-        HANDLE_CLASS_REGISTRY.register_class(handle_class)
+        hold_handle_class(HANDLE_CLASS_REGISTRY, handle_class)
     state = _state()
     generation = NamespaceGenerationPayload(
         availability=NamespaceGenerationAvailability.AVAILABLE,

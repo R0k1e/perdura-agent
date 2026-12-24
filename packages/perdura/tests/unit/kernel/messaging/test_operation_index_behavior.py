@@ -122,15 +122,9 @@ def _oracle_origin_step(
     return parent.origin.step_id
 
 
-def _oracle_submitted(
-    operations: tuple[OperationRecord, ...],
-    step_id: StepId,
-) -> tuple[OperationRecord, ...]:
+def _originated(state: OperationState, step_id: StepId) -> tuple[OperationRecord, ...]:
     return tuple(
-        item
-        for item in operations
-        if isinstance(item.origin, StepOperationOrigin)
-        and item.origin.step_id == step_id
+        state.operations[position] for position in state.originated_positions(step_id)
     )
 
 
@@ -224,12 +218,7 @@ def _assert_every_query_matches_the_oracle(state: OperationState) -> None:
     assert state.get(OperationId("nothing-recorded")) is None
     for step in _STEPS:
         step_id = StepId(step)
-        assert state.submitted_by_step(step_id) == _oracle_submitted(
-            operations, step_id
-        )
-        assert state.originated_by_step(step_id) == _oracle_originated(
-            operations, step_id
-        )
+        assert _originated(state, step_id) == _oracle_originated(operations, step_id)
         assert state.decision_of(step_id) == _oracle_decision(operations, step_id)
     for run in _RUNS:
         run_id = RunId(run)
@@ -262,7 +251,7 @@ def test_a_code_run_operation_belongs_to_no_step(
         assert record.run_id is None
         assert state.origin_step_id(record) is None
     originated = tuple(
-        record for step in _STEPS for record in state.originated_by_step(StepId(step))
+        record for step in _STEPS for record in _originated(state, StepId(step))
     )
     assert frozenset(record.operation_id for record in event_operations).isdisjoint(
         record.operation_id for record in originated
@@ -353,15 +342,7 @@ def test_every_result_is_in_recorded_order_not_identity_order() -> None:
     expected = tuple(record.operation_id for record in requested)
     assert expected != tuple(sorted(expected, key=str))
     assert (
-        tuple(
-            record.operation_id for record in state.submitted_by_step(StepId("step-0"))
-        )
-        == expected
-    )
-    assert (
-        tuple(
-            record.operation_id for record in state.originated_by_step(StepId("step-0"))
-        )
+        tuple(record.operation_id for record in _originated(state, StepId("step-0")))
         == expected
     )
     assert (

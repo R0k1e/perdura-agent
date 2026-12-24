@@ -44,6 +44,7 @@ from perdura.plugins.builtin.browser.input_devices import (
 from perdura.plugins.builtin.shell.driver import ShellSessionHandle
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.primitive.identities import RunId, StepId, WorkItemId
+from tests.helpers.handle_classes import hold_handle_class
 
 _CONTEXT_ID = LONG_CONTEXT_ID
 _RUN_ID = RunId("run-0")
@@ -133,7 +134,7 @@ def _declared_handle_classes() -> None:
         PageHandle,
         *INPUT_HANDLE_CLASSES,
     ):
-        HANDLE_CLASS_REGISTRY.register_class(handle_class)
+        hold_handle_class(HANDLE_CLASS_REGISTRY, handle_class)
 
 
 @pytest.mark.anyio
