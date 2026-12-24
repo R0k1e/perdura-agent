@@ -83,6 +83,7 @@ from perdura.kernel.execution.namespace_state import (
 )
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
+    build_result_text,
     build_value_excerpt,
 )
 from perdura.kernel.execution.public_value_projection import project_python_value
@@ -732,10 +733,10 @@ async def _run(
         else:
             report["exit"] = "succeeded"
             if value is not None:
-                excerpt = build_value_excerpt(value, VALUE_EXCERPT_CHARS)
-                report["value_excerpt"] = excerpt
+                report["value_excerpt"] = build_result_text(value)
                 report["value_projection"] = project_python_value(
-                    value, fallback_excerpt=excerpt
+                    value,
+                    fallback_excerpt=build_value_excerpt(value, VALUE_EXCERPT_CHARS),
                 ).model_dump(mode="json")
                 if not isinstance(value, BaseHandle):
                     try:

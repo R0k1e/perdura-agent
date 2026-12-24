@@ -66,16 +66,7 @@ def _create(
 
 
 def test_work_lifecycle_is_fsm_guarded() -> None:
-    state = _create(WorkState(), "work-1")
-    started = decide_start_work_item(
-        StartWorkItem(
-            work_item_id=WorkItemId("work-1"),
-            message_id=MessageId("started-work-1"),
-            occurred_at=OccurredAt(2.0),
-        ),
-        state,
-    )
-    active = reduce_work_started(state, started)
+    active = _create(WorkState(), "work-1")
     completed = reduce_work_completed(
         active,
         decide_complete_work_item(
@@ -203,18 +194,14 @@ def test_a_record_cancelled_before_it_stated_an_outcome_decodes() -> None:
     [None, "", "   ", "\n\t "],
     ids=["omitted", "empty", "blank", "whitespace"],
 )
-def test_a_failed_cancel_without_a_note_is_refused(note: str | None) -> None:
-    """CANCEL-OUTCOME-002: a failed cancel with no account is not a cancel.
+def test_a_failed_cancel_without_a_note_is_admitted(note: str | None) -> None:
+    """CANCEL-OUTCOME-002: the note is optional; a failed cancel settles."""
 
-    The refusal is the Work domain's own type, so its sentence is the one the
-    Agent reads, and the decision produces no fact at all.
-    """
-
-    with pytest.raises(WorkRefusal):
-        decide_cancel_work_item(
-            _cancel_command(result=WorkCancellationOutcome.FAILED, note=note),
-            _create(WorkState(), "work-1"),
-        )
+    failed = decide_cancel_work_item(
+        _cancel_command(result=WorkCancellationOutcome.FAILED, note=note),
+        _create(WorkState(), "work-1"),
+    )
+    assert failed.result is WorkCancellationOutcome.FAILED
 
 
 def test_a_note_longer_than_its_bound_is_refused() -> None:
@@ -265,9 +252,7 @@ def test_agent_decomposition_sets_origin_and_revising_the_goal_leaves_it_fixed()
     assert revised.require(WorkItemId("work-1")).origin is WorkItemOrigin.AGENT
 
 
-@pytest.mark.parametrize(
-    "phase", [WorkPhase.READY, WorkPhase.COMPLETED, WorkPhase.CANCELLED]
-)
+@pytest.mark.parametrize("phase", [WorkPhase.COMPLETED, WorkPhase.CANCELLED])
 def test_completion_refuses_nonactive_items_without_changing_them(
     phase: WorkPhase,
 ) -> None:

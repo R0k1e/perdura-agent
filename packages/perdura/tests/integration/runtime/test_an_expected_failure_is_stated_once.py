@@ -1,6 +1,6 @@
 """Expected and unexpected failures retain their typed evidence and failed call.
 
-A real Host runs an unexpected KeyError and an unsuccessful verification. The
+A real Host runs an unexpected KeyError and a refused Tool call. The
 settled CodeRun and the next CodeRun's prompt retain each failure without
 depending on teaching prose or a duplicate tool-result mailbox.
 """
@@ -56,9 +56,9 @@ _UNEXPECTED_KEY_ERROR = execute_python_turn(
 value = lookup["missing_key"]""",
 )
 
-_VERIFY_FAILS = execute_python_turn(
-    "A check over the title that fails.",
-    """await verify("titles", lambda: "actual-title", {"args": [], "expected": "expected-title"})""",
+_REFUSED_CALL = execute_python_turn(
+    "A Tool call its arguments refuse.",
+    """await work.create("Check the title", done_when="")""",
 )
 
 _RETURN = execute_python_turn(
@@ -76,7 +76,7 @@ async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
     turns = (
         OBSERVE_INPUT_PROGRAM,
         _UNEXPECTED_KEY_ERROR,
-        _VERIFY_FAILS,
+        _REFUSED_CALL,
         _RETURN,
     )
     async with scripted_inference(store_root, monkeypatch, turns):
@@ -186,6 +186,8 @@ async def test_a_failed_check_retains_its_failed_call(
     calls = observed["calls"]
     assert isinstance(calls, list)
     assert any(
-        isinstance(row, dict) and row["name"] == "verify" and row["outcome"] == "failed"
+        isinstance(row, dict)
+        and row["name"] == "work.create"
+        and row["outcome"] == "failed"
         for row in calls
     )
