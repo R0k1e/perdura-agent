@@ -2309,10 +2309,7 @@ class MCPDriver(ResourceDriver):
             try:
                 return _mask_mcp_call_result(await answered, mask)
             except TimeoutError:
-                raise HandleWorkFailed(
-                    stopped(OperationOutcome.TIMED_OUT),
-                    outcome=OperationOutcome.TIMED_OUT,
-                ) from None
+                raise
             except Exception as error:
                 raise _failed_call(
                     call, error, call_id=call_id, label=label, mask=mask

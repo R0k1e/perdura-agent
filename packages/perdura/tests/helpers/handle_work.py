@@ -6,7 +6,6 @@ of in a Context, so a driver test reads the end the Host would commit.
 
 import inspect
 import json
-import math
 from collections.abc import Callable
 from functools import partial
 from itertools import count
@@ -18,7 +17,6 @@ from perdura.abi.execution.handle_work import (
     EffectEntry,
     HandleWork,
     HandleWorkFailed,
-    HandleWorkResult,
     HandleWorkTimedOut,
     PreparedHandleWork,
 )
@@ -29,9 +27,8 @@ from perdura.abi.execution.syscall import (
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
-    SyscallResult,
 )
-from perdura.abi.json import JsonObject, validate_json_value
+from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.infra.runtime.effects.outcomes import work_timed_out_error
 from perdura.infra.runtime.effects.running import (
@@ -44,6 +41,7 @@ from perdura.infra.runtime.effects.unrecorded import unrecorded_call
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.syscall.commands import OperationEnd, RecordSyscallRequest
+from perdura.kernel.vfs.dispatcher import finished_work
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -191,20 +189,9 @@ class HandleWorkHost(UnexpectedRunOwnedOperations):
         entry: EffectEntry,
         operation_id: OperationId,
     ) -> OperationEnd:
-        limit = prepared.timeout_seconds
         try:
-            # product-budget: the limit is the one the prepared call declares
-            with anyio.move_on_after(math.inf if limit is None else limit):
-                return OperationEnd(
-                    outcome=OperationOutcome.SUCCEEDED,
-                    result=_recorded_result(await work.run(), entry),
-                )
-            raise HandleWorkTimedOut(
-                limit or 0.0,
-                None
-                if work.stopped is None
-                else work.stopped(OperationOutcome.TIMED_OUT),
-            )
+            result = await finished_work(work, prepared.timeout_seconds, entry)
+            return OperationEnd(outcome=OperationOutcome.SUCCEEDED, result=result)
         except HandleWorkFailed as failed:
             return OperationEnd(outcome=failed.outcome, error=failed.error)
         except HandleWorkTimedOut as expiry:
@@ -224,16 +211,6 @@ class HandleWorkHost(UnexpectedRunOwnedOperations):
             ):
                 await anyio.sleep(0.005)
         return record
-
-
-def _recorded_result(value: object, entry: EffectEntry) -> SyscallResult:
-    if isinstance(value, HandleWorkResult):
-        if value.shell_execution is not None:
-            entry.measured(value.shell_execution)
-        value = value.value
-    if isinstance(value, SyscallResult):
-        return value
-    return SyscallResult(value=validate_json_value(value, location="Handle work"))
 
 
 class NativeHandleWorkHost(HandleWorkHost):

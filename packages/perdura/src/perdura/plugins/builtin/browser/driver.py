@@ -35,6 +35,7 @@ from perdura.abi.execution.agent_failure import (
     FailureClause,
     call_label,
     call_outcome_sentence,
+    exception_text,
     stated_text_sentence,
 )
 from perdura.abi.execution.context import StepKernelCtx
@@ -2050,7 +2051,7 @@ def _stopped_wait(
     else:
         code, ended = "browser_wait_failed", "failed"
     if error is not None:
-        ended = f"{ended}: {type(error).__name__}: {error}"
+        ended = f"{ended}: {exception_text(error, named=True)}"
     return SyscallError(
         category=SyscallErrorCategory.TIMEOUT
         if timed_out

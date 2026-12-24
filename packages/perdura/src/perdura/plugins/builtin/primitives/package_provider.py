@@ -14,6 +14,7 @@ from packaging.utils import (
     canonicalize_name,
     parse_wheel_filename,
 )
+from perdura.abi.execution.agent_failure import exception_text
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_owned_operations import (
@@ -288,7 +289,7 @@ class PackageExecutionProvider:
         except Exception as failure:
             status = OperationOutcome.FAILED
             category = SyscallErrorCategory.EXTERNAL
-            summary = f"{command} failed: {type(failure).__name__}: {failure}"
+            summary = f"{command} failed: {exception_text(failure, named=True)}"
         else:
             if result.exit_code == 0:
                 await operations.complete_handle_operation(
