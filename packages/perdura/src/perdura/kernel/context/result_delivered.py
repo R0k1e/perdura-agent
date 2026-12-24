@@ -145,8 +145,9 @@ def result_delivered_command_definition() -> CommandDefinition:
     )
 
 
+# The creator's own input: a released child tells it once its store opens.
 RESULT_DELIVERED_VISIBILITY = MessageVisibility(
-    inbox=False,
+    inbox=True,
     wake=WakeAlways(),
 )
 

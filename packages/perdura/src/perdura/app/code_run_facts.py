@@ -122,11 +122,19 @@ def inference_code_runs(
             step_fact(state, step)
             for step in legacy_steps.steps_of(state, RunId(str(inference_id)))
         )
-    records = (
-        state.code_runs.records_of(inference_id)
-        if admission is None
-        else state.code_runs.records_for_inference(admission.origin.operation_id)
-    )
+    if admission is None:
+        records = state.code_runs.records_of(inference_id)
+    elif admission.origin.run_id is not None:
+        # The Steps of a released Run: one whose model was never asked has
+        # no turn, and is still one of the Run's CodeRuns.
+        operation_id = admission.origin.operation_id
+        records = tuple(
+            record
+            for record in state.code_runs.records
+            if record.inference_id == operation_id
+        )
+    else:
+        records = state.code_runs.records_for_inference(admission.origin.operation_id)
     return tuple(_recorded_fact(state, record) for record in records)
 
 

@@ -24,6 +24,7 @@ from perdura.kernel.context.code_run_definitions import (
     InferenceRequestRecorded,
 )
 from perdura.kernel.context.code_run_state import (
+    FAILED_REQUEST_FINISH_REASON,
     INFERENCE_CONTEXT_FULL,
     CodeRunRecord,
     InferenceContextFull,
@@ -257,12 +258,76 @@ def _maintenance(state: ContextState, turn: InferenceTurnRecord) -> bool:
     )
 
 
+def _released(messages: NativeMessages, turn: InferenceTurnRecord) -> bool:
+    """A turn the upgrade made of a released Step's model call.
+
+    It names the call's own Message, which records no native request.
+    """
+
+    message = messages.by_id.get(turn.message_id)
+    return turn.run_id is not None and not (
+        message is not None
+        and isinstance(
+            message.data, CodeRunSubmitted | InferenceEnded | InferenceRequestRecorded
+        )
+    )
+
+
+def _released_row(state: ContextState, turn: InferenceTurnRecord) -> Row:
+    """The line of a released model call, from what its turn kept."""
+
+    admission = state.code_runs.inference_admission(turn.inference_id)
+    failed = turn.finish_reason == FAILED_REQUEST_FINISH_REASON
+    answered = len(turn.usages) - (0 if failed else 1)
+    return {
+        "seq": turn.seq,
+        "message_id": str(turn.message_id),
+        "context_id": str(state.record.context_id),
+        "inference_id": str(turn.inference_id),
+        "run_id": None if turn.run_id is None else str(turn.run_id),
+        "turn": turn.turn,
+        "input_message_id": None
+        if admission is None
+        else str(admission.origin.input_message_id),
+        "prompt_message_id": None,
+        "maintenance": _maintenance(state, turn),
+        "model_id": turn.model_id,
+        "requested_at": turn.requested_at,
+        "completed_at": turn.completed_at,
+        "outcome": "failed"
+        if failed
+        else ("ended" if turn.code_run_id is None else "code"),
+        "finish_reason": turn.finish_reason,
+        "response": None,
+        "assistant_text": None,
+        "problem": None,
+        "failure": None,
+        "calls": [
+            {
+                "code": None
+                if index >= answered
+                else (
+                    str(turn.failure_codes[index])
+                    if index < len(turn.failure_codes)
+                    else None
+                ),
+                "usage": None if usage is None else usage.model_dump(mode="json"),
+            }
+            for index, usage in enumerate(turn.usages)
+        ],
+        "code_run_id": None if turn.code_run_id is None else str(turn.code_run_id),
+    }
+
+
 def inference_rows(state: ContextState, messages: NativeMessages) -> list[Row]:
     """One line per model request, in the order they completed."""
 
     rows: list[Row] = []
     prompts = {row["message_id"] for row in messages.prompts}
     for turn in state.code_runs.turns:
+        if _released(messages, turn):
+            rows.append(_released_row(state, turn))
+            continue
         prompt = _prompt_id(state, turn)
         request = _model_request(messages, turn)
         recorded, completion = request.recorded, request.completion
@@ -305,6 +370,9 @@ def request_deviations(state: ContextState, messages: NativeMessages) -> dict[st
 
     deviations: Counter[str] = Counter()
     for turn in state.code_runs.turns:
+        if _released(messages, turn):
+            deviations.update(str(code) for code in turn.failure_codes)
+            continue
         request = _model_request(messages, turn)
         deviations.update(
             call.cause or call.code.value for call in request.failed_calls

@@ -136,7 +136,9 @@ def archived_error(
         summary=error.summary,
         category=error.category,
         location=error.location,
-        executed_line_count=executed_line_count(failure_location=error.location),
+        executed_line_count=None
+        if error.location is None
+        else executed_line_count(failure_location=error.location),
         failure_code=error.failure_code,
     )
 
