@@ -469,7 +469,7 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py": (
-        10,
+        8,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py": (
