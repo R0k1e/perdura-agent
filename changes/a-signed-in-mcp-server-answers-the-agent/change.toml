@@ -23,7 +23,7 @@ acceptance = ["A running Host, a local authorization server that checks PKCE and
 [[change.contract.requirements]]
 id = "REQ-002"
 outcome = "The callback and the token stay protected."
-acceptance = ["An unknown or used state and a wrong issuer are refused, and no other path is opened.", "No token is in a log, a stored message, a model request or an answer to the browser.", "An Agent of another workspace needs the same permission to use the token as for any other secret of its parent, and its other servers still work."]
+acceptance = ["An unknown or used state and a wrong issuer are refused, and no other path is opened.", "No token is in a log, a stored message, a model request or an answer to the browser.", "A workspace inherits the token as it inherits any other secret of its parent, a workspace that disables the name is refused, and a workspace without the package of a signed-in server still uses its other servers."]
 
 [change.contract.autonomy]
 allowed = ["Add the tests and helpers that prove the sign-in", "Correct defects on the same path that stop the sign-in from working"]
