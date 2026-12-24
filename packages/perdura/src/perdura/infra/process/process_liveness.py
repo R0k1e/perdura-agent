@@ -10,7 +10,7 @@ captured once at spawn time, is what makes a later re-check trustworthy.
 The start must not depend on the clock. macOS records it once, when the process
 starts. Linux counts ticks since boot, and psutil adds the boot time to them,
 which every clock step moves; here the boot id and the ticks name the process
-instead, and the time only serves records that older versions wrote or read.
+instead, and the time only serves records that released versions read too.
 """
 
 from __future__ import annotations
@@ -38,9 +38,9 @@ _START_TICKS_AFTER_NAME = 22 - 3
 class ProcessIdentity:
     """One process of one boot.
 
-    ``start_ticks`` counts from the boot ``boot_id`` names; both are Linux's. A
-    record an older version wrote there has neither, so compare a stored
-    identity with ``same_process``.
+    ``start_ticks`` counts from the boot ``boot_id`` names; both are Linux's.
+    Stored records have neither, so compare a stored identity with
+    ``same_process``.
     """
 
     pid: int

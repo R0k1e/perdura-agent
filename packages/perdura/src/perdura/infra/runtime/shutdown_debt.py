@@ -15,6 +15,7 @@ from perdura.infra.process.process_liveness import (
     capture_process_identity,
     same_process,
 )
+from perdura.infra.process.stored_process_identity import StoredProcessIdentity
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.sandbox.process_home import (
     UnreleasedProcessHome,
@@ -66,7 +67,7 @@ class OwnedSocketIdentity(BaseModel):
 class ShutdownDebtRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    processes: tuple[ProcessIdentity, ...] = ()
+    processes: tuple[StoredProcessIdentity, ...] = ()
     hub_sockets: tuple[OwnedSocketIdentity, ...] = ()
     entries: tuple[UnreleasedProcessHome, ...] = ()
 
@@ -169,9 +170,9 @@ async def reclaim_shutdown_debt(
         if not await to_thread.run_sync(_reclaim_process, identity)
     ]
     if undecided:
-        # A version that recorded only start times wrote this, and the clock has
-        # moved since. The process may still use what the record names, and it
-        # may be a stranger, so neither is touched and the next start asks again.
+        # The record holds start times only, and the clock has moved since. The
+        # process may still use what the record names, and it may be a stranger,
+        # so neither is touched and the next start asks again.
         logger.warning(
             "[shutdown_debt] kept outstanding resources whose processes may live: {}",
             undecided,

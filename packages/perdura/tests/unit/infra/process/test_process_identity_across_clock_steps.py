@@ -19,7 +19,8 @@ from perdura.infra.process.process_liveness import (
     process_identity_still_alive,
     same_process,
 )
-from pydantic import TypeAdapter
+from perdura.infra.runtime.host_restart import HostRestart, HostRestartReason
+from perdura.infra.runtime.shutdown_debt import ShutdownDebtRecord
 
 _PID = 4242
 _TICKS = 8_412_377
@@ -136,11 +137,25 @@ async def test_a_live_process_is_never_gone_after_a_clock_step(
         assert not process_identity_still_alive(replace(current, start_ticks=1))
 
 
-def test_stored_identities_are_read_in_both_forms(tmp_path: Path) -> None:
-    stored = TypeAdapter(ProcessIdentity)
-    current = _observed(_record_proc(tmp_path))
+def test_a_stored_identity_keeps_the_form_released_versions_read(
+    tmp_path: Path,
+) -> None:
+    """A rollback starts an earlier version, which refuses unknown fields."""
 
-    assert stored.validate_json(stored.dump_json(current)) == current
-    older = stored.validate_json(b'{"pid":4242,"create_time":1766634123.77}')
-    assert (older.boot_id, older.start_ticks) == (None, None)
-    assert same_process(older, current) is True
+    current = _observed(_record_proc(tmp_path))
+    released = {"pid": _PID, "create_time": 1766634123.77}
+
+    record = ShutdownDebtRecord(processes=(current,))
+    assert record.model_dump(mode="json")["processes"] == [released]
+    restart = HostRestart(
+        reason=HostRestartReason.HOST_ENDED,
+        detail="fixture",
+        requested_at=1.0,
+        restarted_process=current,
+    )
+    assert restart.model_dump(mode="json")["restarted_process"] == released
+
+    (stored,) = ShutdownDebtRecord.model_validate_json(
+        record.model_dump_json()
+    ).processes
+    assert same_process(stored, current) is True
