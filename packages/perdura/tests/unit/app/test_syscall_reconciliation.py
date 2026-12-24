@@ -3,24 +3,25 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import pytest
-from helpers.declared_waker_fixtures import (
+from helpers.native_work import (
+    CODE_CLAIM,
     CONTEXT_ID,
-    RUN_ID,
-    STEP_ID,
-    state_with_active_step,
+    opened_context,
+    with_code,
+    with_inference,
 )
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationAuthorization,
     OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
     OperationState,
-    StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
@@ -69,8 +70,8 @@ def _requested_state() -> ContextState:
     operation = OperationRecord(
         operation_id=OperationId("operation-1"),
         context_id=CONTEXT_ID,
-        run_id=RUN_ID,
-        origin=StepOperationOrigin(step_id=STEP_ID),
+        run_id=None,
+        origin=CodeRunOperationOrigin(claim_message_id=CODE_CLAIM),
         request=SyscallRequest(
             name=SyscallName("external.effect"),
             result_authority=MessageAuthority.RUNTIME,
@@ -81,7 +82,7 @@ def _requested_state() -> ContextState:
         deadline_at=OccurredAt(30.0),
         phase=OperationPhase.REQUEST_COMMITTED,
     )
-    return state_with_active_step().model_copy(
+    return with_code(with_inference(opened_context())).model_copy(
         update={"operations": OperationState(operations=(operation,))}
     )
 
@@ -441,8 +442,8 @@ async def test_an_orphaned_runtime_install_settles_unknown_and_wakes_its_owner()
         OperationRecord(
             operation_id=OperationId("handle:runtime-install:research:first:install-1"),
             context_id=CONTEXT_ID,
-            run_id=RUN_ID,
-            origin=StepOperationOrigin(step_id=STEP_ID),
+            run_id=None,
+            origin=CodeRunOperationOrigin(claim_message_id=CODE_CLAIM),
             request=SyscallRequest(
                 name=SyscallName("runtime.install"),
                 result_authority=MessageAuthority.RUNTIME,
@@ -456,7 +457,7 @@ async def test_an_orphaned_runtime_install_settles_unknown_and_wakes_its_owner()
         OperationPhase.EXECUTING,
     )
     runtime = _Runtime(
-        state=state_with_active_step().model_copy(
+        state=with_code(with_inference(opened_context())).model_copy(
             update={"operations": OperationState(operations=(operation,))}
         )
     )
@@ -476,7 +477,7 @@ async def test_an_orphaned_runtime_install_settles_unknown_and_wakes_its_owner()
     assert settled.visible_payload is not None
     ready = HandleReady.model_validate(settled.visible_payload)
     assert ready.identity == identity
-    assert ready.owner_run_id == RUN_ID
+    assert ready.owner_run_id is None
     assert ready.status is OperationOutcome.OUTCOME_UNKNOWN
 
 

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "receipts-have-one-reader"
+
+[change.source]
+kind = "human_direction"
+summary = "Read-model step of the architecture consolidation plan approved 2026-12-23/24: receipts, summary and Home are read one way."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized removing the second way in which receipts, the Context summary and Home rebuilt their figures from history."
+
+[change.contract]
+version = 1
+approved_base = "a81071524b0f3c89f18772b4ae345238c859092a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Receipts, the Context summary and Home read their work, totals and positions from one port."
+acceptance = ["No reader of receipts is optional, and none falls back to the whole history.", "One mapping states a spend in every receipt view.", "Every figure and field of these reads stays as it was."]
+
+[change.contract.autonomy]
+allowed = ["Rebuild the test stand-ins of the read port", "Delete tests of the removed fallbacks"]
+requires_confirmation = ["A change of a figure, field or endpoint", "A change of the Instance store"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move the receipt readers into the read port and delete the fallbacks behind them."

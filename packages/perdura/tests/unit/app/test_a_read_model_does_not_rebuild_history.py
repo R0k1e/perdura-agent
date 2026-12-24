@@ -10,6 +10,7 @@ from time import perf_counter
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.dashboard_queries import dashboard_queries
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.long_context_reads import (
     LongContextObservabilityReads,
@@ -121,7 +122,7 @@ async def test_dashboard_inference_list_uses_current_state_without_prompt_or_wak
         messages_per_run=13,
     )
     reads = LongContextStepReads(upgraded(fixture))
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         reads,
         clock=lambda: OccurredAt(1000),
         result_queries=ContextResultQueries(reads, clock=lambda: OccurredAt(1000)),
@@ -252,7 +253,7 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
         def clock() -> OccurredAt:
             return OccurredAt(1_000_000)
 
-        return ContextDashboardQueries(
+        return dashboard_queries(
             reads,
             clock=clock,
             result_queries=ContextResultQueries(reads, clock=clock),
