@@ -9,11 +9,7 @@ from helpers.file_watch_authority import (
     prepared_host_watch_source,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
@@ -37,17 +33,12 @@ from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import (
-    ContextLineage,
     ResolvedContext,
-    resolve_context,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import AttemptOrdinal
-from perdura.kernel.run.models import RunInvocation, RunRecord
-from perdura.primitive.identities import ContextId, MessageId, OperationId, RunId
+from perdura.primitive.identities import ContextId, MessageId, RunId
 
 _OWNER = ContextId("watch-storage")
-_RUN = RunId("watch-run")
 
 
 class _Runtime:
@@ -105,24 +96,9 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
             permissions=PermissionConfiguration(rules=(rule,))
         ),
     )
-    run = RunRecord(
-        responsible_endpoint_id=context_endpoint_id(_OWNER),
-        driver=LlmDriverSpec(model_id=None, description="Watch storage"),
-        invocation=RunInvocation(
-            context_id=_OWNER, run_id=_RUN, operation_id=OperationId("watch")
-        ),
-        configuration=resolve_context(
-            ContextLineage(nodes=(record,)),
-            defaults=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
-        ),
-        permission_goal_epoch=record.permission_goal_epoch,
-        attempt=AttemptOrdinal(1),
-        system_recovery_ceiling=3,
-    )
     subscription = EventSubscription(
         subscription_id=SubscriptionId("watch:ancestor"),
         owner_context_id=_OWNER,
-        registered_by_run_id=_RUN,
         origin=EventSubscriptionOrigin.AGENT,
         filesystem_source=prepared_host_watch_source(tmp_path),
         source=FileEventSource(
@@ -130,7 +106,7 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
         ),
     )
     events = EventState().register(subscription, MessageId("registered"))
-    state = ContextState(record=record, runs=(run,), events=events)
+    state = ContextState(record=record, events=events)
     runtime = _Runtime(state, workspace)
     authority = file_watch_authority(runtime, instance)
     try:
@@ -223,21 +199,7 @@ async def test_registered_watch_sources_keep_their_approved_identity(
         layer=AgentRole.PERSONAL,
         instructions="Observe",
     )
-    run = RunRecord(
-        responsible_endpoint_id=context_endpoint_id(_OWNER),
-        driver=LlmDriverSpec(model_id=None, description="Observe runtime roots"),
-        invocation=RunInvocation(
-            context_id=_OWNER, run_id=_RUN, operation_id=OperationId("observe")
-        ),
-        configuration=resolve_context(
-            ContextLineage(nodes=(record,)),
-            defaults=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
-        ),
-        permission_goal_epoch=record.permission_goal_epoch,
-        attempt=AttemptOrdinal(1),
-        system_recovery_ceiling=3,
-    )
-    runtime = _Runtime(ContextState(record=record, runs=(run,)), workspace)
+    runtime = _Runtime(ContextState(record=record), workspace)
     authority = file_watch_authority(runtime, tmp_path / "instance")
     try:
         refusal = ObjectPermissionRule(
@@ -266,7 +228,6 @@ async def test_registered_watch_sources_keep_their_approved_identity(
                 EventSubscription(
                     subscription_id=SubscriptionId(f"watch:{name}"),
                     owner_context_id=_OWNER,
-                    registered_by_run_id=_RUN,
                     origin=EventSubscriptionOrigin.AGENT,
                     filesystem_source=prepared_host_watch_source(directory),
                     source=FileEventSource(directory=str(directory), paths=("**/*",)),

@@ -92,12 +92,11 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
 )
-from perdura.kernel.legacy.runs import run_by_id, run_position
 from perdura.kernel.resource.models import (
     ResourceStoreLocator,
     validate_resource_locator,
 )
-from perdura.primitive.identities import ContextId, InferenceAddress, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 from pydantic import BaseModel
 
 _PROCESS_LOG_MAX_BYTES = 32 * 1024 * 1024
@@ -816,10 +815,6 @@ def _context_evidence(
         sandbox = collect_diagnostic_bundle_sandbox(
             store_root=store_root,
             context_id=context_id,
-            run_id=run_id,
-            attempt=None
-            if run_position(state, RunId(run_id)) is None
-            else run_by_id(state, RunId(run_id)).attempt,
         )
         boot_state: object = {"exists": False}
         for payload in sandbox.files:

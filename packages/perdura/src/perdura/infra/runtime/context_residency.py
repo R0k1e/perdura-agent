@@ -35,7 +35,6 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.legacy.runs import open_runs
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.primitive.identities import ContextId
 
@@ -425,7 +424,7 @@ class ContextResidencyCoordinator:
         current = await self._contexts.current(context_id)
         if current.record.lifecycle is not ContextLifecycle.CLOSING:
             raise ValueError("Context changed during close settlement")
-        if current.code_runs.pending or open_runs(current):
+        if current.code_runs.pending:
             return
         if not await self._closing.descendants_closed(context_id):
             return

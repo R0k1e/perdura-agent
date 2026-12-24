@@ -79,15 +79,11 @@ from perdura.kernel.context.filesystem_sources import (
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.run.runtime_projection import (
-    requesting_run,
-    subscription_flags,
     with_run_security,
     work_flags,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
 
@@ -1119,37 +1115,15 @@ class FileWatchAuthority:
                 yield {}
                 return
             current, configuration, policy, active = observation
-            # A watch code registered reads the Context's folders; one a Run
-            # registered reads that Run's, which include its own workdir.
-            projections: dict[RunId | None, ContextFilesystemProjection] = {}
+            # Every watch reads the Context's folders.
+            projection = self.filesystems.context_projection_held(configuration)
             selected: dict[SubscriptionId, _AuthorizedWatch] = {}
             try:
                 for record in active:
                     subscription_id = record.subscription.subscription_id
                     try:
-                        run_id = record.subscription.registered_by_run_id
-                        if run_id not in projections:
-                            projections[run_id] = (
-                                self.filesystems.context_projection_held(configuration)
-                                if run_id is None
-                                else await self.filesystems.projection_held(
-                                    run_by_id(current, run_id)
-                                )
-                            )
-                        projection = projections[run_id]
                         flagged = with_run_security(
-                            policy,
-                            work_flags(
-                                await self._with_flags_of(
-                                    current,
-                                    None
-                                    if subscription_flags(current, subscription_id)
-                                    is not None
-                                    else requesting_run(current, None, subscription_id),
-                                ),
-                                None,
-                                subscription_id,
-                            ),
+                            policy, work_flags(current, None, subscription_id)
                         )
                         source = self._authorized_resource_held(
                             current,
@@ -1170,24 +1144,6 @@ class FileWatchAuthority:
             finally:
                 for source in selected.values():
                     source.active = False
-
-    async def _with_flags_of(
-        self, state: ContextState, run_id: RunId | None
-    ) -> ContextState:
-        """The state with what states the flags of the Run work stands for.
-
-        Only an ended Run admitted before Runs recorded their flags, and whose
-        configuration is still only stored, needs that read.
-        """
-
-        if run_id is None:
-            return state
-        run = run_by_id(state, run_id)
-        if run.request_flags is not None or not isinstance(
-            run.configuration, UnreadRunConfiguration
-        ):
-            return state
-        return await self.configurations.with_flags_of(state, run_id)
 
     def _subscription_policy(
         self,

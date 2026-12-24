@@ -27,7 +27,6 @@ from perdura.infra.runtime.execution.memory_runtimes import (
     AuthorizedMemoryRuntime,
     SerializedMemoryRuntime,
 )
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.plugins.builtin.llm_wiki.format import (
     first_list_item_destination,
     serialize_document,
@@ -35,14 +34,12 @@ from perdura.plugins.builtin.llm_wiki.format import (
 from perdura.plugins.builtin.llm_wiki.store import INDEX_FILE_NAME
 from perdura.primitive.identities import (
     ContextId,
-    RunId,
     StepId,
 )
 
 _OWNER = ContextId("research")
 _OTHER = ContextId("planning")
 _SHARED = ContextId("preferences")
-_RUN = RunId("read-write")
 _STEP = StepId("memory-step")
 _ROOT_CONCEPT_PATH = "deploy-checklist.md"
 _NESTED_CONCEPT_PATH = "ops/rollback-checklist.md"
@@ -98,7 +95,7 @@ async def test_two_running_contexts_share_the_granted_store_without_lost_writes(
     async with memory:
         reached = []
         for owner in (_OWNER, _OTHER):
-            bound = await memory.binding(run_by_id(snapshots.states[owner], _RUN))
+            bound = await memory.native_binding(snapshots.caller(owner))
             assert bound is not None
             reached.append(bound.runtimes[_SHARED])
         first, second = reached

@@ -232,7 +232,7 @@ def test_run_diagnosis_manifest_identifies_the_run_and_every_section_state(
     # every unavailable section is named rather than silently dropped.
     assert {str(item["code"]) for item in unavailable} >= {
         "namespace_generation_missing",
-        "sandbox_boot_state_missing",
+        "sandbox_boot_not_started",
     }
     for item in unavailable:
         assert str(item["message"]) != ""
@@ -288,7 +288,7 @@ def test_degraded_diagnosis_inputs_yield_contextual_evidence_not_an_opaque_crash
             description="collector_diagnostics",
         )
     }
-    assert "sandbox_boot_state_missing" in absent_codes
+    assert "sandbox_boot_not_started" in absent_codes
 
     non_git_store = tmp_path / "non-git-instance"
     seed_message_log(non_git_store, context_id=CONTEXT_ID, run_ids=(RUN_ID,))

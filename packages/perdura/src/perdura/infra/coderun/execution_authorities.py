@@ -55,7 +55,6 @@ from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ResidencyConfig
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.primitive.identities import OccurredAt, RunId
 
 
@@ -166,13 +165,8 @@ def compose_context_execution_authorities(
     async def execution_secrets(
         state: ContextState, run_id: RunId | None
     ) -> SecretResolverPort:
-        configuration = (
-            await configurations.read_configuration(state)
-            if run_id is None
-            else run_by_id(state, run_id).configuration
-        )
         return ConfiguredContextSecretResolvers(
-            configuration,
+            await configurations.read_configuration(state),
             secret_backend,
             SameRunSecretWrites(contexts.resident_state, secret_backend),
         )(context_id=state.record.context_id, run_id=run_id)
