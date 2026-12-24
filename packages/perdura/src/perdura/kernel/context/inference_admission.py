@@ -7,7 +7,10 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.kernel.context.code_run_definitions import continued_inference
+from perdura.kernel.context.code_run_definitions import (
+    INFERENCE_REQUEST_RECORDED,
+    continued_inference,
+)
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunSettlement,
@@ -20,6 +23,12 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.conversation import InferenceInvocation
 from perdura.kernel.context.inference_reading import controlled_inference
+from perdura.kernel.context.interrupted_request import (
+    OpenRequestReader,
+    interrupted_request,
+    no_open_request,
+    open_request_resolver,
+)
 from perdura.kernel.context.models import retain_definition_pins
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
@@ -309,7 +318,9 @@ class TerminateInference(InferenceTerminated):
     source: MessageSource
 
 
-def _termination(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
+def _termination(
+    data: BaseModel, state: BaseModel, resolved: BaseModel | None = None
+) -> tuple[Message, ...]:
     if not isinstance(data, TerminateInference) or not isinstance(state, ContextState):
         raise ValueError("Inference termination requires its typed Context")
     if data.phase not in {
@@ -332,6 +343,9 @@ def _termination(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if (data.phase is InferencePhase.FAILED) != (data.failure is not None):
         raise ContextCommandRefused("Only a failed Inference carries a failure")
     return (
+        *interrupted_request(
+            state, data.inference_id, resolved, at=data.occurred_at, source=data.source
+        ),
         Message(
             meta=MessageMeta(
                 id=data.message_id,
@@ -382,7 +396,9 @@ def inference_termination_message_definition() -> MessageDefinition:
     )
 
 
-def inference_termination_command_definition() -> CommandDefinition:
+def inference_termination_command_definition(
+    open_request: OpenRequestReader = no_open_request,
+) -> CommandDefinition:
     return CommandDefinition(
         name=TERMINATE_INFERENCE,
         actor_scope=ActorScope.CONTEXT,
@@ -392,7 +408,10 @@ def inference_termination_command_definition() -> CommandDefinition:
         and isinstance(state, ContextState)
         and request.context_id == state.record.context_id,
         decision=_termination,
-        emitted_message_names=(INFERENCE_TERMINATED,),
+        resolver=open_request_resolver(
+            TerminateInference, lambda data: data.context_id, open_request
+        ),
+        emitted_message_names=(INFERENCE_REQUEST_RECORDED, INFERENCE_TERMINATED),
     )
 
 

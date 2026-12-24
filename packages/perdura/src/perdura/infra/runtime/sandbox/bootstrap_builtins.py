@@ -289,10 +289,10 @@ def require_synchronous_tool_performs_nothing(tool_name: str, spec: ToolSpec) ->
 def _split_tool_outcome(
     result: object, *, tool_name: str, contract_payload: dict[str, str]
 ) -> ToolCallOutcome[object]:
-    """Separate what one call returned into the planes its callable declared.
+    """Separate one call's return value from the gist its callable declared.
 
     A callable that declared ``value`` said its return value is its gist, so
-    its plain result is all three planes; if it names the planes itself, its
+    its plain result is both; if it names the two itself, its
     gist must be that same value. A callable that declared ``digest`` names
     its gist in a ToolCallOutcome, and a plain result from one is a contract
     violation: nothing here makes a value a gist its callable did not
@@ -307,11 +307,7 @@ def _split_tool_outcome(
                 f"not its return value; tool={tool_name!r}; declare gist "
                 "'digest' for a callable that writes its own gist"
             )
-        return ToolCallOutcome(
-            return_value=result.return_value,
-            gist=result.gist,
-            receipt_payload=result.receipt_payload,
-        )
+        return ToolCallOutcome(return_value=result.return_value, gist=result.gist)
     if declared == ToolGist.DIGEST.value:
         raise ToolGistContractError(
             "visible tool declared gist 'digest' but returned a plain value; "
@@ -319,9 +315,9 @@ def _split_tool_outcome(
             "perdura.abi.tool.gist.digest_outcome(value, digest)"
         )
     if declared == ToolGist.VALUE.value:
-        return ToolCallOutcome(return_value=result, gist=result, receipt_payload=result)
+        return ToolCallOutcome(return_value=result, gist=result)
     if contract_payload.get("result_emission") == ToolResultEmission.SUPPRESS.value:
-        return ToolCallOutcome(return_value=result, gist=None, receipt_payload=result)
+        return ToolCallOutcome(return_value=result, gist=None)
     raise ToolGistContractError(
         "visible tool declares no gist form for the row it emits; "
         f"tool={tool_name!r} declared={declared!r}; declare ToolGist.VALUE or "

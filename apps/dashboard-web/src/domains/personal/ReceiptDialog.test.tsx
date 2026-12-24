@@ -26,7 +26,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 const target = { connectionId: "remote", contextId: "w", inferenceId: null };
 const run = { context_id: "w", inference_id: "run", name: "Report", phase: "succeeded" as const, admitted_at: 1, started_at: 1, settled_at: 2, wait_reason: null, failure: null };
 const progress = (overrides: Partial<DashboardContextProgressViewOutput> = {}): DashboardContextProgressViewOutput => ({ context_id: "w", observed_at: 9, cursor: "c", continuation_conditions: [], waits_only_for_reply: false, inferences: [run], work_items: [], pending_requests: [], plan_counts: null, attention_inference_id: null, ...overrides });
-const summary = (overrides: Partial<DashboardContextSummaryViewOutput> = {}): DashboardContextSummaryViewOutput => ({ context_id: "w", cursor: "c", observed_at: 9, created_at: 100, originating_requests: [], outcome_at: 4000, elapsed_seconds: 3900, active_seconds: 600, waiting_on_person_seconds: 300, code_run_count: 9, request_count: 1, open_request_count: 0, input_tokens: 48_000, output_tokens: 6_000, cost_basis: "estimated", cost: 0.41, ...overrides });
+const summary = (overrides: Partial<DashboardContextSummaryViewOutput> = {}): DashboardContextSummaryViewOutput => ({ context_id: "w", cursor: "c", observed_at: 9, created_at: 100, originating_requests: [], outcome_at: 4000, elapsed_seconds: 3900, active_seconds: 600, waiting_on_person_seconds: 300, code_run_count: 9, request_count: 1, open_request_count: 0, input_tokens: 48_000, output_tokens: 6_000, cost_basis: "estimated", cost: 0.41, unmeasured_call_count: 0, ...overrides });
 const result = { unseen: false, context_id: "w", source_context_id: "w", source_inference_id: "run", result_id: "res", title: "Mismatches", resources: [{ resource_id: "r", name: "q3.md", media_type: "text/markdown" }], primary_resource_id: "r", work_item_id: null, version: 2, committed_at: 50 };
 const delivery = (entry: DashboardContextResultViewOutput) => item("result_submission", {
   title: entry.title, version: entry.version, result: entry, work_item_id: entry.work_item_id,
@@ -270,6 +270,15 @@ it("says a job no CodeRun measured is not measured and its cost unknown instead 
   expect(figures.get(t("personal.receipt.total.codeRuns"))).toBe(t("personal.receipt.total.notMeasured"));
   expect(figures.get(t("personal.receipt.total.usage"))).toBe(t("personal.receipt.total.notMeasured"));
   expect(figures.get(t("personal.receipt.total.cost"))).toBe(t("personal.receipt.total.costUnknown"));
+  await view.done();
+});
+
+it("shows the known cost with how many calls it leaves out", async () => {
+  const view = await open({ sum: summary({ cost: null, cost_basis: "unknown", unmeasured_call_count: 2, measured_cost: { total_cost: 0.41, cost_basis: "estimated" } }) });
+  const cost = [...view.container.querySelectorAll("header .work-figure")].find(row => row.firstElementChild?.textContent === t("personal.receipt.total.cost"));
+  expect(cost?.textContent).toContain("0.41+");
+  expect(cost?.textContent).toContain(t("observability.usage.costWithoutUnmeasured", { count: 2 }));
+  expect(cost?.textContent).not.toContain(t("personal.receipt.total.costUnknown"));
   await view.done();
 });
 

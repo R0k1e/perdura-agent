@@ -8,7 +8,7 @@ from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 
 STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_INFERENCE: PersistedStructure(
-        digest="ceb60a4836e0b2f7ba1133538c99f091950a75687bf177216db0495412f7e291"  # pragma: allowlist secret
+        digest="af7ebbc1c2319f7acf43ecd2a6eee3481348ebb97e554383d407c148152d56c3"  # pragma: allowlist secret
     ),
     MessageName("inference.admitted"): PersistedStructure(
         digest="371e6d26665311d91109e6299d111a74572a12ea05dc5a8817a4c20c34d14171"  # pragma: allowlist secret
@@ -26,7 +26,7 @@ STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
         digest="82714a5f97574eba75db850002bcb1fc87755991d6e793dd1415130a091cd8fc"  # pragma: allowlist secret
     ),
     MessageName("inference.request_recorded"): PersistedStructure(
-        digest="f92386266f898de799d0334c2771b5f779fb8269134e8a3d3e9de3c52699cdf5"  # pragma: allowlist secret
+        digest="1b14caaaa255e7797861df75004cd4f7fa91b3ab11d28d4d0d4213cb881afec9"  # pragma: allowlist secret
     ),
     MessageName("context.inference_skill_activated"): PersistedStructure(
         digest="28ef2a12caefc8a25e23b233d7de4c15e177995a70c56d6e9c06bc0ad0b713b5"  # pragma: allowlist secret

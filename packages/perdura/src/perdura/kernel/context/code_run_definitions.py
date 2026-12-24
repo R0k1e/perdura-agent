@@ -25,6 +25,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.observability import InterruptedCallReason
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import SubscriptionHoldReason
 from perdura.abi.plugin.provider import (
@@ -117,6 +118,7 @@ from perdura.kernel.execution.progress import (
     code_run_state_changed,
     execution_progress,
 )
+from perdura.kernel.execution.provider_calls import InterruptedCall
 from perdura.kernel.inbox.entries import inbox_entry, inbox_entry_named
 from perdura.kernel.inbox.inputs import inbox_id, is_opening_input
 from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
@@ -217,7 +219,8 @@ class InferenceRequestRecorded(BaseModel):
     """A model request that neither submitted code nor ended its inference.
 
     Either the provider answered with something that cannot run, kept with
-    what the model is told about it, or the request failed.
+    what the model is told about it, or the request failed, or something else
+    ended it: a cancel, a pause, a Host stop or an error of the runtime.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -233,6 +236,10 @@ class InferenceRequestRecorded(BaseModel):
     failure: ProviderErrorCode | None = None
     # Every provider call of a failed request, the failing one last.
     calls: tuple[ProviderAttempt, ...] = ()
+    # The call after them that had no outcome when the request was ended.
+    interrupted: InterruptedCall | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     progress_chain: str | None = None
     progress: StepProgress | None = None
     # The consecutive answers and CodeRuns without progress reached the limit.
@@ -242,18 +249,23 @@ class InferenceRequestRecorded(BaseModel):
     def _require_one_outcome(self) -> Self:
         answered = self.provider_completion is not None and self.problem is not None
         failed = self.failure is not None and bool(self.calls)
-        if answered == failed:
+        if [answered, failed, self.interrupted is not None].count(True) != 1:
             raise ValueError(
-                "A recorded request was answered with a problem or failed in a call"
+                "A recorded request was answered with a problem, failed in a call "
+                "or was interrupted in one"
             )
         return self
 
     def finish(self) -> RequestFinish:
         if self.provider_completion is None:
+            last = () if self.interrupted is None else (self.interrupted,)
             return RequestFinish(
                 FAILED_REQUEST_FINISH_REASON,
-                tuple(call.usage for call in self.calls),
-                tuple(call.code for call in self.calls),
+                tuple(call.usage for call in (*self.calls, *last)),
+                (
+                    *(call.code for call in self.calls),
+                    *(InterruptedCallReason.INTERRUPTED for _ in last),
+                ),
             )
         return RequestFinish.of_completion(
             ModelCompletion.model_validate(self.provider_completion)
@@ -1388,6 +1400,15 @@ def _judged_request(
     """
 
     request = data.request
+    if any(
+        turn.turn == request.inference_turn
+        for turn in state.code_runs.turns_for_inference(
+            request.inference_origin.operation_id
+        )
+    ):
+        raise ContextCommandRefused(
+            "The command that ended the inference recorded this request"
+        )
     if request.problem is None:
         return request
     chain = _inference_chain(state, request.inference_origin)

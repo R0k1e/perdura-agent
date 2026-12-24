@@ -18,6 +18,7 @@ from perdura.abi.plugin.provider import (
 from perdura.abi.plugin.provider_finish_reason import normalize_finish_reason
 from perdura.infra.runtime.inference.retry import RetryWrappedLLMService
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
+from perdura.kernel.execution.provider_calls import ProviderCallLog
 from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 from returns.pipeline import is_successful
 from returns.result import Failure, Result, Success
@@ -70,6 +71,7 @@ class SingleCallInferenceService:
         run_id: RunId | None = None,
         step_id: StepId | None = None,
         inference_id: OperationId | None = None,
+        calls: ProviderCallLog | None = None,
     ) -> InferenceResult:
         model = model_name or self._model_name
         if model not in self._config.models:
@@ -102,6 +104,7 @@ class SingleCallInferenceService:
                 run_id=run_id,
                 step_id=step_id,
                 inference_id=inference_id,
+                calls=calls,
             )
             result = _after_earlier_attempts(result, earlier)
             if is_successful(result):
@@ -144,6 +147,7 @@ class SingleCallInferenceService:
         run_id: RunId | None,
         step_id: StepId | None,
         inference_id: OperationId | None,
+        calls: ProviderCallLog | None,
     ) -> InferenceResult:
         if isinstance(self._llm_service, RetryWrappedLLMService):
             return await self._llm_service.complete(
@@ -157,6 +161,7 @@ class SingleCallInferenceService:
                 run_id=run_id,
                 step_id=step_id,
                 inference_id=inference_id,
+                calls=calls,
             )
         if inference_id is not None:
             raise ValueError("Native Inference requires the Host retry service")

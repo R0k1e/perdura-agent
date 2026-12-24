@@ -64,16 +64,11 @@ def gist_of[ValueT](value: ValueT, digest: Callable[[ValueT], object]) -> object
 def digest_outcome[ValueT](
     value: ValueT, digest: Callable[[ValueT], object]
 ) -> ToolCallOutcome[ValueT]:
-    """What a digest callable returns: the value for the code, its gist for the row.
-
-    The audit receipt is the return value, so a Step's recorded tool call
-    still states what the call returned.
-    """
+    """What a digest callable returns: the value for the code, its gist for the row."""
 
     return ToolCallOutcome(
         return_value=value,
         gist=gist_of(value, digest),
-        receipt_payload=value,
     )
 
 

@@ -45,12 +45,39 @@ class OperationStatisticsRowView(BaseModel):
     p95_duration_ms: float = Field(ge=0.0)
 
 
+class InterruptedCallReason(StrEnum):
+    """Why a provider call without an answer or a provider error ended."""
+
+    # A cancel, a pause or a Host stop ended it, or the runtime failed.
+    INTERRUPTED = "interrupted"
+
+
+# How a call that gave its request no answer ended.
+FailedCallReason = ProviderErrorCode | InterruptedCallReason
+
+
 class FailedCallReasonView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     # Absent for a call recorded before reasons were kept.
-    reason: ProviderErrorCode | None = None
+    reason: FailedCallReason | None = None
     call_count: int = Field(ge=1)
+
+
+class MeasuredCostView(BaseModel):
+    """What the calls with reported usage cost, whatever other calls lack.
+
+    The full cost beside this view is unknown as soon as one call reported no
+    usage; this one leaves those calls out. The cost is absent when no call was
+    measured or a measured one has no price.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    total_cost: float | None = Field(default=None, ge=0.0)
+    cost_basis: CostBasis = CostBasis.NONE
+    # Absent where the source does not state it, such as the usage file.
+    includes_subscription: bool | None = None
 
 
 class FailedModelCallsView(BaseModel):
@@ -93,6 +120,7 @@ class UsageTotalsView(BaseModel):
     cache_hit_rate: float = Field(ge=0.0, le=1.0)
     total_cost: float = Field(ge=0.0)
     cost_basis: CostBasis
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
 
 
 class OperationTotalsView(BaseModel):
@@ -209,6 +237,7 @@ class UsageSummaryView(BaseModel):
     total_cost: float = 0.0
     cost_basis: CostBasis = CostBasis.NONE
     includes_subscription: bool = False
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
 
 
 class UsageHistoryBucketView(BaseModel):
@@ -242,6 +271,7 @@ class UsageModelRowView(BaseModel):
     total_cost: float = 0.0
     cost_basis: CostBasis = CostBasis.NONE
     includes_subscription: bool = False
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
 
 
 class UsageView(BaseModel):
@@ -276,6 +306,7 @@ class InstanceUsageTotalsView(BaseModel):
     output_tokens: int = Field(default=0, ge=0)
     total_cost: float | None = None
     cost_basis: CostBasis = CostBasis.NONE
+    measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
 
 
 class WorkspaceUsageView(BaseModel):

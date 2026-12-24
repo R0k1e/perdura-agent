@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
 import { ChartLine, Coins, Database, Gauge, Warning } from "@phosphor-icons/react";
 import { ListDisclosure } from "@/primitives/ListDisclosure";
@@ -30,8 +31,24 @@ function costLabel(basis: string, cost: number): string {
   return `$${cost.toFixed(cost < 1 ? 4 : 2)}`;
 }
 
-function subscriptionLabel(usage: Pick<UsageViewOutput["summary"], "includes_subscription">): string | undefined {
-  return usage.includes_subscription ? t("personal.receipt.total.subscription") : undefined;
+type Spend = Pick<UsageViewOutput["summary"], "cost_basis" | "total_cost" | "includes_subscription" | "measured_cost" | "unmeasured_call_count">;
+
+// One call without reported usage leaves the full cost unknown. The measured
+// calls still have theirs, so it is shown with the number it leaves out.
+function shownCost(spend: Spend): { cost: string; subscription: string | undefined; excluded: string | undefined } {
+  const measured = spend.measured_cost;
+  if (spend.cost_basis !== "none" || measured?.total_cost == null) {
+    return {
+      cost: costLabel(spend.cost_basis, spend.total_cost ?? 0),
+      subscription: spend.includes_subscription ? t("personal.receipt.total.subscription") : undefined,
+      excluded: undefined,
+    };
+  }
+  return {
+    cost: costLabel(measured.cost_basis ?? "none", measured.total_cost),
+    subscription: measured.includes_subscription ? t("personal.receipt.total.subscription") : undefined,
+    excluded: t("observability.usage.costWithoutUnmeasured", { count: spend.unmeasured_call_count ?? 0 }),
+  };
 }
 
 function shortBucket(value: string): string {
@@ -85,20 +102,21 @@ function TokenHistory({
 
 function ModelUsageRows({ rows }: { rows: UsageViewOutput["by_model"] }) {
   return <Grid columns="single" gap="normal">
-    {rows.map((row) => (
+    {rows.map((row) => ({ row, spent: shownCost(row) })).map(({ row, spent }) => (
       <Row align="center" gap="normal" className="quiet-row" key={`${row.provider}:${row.model_name}`}>
         <span>
           {t("observability.usage.byModelRowLabel", {
             provider: row.provider ? providerDisplayName(row.provider) : t("observability.usage.unknownModel"),
             model: row.model_name || t("observability.usage.unknownModel"),
           })}
+          {spent.excluded === undefined ? null : <><br /><Text as="small" role="metadata">{spent.excluded}</Text></>}
         </span>
         <code>
           {t("observability.usage.byModelRowValue", {
             tokens: fmtTokens(row.total_input_tokens),
-            cost: costLabel(row.cost_basis, row.total_cost),
+            cost: spent.cost,
           })}
-          {subscriptionLabel(row) === undefined ? null : <><br />{subscriptionLabel(row)}</>}
+          {spent.subscription === undefined ? null : <><br />{spent.subscription}</>}
         </code>
       </Row>
     ))}
@@ -152,16 +170,18 @@ function FailedCalls({ failed }: { failed: FailedModelCallsViewOutput }) {
 function UsageContent({ view }: { view: UsageViewOutput }) {
   const summary = view.summary;
   const failed = summary.failed_calls;
+  const spent = shownCost(summary);
   return (
     <>
       <Grid columns="implicit" gap="0" className="metric-grid">
         <Metric
           label={t("observability.usage.costLabel")}
-          value={costLabel(summary.cost_basis, summary.total_cost)}
-          secondLine={subscriptionLabel(summary)}
-          detail={t("observability.usage.costDetail", {
-            calls: fmtNum(summary.model_call_count),
-          })}
+          value={spent.cost}
+          secondLine={spent.subscription}
+          detail={[
+            t("observability.usage.costDetail", { calls: fmtNum(summary.model_call_count) }),
+            spent.excluded,
+          ].filter((part) => part !== undefined).join(" · ")}
         />
         <Metric
           label={t("observability.usage.inputLabel")}
@@ -235,6 +255,7 @@ function UsageContent({ view }: { view: UsageViewOutput }) {
 // occupying the answer to "is anything wrong".
 export function UsagePanel({ scope }: { scope: { contextId: string | null; inferenceId: string | null } }) {
   const query = useUsageQuery(scope);
+  const spent = query.data === undefined ? undefined : shownCost(query.data.summary);
   return (
     <DisclosurePanel
       className="observability-panel-surface"
@@ -243,13 +264,13 @@ export function UsagePanel({ scope }: { scope: { contextId: string | null; infer
           <Coins size={16} />
           <strong>{t("observability.usage.title")}</strong>
           <small>
-            {query.data === undefined
+            {query.data === undefined || spent === undefined
               ? ""
               : t("observability.usage.summaryNote", {
-                  cost: costLabel(query.data.summary.cost_basis, query.data.summary.total_cost),
+                  cost: spent.cost,
                   hit: fmtPercent(query.data.summary.cache_hit_rate),
                 })}
-            {query.data === undefined || subscriptionLabel(query.data.summary) === undefined ? null : <><br />{subscriptionLabel(query.data.summary)}</>}
+            {[spent?.subscription, spent?.excluded].map((line) => line === undefined ? null : <Fragment key={line}><br />{line}</Fragment>)}
           </small>
         </Inline>
       }

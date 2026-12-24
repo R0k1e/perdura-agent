@@ -6649,6 +6649,9 @@
             "title": "Input Tokens",
             "type": "integer"
           },
+          "measured_cost": {
+            "$ref": "#/components/schemas/MeasuredCostView"
+          },
           "observed_at": {
             "minimum": 0.0,
             "title": "Observed At",
@@ -6687,6 +6690,12 @@
           "request_count": {
             "minimum": 0.0,
             "title": "Request Count",
+            "type": "integer"
+          },
+          "unmeasured_call_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unmeasured Call Count",
             "type": "integer"
           },
           "waiting_on_person_seconds": {
@@ -12539,6 +12548,9 @@
             "title": "Input Tokens",
             "type": "integer"
           },
+          "measured_cost": {
+            "$ref": "#/components/schemas/MeasuredCostView"
+          },
           "output_tokens": {
             "minimum": 0.0,
             "title": "Output Tokens",
@@ -12556,6 +12568,12 @@
             },
             "title": "Recorded Days",
             "type": "array"
+          },
+          "unmeasured_call_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unmeasured Call Count",
+            "type": "integer"
           }
         },
         "required": [
@@ -16839,9 +16857,13 @@
                 "$ref": "#/components/schemas/ProviderErrorCode"
               },
               {
+                "$ref": "#/components/schemas/InterruptedCallReason"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Reason"
           }
         },
         "required": [
@@ -18472,6 +18494,9 @@
             "title": "Input Tokens",
             "type": "integer"
           },
+          "measured_cost": {
+            "$ref": "#/components/schemas/MeasuredCostView"
+          },
           "model_call_count": {
             "default": 0,
             "minimum": 0.0,
@@ -18612,6 +18637,14 @@
         ],
         "title": "InteractionRequestLifecycleView",
         "type": "object"
+      },
+      "InterruptedCallReason": {
+        "description": "Why a provider call without an answer or a provider error ended.",
+        "enum": [
+          "interrupted"
+        ],
+        "title": "InterruptedCallReason",
+        "type": "string"
       },
       "JsonObject-Input": {
         "additionalProperties": {
@@ -19169,6 +19202,41 @@
           }
         },
         "title": "McpUrlUserinfo",
+        "type": "object"
+      },
+      "MeasuredCostView": {
+        "additionalProperties": false,
+        "description": "What the calls with reported usage cost, whatever other calls lack.\n\nThe full cost beside this view is unknown as soon as one call reported no\nusage; this one leaves those calls out. The cost is absent when no call was\nmeasured or a measured one has no price.",
+        "properties": {
+          "cost_basis": {
+            "$ref": "#/components/schemas/CostBasis",
+            "default": "none"
+          },
+          "includes_subscription": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Includes Subscription"
+          },
+          "total_cost": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cost"
+          }
+        },
+        "title": "MeasuredCostView",
         "type": "object"
       },
       "MediaPresentationKind": {
@@ -25091,6 +25159,9 @@
             "title": "Includes Subscription",
             "type": "boolean"
           },
+          "measured_cost": {
+            "$ref": "#/components/schemas/MeasuredCostView"
+          },
           "model_call_count": {
             "default": 0,
             "title": "Model Call Count",
@@ -25158,6 +25229,9 @@
             "default": false,
             "title": "Includes Subscription",
             "type": "boolean"
+          },
+          "measured_cost": {
+            "$ref": "#/components/schemas/MeasuredCostView"
           },
           "model_call_count": {
             "default": 0,
@@ -25238,6 +25312,9 @@
             "minimum": 0.0,
             "title": "Input Tokens",
             "type": "integer"
+          },
+          "measured_cost": {
+            "$ref": "#/components/schemas/MeasuredCostView"
           },
           "model_call_count": {
             "default": 0,

@@ -159,7 +159,6 @@ def test_a_small_result_is_its_own_gist_and_a_large_one_is_its_digest(
     outcome = digest_outcome(value, lambda _value: marker)
     assert isinstance(outcome, ToolCallOutcome)
     assert outcome.return_value is value
-    assert outcome.receipt_payload is value
     assert outcome.gist is gist
 
 

@@ -20,7 +20,7 @@ from pathlib import Path
 from threading import Lock
 
 from loguru import logger
-from perdura.abi.observability import FailedModelCallsView
+from perdura.abi.observability import FailedModelCallsView, MeasuredCostView
 from perdura.abi.plugin.provider import CostBasis
 from perdura.kernel.context.code_run_state import InferenceTurnRecord
 from perdura.kernel.execution.usage import ModelPrices, UsageTally, turn_calls
@@ -86,6 +86,17 @@ class UsageBucket(BaseModel):
     priced_cost: float = 0.0
     unpriced_calls: int = 0
     estimated: bool = False
+
+    @property
+    def measured_cost(self) -> MeasuredCostView:
+        """The cost without unmeasured calls, when every other call has one."""
+
+        if self.unpriced_calls > (self.unmeasured_calls or 0):
+            return MeasuredCostView()
+        return MeasuredCostView(
+            total_cost=self.priced_cost,
+            cost_basis=CostBasis.ESTIMATED if self.estimated else CostBasis.PRICE_TABLE,
+        )
 
     @property
     def key(self) -> BucketKey:
