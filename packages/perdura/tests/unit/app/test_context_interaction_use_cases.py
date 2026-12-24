@@ -256,9 +256,7 @@ def _confirmation(context, request_id):
 
 
 def _secrets(tmp_path):
-    backend = SecretOperationBackend(
-        tmp_path / "operations.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
     config = build_test_config_service(tmp_path, secret_backend=backend)
     return SettingsUseCases(backend, config), backend
 
@@ -423,7 +421,6 @@ async def test_secret_reply_persists_context_bindings_and_only_opaque_references
                 )
                 is None
             )
-        assert backend.pending_receipts() == ()
         serialized = (
             "".join(command.model_dump_json() for command in context.commands)
             + "".join(message.model_dump_json() for message in context.messages)
@@ -462,7 +459,6 @@ async def test_secret_reply_rejects_without_persisting_plaintext(tmp_path):
             ).content,
             InteractionResponseContent,
         )
-        assert backend.pending_receipts() == ()
         assert not (tmp_path / "secrets.json").exists()
 
 
@@ -490,7 +486,6 @@ async def test_secret_reply_validates_required_fields_before_backend_or_domain_w
         assert result.failure().kind.value == "validation"
         assert context.state == before
         assert context.commands == []
-        assert backend.pending_receipts() == ()
         assert not (tmp_path / "secrets.json").exists()
 
 
@@ -874,7 +869,6 @@ async def test_secret_reply_keeps_opaque_binding_across_execution_phase(
             before, context.run_id
         )
         assert len(_answers(context)) == 1
-        assert backend.pending_receipts() == ()
 
 
 @pytest.mark.parametrize(

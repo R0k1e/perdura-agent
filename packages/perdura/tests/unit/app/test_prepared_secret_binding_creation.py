@@ -464,9 +464,8 @@ async def _fixture(
             deadline=actor_test_deadline(),
         )
         writes, reads, batches = [], [], []
-        actual_set, actual_set_batch, actual_resolve, actual_prepare = (
+        actual_set, actual_resolve, actual_prepare = (
             backend.set,
-            backend.set_batch,
             backend.resolve,
             settings.prepare_context_secret_batch,
         )
@@ -474,10 +473,6 @@ async def _fixture(
         def record_set(command_id, binding, value):
             writes.append(binding)
             return actual_set(command_id, binding, value)
-
-        def record_set_batch(command_id, requests):
-            writes.extend(binding for binding, _value in requests)
-            return actual_set_batch(command_id, requests)
 
         def record_resolve(binding, revision):
             reads.append(binding)
@@ -493,7 +488,6 @@ async def _fixture(
             )
 
         patch.setattr(backend, "set", record_set)
-        patch.setattr(backend, "set_batch", record_set_batch)
         patch.setattr(backend, "resolve", record_resolve)
         patch.setattr(settings, "prepare_context_secret_batch", record_prepare)
         if profile_setup is not None:
@@ -624,6 +618,27 @@ async def _creation(root: Path, race: bool):
                 == prepared.provider_input.binding.binding_identity
             )
             assert len(writes) == len(batches) == 1
+
+            repeated = await _prepare(host, ctx, caller, request)
+            assert await repeated.invoke(ctx) == OpaqueSecretRef(name="api").model_dump(
+                mode="json"
+            )
+            await _operator_store(
+                runtime, operator, caller.context_id, "rotate-created", "rotated-value"
+            )
+            superseded = await _prepare(host, ctx, caller, request)
+            with pytest.raises(PermissionError):
+                await superseded.invoke(ctx)
+            (rotated,) = runtime.states[
+                caller.context_id
+            ].record.declarations.secret_bindings
+            key = SecretBindingKey(
+                owner_kind=SecretBindingOwnerKind.CONTEXT,
+                owner_id=str(caller.context_id),
+                name="api",
+            )
+            assert backend.resolve(key, rotated.revision) == "rotated-value"
+            assert backend.resolve(key, current.revision) is None
 
 
 async def _denied(root: Path, level: PermissionLevel | None, new: bool):

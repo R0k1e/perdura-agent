@@ -117,6 +117,15 @@ from perdura.primitive.identities import (
 from returns.result import Failure, Result, Success
 
 
+def creation_profile_binding(intent: ContextProvisioningIntent) -> SecretBindingKey:
+    """Address the profile a Context's creation intent retains by revision."""
+    return SecretBindingKey(
+        owner_kind=SecretBindingOwnerKind.INSTANCE,
+        owner_id=str(LOCAL_INSTANCE_ID),
+        name=f"context-creation-profile:{intent.context_id}",
+    )
+
+
 @dataclass(frozen=True)
 class LocalExternalContextCreation:
     directory: Callable[[], ContextDirectory]
@@ -211,18 +220,13 @@ class LocalExternalContextCreation:
                     )
                 if retained is None and im_profile is not None:
                     command_id = context_provisioning_command_id(intent)
-                    binding = self._profile_binding(intent)
-                    receipt = await to_thread.run_sync(
+                    binding = creation_profile_binding(intent)
+                    revision = await to_thread.run_sync(
                         self.secrets.set,
                         command_id,
                         binding,
                         im_profile.model_dump_json(),
                     )
-                    revision = receipt.revision
-                    if revision is None:
-                        raise ValueError(
-                            "Context profile preparation requires an opaque secret revision"
-                        )
                     preparation = intent.creation_preparation
                     if preparation is None:
                         raise ValueError(
@@ -240,14 +244,6 @@ class LocalExternalContextCreation:
                         }
                     )
                 await self.provisioning.create_held(intent)
-                if (
-                    intent.creation_preparation is not None
-                    and intent.creation_preparation.profile is not None
-                ):
-                    await to_thread.run_sync(
-                        self.secrets.mark_committed,
-                        context_provisioning_command_id(intent),
-                    )
             return await self._finish(call, intent, request)
 
         return await boundary_result_passthrough(operation)
@@ -487,21 +483,13 @@ class LocalExternalContextCreation:
                     failure=result.failure().kind,
                 )
 
-    @staticmethod
-    def _profile_binding(intent: ContextProvisioningIntent) -> SecretBindingKey:
-        return SecretBindingKey(
-            owner_kind=SecretBindingOwnerKind.INSTANCE,
-            owner_id=str(LOCAL_INSTANCE_ID),
-            name=f"context-creation-profile:{intent.context_id}",
-        )
-
     async def _profile(
         self, intent: ContextProvisioningIntent
     ) -> ContextCreationIMProfile | None:
         preparation = intent.creation_preparation
         if preparation is None or preparation.profile is None:
             return None
-        binding = self._profile_binding(intent)
+        binding = creation_profile_binding(intent)
         if binding.name != preparation.profile.secret_name:
             raise ValueError("Context profile reference names another creation")
         plaintext = await to_thread.run_sync(

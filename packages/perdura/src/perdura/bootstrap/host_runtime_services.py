@@ -26,7 +26,6 @@ from perdura.bootstrap.settings_command import InstanceStateProvider
 from perdura.infra.config.paths import (
     PerduraPaths,
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.config.store import ConfigStore
 from perdura.infra.persistence.instance.store_layout import (
@@ -267,7 +266,6 @@ def compose_host_configuration(
     # bound -- each Job's and the instance's -- not equal copies of them.
     instance_state_provider = InstanceStateProvider()
     secret_backend = SecretOperationBackend(
-        instance_secrets_operations_path(paths.instance_dir),
         build_secret_backend(
             bootstrap.runtime.security.secret_backend,
             instance_secrets_dir(paths.instance_dir),

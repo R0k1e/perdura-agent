@@ -323,7 +323,6 @@ async def native_external_runs(
         ) as actor:
             control = _CatalogActorControl(actor, store, log)
             backend = SecretOperationBackend(
-                root / "secret-operations.json",
                 LocalSecretBackend(root / "secrets.json"),
             )
             config = build_test_config_service(

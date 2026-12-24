@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import (
@@ -12,9 +12,6 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.secret_identity import canonical_secret_name
 from pydantic import BaseModel, ConfigDict, field_validator
-
-if TYPE_CHECKING:
-    pass
 
 
 class SecretBindingOwnerKind(StrEnum):
@@ -42,73 +39,20 @@ class SecretBindingKey(BaseModel):
         return value
 
 
-class SecretOperationKind(StrEnum):
-    SET = "set"
-    REMOVE = "remove"
-
-
-class SecretOperationState(StrEnum):
-    PREPARED = "prepared"
-    DOMAIN_COMMITTED = "domain_committed"
-    FINALIZED = "finalized"
-    ABORTED = "aborted"
-
-
-class SecretOperationReceipt(BaseModel):
-    """Redacted durable evidence for one secret-backend operation."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    command_id: CommandId
-    kind: SecretOperationKind
-    binding: SecretBindingKey
-    revision: SecretRevision | None
-    state: SecretOperationState
-
-
-class SecretOperationResult(Protocol):
-    @property
-    def revision(self) -> SecretRevision | None: ...
-
-    @property
-    def binding(self) -> SecretBindingKey: ...
-
-
 class SecretOperationPort(Protocol):
-    def receipt(self, command_id: CommandId) -> SecretOperationReceipt | None: ...
-
-    def verify_issued_receipt(self, receipt: SecretOperationReceipt) -> bool: ...
+    def set(
+        self, command_id: CommandId, binding: SecretBindingKey, plaintext: str
+    ) -> SecretRevision: ...
 
     def set_generated(
         self, command_id: CommandId, binding: SecretBindingKey
-    ) -> SecretOperationResult: ...
-
-    def set(
-        self,
-        command_id: CommandId,
-        binding: SecretBindingKey,
-        plaintext: str,
-    ) -> SecretOperationResult: ...
-
-    def set_batch(
-        self,
-        command_id: CommandId,
-        fields: tuple[tuple[SecretBindingKey, str], ...],
-    ) -> tuple[SecretOperationResult, ...]: ...
-
-    def remove(
-        self,
-        command_id: CommandId,
-        binding: SecretBindingKey,
-    ) -> SecretOperationResult: ...
+    ) -> SecretRevision: ...
 
     def resolve(
-        self,
-        binding: SecretBindingKey,
-        revision: SecretRevision,
+        self, binding: SecretBindingKey, revision: SecretRevision
     ) -> str | None: ...
 
-    def mark_committed(self, command_id: CommandId) -> SecretOperationResult: ...
+    def delete(self, binding: SecretBindingKey, revision: SecretRevision) -> None: ...
 
 
 def effective_secret_bindings(
@@ -156,11 +100,7 @@ def resolve_context_secrets(
 __all__ = [
     "SecretBindingKey",
     "SecretBindingOwnerKind",
-    "SecretOperationKind",
     "SecretOperationPort",
-    "SecretOperationReceipt",
-    "SecretOperationResult",
-    "SecretOperationState",
     "effective_secret_bindings",
     "resolve_context_secrets",
 ]

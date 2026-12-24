@@ -13,9 +13,7 @@ from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.app.secret_operations import (
     SecretBindingKey,
     SecretBindingOwnerKind,
-    SecretOperationKind,
     SecretOperationPort,
-    SecretOperationState,
 )
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
@@ -140,22 +138,11 @@ class SameRunSecretWrites:
                 ),
                 context_id,
             )
-            receipt = self.backend.receipt(command_id)
             binding = SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id=str(context_id),
                 name=name,
             )
-            if (
-                receipt is None
-                or receipt.command_id != command_id
-                or receipt.kind is not SecretOperationKind.SET
-                or receipt.state is not SecretOperationState.FINALIZED
-                or receipt.binding != binding
-                or receipt.revision is None
-                or not self.backend.verify_issued_receipt(receipt)
-            ):
-                return None
             current = next(
                 (
                     item

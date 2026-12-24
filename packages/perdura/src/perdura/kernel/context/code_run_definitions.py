@@ -31,7 +31,6 @@ from perdura.abi.plugin.provider import (
     ModelCompletion,
     ProviderAttempt,
     ProviderErrorCode,
-    UsageMetrics,
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.object_reference import OBJECT_GET
@@ -47,6 +46,7 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
     CODE_RUN_SETTLED,
+    FAILED_REQUEST_FINISH_REASON,
     INFERENCE_CONTEXT_FULL,
     INFERENCE_NOTE_CHARS,
     INFERENCE_NOTE_LIMIT,
@@ -69,7 +69,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceTurnRecord,
     NamespaceView,
     NamespaceWriter,
-    completion_usages,
+    RequestFinish,
 )
 from perdura.kernel.context.code_run_state import (
     SUBMIT_CODE_RUN as SUBMIT_CODE_RUN,
@@ -248,13 +248,16 @@ class InferenceRequestRecorded(BaseModel):
             )
         return self
 
-    def finish(self) -> tuple[str, tuple[UsageMetrics | None, ...]]:
-        """How the request finished and what each of its provider calls spent."""
-
+    def finish(self) -> RequestFinish:
         if self.provider_completion is None:
-            return "error", tuple(call.usage for call in self.calls)
-        completion = ModelCompletion.model_validate(self.provider_completion)
-        return completion.finish_reason, completion_usages(completion)
+            return RequestFinish(
+                FAILED_REQUEST_FINISH_REASON,
+                tuple(call.usage for call in self.calls),
+                tuple(call.code for call in self.calls),
+            )
+        return RequestFinish.of_completion(
+            ModelCompletion.model_validate(self.provider_completion)
+        )
 
 
 class EndInference(RecordCodeRunTransition):
@@ -891,13 +894,10 @@ def _with_records(
     )
 
 
-def _completion_finish(
-    recorded: JsonValue,
-) -> tuple[str, tuple[UsageMetrics | None, ...]] | None:
+def _completion_finish(recorded: JsonValue) -> RequestFinish | None:
     if recorded is None:
         return None
-    completion = ModelCompletion.model_validate(recorded)
-    return completion.finish_reason, completion_usages(completion)
+    return RequestFinish.of_completion(ModelCompletion.model_validate(recorded))
 
 
 def _with_turn(
@@ -908,14 +908,13 @@ def _with_turn(
     origin: ContextInferenceOrigin | None,
     turn: int | None,
     requested_at: OccurredAt | None,
-    finished: tuple[str, tuple[UsageMetrics | None, ...]] | None,
+    finished: RequestFinish | None,
     code_run_id: CodeRunId | None = None,
     progress_chain: str | None = None,
     progress: StepProgress | None = None,
 ) -> CodeRunState:
     if origin is None or finished is None:
         return queue
-    finish_reason, usages = finished
     return queue.model_copy(
         update={
             "turns": (
@@ -929,8 +928,9 @@ def _with_turn(
                     requested_at=requested_at,
                     completed_at=message.meta.at,
                     model_id=_inference_model(state, origin),
-                    finish_reason=finish_reason,
-                    usages=usages,
+                    finish_reason=finished.reason,
+                    usages=finished.usages,
+                    failure_codes=finished.failure_codes,
                     code_run_id=code_run_id,
                     work_item_ids=()
                     if code_run_id is not None

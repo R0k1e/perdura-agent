@@ -18,7 +18,7 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
 )
 from perdura.abi.notice.message import Message, MessageAuthority
-from perdura.abi.observability import ContextUnavailableCause
+from perdura.abi.observability import ContextUnavailableCause, FailedModelCallsView
 from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
 )
@@ -221,8 +221,8 @@ from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.execution.usage import (
     JobSpend,
     ModelPrices,
+    UsageTally,
     job_spend,
-    summarize_spend,
 )
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -586,6 +586,18 @@ def _cost_basis(spend: JobSpend) -> DashboardJobCostBasis:
     return DashboardJobCostBasis.BILLED
 
 
+def _spend_fields(spend: JobSpend) -> dict[str, object]:
+    """What a receipt states of a spend, by the names its views share."""
+
+    return {
+        "input_tokens": spend.usage.input_tokens or 0,
+        "output_tokens": spend.usage.output_tokens or 0,
+        "cost_basis": _cost_basis(spend),
+        "cost": spend.total_cost,
+        "failed_calls": spend.failed,
+    }
+
+
 def _bucket_summary(
     base: DashboardContextSummaryView,
     *,
@@ -619,6 +631,7 @@ def _bucket_summary(
         if spend is None
         else _cost_basis(spend),
         cost=None if spend is None else spend.total_cost,
+        failed_calls=FailedModelCallsView() if spend is None else spend.failed,
     )
 
 
@@ -1793,12 +1806,7 @@ class ContextDashboardQueries:
             if min(end, ended_at) > start:
                 spans.append((start, min(end, ended_at)))
         spend = (
-            job_spend(
-                state,
-                context_id,
-                resolve_price=prices.by_id.get,
-                subscriptions=prices.subscriptions,
-            )
+            job_spend(state, prices)
             if period is None
             else period.measures.spend(prices, 0.0, float("inf"))
         )
@@ -1828,6 +1836,7 @@ class ContextDashboardQueries:
             output_tokens=spend.usage.output_tokens or 0,
             cost_basis=_cost_basis(spend),
             cost=spend.total_cost,
+            failed_calls=spend.failed,
         )
 
     async def workspace_receipts(
@@ -1921,7 +1930,7 @@ class ContextDashboardQueries:
         )
         unowned = None if directory.opening_item is not None else period.unowned
         spend = (
-            summarize_spend(())
+            UsageTally().spend()
             if unowned is None
             else unowned.spend(directory.prices, start, end)
         )
@@ -1932,10 +1941,7 @@ class ContextDashboardQueries:
                 "code_run_count": 0
                 if unowned is None
                 else unowned.code_run_count(start, end),
-                "input_tokens": spend.usage.input_tokens or 0,
-                "output_tokens": spend.usage.output_tokens or 0,
-                "cost_basis": _cost_basis(spend),
-                "cost": spend.total_cost,
+                **_spend_fields(spend),
             }
         )
 
@@ -1973,7 +1979,7 @@ class ContextDashboardQueries:
         active = 0.0 if measures is None else measures.seconds(start, active_until)
         updates: dict[str, object] = {"active_seconds": active}
         spend = (
-            summarize_spend(())
+            UsageTally().spend()
             if measures is None
             else measures.spend(directory.prices, start, end)
         )
@@ -1981,10 +1987,7 @@ class ContextDashboardQueries:
             code_run_count=0
             if measures is None
             else measures.code_run_count(start, end),
-            input_tokens=spend.usage.input_tokens or 0,
-            output_tokens=spend.usage.output_tokens or 0,
-            cost_basis=_cost_basis(spend),
-            cost=spend.total_cost,
+            **_spend_fields(spend),
         )
         return row.model_copy(
             update={"summary": row.summary.model_copy(update=updates)}

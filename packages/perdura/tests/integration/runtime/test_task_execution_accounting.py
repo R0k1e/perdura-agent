@@ -483,7 +483,7 @@ async def _usage(opened: NativeExternalRuns, run: _Run) -> UsageMetrics:
     """What the Context's committed inference spent, as its summary reads it."""
 
     state = await opened.contexts.snapshot(run.context_id)
-    return job_spend(state, run.context_id).usage
+    return job_spend(state).usage
 
 
 async def _steps(

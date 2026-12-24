@@ -26,16 +26,12 @@ from perdura.primitive.identities import CommandId, ContextId, SecretName
 def test_context_consumer_uses_selected_owner_revision_and_rejects_wrong_caller(
     tmp_path: Path,
 ) -> None:
-    backend = SecretOperationBackend(
-        tmp_path / "receipts.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
     binding = SecretBindingKey(
         owner_kind=SecretBindingOwnerKind.CONTEXT, owner_id="parent", name="credential"
     )
     command_id = CommandId("bind-parent")
-    receipt = backend.set(command_id, binding, "parent-test-value")
-    assert receipt.revision is not None
-    backend.mark_committed(command_id)
+    revision = backend.set(command_id, binding, "parent-test-value")
     parent = ContextRecord(
         context_id=ContextId("parent"),
         parent_context_id=None,
@@ -50,7 +46,7 @@ def test_context_consumer_uses_selected_owner_revision_and_rejects_wrong_caller(
                         SecretName("credential"),
                     ),
                     name=SecretName("credential"),
-                    revision=receipt.revision,
+                    revision=revision,
                 ),
             )
         ),
@@ -91,9 +87,7 @@ def test_context_consumer_uses_selected_owner_revision_and_rejects_wrong_caller(
 def test_context_consumer_never_uses_instance_binding_for_missing_context_secret(
     tmp_path: Path,
 ) -> None:
-    backend = SecretOperationBackend(
-        tmp_path / "receipts.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
     backend.set(
         CommandId("instance-binding"),
         SecretBindingKey(

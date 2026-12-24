@@ -66,7 +66,6 @@ from perdura.contracts.dashboard.context_plugins import (
 from perdura.contracts.dashboard.contexts import DashboardContextDetailView
 from perdura.infra.config.paths import (
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -761,7 +760,6 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                 assert admission.verified_revisions is not None
                 assert admission.verified_revisions[0].revision == binding.revision
                 secret_backend = SecretOperationBackend(
-                    instance_secrets_operations_path(store_root),
                     LocalSecretBackend(
                         instance_secrets_dir(store_root) / "secrets.json"
                     ),

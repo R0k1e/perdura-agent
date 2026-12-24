@@ -14,6 +14,7 @@ from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.observability import (
     AttentionGroupView,
     ContextObservabilityView,
+    FailedModelCallsView,
     InferenceDiagnosticView,
     InferenceObservabilitySummaryView,
     InferenceObservabilityView,
@@ -34,7 +35,7 @@ from perdura.abi.observability import (
     UsageView,
     WorkspaceUsageView,
 )
-from perdura.abi.plugin.provider import CostBasis, UsageMetrics
+from perdura.abi.plugin.provider import CostBasis
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticRecord,
     RuntimeDiagnosticSeverity,
@@ -51,7 +52,6 @@ from perdura.infra.telemetry.usage_file import UsageBucket, hour_of
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     inference_public_id,
-    inference_turn_public_id,
 )
 from perdura.kernel.context.inference_reading import (
     InferenceReadFacts,
@@ -60,16 +60,18 @@ from perdura.kernel.context.inference_reading import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.usage import (
-    iter_inference_usage,
+    JobSpend,
+    UsageTally,
+    recorded_requests,
     run_compute_ms,
-    total_usage,
+    sum_failed_calls,
 )
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.primitive.identities import ContextId, InferenceAddress, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 class ObservabilityReadPort(Protocol):
@@ -281,6 +283,8 @@ def _summary_totals(summary: UsageSummaryView) -> InstanceUsageTotalsView:
     priced = summary.cost_basis is not CostBasis.NONE
     return InstanceUsageTotalsView(
         model_call_count=summary.model_call_count,
+        unmeasured_call_count=summary.unmeasured_call_count,
+        failed_calls=summary.failed_calls,
         input_tokens=summary.total_input_tokens,
         cached_input_tokens=summary.total_cached_input_tokens,
         cache_write_input_tokens=summary.total_cache_write_input_tokens,
@@ -296,11 +300,28 @@ def _basis(priced: bool, estimated: bool) -> CostBasis:
     return CostBasis.ESTIMATED if estimated else CostBasis.PRICE_TABLE
 
 
+def _sum_known(counts: Iterable[int | None]) -> int | None:
+    """The sum, or None when an hour in it was written before it was counted."""
+    held = tuple(counts)
+    known = tuple(count for count in held if count is not None)
+    return sum(known) if len(known) == len(held) else None
+
+
+def _sum_failed_known(
+    views: Iterable[FailedModelCallsView | None],
+) -> FailedModelCallsView | None:
+    held = tuple(views)
+    known = tuple(view for view in held if view is not None)
+    return sum_failed_calls(known) if len(known) == len(held) else None
+
+
 def _bucket_totals(buckets: list[UsageBucket]) -> InstanceUsageTotalsView:
     calls = sum(bucket.model_calls for bucket in buckets)
     priced = calls > 0 and not any(bucket.unpriced_calls for bucket in buckets)
     return InstanceUsageTotalsView(
         model_call_count=calls,
+        unmeasured_call_count=_sum_known(bucket.unmeasured_calls for bucket in buckets),
+        failed_calls=_sum_failed_known(bucket.failed_calls for bucket in buckets),
         input_tokens=sum(bucket.input_tokens for bucket in buckets),
         cached_input_tokens=sum(bucket.cached_input_tokens for bucket in buckets),
         cache_write_input_tokens=sum(
@@ -320,6 +341,8 @@ def _sum_totals(
     priced = bool(called) and all(item.total_cost is not None for item in called)
     return InstanceUsageTotalsView(
         model_call_count=sum(item.model_call_count for item in totals),
+        unmeasured_call_count=_sum_known(item.unmeasured_call_count for item in totals),
+        failed_calls=_sum_failed_known(item.failed_calls for item in totals),
         input_tokens=sum(item.input_tokens for item in totals),
         cached_input_tokens=sum(item.cached_input_tokens for item in totals),
         cache_write_input_tokens=sum(item.cache_write_input_tokens for item in totals),
@@ -478,7 +501,7 @@ def _inference_view(
             state,
             run,
             facts=facts,
-            calls=_model_calls(state, inference_id).get(inference_id, ()),
+            spend=_spend_by_inference(state, inference_id)[inference_id].spend(),
             diagnostics=diagnostics,
         ),
         diagnostics=tuple(
@@ -503,13 +526,16 @@ def _context_view(
     submitted: dict[InferenceAddress | None, list[CodeRunFact]] = defaultdict(list)
     for fact in facts:
         submitted[fact.inference_id].append(fact)
-    calls = _model_calls(state, None)
+    calls = _spend_by_inference(state, None)
+    total = UsageTally()
+    for tally in calls.values():
+        total.add_totals(tally.totals())
     inferences = tuple(
         _inference_summary(
             state,
             run,
             facts=tuple(submitted.get(run.inference_id, ())),
-            calls=calls.get(run.inference_id, ()),
+            spend=calls[run.inference_id].spend(),
             diagnostics=diagnostics.get(run.inference_id, ()),
         )
         for run in inference_read_facts(state)
@@ -523,9 +549,7 @@ def _context_view(
             item.status is ObservedInferencePhase.FAILED for item in inferences
         ),
         failed_code_run_count=sum(fact.failed for fact in facts),
-        usage=_usage_totals(
-            tuple(usage for items in calls.values() for usage in items)
-        ),
+        usage=_usage_totals(total.spend()),
         operations=_operation_totals(state, facts),
         warning_count=sum(item.warning_count for item in inferences),
         error_count=sum(item.error_count for item in inferences),
@@ -541,7 +565,7 @@ def _inference_summary(
     run: InferenceReadFacts,
     *,
     facts: tuple[CodeRunFact, ...],
-    calls: tuple[UsageMetrics, ...],
+    spend: JobSpend,
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
 ) -> InferenceObservabilitySummaryView:
     return InferenceObservabilitySummaryView(
@@ -556,7 +580,7 @@ def _inference_summary(
             if run.phase is RunPhase.PAUSING
             else ObservedInferencePhase(run.phase.value)
         ),
-        usage=_usage_totals(calls),
+        usage=_usage_totals(spend),
         operations=_operation_totals(state, facts),
         compute_ms=run_compute_ms(state, run.inference_id),
         code_run_count=len(facts),
@@ -573,44 +597,32 @@ def _severity_count(
     return sum(item.severity is severity for item in diagnostics)
 
 
-def _model_calls(
+def _spend_by_inference(
     state: ContextState, inference_id: InferenceAddress | None
-) -> dict[InferenceAddress, tuple[UsageMetrics, ...]]:
-    """What each model call of every Inference measured, or of one."""
+) -> defaultdict[InferenceAddress, UsageTally]:
+    """What the provider calls of every Inference spent, or of one."""
 
-    calls: dict[InferenceAddress, list[UsageMetrics]] = defaultdict(list)
-    for record in iter_inference_usage(
-        state,
-        state.record.context_id,
-        run_id=None if inference_id is None else RunId(str(inference_id)),
-    ):
-        calls[InferenceAddress(str(record.run_id))].append(record.usage)
-    turns = (
-        state.code_runs.turns
-        if inference_id is None
-        else state.code_runs.turns_of(inference_id)
-    )
-    for turn in turns:
-        calls[inference_turn_public_id(turn)].append(
-            total_usage(tuple(usage for usage in turn.usages if usage is not None))
-        )
-    return {identity: tuple(usages) for identity, usages in calls.items()}
+    spent: defaultdict[InferenceAddress, UsageTally] = defaultdict(UsageTally)
+    for request in recorded_requests(state, inference_id):
+        spent[request.inference_id].add_calls(request.calls)
+    return spent
 
 
-def _usage_totals(calls: tuple[UsageMetrics, ...]) -> UsageTotalsView:
-    totals = total_usage(calls)
-    inputs = totals.input_tokens or 0
-    cached = totals.cached_input_tokens or 0
+def _usage_totals(spend: JobSpend) -> UsageTotalsView:
+    usage = spend.usage
     return UsageTotalsView(
-        input_tokens=inputs,
-        cached_input_tokens=cached,
-        cache_write_input_tokens=totals.cache_write_input_tokens or 0,
-        uncached_input_tokens=max(0, inputs - cached),
-        output_tokens=totals.output_tokens or 0,
-        cache_hit_count=sum(bool(usage.cached_input_tokens) for usage in calls),
-        cache_hit_rate=cached / inputs if inputs else 0.0,
-        total_cost=totals.total_cost,
-        cost_basis=totals.cost_basis,
+        model_call_count=spend.model_calls,
+        unmeasured_call_count=spend.unmeasured_calls,
+        failed_calls=spend.failed,
+        input_tokens=usage.input_tokens or 0,
+        cached_input_tokens=usage.cached_input_tokens or 0,
+        cache_write_input_tokens=usage.cache_write_input_tokens or 0,
+        uncached_input_tokens=usage.uncached_input_tokens or 0,
+        output_tokens=usage.output_tokens or 0,
+        cache_hit_count=spend.cache_hits,
+        cache_hit_rate=usage.cache_hit_rate or 0.0,
+        total_cost=usage.total_cost,
+        cost_basis=usage.cost_basis,
     )
 
 

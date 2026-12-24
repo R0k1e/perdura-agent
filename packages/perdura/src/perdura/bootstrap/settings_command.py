@@ -30,7 +30,6 @@ from perdura.infra.config.bootstrap_reader import (
 from perdura.infra.config.paths import (
     build_instance_paths,
     instance_secrets_dir,
-    instance_secrets_operations_path,
 )
 from perdura.infra.config.store import ConfigStore
 from perdura.infra.persistence.instance.store_layout import (
@@ -184,7 +183,6 @@ async def open_settings_command(
             storage = ConfigStore(paths)
             plugin_registry = build_builtin_plugin_registry(provider_packages)
             secret_backend = SecretOperationBackend(
-                instance_secrets_operations_path(paths.instance_dir),
                 build_secret_backend(
                     bootstrap.runtime.security.secret_backend,
                     instance_secrets_dir(paths.instance_dir),

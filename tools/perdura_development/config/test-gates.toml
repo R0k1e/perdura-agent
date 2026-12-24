@@ -656,7 +656,7 @@ requirement = "supplemental"
 families = ["runtime.secrets"]
 paths = [
   "packages/perdura/src/perdura/infra/persistence/security",
-  "packages/perdura/src/perdura/infra/runtime/secret_operation_recovery.py",
+  "packages/perdura/src/perdura/infra/runtime/unreferenced_secrets.py",
 ]
 tests = []
 

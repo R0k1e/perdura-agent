@@ -73,10 +73,6 @@ class ContextResidencyObservers(Protocol):
     async def stop(self, context_id: ContextId) -> None: ...
 
 
-class ContextResidencySecrets(Protocol):
-    async def recover_context(self, context_id: ContextId) -> None: ...
-
-
 class ContextResidencyCoordinator:
     """Own volatile driver, transport and observer scopes, without a domain mirror."""
 
@@ -89,7 +85,6 @@ class ContextResidencyCoordinator:
         memory: ContextMemoryResidency,
         transports: ContextTransportResidency,
         observers: ContextResidencyObservers,
-        secrets: ContextResidencySecrets,
         closing: ContextClosingOperations,
         reclaim_workspace: Callable[[ContextId], Awaitable[bool]],
         reclaim_cache: Callable[[], Awaitable[None]],
@@ -109,7 +104,6 @@ class ContextResidencyCoordinator:
         self._memory = memory
         self._transports = transports
         self._observers = observers
-        self._secrets = secrets
         self._closing = closing
         self._reclaim_workspace = reclaim_workspace
         self._reclaim_cache = reclaim_cache
@@ -185,7 +179,6 @@ class ContextResidencyCoordinator:
                 if await self._open_transports(context_id, state):
                     await self._settle_closing(context_id)
                     continue
-                await self._secrets.recover_context(context_id)
                 if context_id not in self._observers_started:
                     await self._observers.start(context_id)
                     self._observers_started.add(context_id)

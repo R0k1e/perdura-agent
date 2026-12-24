@@ -1,4 +1,4 @@
-"""New references require complete same-Run canonical write and backend proof."""
+"""New references require a complete same-Run canonical write."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,8 +41,6 @@ from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.app.secret_operations import (
     SecretBindingKey,
     SecretBindingOwnerKind,
-    SecretOperationReceipt,
-    SecretOperationState,
 )
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
@@ -99,12 +97,8 @@ class Evidence:
         )(context_id=_OWNER, run_id=run_id)
 
 
-def _evidence(
-    tmp_path: Path, *, finalized: bool = True, record: ContextRecord | None = None
-) -> Evidence:
-    backend = SecretOperationBackend(
-        tmp_path / "receipts.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
+def _evidence(tmp_path: Path, *, record: ContextRecord | None = None) -> Evidence:
+    backend = SecretOperationBackend(LocalSecretBackend(tmp_path / "secrets.json"))
     initial = bind_responsible(
         ContextState(
             record=record
@@ -161,7 +155,7 @@ def _evidence(
         ),
         _OWNER,
     )
-    receipt = backend.set(
+    revision = backend.set(
         command_id,
         SecretBindingKey(
             owner_kind=SecretBindingOwnerKind.CONTEXT,
@@ -170,9 +164,6 @@ def _evidence(
         ),
         _VALUE,
     )
-    assert receipt.revision is not None
-    if finalized:
-        backend.mark_committed(command_id)
     state = validated_conversation_state(
         admitted,
         {
@@ -186,7 +177,7 @@ def _evidence(
                                     SecretName(_NAME),
                                 ),
                                 name=_NAME,
-                                revision=receipt.revision,
+                                revision=revision,
                             ),
                         )
                     )
@@ -267,7 +258,7 @@ def test_new_secret_proof_survives_canonical_and_backend_reopen(tmp_path: Path) 
     assert evidence.resolver().resolve(_NAME) == _VALUE
     evidence.state = ContextState.model_validate_json(evidence.state.model_dump_json())
     evidence.backend = SecretOperationBackend(
-        tmp_path / "receipts.json", LocalSecretBackend(tmp_path / "secrets.json")
+        LocalSecretBackend(tmp_path / "secrets.json")
     )
     assert evidence.resolver().resolve(_NAME) == _VALUE
     evidence.state = evidence.state.model_copy(
@@ -290,8 +281,6 @@ def test_new_secret_proof_survives_canonical_and_backend_reopen(tmp_path: Path) 
         "wrong-request-operation",
         "wrong-result",
         "wrong-command",
-        "prepared",
-        "aborted",
         "removed",
         "disabled",
         "replaced",
@@ -305,7 +294,7 @@ def test_new_secret_proof_survives_canonical_and_backend_reopen(tmp_path: Path) 
 def test_incomplete_or_foreign_proof_never_authorizes_a_reference(
     tmp_path: Path, case: str
 ) -> None:
-    evidence = _evidence(tmp_path, finalized=case not in {"prepared", "aborted"})
+    evidence = _evidence(tmp_path)
     operation = evidence.operation
     name = str(_NAME)
     run_id: RunId | None = _RUN
@@ -356,10 +345,6 @@ def test_incomplete_or_foreign_proof_never_authorizes_a_reference(
     elif case == "wrong-command":
         operation = operation.model_copy(
             update={"operation_id": OperationId("not-the-committed-command")}
-        )
-    elif case == "aborted":
-        evidence.backend.recover(
-            committed=frozenset(), uncommitted=frozenset({evidence.command_id})
         )
     elif case in {"removed", "disabled", "replaced"}:
         declarations = ContextDeclarations()
@@ -425,61 +410,6 @@ def test_incomplete_or_foreign_proof_never_authorizes_a_reference(
         evidence.resolver(run_id=run_id).resolve(name)
 
 
-class ReceiptSubstitution(SecretOperationBackend):
-    substituted: SecretOperationReceipt | None = None
-
-    def receipt(self, command_id: CommandId) -> SecretOperationReceipt | None:
-        return self.substituted
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    (
-        ("command_id", CommandId("forged")),
-        ("owner_id", "foreign"),
-        ("name", "foreign"),
-        ("owner_kind", SecretBindingOwnerKind.INSTANCE),
-        ("revision", SecretRevision("forged")),
-        ("state", SecretOperationState.DOMAIN_COMMITTED),
-    ),
-)
-def test_a_mismatching_backend_receipt_is_not_write_proof(
-    tmp_path: Path, field: str, value: object
-) -> None:
-    evidence = _evidence(tmp_path)
-    receipt = evidence.backend.receipt(evidence.command_id)
-    assert receipt is not None
-    backend = ReceiptSubstitution(
-        tmp_path / "receipts.json", LocalSecretBackend(tmp_path / "secrets.json")
-    )
-    if field in {"owner_id", "name", "owner_kind"}:
-        receipt = receipt.model_copy(
-            update={"binding": receipt.binding.model_copy(update={field: value})}
-        )
-    else:
-        receipt = receipt.model_copy(update={field: value})
-    backend.substituted = receipt
-    evidence.backend = backend
-    with pytest.raises(ValueError, match="no committed"):
-        evidence.resolver().resolve(_NAME)
-
-
-def test_latest_successful_write_cannot_fall_back_to_an_older_receipt(
-    tmp_path: Path,
-) -> None:
-    evidence = _evidence(tmp_path)
-    newer = evidence.operation.model_copy(
-        update={"operation_id": OperationId("later-write")}
-    )
-    evidence.state = evidence.state.model_copy(
-        update={
-            "operations": NativeOperationState(operations=(evidence.operation, newer))
-        }
-    )
-    with pytest.raises(ValueError, match="no committed"):
-        evidence.resolver().resolve(_NAME)
-
-
 def test_latest_successful_write_resolves_only_its_current_exact_revision(
     tmp_path: Path,
 ) -> None:
@@ -491,7 +421,7 @@ def test_latest_successful_write_resolves_only_its_current_exact_revision(
         ContextCaller(context_id=_OWNER, run_id=_RUN, operation_id=newer.operation_id),
         _OWNER,
     )
-    receipt = evidence.backend.set(
+    revision = evidence.backend.set(
         command_id,
         SecretBindingKey(
             owner_kind=SecretBindingOwnerKind.CONTEXT,
@@ -500,8 +430,6 @@ def test_latest_successful_write_resolves_only_its_current_exact_revision(
         ),
         "second-test-value",
     )
-    assert receipt.revision is not None
-    evidence.backend.mark_committed(command_id)
     evidence.state = evidence.state.model_copy(
         update={
             "record": evidence.state.record.model_copy(
@@ -514,7 +442,7 @@ def test_latest_successful_write_resolves_only_its_current_exact_revision(
                                     SecretName(_NAME),
                                 ),
                                 name=_NAME,
-                                revision=receipt.revision,
+                                revision=revision,
                             ),
                         )
                     )
@@ -547,7 +475,7 @@ def test_admitted_name_never_substitutes_a_recreated_binding_lifetime(
     # operation proving that new lifetime. A same-lifetime rotation is covered
     # by test_latest_successful_write_resolves_only_its_current_exact_revision.
     command_id = CommandId("operator-recreated-binding")
-    receipt = evidence.backend.set(
+    revision = evidence.backend.set(
         command_id,
         SecretBindingKey(
             owner_kind=SecretBindingOwnerKind.CONTEXT,
@@ -556,8 +484,6 @@ def test_admitted_name_never_substitutes_a_recreated_binding_lifetime(
         ),
         "replacement-must-not-be-substituted",
     )
-    assert receipt.revision is not None
-    evidence.backend.mark_committed(command_id)
     evidence.state = evidence.state.model_copy(
         update={
             "record": evidence.state.record.model_copy(
@@ -570,7 +496,7 @@ def test_admitted_name_never_substitutes_a_recreated_binding_lifetime(
                                     SecretName(_NAME),
                                 ),
                                 name=_NAME,
-                                revision=receipt.revision,
+                                revision=revision,
                             ),
                         )
                     )

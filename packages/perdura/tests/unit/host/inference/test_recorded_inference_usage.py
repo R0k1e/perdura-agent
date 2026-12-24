@@ -27,8 +27,8 @@ from perdura.abi.plugin.provider import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.usage import (
-    context_inference_totals,
     iter_inference_usage,
+    job_spend,
     total_usage,
 )
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
@@ -163,7 +163,7 @@ def test_every_settled_inference_counts_what_its_provider_calls_measured() -> No
             for index in range(3)
         )
     )
-    assert tuple(record.provider_calls for record in records) == (1, 3, 0)
+    assert tuple(len(record.calls) for record in records) == (1, 3, 0)
     assert records[1].completion is None
     assert records[1].attempt_usage == _BILLED
     assert records[2].usage == UsageMetrics()
@@ -172,24 +172,30 @@ def test_every_settled_inference_counts_what_its_provider_calls_measured() -> No
     assert total.output_tokens == 40
 
 
-def test_a_context_counts_its_provider_calls_and_its_settled_steps() -> None:
-    state = _state(
-        _operation(0),
-        _operation(
-            1,
-            outcome=OperationOutcome.FAILED,
-            failure_usage=_BILLED,
-            prior_attempts=(ProviderAttempt(code=ProviderErrorCode.TIMEOUT),),
-            provider_called=True,
-        ),
-        _operation(0, run_id=_OTHER_RUN_ID),
+def test_a_context_counts_its_failed_calls_and_states_them_apart() -> None:
+    spend = job_spend(
+        _state(
+            _operation(0),
+            _operation(
+                1,
+                outcome=OperationOutcome.FAILED,
+                failure_usage=_BILLED,
+                prior_attempts=(ProviderAttempt(code=ProviderErrorCode.TIMEOUT),),
+                provider_called=True,
+            ),
+            _operation(0, run_id=_OTHER_RUN_ID),
+        )
     )
 
-    context_totals = context_inference_totals(state, _CONTEXT_ID)
-
-    assert context_totals.request_count == 4
-    assert context_totals.usage.input_tokens == 300
-    assert context_totals.step_count == 7
+    assert spend.model_calls == 4
+    assert spend.usage.input_tokens == 300
+    assert spend.unmeasured_calls == 1
+    assert spend.failed.call_count == 2
+    assert spend.failed.unmeasured_call_count == 1
+    assert spend.failed.input_tokens == 100
+    reasons = {row.reason: row.call_count for row in spend.failed.by_reason}
+    assert reasons[ProviderErrorCode.TIMEOUT] == 1
+    assert sum(reasons.values()) == 2
 
 
 def test_a_retried_prompt_is_measured_once_for_the_characters_per_token_ratio() -> None:
