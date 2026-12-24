@@ -66,13 +66,13 @@ assert (await card)["value"] == "red"
 await me.dashboard.send("Picked.")"""
 # Each call begins before the idle time and ends after it.
 _LONG_CALLS = {
-    "a-command": """done = await shell.spawn(["bash", "-c", wait, str(marker)])
+    "a-command": """done = await shell.spawn(["bash", "-c", wait, str(marker)], timeout=None)
 assert done["stdout"] == 'late'""",
-    "a-handle": """slow = await shell.spawn(["bash", "-c", wait, str(marker)]).handle()
+    "a-handle": """slow = await shell.spawn(["bash", "-c", wait, str(marker)], timeout=None).handle()
 assert (await slow)["stdout"] == 'late'""",
     "a-settled-and-a-running-handle": """import asyncio
 early = await shell.spawn(["printf", "early"]).handle()
-slow = await shell.spawn(["bash", "-c", wait, str(marker)]).handle()
+slow = await shell.spawn(["bash", "-c", wait, str(marker)], timeout=None).handle()
 done = await asyncio.gather(early, slow)
 assert [item["stdout"] for item in done] == ["early", "late"]""",
 }
@@ -83,13 +83,18 @@ wait = 'until test -e "$0"; do sleep 0.05; done; printf late'
 _SLOW_COMMAND = """from pathlib import Path
 marker = Path(me.agentdir) / "go-on"
 wait = 'until test -e "$0"; do sleep 0.05; done; printf late'
-slow = await shell.spawn(["bash", "-c", wait, str(marker)]).handle()"""
+slow = await shell.spawn(["bash", "-c", wait, str(marker)], timeout=None).handle()"""
 
 
 async def _idle_past_the_limit(
     host: LaneHost, context_id: str, predicate: Callable[[ContextState], bool]
 ) -> None:
-    """Let the Context stay idle until it has dropped its history."""
+    """Let the Context stay idle well past the time its history is kept.
+
+    `test_an_idle_context_drops_its_history_while_code_waits` alone requires that
+    it drops the history: a Context that kept it would otherwise use up the
+    observation budget in every test.
+    """
 
     await wait_for_context_state(
         host_server_state(host.app),
@@ -99,9 +104,7 @@ async def _idle_past_the_limit(
         ),
         what="the inference to end",
     )
-    # What still follows the inference loads the history again.
     await anyio.sleep(4 * _IDLE_SECONDS)
-    await _history_dropped(host, context_id)
 
 
 def _executing(state: ContextState) -> bool:
@@ -163,6 +166,25 @@ async def _history_dropped(host: LaneHost, context_id: str) -> None:
             await runtime.current(ContextId(context_id)), CurrentContextState
         ):
             await anyio.sleep(0.05)
+
+
+async def test_an_idle_context_drops_its_history_while_code_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(actor, "HISTORY_IDLE_SECONDS", _IDLE_SECONDS)
+    # The code waits while a command that it started runs.
+    turns: tuple[ScriptedTurn, ...] = (
+        code_tool_turn("Wait.", _WAIT + _LONG_CALLS["a-handle"], background=True),
+        *(["Noted."] * 6),
+    )
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        async with open_lane_host(tmp_path) as host:
+            context_id = await permitted_workspace_context(host)
+            await post_directed_message(host, context_id, "Wait for it")
+            await _idle_past_the_limit(host, context_id, _executing)
+            await _history_dropped(host, context_id)
+            _go_on(tmp_path, context_id)
+            await _settled(host, context_id, 1)
 
 
 @pytest.mark.parametrize("call", tuple(_FIRST_CALLS))
