@@ -35,6 +35,10 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.host_restart import HostRestartReason, read_host_restart
+from perdura.infra.runtime.instance_lock import (
+    instance_lock_path,
+    read_instance_lock_holder,
+)
 from perdura.primitive.logging import HOST_LOG_RELATIVE_PATH
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -48,7 +52,6 @@ _READY_LINE = b"[api] resident ApplicationServices ready"
 _SHUTDOWN_COMPLETE = "[api] shutdown complete"
 _RESOURCES_RELEASED = "[api] host resources released"
 _WAITING_LINE = b"waiting for the Host that is stopping"
-_BROKER_MODULE = "perdura.infra.process.broker_server"
 
 # The stand-in desktop. Like the Tauri shell it gives the Runtime a pipe on
 # stdin, stdout, and stderr, keeps the stdin pipe for its whole life, and drains
@@ -246,22 +249,25 @@ async def test_a_desktop_reopened_while_the_last_host_is_stopping_gets_a_new_one
     async with _open_desktop(instance_dir, port) as first:
         await first.next_ready()
         [host] = psutil.Process(first.runtime_pid).children()
-        [broker] = [
-            child for child in host.children() if _BROKER_MODULE in child.cmdline()
-        ]
-        # The Host cannot finish its stop before its process broker answers.
-        broker.suspend()
+        await first.end(DesktopEnding.KILLED)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while not (
+                (holder := read_instance_lock_holder(instance_lock_path(instance_dir)))
+                and holder.stopping
+            ):
+                await anyio.sleep(0.01)
+        # A frozen Host keeps the Instance until the new start has found it.
+        host.suspend()
         try:
-            await first.end(DesktopEnding.KILLED)
             async with _open_desktop(instance_dir, port) as second:
                 await second.wait_for(_WAITING_LINE)
                 assert host.is_running()
-                broker.resume()
+                host.resume()
                 await second.next_ready()
                 assert read_host_restart(instance_dir) is None
         finally:
             with suppress(psutil.NoSuchProcess):
-                broker.resume()
+                host.resume()
         assert await first.runtime_is_gone()
 
 
