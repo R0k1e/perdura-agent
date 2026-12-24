@@ -10,7 +10,7 @@ import math
 from collections.abc import Callable
 from functools import partial
 from itertools import count
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import anyio
 from perdura.abi.execution.deadline import LocalDeadline
@@ -52,9 +52,11 @@ from perdura.primitive.identities import (
     StepId,
 )
 
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.run_owned_operations import UnexpectedRunOwnedOperations
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+
+if TYPE_CHECKING:
+    from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 
 
 class _Row:
@@ -237,7 +239,7 @@ def _recorded_result(value: object, entry: EffectEntry) -> SyscallResult:
 class NativeHandleWorkHost(HandleWorkHost):
     """The same port over the committed Operations of one native Context."""
 
-    def __init__(self, boundary: NativeRunOperationBoundary) -> None:
+    def __init__(self, boundary: "NativeRunOperationBoundary") -> None:
         super().__init__()
         self._boundary = boundary
 
