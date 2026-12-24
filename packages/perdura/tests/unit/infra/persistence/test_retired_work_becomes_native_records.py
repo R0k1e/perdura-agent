@@ -23,6 +23,7 @@ from perdura.abi.plugin.provider import ProviderErrorCode, UsageMetrics
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
+from perdura.infra.persistence.message_log import released_upgrade
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
 )
@@ -276,3 +277,47 @@ async def test_a_model_call_states_each_failed_provider_call_first(
         (True, None),
         (True, None),
     ]
+
+
+def _stored(store: Path) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    with sqlite3.connect(f"file:{store}?immutable=1", uri=True) as connection:
+        records = connection.execute(
+            "SELECT partition, record_key, payload_json FROM actor_state_record "
+            "ORDER BY partition, record_key"
+        ).fetchall()
+        log = connection.execute("SELECT * FROM message_log ORDER BY seq").fetchall()
+    return records, log
+
+
+@pytest.mark.parametrize("scenario", _SCENARIOS)
+async def test_an_interrupted_upgrade_repeated_writes_the_same_records(
+    tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    once = await _upgraded(tmp_path / "once", scenario)
+
+    def interrupted(connection: sqlite3.Connection) -> None:
+        raise RuntimeError("The Host stopped during the upgrade")
+
+    # Every transform runs, and the step stops before it seals the copy.
+    monkeypatch.setattr(
+        released_upgrade,
+        "RELEASED_UPGRADE_TRANSFORMS",
+        (*released_upgrade.RELEASED_UPGRADE_TRANSFORMS[:-1], interrupted),
+    )
+    with pytest.raises(RuntimeError, match="stopped during the upgrade"):
+        await _upgraded(tmp_path / "again", scenario)
+    monkeypatch.undo()
+    again = tuple(sorted((tmp_path / "again/instance/contexts").glob("*/domain.db")))
+    await run_message_log_generation_upgrades(
+        tmp_path / "again/instance",
+        (tmp_path / "again/instance/_instance/db/domain.db", *again),
+    )
+
+    assert [store.relative_to(tmp_path / "again") for store in again] == [
+        store.relative_to(tmp_path / "once") for store in once
+    ]
+    for first, repeated in zip(once, again, strict=True):
+        assert _stored(repeated) == _stored(first)
+        # The archive, the turns and the settlement of what the Host left
+        # open are read from the store alone, so a repeat reads them again.
+        assert _work(repeated) == _work(first)
