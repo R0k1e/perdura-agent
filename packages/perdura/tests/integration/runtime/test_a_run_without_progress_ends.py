@@ -350,7 +350,7 @@ async def _native_failed_code_run(
         task="observe what failed code changes",
     )
 
-    assert recorded.result.error is None
+    assert recorded.result.after_failed_program().error is None
     assert recorded.inference.request_count == len(programs) + 1
     settlements = recorded.state.code_runs.settled
     assert len(settlements) == len(programs)

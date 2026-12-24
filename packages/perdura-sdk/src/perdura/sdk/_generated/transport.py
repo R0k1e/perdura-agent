@@ -328,6 +328,10 @@ class GeneratedPublicTransport:
         async def body() -> AsyncIterator[_ResponseT]:
             try:
                 async for server_event in EventSource(response).aiter_sse():
+                    # A frame without data is no event: httpx-sse reports the
+                    # blank line after a keepalive comment once an id was seen.
+                    if not server_event.data:
+                        continue
                     yield decode(
                         server_event.event,
                         server_event.data,

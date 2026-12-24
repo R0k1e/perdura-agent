@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "weights-read-groups-from-sources"
+
+[change.source]
+kind = "human_direction"
+summary = "From pytest-xdist 3.9.0 a duration report names a grouped test without its group. The command that derives the schedule weights read the group from that name, so it now lists the tests of a group one by one and says nothing about it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized one member that reads the groups from the test sources when the schedule weights are derived, with the test the command lacks."
+
+[change.contract]
+version = 1
+approved_base = "d068154008c8db40843317b904c0661f492968e3" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Deriving the schedule weights sums the time of a group under the group's name."
+acceptance = ["A test derives weights from a report and from sources that declare a group on a function, on a class, on a module and by a constant.", "A group that the sources declare in a form the command cannot read is refused by file and line.", "On an earlier gate log the groups read from the sources equal the groups the report named."]
+
+[change.contract.autonomy]
+allowed = ["Share the reading of groups with the slicing of test files"]
+requires_confirmation = ["Any change of the checked-in weights", "Any change of the dispatch order"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read the groups of each reported test from its source file and test the derivation."
